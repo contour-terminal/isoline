@@ -464,7 +464,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                      { "OrrW", "OrrX" },
                      { "FmovSW", "FmovDX" } };
         case EmitterKind::CanonicalizeNan: return { { "FcmpS", "FcmpD" }, { "FcselS", "FcselD" } };
-        case EmitterKind::SwappedBinary:
         case EmitterKind::ByLaneZero: return { { form } };
         case EmitterKind::Steps: {
             // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
@@ -661,7 +660,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::RefI31:
         case EmitterKind::I31Get:
         case EmitterKind::ConvertView: return emitters::special(emitter.kind);
-        case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
         case EmitterKind::Steps:
             return emitter.form == Mnemonic::Brk ? emitters::steps(static_cast<StepRowId>(emitter.parameter))
                                                  : emitters::steps(static_cast<StepRowId>(emitter.parameter),
@@ -3026,7 +3024,7 @@ TEST_CASE("Arm64Selector.aRowsOwnWritesDecideAnUpperHalf")
                "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.add (local.get 0) "
                "(local.get 1)))))",
                Operation::I32Add,
-               isoline::compiler::arm64::emitters::of(EmitterKind::Binary, Mnemonic::AddX) },
+               isoline::compiler::arm64::emitters::steps(StepRowId::Binary, Mnemonic::AddX) },
              { "an i32.atomic.load of a pseudo-instruction",
                "(module (memory 1 1 shared) (func (param i32) (result i64) (i64.load (i32.atomic.load "
                "(local.get 0)))))",

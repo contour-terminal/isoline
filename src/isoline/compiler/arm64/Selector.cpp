@@ -1917,8 +1917,6 @@ namespace
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::FloatConstant:
-                case EmitterKind::Unary:
-                case EmitterKind::Binary:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
@@ -1963,7 +1961,6 @@ namespace
                 case EmitterKind::AtomicCompareExchange:
                 case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
-                case EmitterKind::SwappedBinary:
                 case EmitterKind::ByLaneZero:
                 case EmitterKind::HighHalf:
                 case EmitterKind::CanonicalizeNanVector:
@@ -3864,13 +3861,6 @@ namespace
                                conditionOperand(*inverted) });
             }
                 return;
-            case EmitterKind::Unary:
-                _writer.emit(emitter.form, { _writer.def(resultOf(index)), use(operands[0]) });
-                return;
-            case EmitterKind::Binary:
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)), use(operands[0]), use(operands[1]) });
-                return;
             case EmitterKind::TruncateChecked: {
                 // Every TruncateChecked row's root has bounds (EveryCheckedTruncationHasBounds).
                 auto const bounds = intermediate::truncationBoundsOf(instruction.operation)
@@ -4258,10 +4248,6 @@ namespace
                                use(operands[1 - splat->second]),
                                use(operandsOf(splat->first)[0]) });
             }
-                return;
-            case EmitterKind::SwappedBinary:
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)), use(operands[1]), use(operands[0]) });
                 return;
             case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:

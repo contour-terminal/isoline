@@ -279,8 +279,6 @@ enum class EmitterKind : uint8_t
     Nothing,            ///< Emits nothing: a removed instruction.
     FloatConstant,      ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
     FloatCompare,       ///< fcmp (form), then cset of condition.
-    Unary,              ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
-    Binary,             ///< Three registers: form.
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
@@ -329,7 +327,6 @@ enum class EmitterKind : uint8_t
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,
-    SwappedBinary, ///< Three registers, the operands exchanged: form (cmgt b, a for a.lt_s).
     /// The other operand and lane 0 of the folded splat's scalar (SplatOperand): form (fmul by element).
     ByLaneZero,
     /// The folded shuffle's source's high half widened (form: ushll2, sshll2), then converted (alternate)
@@ -461,12 +458,6 @@ namespace emitters
                                ConditionCode condition) noexcept
     {
         return Emission { .kind = kind, .form = form, .alternate = alternate, .condition = condition };
-    }
-
-    /// A SwappedBinary of @p form.
-    constexpr Emission swapped(Mnemonic form) noexcept
-    {
-        return Emission { .kind = EmitterKind::SwappedBinary, .form = form };
     }
 
     /// The stub call of StubRows.def's row @p row.

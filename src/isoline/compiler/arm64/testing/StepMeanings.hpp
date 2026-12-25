@@ -106,8 +106,7 @@ inline RunOperand runOperandOf(machine::StepOperand const& operand,
 /// Whether @p kind is data whose instructions compose: the kinds composedResultOf() runs.
 [[nodiscard]] constexpr bool composes(EmitterKind kind) noexcept
 {
-    return kind == EmitterKind::Unary || kind == EmitterKind::Binary || kind == EmitterKind::SwappedBinary
-           || kind == EmitterKind::Steps;
+    return kind == EmitterKind::Steps;
 }
 
 /// The forms @p row emits, each a step's form in the row's: what composedResultOf() runs.
@@ -141,25 +140,6 @@ inline machine::BitVector composedResultOf(SelectionRow const& row,
     auto const constants = std::array<uint64_t, 4> { 0, count, 0, 0 };
     switch (emitter.kind)
     {
-        case EmitterKind::Unary:
-            run(emitter.form,
-                std::array { RunOperand { .slot = Slot::Result }, RunOperand { .slot = Slot::Operand0 } },
-                state);
-            break;
-        case EmitterKind::Binary:
-            run(emitter.form,
-                std::array { RunOperand { .slot = Slot::Result },
-                             RunOperand { .slot = Slot::Operand0 },
-                             RunOperand { .slot = Slot::Operand1 } },
-                state);
-            break;
-        case EmitterKind::SwappedBinary:
-            run(emitter.form,
-                std::array { RunOperand { .slot = Slot::Result },
-                             RunOperand { .slot = Slot::Operand1 },
-                             RunOperand { .slot = Slot::Operand0 } },
-                state);
-            break;
         case EmitterKind::Steps: {
             // Each step of the row that applies, a row form's in the selection row's form (#528's E2): a
             // shift's count of 0, modulo its lanes, its alternate's.
