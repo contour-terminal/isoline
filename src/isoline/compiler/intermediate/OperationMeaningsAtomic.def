@@ -7,3 +7,75 @@
 // that the build's constexpr budget holds per row, not per file.
 //
 // The file has no include guard; it is included only by OperationMeanings.def.
+
+// Every access is sequentially consistent (MemoryOrder::SequentiallyConsistent), through the address its checks
+// returned; a narrow one zero-extends what it reads (its `extension` immediate is Zero) and writes its operands'
+// low bytes. Each access names its width by its `size` immediate, so each meaning states every width a `size`
+// may name, one write per width where it names it (withSizedStore()).
+
+// atomic_load(address) [memory, size, extension, type]: the bytes at the address, zero-extended.
+ISOLINE_OPERATION_MEANING(AtomicLoad, 128, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    return ordered(operationTerms(loadedValue(address, AtomicAccessSizes)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+
+// atomic_store(address, value) [memory, size]: the value's low bytes written at the address.
+ISOLINE_OPERATION_MEANING(AtomicStore, 32, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const value = build.variable(operationVariableOf(1), 64);
+    return ordered(withSizedStore(noTerms(build), sizeImmediate(build), address, value, AtomicAccessSizes),
+                   machine::MemoryOrder::SequentiallyConsistent);
+}))
+
+// atomic_read_modify_write(address, value) [memory, size, operation, type]: the bytes at the address, zero-extended,
+// and written back as its `operation` (binary::AtomicOperation, AtomicOperationMeaningTable) makes them of the
+// bytes and the value's low bytes.
+ISOLINE_OPERATION_MEANING(AtomicReadModifyWrite, 200, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const value = build.variable(operationVariableOf(1), 64);
+    auto const size = sizeImmediate(build);
+    auto const operation = build.variable(operationVariableOf(ImmediateField::AtomicOperation), 8);
+    auto terms = operationTerms(meaning::zeroExtend(meaning::load(address, AtomicAccessSizes.back()), 128));
+    for (auto const bytes: AtomicAccessSizes)
+    {
+        auto const old = meaning::load(address, bytes);
+        auto const operand = meaning::extract(value, static_cast<uint8_t>((bytes * 8U) - 1U), 0);
+        if (bytes != AtomicAccessSizes.back())
+            terms.result = meaning::ifThenElse(sizeIs(size, bytes), meaning::zeroExtend(old, 128), *terms.result);
+        terms = withEffect(terms, meaning::storeWhen(sizeIs(size, bytes), address, readModifyWritten(operation, old, operand)));
+    }
+    return ordered(terms, machine::MemoryOrder::SequentiallyConsistent);
+}))
+
+// atomic_compare_exchange(address, expected, replacement) [memory, size, type]: the bytes at the address,
+// zero-extended; where they equal the expected value's low bytes, the replacement's low bytes written there.
+ISOLINE_OPERATION_MEANING(AtomicCompareExchange, 80, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const expected = build.variable(operationVariableOf(1), 64);
+    auto const replacement = build.variable(operationVariableOf(2), 64);
+    auto const size = sizeImmediate(build);
+    auto terms = operationTerms(meaning::zeroExtend(meaning::load(address, AtomicAccessSizes.back()), 128));
+    for (auto const bytes: AtomicAccessSizes)
+    {
+        auto const old = meaning::load(address, bytes);
+        auto const top = static_cast<uint8_t>((bytes * 8U) - 1U);
+        if (bytes != AtomicAccessSizes.back())
+            terms.result = meaning::ifThenElse(sizeIs(size, bytes), meaning::zeroExtend(old, 128), *terms.result);
+        auto const exchanges = meaning::bitAnd(sizeIs(size, bytes), meaning::equal(old, meaning::extract(expected, top, 0)));
+        terms = withEffect(terms, meaning::storeWhen(exchanges, address, meaning::extract(replacement, top, 0)));
+    }
+    return ordered(terms, machine::MemoryOrder::SequentiallyConsistent);
+}))
+
+// fence: atomic.fence, sequentially consistent; it reads and writes nothing.
+ISOLINE_OPERATION_MEANING(Fence, 1, ([](auto& build) {
+    return fenceTerms(build, machine::MemoryOrder::SequentiallyConsistent);
+}))
+
+// shared_memory_size [memory]: a shared memory's size in bytes, its view's length (MemoryViewField::Bytes, read
+// through the instance context's memories), loaded sequentially consistently.
+ISOLINE_OPERATION_MEANING(SharedMemorySize, 12, ([](auto& build) {
+    auto const view = contextRecordOf(build, InstanceContextField::Memories, indexImmediate(build, ImmediateField::Memory));
+    return ordered(operationTerms(wordAt(view, layoutOf(MemoryViewField::Bytes).offset)),
+                   machine::MemoryOrder::SequentiallyConsistent);
+}))
