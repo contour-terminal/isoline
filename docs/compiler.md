@@ -1537,7 +1537,7 @@ target or instruction form is a matter of rows.
   convention, as `callStub()` does, its words registers and its last operand, if it defines one, the stub's
   value: the only register it defines. An `EntryOperand` step writes an immediate into an operand of the function's
   `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
-  both targets.
+  both targets, and x86-64's inline `array.copy` (`CopyArrayInline`) one of a stub call.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

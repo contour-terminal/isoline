@@ -46,7 +46,6 @@ x86_64:CallIndirect
 x86_64:CallReference
 x86_64:CallStub
 x86_64:CaughtValue
-x86_64:CopyArrayInline
 x86_64:CopyMemory
 x86_64:CountdownPastEntry
 x86_64:EnterFrame

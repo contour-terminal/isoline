@@ -1650,36 +1650,6 @@ void extendObjectReach(Writer const& writer,
                                                           HeapRegisters const& heap,
                                                           CheckedObject& array);
 
-/// copyArrayInline's operands (P20b).
-struct ArrayCopyCheck
-{
-    HeapRegisters heap {};                         ///< The heap's registers.
-    CheckedObject const* destination {};           ///< The destination array, its length loaded.
-    CheckedObject const* source {};                ///< The source array, its length loaded.
-    machine::VirtualRegister destinationOffset {}; ///< The destination's first element, an I32.
-    machine::VirtualRegister sourceOffset {};      ///< The source's first element, an I32.
-    machine::VirtualRegister count {};             ///< The elements copied, an I32.
-    uint64_t elementBytes = 0;                     ///< An element's size: 1, 2, 4, 8 or 16.
-};
-
-/// What copyArrayInline's checks leave for its copy.
-struct ArrayCopyPlan
-{
-    machine::VirtualRegister copied {};      ///< 1 where the checks passed and the step was charged, else 0.
-    machine::VirtualRegister destination {}; ///< The heap offset of the destination's first byte copied.
-    machine::VirtualRegister source {};      ///< The heap offset of the source's first byte copied.
-    machine::VirtualRegister bytes {};       ///< The bytes copied: 0 where the checks failed.
-};
-
-/// copyArrayInline's checks, without a branch: each array whole against the heap's bound (D12, a trap), then
-/// both ranges within their lengths, 1 to one granule of elements, a step in the stored countdown and no
-/// interrupt flagged; where all hold, the step is charged to the stored countdown. The bytes are 0 where they
-/// do not, so that the copy the caller then calls copies nothing.
-/// @param writer Where the instructions go.
-/// @param check The copy.
-/// @return Its outcome and its copy's operands.
-[[nodiscard]] ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check);
-
 /// Encodes @p function, allocated, with @p frame into @p buffer: what X64Target::encode() runs. The blocks
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the
 /// allocator inserted (a slot-to-slot one as push and pop of the memory operands); each pseudo-instruction

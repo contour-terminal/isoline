@@ -4016,7 +4016,7 @@ TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")
     // ranges, the granule and the poll's flags and'd without a branch, the step charged, then the
     // CopyElements stub call of the element offsets and the byte count, its result the flag.
     auto const cases = arrayCopyTextCases();
-    checkStageSevenCases(cases, OldArrayCopyEmissions, RowConversion::Pending);
+    checkStageSevenCases(cases, OldArrayCopyEmissions);
 }
 
 TEST_CASE("X86_64Steps.garbageCollectionEmitsTheOldCode")

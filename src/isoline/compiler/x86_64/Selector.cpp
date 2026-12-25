@@ -3283,7 +3283,6 @@ namespace
         void emitMemory(SelectionRow const& row, uint32_t index);
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
-        void emitAggregate(SelectionRow const& row, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
         /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
         /// least: found, its reach extended where needed, or checked here (D12).
@@ -3581,8 +3580,6 @@ namespace
             emitStepRow(row, index);
         else if (kind == EmitterKind::StubCall)
             emitStubCall(chosenStubRow(static_cast<StubRowId>(row.emitter.parameter), index), index);
-        else if (kind == EmitterKind::CopyArrayInline)
-            emitAggregate(row, index);
         else if (kind <= EmitterKind::VectorSequence)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::Shuffle)
@@ -3695,41 +3692,6 @@ namespace
         auto const position = static_cast<std::size_t>(std::to_underlying(base));
         Require(position < _heaps.size() && _heaps[position].has_value()); // the verifier's heap-address rule
         return *_heaps[position];
-    }
-
-    void FunctionSelection::emitAggregate(SelectionRow const& row, uint32_t index)
-    {
-        using binary::Opcode;
-        auto const operands = operandsOf(index);
-        auto const immediates = immediatesOf(index);
-        switch (row.emitter.kind)
-        {
-            case EmitterKind::CopyArrayInline: {
-                // Each array checked once per block under this heapBase (checkedArray()), copied out of the
-                // block's list, which the second check may grow.
-                auto const elementBytes =
-                    garbagecollection::layoutOf(_context.module.module().types.at(immediates[0]).composite)
-                        .elementBytes;
-                auto const destination = checkedArray(operands[0], operands[1]);
-                auto const source = checkedArray(operands[0], operands[3]);
-                auto const plan =
-                    checkArrayCopy(_writer,
-                                   ArrayCopyCheck { .heap = heapOf(operands[0]),
-                                                    .destination = &destination,
-                                                    .source = &source,
-                                                    .destinationOffset = registerOf(operands[2]),
-                                                    .sourceOffset = registerOf(operands[4]),
-                                                    .count = registerOf(operands[5]),
-                                                    .elementBytes = elementBytes });
-                std::ignore = callStub(_writer,
-                                       _conventions,
-                                       RuntimeStub::CopyElements,
-                                       std::array { plan.destination, plan.source, plan.bytes });
-                define(index, plan.copied);
-            }
-                return;
-            default: Require(false); // uncovered(kind-of-another-group)
-        }
     }
 
     void FunctionSelection::emitArithmetic(SelectionRow const& row, uint32_t index)

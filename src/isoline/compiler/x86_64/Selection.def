@@ -354,7 +354,7 @@ ISOLINE_SELECTION(ArrayLength,       ArrayLength,       Any,               Basel
 ISOLINE_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,               Baseline, 16, steps(StepRowId::CheckArrayIndex))
 ISOLINE_SELECTION(TestCast,          TestCast,          Any,               Baseline, 20, steps(StepRowId::TestCast))
 ISOLINE_SELECTION(BulkArray,         BulkArray,         Any,               Baseline, 12, stubCall(StubRowId::BulkArrayFill))
-ISOLINE_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,               Baseline, 48, special(CopyArrayInline))
+ISOLINE_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,               Baseline, 48, steps(StepRowId::CopyArrayInline))
 ISOLINE_SELECTION(RefEq,             RefEq,             Any,               Baseline, 6,  steps(StepRowId::RefEq))
 ISOLINE_SELECTION(RefI31,            RefI31,            Any,               Baseline, 4,  steps(StepRowId::RefI31))
 ISOLINE_SELECTION(I31Get,            I31Get,            Any,               Baseline, 3,  steps(StepRowId::I31Get))

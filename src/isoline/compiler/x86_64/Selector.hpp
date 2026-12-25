@@ -347,9 +347,6 @@ enum class EmitterKind : uint8_t
     /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
     ThrowReference,
     EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
-    // Garbage collection (P20b; LoweringAggregates.cpp).
-    /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
-    CopyArrayInline,
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row is one today (the tail-call terminators'
     /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a
