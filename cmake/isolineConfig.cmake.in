@@ -6,7 +6,7 @@
 # isolineRecipeFixtureTargets.cmake, by isolineComponentNames.cmake), so this file names none: what the
 # prefix holds is what there is.
 #
-#   find_package(isoline 0.1 REQUIRED COMPONENTS core)
+#   find_package(isoline 1.0 REQUIRED COMPONENTS core)
 #   target_link_libraries(app PRIVATE isoline::core)
 
 @PACKAGE_INIT@

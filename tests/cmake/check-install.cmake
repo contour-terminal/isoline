@@ -42,7 +42,8 @@
 #      PREFIX is then copied elsewhere and removed, and the steps below consume the copy, which proves it.
 #   6. tests/cmake/package-probe, configured against the moved prefix once per row of a probe table, finds the
 #      package as consumers spell it (no COMPONENTS, a component, a multi-word component) and refuses
-#      it as SameMinorVersion must (an older and a newer minor version) and for an unknown component.
+#      it as its version compatibility must (a newer minor version; an older minor version while 0.x, an older
+#      major version from 1.0) and for an unknown component.
 #      In a mode that imports, it also finds isoline::core_module in component core, and the config
 #      refuses it, and only it, to a target of a consumer whose generator is Visual Studio (D11).
 #   7. tests/consumer, configured against the moved prefix alone, builds and runs in MODE. Its configure must
@@ -415,10 +416,16 @@ set(probes
         "-"                                      "-" "-" "isoline has no component nope"
     "a newer minor version"    "${PREFIX}"      "${major}.${newerMinor}" "-"
         "-"                                      "-" "-" "considered but not accepted")
-# SameMinorVersion, not SameMajorVersion or AnyNewerVersion: an older minor version is refused too.
-if(olderMinor GREATER_EQUAL 0)
+# While 0.x, SameMinorVersion, not SameMajorVersion or AnyNewerVersion: an older minor version is refused too.
+# From 1.0, SameMajorVersion (cmake/IsolineInstall.cmake): an older major version is refused.
+if(major EQUAL 0 AND olderMinor GREATER_EQUAL 0)
     list(APPEND probes
         "an older minor version" "${PREFIX}"    "${major}.${olderMinor}" "-"
+        "-"                                      "-" "-" "considered but not accepted")
+elseif(major GREATER 0)
+    math(EXPR olderMajor "${major} - 1")
+    list(APPEND probes
+        "an older major version" "${PREFIX}"    "${olderMajor}.${minor}" "-"
         "-"                                      "-" "-" "considered but not accepted")
 endif()
 # A mode that imports installs the module target in its library's component (D11), which the config

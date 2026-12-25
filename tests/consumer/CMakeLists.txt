@@ -3,7 +3,7 @@
 # A consumer of the INSTALLED package, configured against an install prefix and nothing else, the way
 # a project outside Isoline's tree finds it:
 #
-#   find_package(isoline 0.1 REQUIRED COMPONENTS core)
+#   find_package(isoline 1.0 REQUIRED COMPONENTS core)
 #   target_link_libraries(app PRIVATE isoline::core)
 #
 # A mode asks for the components of what it uses (ConsumerModes.cmake) and links their targets: include-text
@@ -86,7 +86,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # The components of what the mode uses (ConsumerModes.cmake).
-find_package(isoline 0.1 REQUIRED COMPONENTS ${isolineConsumerPackageComponents})
+find_package(isoline 1.0 REQUIRED COMPONENTS ${isolineConsumerPackageComponents})
 message(STATUS "isoline consumer: mode ${ISOLINE_CONSUMER_MODE}, "
                "isoline ${isoline_VERSION} from ${isoline_DIR}")
 # A mode of C alone proves the package asks a C program for no C++: nothing may have enabled it, the package

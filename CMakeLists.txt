@@ -1,12 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.25)
 
-# The version literal is the source of truth: isoline::version() is generated from it.
+# The version literals are the source of truth: isoline::version(), `isoline --version`, the pkg-config file and the
+# website are generated from them. project() holds the numeric version, which the CMake package's version file
+# compares; ISOLINE_VERSION_PRERELEASE the pre-release label (semver's part after the hyphen), empty for a release.
 project(isoline
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "A C++23 WebAssembly runtime"
     HOMEPAGE_URL "https://github.com/contour-terminal/isoline"
     LANGUAGES C CXX)
+set(ISOLINE_VERSION_PRERELEASE "beta.1")
+# The full version, as a tag (without its `v`) and `isoline --version` spell it: 1.0.0-beta.1, or 1.0.0.
+set(ISOLINE_VERSION_FULL "${PROJECT_VERSION}")
+if(NOT ISOLINE_VERSION_PRERELEASE STREQUAL "")
+    string(APPEND ISOLINE_VERSION_FULL "-${ISOLINE_VERSION_PRERELEASE}")
+endif()
 
 # Directory-scoped rather than per target, so that a dependency fetched with ISOLINE_FETCH_DEPS
 # (Catch2) is compiled against the same standard library surface as the code that links it.

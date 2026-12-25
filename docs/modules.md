@@ -153,7 +153,7 @@ cmake -S app -B app/build -G Ninja -DCMAKE_PREFIX_PATH=<prefix>
 
 A consumer needs CMake 4.3 or newer (`cmake_minimum_required(VERSION 4.3)`), a Ninja generator and C++23
 (`set(CMAKE_CXX_STANDARD 23)`). It finds the package's component `core` with
-`find_package(isoline 0.1 REQUIRED COMPONENTS core)`, and imports the module as an in-tree target does:
+`find_package(isoline 1.0 REQUIRED COMPONENTS core)`, and imports the module as an in-tree target does:
 
 <!-- example: examples/website/modules/CMakeLists.txt#target -->
 ```cmake
