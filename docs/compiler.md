@@ -1503,8 +1503,9 @@ target or instruction form is a matter of rows.
   lists its steps in order: instructions, traps, constants, derived operands and the address a guard binds. Each
   step applies under the **facts** it names (`when`, `unless`), which the selector computes once per instruction
   before the first step: the offset is zero or fits a displacement, its end fits, the Spectre guard, the
-  speculation barrier, the index clamp, a known-zero high half, a folded address. CPU features stay in the row's
-  `requirement`, decided when the row is chosen.
+  speculation barrier, the index clamp, a known-zero high half, a folded address. A `Facts` set holds 128 facts in
+  two words (#541's E12), a row's steps name at most 8 of them. CPU features stay in the row's `requirement`,
+  decided when the row is chosen.
 - **Slots** name the values: the instruction's operands and result, temporaries of each register class, an
   immediate of the instruction, a condition, a memory operand made of slots, the function's zero. A register is
   created at the step that defines it, so the order of virtual registers is the handwritten code's.
@@ -1530,7 +1531,8 @@ target or instruction form is a matter of rows.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one
-  walk per combination checks them all.
+  walk per combination checks them all. Its sets of slots (`SlotSet`) hold 128 slots (#541's E13); each target's
+  check of its rows runs in parts, each within the constexpr budget.
 - **Meanings** (`machine/Meaning.hpp`) are expressions over bit vectors: per IR operation in
   `intermediate/OperationMeanings.def` (a result, if it has one, and where it traps its condition and `TrapCode`, a
   guard's its `trap` immediate's; a guard's meaning is built from `intermediate/Guards.hpp`'s own functions, an

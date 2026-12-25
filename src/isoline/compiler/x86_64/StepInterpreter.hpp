@@ -949,10 +949,14 @@ inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size()
     return machine::isWellFormed(steps, result, std::to_underlying(StepProvider::Reserve));
 }
 
-/// @return Whether every row of StepRowTable sits at its StepRowId's index and is well formed.
-[[nodiscard]] constexpr bool stepRowsAreWellFormed() noexcept
+/// Whether StepRowTable's rows from index @p first, below @p last, sit at their StepRowId's index and are
+/// well formed.
+/// @param first The first row's index.
+/// @param last The index past the last row's (clamped to the table's size).
+/// @return Whether every row checked is.
+[[nodiscard]] constexpr bool stepRowsAreWellFormed(std::size_t first, std::size_t last) noexcept
 {
-    for (auto const index: std::views::iota(std::size_t { 0 }, StepRowTable.size()))
+    for (auto const index: std::views::iota(first, std::min(last, StepRowTable.size())))
         if (std::to_underlying(StepRowTable[index].row) != index
             || stepRowWellFormednessOf(StepRowTable[index].steps, StepRowTable[index].result)
                    != machine::WellFormedness::Ok)
@@ -960,8 +964,25 @@ inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size()
     return true;
 }
 
-static_assert(stepRowsAreWellFormed(),
-              "every row of StepRows.def must be well formed under every combination of its facts");
+/// @return Whether every row of StepRowTable sits at its StepRowId's index and is well formed.
+[[nodiscard]] constexpr bool stepRowsAreWellFormed() noexcept
+{
+    return stepRowsAreWellFormed(0, StepRowTable.size());
+}
+
+/// The rows each part of the well-formedness check takes: it runs in four parts, each within the build's
+/// constexpr budget (#528's split, as arm64's StepRows.hpp does), since facts and slot sets of two words
+/// (#541's E12, E13) made each row's dearer.
+inline constexpr auto StepRowCheckPart = (StepRowTable.size() + 3) / 4;
+
+static_assert(stepRowsAreWellFormed(0 * StepRowCheckPart, 1 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 1)");
+static_assert(stepRowsAreWellFormed(1 * StepRowCheckPart, 2 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 2)");
+static_assert(stepRowsAreWellFormed(2 * StepRowCheckPart, 3 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 3)");
+static_assert(stepRowsAreWellFormed(3 * StepRowCheckPart, 4 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 4)");
 
 /// The steps of @p row.
 /// @return Its StepRowTable row's steps.

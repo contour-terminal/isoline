@@ -607,7 +607,7 @@ TEST_CASE("Arm64Steps.checkMemoryIndexRowHasItsMeaning")
             facts = facts.with(Fact::SpectreGuard);
         if ((factBits & 2U) != 0)
             facts = facts.with(Fact::SpeculationBarrier);
-        INFO(facts.bits());
+        INFO(facts.bits()[0]);
         for (auto const bound: Bounds)
             for (auto const index: { uint64_t { 0 },
                                      uint64_t { 1 },

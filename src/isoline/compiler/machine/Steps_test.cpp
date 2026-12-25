@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <ranges>
 #include <vector>
 
@@ -231,9 +232,10 @@ TEST_CASE("Steps.factsAreASet")
     static_assert(Facts::fromBits(Guarded.bits()) == Guarded);
     static_assert(Facts { Fact::SharedLimit }.unitedWith(Guarded).bits()
                   == Guarded.with(Fact::SharedLimit).bits());
-    CHECK(Guarded.bits()
+    CHECK(Guarded.bits()[0]
           == ((1U << static_cast<unsigned>(Fact::SpectreGuard))
               | (1U << static_cast<unsigned>(Fact::HighHalfZero))));
+    CHECK(Guarded.bits()[1] == 0);
 }
 
 TEST_CASE("Steps.appliesUnderItsFacts")
@@ -334,29 +336,122 @@ TEST_CASE("Steps.singleStepRowTakesTheFastPath")
     CHECK(shapeOf(std::span<Step const> {}) == StepRowShape::Steps);
 }
 
-TEST_CASE("Steps.factsHoldSixtyFourBits")
+TEST_CASE("Steps.factsHoldOneHundredTwentyEightBits")
 {
-    // Stages 3 to 7 append facts past the 32nd (#528's E1): a Facts holds 64 bits, and isWellFormed() finds a
-    // fact a step names at any of them.
+    // Stages 5 to 7 append facts past the 64th (#541's E12): a Facts holds two words, 128 bits, and a fact at
+    // 64 or at 127 round-trips through bits() and fromBits(), is tested, united and evaluated like the first.
+    using isoline::compiler::machine::FactBits;
     using isoline::compiler::machine::FactCapacity;
     using isoline::compiler::machine::LastFact;
     using isoline::compiler::machine::MaxStepFacts;
-    STATIC_REQUIRE(std::same_as<decltype(Facts {}.bits()), uint64_t>);
-    STATIC_REQUIRE(FactCapacity == 64);
+    STATIC_REQUIRE(std::same_as<decltype(Facts {}.bits()), FactBits>);
+    STATIC_REQUIRE(FactCapacity == 128);
     STATIC_REQUIRE(static_cast<unsigned>(LastFact) < FactCapacity);
     STATIC_REQUIRE(MaxStepFacts == 8);
-    constexpr auto High = Facts::fromBits(uint64_t { 1 } << 63U);
-    static_assert(High.bits() == uint64_t { 1 } << 63U);
-    static_assert(High.unitedWith(Facts { Fact::OffsetIsZero }).intersects(High));
-    static_assert(!High.intersects(Facts { Fact::IndexWidened }));
-    // A step under the 64th bit applies under some combination of the row's facts, as one under the first.
+    constexpr auto At64 = Facts { static_cast<Fact>(64) };
+    constexpr auto At127 = Facts { static_cast<Fact>(127) };
+    static_assert(At64.bits() == FactBits { 0, 1 });
+    static_assert(At127.bits() == FactBits { 0, uint64_t { 1 } << 63U });
+    static_assert(Facts::fromBits(At127.bits()) == At127);
+    static_assert(At64.contains(static_cast<Fact>(64)) && !At64.contains(static_cast<Fact>(0)));
+    static_assert(!Facts { Fact::OffsetIsZero }.contains(static_cast<Fact>(64)));
+    constexpr auto Both = At64.with(static_cast<Fact>(127)).unitedWith(Facts { Fact::OffsetIsZero });
+    static_assert(Both.bits() == FactBits { 1, 1 | (uint64_t { 1 } << 63U) });
+    static_assert(Both.containsAll(At64) && Both.containsAll(At127) && !At64.containsAll(Both));
+    static_assert(Both.intersects(At127) && !At64.intersects(At127) && !At64.empty());
+    static_assert(!At64.intersects(Facts { Fact::IndexWidened }));
+    // A step under the 65th and the 128th bit applies under some combination of the row's facts.
     constexpr auto Row = std::to_array<Step>({
-        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, High),
-        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, {}, High),
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, At64, At127),
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, At127),
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, {}, At64.unitedWith(At127)),
     });
     STATIC_REQUIRE(isWellFormed(Row) == WellFormedness::Ok);
-    CHECK(appliesUnder(Row[0], High));
-    CHECK_FALSE(appliesUnder(Row[1], High));
+    CHECK(appliesUnder(Row[0], At64));
+    CHECK_FALSE(appliesUnder(Row[0], Both));
+    CHECK(appliesUnder(Row[1], Both));
+    CHECK_FALSE(appliesUnder(Row[2], At127));
+    CHECK(appliesUnder(Row[2], Facts { Fact::OffsetIsZero }));
+}
+
+TEST_CASE("Steps.wellFormednessUnchangedAtTheWordBoundary")
+{
+    // A row naming facts 63 and 64, one in each word, is checked under all four combinations; an implication
+    // across the boundary (64 implies 63) rules out the one that has 64 without 63, as it does within a word.
+    using isoline::compiler::machine::FactImplication;
+    using isoline::compiler::machine::isPossible;
+    constexpr auto Low = static_cast<Fact>(63);
+    constexpr auto High = static_cast<Fact>(64);
+    constexpr auto Implications = std::to_array<FactImplication>({ { .fact = High, .implied = Low } });
+    constexpr auto Named = Facts { Low, High };
+    static_assert(isPossible(Named, Named, Implications));
+    static_assert(!isPossible(Facts { High }, Named, Implications));
+    static_assert(isPossible(Facts { Low }, Named, Implications));
+    static_assert(isPossible(Facts { High }, Facts { High }, Implications));
+    static_assert(isPossible(Facts { High }, Named));
+    // Every combination defines the result: Ok under the table and without it.
+    constexpr auto Covered = std::to_array<Step>({
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts { Low }),
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts {}, Facts { Low }),
+        step(StepKind::Instruction, { useDef(Slot::Result) }, Facts { High }),
+    });
+    STATIC_REQUIRE(isWellFormed(Covered, RowResult::Defined, std::nullopt, Implications)
+                   == WellFormedness::Ok);
+    STATIC_REQUIRE(isWellFormed(Covered) == WellFormedness::Ok);
+    // A step only where 64 holds without 63 never applies under the table; without it, it does.
+    constexpr auto Impossible = std::to_array<Step>({
+        Covered[0],
+        Covered[1],
+        step(StepKind::Instruction, { useDef(Slot::Result) }, Facts { High }, Facts { Low }),
+    });
+    STATIC_REQUIRE(isWellFormed(Impossible, RowResult::Defined, std::nullopt, Implications)
+                   == WellFormedness::NeverApplies);
+    STATIC_REQUIRE(isWellFormed(Impossible) == WellFormedness::Ok);
+    // A result left undefined only where 64 holds without 63 is no fault under the table.
+    constexpr auto UndefinedWhereImpossible = std::to_array<Step>({
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts { Low }),
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts {}, Facts { Low, High }),
+    });
+    STATIC_REQUIRE(isWellFormed(UndefinedWhereImpossible, RowResult::Defined, std::nullopt, Implications)
+                   == WellFormedness::Ok);
+    STATIC_REQUIRE(isWellFormed(UndefinedWhereImpossible) == WellFormedness::ResultUndefined);
+    CHECK(isWellFormed(Impossible, RowResult::Defined, std::nullopt, Implications)
+          == WellFormedness::NeverApplies);
+}
+
+TEST_CASE("Steps.slotSetsHoldOneHundredTwentyEightSlots")
+{
+    // isWellFormed()'s sets of slots (#541's E13) hold two words: a slot past 63 is held, tested and removed
+    // as one in the first word is, and a row's register slots are tracked through them.
+    using isoline::compiler::machine::SlotCount;
+    using isoline::compiler::machine::SlotSet;
+    using isoline::compiler::machine::SlotSetCapacity;
+    STATIC_REQUIRE(SlotSetCapacity == 128);
+    STATIC_REQUIRE(SlotCount <= SlotSetCapacity);
+    constexpr auto At64 = static_cast<Slot>(64);
+    constexpr auto At127 = static_cast<Slot>(127);
+    constexpr auto High = SlotSet { At64, At127 };
+    static_assert(High.contains(At64) && High.contains(At127) && !High.contains(Slot::Result));
+    static_assert(!SlotSet { Slot::Result }.contains(At64));
+    static_assert(SlotSet {}.empty() && !High.empty());
+    static_assert(High.with(Slot::Result).contains(Slot::Result));
+    static_assert(High.intersects(SlotSet { At127 }) && !High.intersects(SlotSet { Slot::General0 }));
+    static_assert(High.minus(SlotSet { At64 }) == SlotSet { At127 });
+    static_assert(High.minus(High).empty());
+    static_assert(High.unitedWith(SlotSet { Slot::General0 }).minus(SlotSet { Slot::General0 }) == High);
+    static_assert(SlotSet { Slot::None }.contains(Slot::None)
+                  && !SlotSet { Slot::None }.contains(Slot::General26));
+    // The last slot, at its word's end or past it, is constrained as the first: read before defined.
+    constexpr auto Last = std::to_array<Step>({
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::General26) }),
+    });
+    STATIC_REQUIRE(isWellFormed(Last) == WellFormedness::ReadBeforeDefined);
+    constexpr auto Defined = std::to_array<Step>({
+        step(StepKind::Constant, { def(Slot::General26), immediate(1) }),
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::General26) }),
+    });
+    STATIC_REQUIRE(isWellFormed(Defined) == WellFormedness::Ok);
+    CHECK(High.contains(At127));
 }
 
 TEST_CASE("Steps.rowFormsAreShared")

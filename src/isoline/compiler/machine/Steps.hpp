@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 
 #include <isoline/runtime/Trap.hpp>
@@ -142,12 +144,18 @@ enum class Fact : uint8_t
 /// The last Fact: a Facts holds one bit per Fact.
 inline constexpr auto LastFact = Fact::CastAcceptsNull;
 
-/// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
-inline constexpr auto FactCapacity = 64U;
+/// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
+/// from 64 for stages 5 to 7 by #541's E12).
+inline constexpr auto FactCapacity = 128U;
 
-static_assert(std::to_underlying(LastFact) < FactCapacity, "Facts holds a bit per Fact in 64 bits");
+static_assert(std::to_underlying(LastFact) < FactCapacity, "Facts holds a bit per Fact in 128 bits");
 
-/// A set of Facts: one bit per Fact.
+/// The bits of a Facts, in words of 64: bit k of word w for the Fact of value 64 × w + k.
+using FactBits = std::array<uint64_t, 2>;
+
+static_assert(std::tuple_size_v<FactBits> * 64 == FactCapacity, "FactBits holds FactCapacity bits");
+
+/// A set of Facts: one bit per Fact, in two words.
 class Facts
 {
   public:
@@ -156,54 +164,81 @@ class Facts
     /// The set of exactly @p facts.
     /// @param facts The facts it holds.
     template <std::same_as<Fact>... Members>
-    constexpr explicit Facts(Members... facts) noexcept: _bits { (uint64_t { 0 } | ... | bitOf(facts)) }
+    constexpr explicit Facts(Members... facts) noexcept:
+        _low { (uint64_t { 0 } | ... | lowBitOf(facts)) }, _high { (uint64_t { 0 } | ... | highBitOf(facts)) }
     {
     }
 
     /// @return This set and @p fact.
-    [[nodiscard]] constexpr Facts with(Fact fact) const noexcept { return fromBits(_bits | bitOf(fact)); }
+    [[nodiscard]] constexpr Facts with(Fact fact) const noexcept
+    {
+        return fromWords(_low | lowBitOf(fact), _high | highBitOf(fact));
+    }
 
     /// @return Whether the set holds @p fact.
-    [[nodiscard]] constexpr bool contains(Fact fact) const noexcept { return (_bits & bitOf(fact)) != 0; }
+    [[nodiscard]] constexpr bool contains(Fact fact) const noexcept
+    {
+        return ((_low & lowBitOf(fact)) | (_high & highBitOf(fact))) != 0;
+    }
 
     /// @return Whether the set holds every fact of @p facts.
     [[nodiscard]] constexpr bool containsAll(Facts facts) const noexcept
     {
-        return (_bits & facts._bits) == facts._bits;
+        return (_low & facts._low) == facts._low && (_high & facts._high) == facts._high;
     }
 
     /// @return Whether the set holds some fact of @p facts.
-    [[nodiscard]] constexpr bool intersects(Facts facts) const noexcept { return (_bits & facts._bits) != 0; }
+    [[nodiscard]] constexpr bool intersects(Facts facts) const noexcept
+    {
+        return ((_low & facts._low) | (_high & facts._high)) != 0;
+    }
 
     /// @return Whether the set holds no fact.
-    [[nodiscard]] constexpr bool empty() const noexcept { return _bits == 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return (_low | _high) == 0; }
 
     /// @return This set and every fact of @p facts.
     [[nodiscard]] constexpr Facts unitedWith(Facts facts) const noexcept
     {
-        return fromBits(_bits | facts._bits);
+        return fromWords(_low | facts._low, _high | facts._high);
     }
 
-    /// @return The set's bits, bit k for the Fact of value k.
-    [[nodiscard]] constexpr uint64_t bits() const noexcept { return _bits; }
+    /// @return The set's bits, bit k of word w for the Fact of value 64 × w + k.
+    [[nodiscard]] constexpr FactBits bits() const noexcept { return { _low, _high }; }
 
     /// @return The set whose bits are @p bits.
-    [[nodiscard]] static constexpr Facts fromBits(uint64_t bits) noexcept
+    [[nodiscard]] static constexpr Facts fromBits(FactBits bits) noexcept
     {
-        auto facts = Facts {};
-        facts._bits = bits;
-        return facts;
+        return fromWords(bits[0], bits[1]);
     }
 
     [[nodiscard]] constexpr bool operator==(Facts const&) const noexcept = default;
 
   private:
-    [[nodiscard]] static constexpr uint64_t bitOf(Fact fact) noexcept
+    /// @return The set of the words @p low (Facts 0 to 63) and @p high (64 to 127).
+    [[nodiscard]] static constexpr Facts fromWords(uint64_t low, uint64_t high) noexcept
     {
-        return uint64_t { 1 } << std::to_underlying(fact);
+        auto facts = Facts {};
+        facts._low = low;
+        facts._high = high;
+        return facts;
     }
 
-    uint64_t _bits = 0;
+    /// @return @p fact's bit in the low word, 0 for a fact of the high one.
+    [[nodiscard]] static constexpr uint64_t lowBitOf(Fact fact) noexcept
+    {
+        auto const value = std::to_underlying(fact);
+        return value < 64U ? uint64_t { 1 } << value : 0;
+    }
+
+    /// @return @p fact's bit in the high word, 0 for a fact of the low one.
+    [[nodiscard]] static constexpr uint64_t highBitOf(Fact fact) noexcept
+    {
+        auto const value = std::to_underlying(fact);
+        return value < 64U ? 0 : uint64_t { 1 } << (value - 64U);
+    }
+
+    uint64_t _low = 0;  ///< Facts 0 to 63.
+    uint64_t _high = 0; ///< Facts 64 to 127.
 };
 
 /// One fact that implies another: whatever computes the first finds the second true too, so no instruction
@@ -234,11 +269,15 @@ inline constexpr auto IterationFacts = Facts { Fact::WordInPlace, Fact::WordWhol
                                                Fact::WordHighOdd, Fact::WordLowSecond, Fact::WordHighSecond };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
-///         holds without what it implies, where the row tests that too (FactImplications). A fact the row
+///         holds without what it implies, where the row tests that too (@p implications). A fact the row
 ///         does not test is not in @p facts whether or not it holds.
-[[nodiscard]] constexpr bool isPossible(Facts facts, Facts named) noexcept
+/// @param facts The facts that hold.
+/// @param named The facts the row tests.
+/// @param implications The facts that imply others: FactImplications, but in a test of the check itself.
+[[nodiscard]] constexpr bool isPossible(
+    Facts facts, Facts named, std::span<FactImplication const> implications = FactImplications) noexcept
 {
-    return std::ranges::none_of(FactImplications, [facts, named](FactImplication const& implication) {
+    return std::ranges::none_of(implications, [facts, named](FactImplication const& implication) {
         return facts.contains(implication.fact) && named.contains(implication.implied)
                && !facts.contains(implication.implied);
     });
@@ -479,7 +518,88 @@ static_assert(
     return kind != SlotKind::Value && kind != SlotKind::Entry;
 }
 
-static_assert(std::to_underlying(Slot::None) < 64, "a set of slots is one bit per Slot of a 64-bit word");
+/// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
+inline constexpr auto SlotSetCapacity = std::size_t { 128 };
+
+static_assert(SlotCount <= SlotSetCapacity, "a SlotSet holds one bit per Slot in 128 bits");
+
+/// A set of Slots, one bit per Slot in two words: the registers isWellFormed() finds defined, read or
+/// reserved. Its checks run at build time only.
+class SlotSet
+{
+  public:
+    constexpr SlotSet() noexcept = default;
+
+    /// The set of exactly @p slots.
+    /// @param slots The slots it holds.
+    template <std::same_as<Slot>... Members>
+    constexpr explicit SlotSet(Members... slots) noexcept:
+        _low { (uint64_t { 0 } | ... | lowBitOf(slots)) }, _high { (uint64_t { 0 } | ... | highBitOf(slots)) }
+    {
+    }
+
+    /// @return This set and @p slot.
+    [[nodiscard]] constexpr SlotSet with(Slot slot) const noexcept
+    {
+        return fromWords(_low | lowBitOf(slot), _high | highBitOf(slot));
+    }
+
+    /// @return Whether the set holds @p slot.
+    [[nodiscard]] constexpr bool contains(Slot slot) const noexcept
+    {
+        return ((_low & lowBitOf(slot)) | (_high & highBitOf(slot))) != 0;
+    }
+
+    /// @return Whether the set holds some slot of @p slots.
+    [[nodiscard]] constexpr bool intersects(SlotSet slots) const noexcept
+    {
+        return ((_low & slots._low) | (_high & slots._high)) != 0;
+    }
+
+    /// @return Whether the set holds no slot.
+    [[nodiscard]] constexpr bool empty() const noexcept { return (_low | _high) == 0; }
+
+    /// @return This set and every slot of @p slots.
+    [[nodiscard]] constexpr SlotSet unitedWith(SlotSet slots) const noexcept
+    {
+        return fromWords(_low | slots._low, _high | slots._high);
+    }
+
+    /// @return This set without any slot of @p slots.
+    [[nodiscard]] constexpr SlotSet minus(SlotSet slots) const noexcept
+    {
+        return fromWords(_low & ~slots._low, _high & ~slots._high);
+    }
+
+    [[nodiscard]] constexpr bool operator==(SlotSet const&) const noexcept = default;
+
+  private:
+    /// @return The set of the words @p low (Slots 0 to 63) and @p high (64 to 127).
+    [[nodiscard]] static constexpr SlotSet fromWords(uint64_t low, uint64_t high) noexcept
+    {
+        auto slots = SlotSet {};
+        slots._low = low;
+        slots._high = high;
+        return slots;
+    }
+
+    /// @return @p slot's bit in the low word, 0 for a slot of the high one.
+    [[nodiscard]] static constexpr uint64_t lowBitOf(Slot slot) noexcept
+    {
+        auto const value = std::to_underlying(slot);
+        return value < 64U ? uint64_t { 1 } << value : 0;
+    }
+
+    /// @return @p slot's bit in the high word, 0 for a slot of the low one.
+    [[nodiscard]] static constexpr uint64_t highBitOf(Slot slot) noexcept
+    {
+        auto const value = std::to_underlying(slot);
+        return value < 64U ? 0 : uint64_t { 1 } << (value - 64U);
+    }
+
+    uint64_t _low = 0;  ///< Slots 0 to 63.
+    uint64_t _high = 0; ///< Slots 64 to 127.
+};
 
 /// How a step's operand takes its slot: the Writer's operand kinds, and a value that is no register.
 enum class Role : uint8_t
@@ -749,40 +869,34 @@ inline constexpr auto MaxForEachIterations = 64;
 
 namespace detail
 {
-    /// @return The bit of @p slot in a set of slots.
-    [[nodiscard]] constexpr uint64_t slotBit(Slot slot) noexcept
-    {
-        return uint64_t { 1 } << std::to_underlying(slot);
-    }
-
     /// The registers defined before a row's first step: the instruction's operands.
     inline constexpr auto OperandSlots =
-        slotBit(Slot::Operand0) | slotBit(Slot::Operand1) | slotBit(Slot::Operand2) | slotBit(Slot::Operand3);
+        SlotSet { Slot::Operand0, Slot::Operand1, Slot::Operand2, Slot::Operand3 };
 
     /// @return The registers @p operand reads: its own for a reading role, a Memory operand's base and index.
-    [[nodiscard]] constexpr uint64_t readsOf(StepOperand const& operand) noexcept
+    [[nodiscard]] constexpr SlotSet readsOf(StepOperand const& operand) noexcept
     {
         if (operand.slot == Slot::Memory)
         {
-            auto reads = uint64_t { 0 };
+            auto reads = SlotSet {};
             for (auto const part: { operand.a, operand.b })
                 if (part < SlotCount && isRegisterSlot(static_cast<Slot>(part)))
-                    reads |= slotBit(static_cast<Slot>(part));
+                    reads = reads.with(static_cast<Slot>(part));
             return reads;
         }
         if (!isRegisterSlot(operand.slot))
-            return 0;
+            return {};
         auto const reads =
             operand.role == Role::Use || operand.role == Role::UseDef || operand.role == Role::Value;
-        return reads ? slotBit(operand.slot) : 0;
+        return reads ? SlotSet { operand.slot } : SlotSet {};
     }
 
     /// @return The registers @p operand defines anew: its own for Def and Early. A UseDef rewrites a register
     ///         already defined, so it defines nothing new.
-    [[nodiscard]] constexpr uint64_t definitionsOf(StepOperand const& operand) noexcept
+    [[nodiscard]] constexpr SlotSet definitionsOf(StepOperand const& operand) noexcept
     {
         auto const defines = operand.role == Role::Def || operand.role == Role::Early;
-        return defines && isRegisterSlot(operand.slot) ? slotBit(operand.slot) : 0;
+        return defines && isRegisterSlot(operand.slot) ? SlotSet { operand.slot } : SlotSet {};
     }
 
     /// @return The fault of @p steps, of a row whose result is @p result, under the facts @p facts, Ok if
@@ -795,10 +909,10 @@ namespace detail
     {
         auto defined = OperandSlots;
         // The registers a Reserve created that no step has defined yet: each is defined in the same body.
-        auto reserved = uint64_t { 0 };
+        auto reserved = SlotSet {};
         // The registers defined when the ForEach the steps are in, if any, began its body: each iteration
         // begins with them, and its own are undefined at its end.
-        auto beforeBody = uint64_t { 0 };
+        auto beforeBody = SlotSet {};
         for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
         {
             auto const& step = steps[index];
@@ -811,9 +925,9 @@ namespace detail
                 // defined before the loop; the next register is the body's own, undefined before it.
                 if (step.count == 3)
                 {
-                    if ((defined & slotBit(step.operands[1].slot)) == 0)
+                    if (!defined.contains(step.operands[1].slot))
                         return WellFormedness::ReadBeforeDefined;
-                    if ((defined & slotBit(step.operands[2].slot)) != 0)
+                    if (defined.contains(step.operands[2].slot))
                         return WellFormedness::DefinedTwice;
                 }
                 beforeBody = defined;
@@ -823,7 +937,7 @@ namespace detail
             {
                 // Every iteration begins as the first did, under the facts of its own, which the caller
                 // enumerates: one walk of the body under each combination checks every iteration.
-                if (reserved != 0)
+                if (!reserved.empty())
                     return WellFormedness::ReserveUnconsumed;
                 defined = beforeBody;
                 continue;
@@ -831,27 +945,27 @@ namespace detail
             if (step.kind == StepKind::Derive && reserveProvider == step.derive && step.count == 1
                 && step.operands[0].slot == Slot::Immediate)
             {
-                reserved |= slotBit(static_cast<Slot>(step.operands[0].value));
+                reserved = reserved.with(static_cast<Slot>(step.operands[0].value));
                 continue;
             }
             auto const operands = std::span(step.operands).first(step.count);
-            auto reads = uint64_t { 0 };
-            auto definitions = uint64_t { 0 };
+            auto reads = SlotSet {};
+            auto definitions = SlotSet {};
             for (auto const& operand: operands)
             {
-                reads |= readsOf(operand);
-                definitions |= definitionsOf(operand);
+                reads = reads.unitedWith(readsOf(operand));
+                definitions = definitions.unitedWith(definitionsOf(operand));
             }
-            if ((reads & ~defined) != 0)
+            if (!reads.minus(defined).empty())
                 return WellFormedness::ReadBeforeDefined;
-            if ((definitions & defined) != 0)
+            if (definitions.intersects(defined))
                 return WellFormedness::DefinedTwice;
-            defined |= definitions;
-            reserved &= ~definitions;
+            defined = defined.unitedWith(definitions);
+            reserved = reserved.minus(definitions);
         }
-        if (reserved != 0)
+        if (!reserved.empty())
             return WellFormedness::ReserveUnconsumed;
-        auto const isDefined = (defined & slotBit(Slot::Result)) != 0;
+        auto const isDefined = defined.contains(Slot::Result);
         if (result == RowResult::None)
             return isDefined ? WellFormedness::ResultDefined : WellFormedness::Ok;
         return isDefined ? WellFormedness::Ok : WellFormedness::ResultUndefined;
@@ -935,11 +1049,14 @@ namespace detail
 /// @param steps The row's steps, in order.
 /// @param result Whether the row's instruction has a result.
 /// @param reserveProvider The target's Derive provider that reserves a register, if it has one.
+/// @param implications The facts that imply others (isPossible()): FactImplications, but in a test of the
+///        check itself.
 /// @return Ok, or the first fault found.
 [[nodiscard]] constexpr WellFormedness isWellFormed(
     std::span<Step const> steps,
     RowResult result = RowResult::Defined,
-    std::optional<uint16_t> reserveProvider = std::nullopt) noexcept
+    std::optional<uint16_t> reserveProvider = std::nullopt,
+    std::span<FactImplication const> implications = FactImplications) noexcept
 {
     auto named = Facts {};
     for (auto const& step: steps)
@@ -951,16 +1068,22 @@ namespace detail
     if (steps.size() <= MaxSteps)
         if (auto const fault = detail::forEachFaultOf(steps); fault != WellFormedness::Ok)
             return fault;
-    auto factBits = std::array<uint64_t, MaxStepFacts> {};
+    // Each named fact by itself, found word by word, lowest bit first: as many iterations as facts are named.
+    auto namedFacts = std::array<Facts, MaxStepFacts> {};
     auto factCount = 0U;
-    for (auto const bit: std::views::iota(0U, FactCapacity))
+    auto const words = named.bits();
+    for (auto const word: std::views::iota(std::size_t { 0 }, words.size()))
     {
-        if ((named.bits() & (uint64_t { 1 } << bit)) == 0)
-            continue;
-        if (factCount == MaxStepFacts)
-            return WellFormedness::TooManyFacts;
-        factBits[factCount] = uint64_t { 1 } << bit;
-        ++factCount;
+        auto rest = words[word];
+        for ([[maybe_unused]] auto const ordinal: std::views::iota(0, std::popcount(rest)))
+        {
+            if (factCount == MaxStepFacts)
+                return WellFormedness::TooManyFacts;
+            auto const bit = static_cast<unsigned>(std::countr_zero(rest));
+            rest &= rest - 1U;
+            namedFacts[factCount] = Facts { static_cast<Fact>((word * 64U) + bit) };
+            ++factCount;
+        }
     }
 
     if (steps.size() > MaxSteps)
@@ -969,14 +1092,13 @@ namespace detail
     auto applied = std::array<bool, MaxSteps> {};
     for (auto const mask: std::views::iota(0U, 1U << factCount))
     {
-        auto facts = uint64_t { 0 };
+        auto facts = Facts {};
         for (auto const position: std::views::iota(0U, factCount))
             if ((mask & (1U << position)) != 0)
-                facts |= factBits[position];
-        if (!isPossible(Facts::fromBits(facts), named))
+                facts = facts.unitedWith(namedFacts[position]);
+        if (!isPossible(facts, named, implications))
             continue;
-        if (auto const fault =
-                detail::faultUnder(steps, result, Facts::fromBits(facts), applied, reserveProvider);
+        if (auto const fault = detail::faultUnder(steps, result, facts, applied, reserveProvider);
             fault != WellFormedness::Ok)
             return fault;
     }

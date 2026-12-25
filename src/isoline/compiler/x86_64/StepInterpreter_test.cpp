@@ -2795,7 +2795,13 @@ void checkVectorFamily(std::string_view family)
 TEST_CASE("X86_64Steps.rowsAreWellFormed")
 {
     // Checked at build time (StepInterpreter.hpp's static_assert); here row by row, so a failure names one.
-    STATIC_REQUIRE(isoline::compiler::x86_64::stepRowsAreWellFormed());
+    using isoline::compiler::x86_64::StepRowCheckPart;
+    using isoline::compiler::x86_64::stepRowsAreWellFormed;
+    STATIC_REQUIRE(stepRowsAreWellFormed(0 * StepRowCheckPart, 1 * StepRowCheckPart));
+    STATIC_REQUIRE(stepRowsAreWellFormed(1 * StepRowCheckPart, 2 * StepRowCheckPart));
+    STATIC_REQUIRE(stepRowsAreWellFormed(2 * StepRowCheckPart, 3 * StepRowCheckPart));
+    STATIC_REQUIRE(stepRowsAreWellFormed(3 * StepRowCheckPart, 4 * StepRowCheckPart));
+    CHECK(stepRowsAreWellFormed());
     for (auto const& row: isoline::compiler::x86_64::StepRowTable)
     {
         INFO(row.name);
@@ -3299,7 +3305,7 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                         // HighHalfZero is a fact of a register whose high half is zero.
                         if (facts.contains(Fact::HighHalfZero) && (index >> 32U) != 0)
                             continue;
-                        INFO("facts " << facts.bits() << " index " << index << " bound " << bound
+                        INFO("facts " << facts.bits()[0] << " index " << index << " bound " << bound
                                       << " offset " << offset);
                         auto variables = Variables {};
                         variables[operationVariableOf(0)] = bitsOf(index);
@@ -3663,8 +3669,8 @@ TEST_CASE("X86_64Steps.checkMemoryClampIsTheTrapCondition")
                             continue;
                         if (all.contains(Fact::IndexClamp) && bound < span)
                             continue;
-                        INFO("facts " << all.bits() << " offset " << offset << " span " << span << " index "
-                                      << index << " bound " << bound);
+                        INFO("facts " << all.bits()[0] << " offset " << offset << " span " << span
+                                      << " index " << index << " bound " << bound);
                         auto const operands = std::array { index, Base, bound };
                         auto const immediates = std::array<uint64_t, 3> { 0, offset, span };
                         auto const outcome = evaluateRow(StepRowId::CheckMemory, all, operands, immediates);
@@ -3970,7 +3976,7 @@ void checkMemoryClampsWhereItsMeaningTraps()
             if (all.contains(Fact::IndexClamp)
                 && isoline::compiler::intermediate::staticEndOverflows(edge.offset, edge.size))
                 continue;
-            INFO("facts " << all.bits() << " index " << edge.index << " offset " << edge.offset << " size "
+            INFO("facts " << all.bits()[0] << " index " << edge.index << " offset " << edge.offset << " size "
                           << edge.size << " bound " << edge.bound);
             auto const operands = std::array { edge.index, uint64_t { 0x10'0000 }, edge.bound };
             auto const immediates = std::array<uint64_t, 3> { 0, edge.offset, edge.size };
