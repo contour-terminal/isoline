@@ -22,8 +22,9 @@ plugins, extensions and other people's code in a sandbox, or use the `isoline` c
 WebAssembly from your terminal.
 
 > [!WARNING]
-> Isoline is under active development and not ready for production use. There is no release yet, and the API
-> may still change. We are working at full pace toward the first stable release. Stay tuned!
+> Isoline is under active development and not ready for production use. Its first pre-release is
+> [1.0.0-beta.1](CHANGELOG.md), and the API may still change before 1.0.0 ([docs/stability.md](docs/stability.md)).
+> We are working at full pace toward the first stable release. Stay tuned!
 
 ## Why Isoline
 
