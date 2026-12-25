@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// x86-64's rows as steps (#528): StepRows.def's rows, each a list of machine::Steps over x86-64's Mnemonics,
+// and emitSteps(), which maps them onto a Writer. A row's steps make the Writer calls the C++ emitter they
+// replace made, in its order: a register is created at the step that defines it, a Derive step keeps its
+// provider's memo (zeroExtended(), Writer::boundLess()), and a Trap step is a trap site (Writer::emitTrap()).
+// The facts a row's steps test are computed once per instruction, before its first step, by the selector.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <utility>
+
+#include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/x86_64/Encoder.hpp>
+#include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/runtime/Trap.hpp>
+
+namespace isoline::compiler::x86_64
+{
+
+/// The providers of x86-64's Derive steps: each defines its step's first operand from the rest, through the
+/// C++ that keeps its memo.
+enum class StepProvider : uint8_t
+{
+    /// Its operand with its high half zero: zeroExtended(), the operand itself where the high half is known
+    /// Zero, else the block's zero-extending copy of it, made the first time.
+    ZeroExtended,
+    /// bound - size, the bound its first operand, the size its InstructionImmediate: the bound's shared one
+    /// where its definition made it (StepInputs::sharedLimit), else Writer::boundLess()'s.
+    BoundLess,
+};
+
+/// How an InstructionImmediate operand's value is made from the instruction's immediates.
+enum class ImmediateTransform : uint8_t
+{
+    Itself,   ///< The immediate.
+    PlusNext, ///< The immediate plus the one after it (a check's offset plus its span).
+};
+
+/// The rows that are steps, one per row of StepRows.def.
+enum class StepRowId : uint8_t
+{
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) Name,
+#include <isoline/compiler/x86_64/StepRows.def>
+#undef ISOLINE_X86_64_STEP_ROW
+};
+
+/// The builders StepRows.def's rows are spelled with.
+namespace rowSteps
+{
+    using machine::Fact;
+    using machine::Facts;
+    using machine::Role;
+    using machine::Slot;
+    using machine::Step;
+    using machine::StepKind;
+    using machine::StepOperand;
+
+    /// A Memory operand's displacement: none, or an InstructionImmediate of the instruction, transformed.
+    struct Displacement
+    {
+        /// The immediate's index plus one; 0 for no displacement.
+        uint8_t source = 0;
+        ImmediateTransform transform = ImmediateTransform::Itself; ///< How the immediate becomes it.
+    };
+
+    /// No displacement.
+    inline constexpr auto NoDisplacement = Displacement {};
+
+    /// The displacement of immediate @p which, through @p transform.
+    [[nodiscard]] constexpr Displacement displacementOf(
+        uint8_t which, ImmediateTransform transform = ImmediateTransform::Itself) noexcept
+    {
+        return Displacement { .source = static_cast<uint8_t>(which + 1U), .transform = transform };
+    }
+
+    /// The `value` of a Memory operand of @p scale and @p displacement: the scale in bits 0 to 7, the
+    /// displacement's source in bits 8 to 15, its transform in bits 16 to 23.
+    [[nodiscard]] constexpr int32_t memoryValueOf(uint8_t scale, Displacement displacement) noexcept
+    {
+        return static_cast<int32_t>(scale | (uint32_t { displacement.source } << 8U)
+                                    | (uint32_t { std::to_underlying(displacement.transform) } << 16U));
+    }
+
+    /// The scale of a Memory operand's @p value (memoryValueOf()).
+    [[nodiscard]] constexpr uint8_t scaleOf(int32_t value) noexcept
+    {
+        return static_cast<uint8_t>(static_cast<uint32_t>(value) & 0xFFU);
+    }
+
+    /// The displacement of a Memory operand's @p value (memoryValueOf()).
+    [[nodiscard]] constexpr Displacement displacementOfValue(int32_t value) noexcept
+    {
+        auto const bits = static_cast<uint32_t>(value);
+        return Displacement { .source = static_cast<uint8_t>((bits >> 8U) & 0xFFU),
+                              .transform = static_cast<ImmediateTransform>((bits >> 16U) & 0xFFU) };
+    }
+
+    /// @p slot, defined.
+    [[nodiscard]] constexpr StepOperand def(Slot slot) noexcept
+    {
+        return { .slot = slot, .role = Role::Def };
+    }
+
+    /// @p slot, read.
+    [[nodiscard]] constexpr StepOperand use(Slot slot) noexcept
+    {
+        return { .slot = slot, .role = Role::Use };
+    }
+
+    /// @p slot, read and written (a two-address form's).
+    [[nodiscard]] constexpr StepOperand useDef(Slot slot) noexcept
+    {
+        return { .slot = slot, .role = Role::UseDef };
+    }
+
+    /// The memory operand [@p base + @p index × @p scale + @p displacement]; @p index Slot::None for none.
+    [[nodiscard]] constexpr StepOperand memory(Slot base,
+                                               Slot index,
+                                               uint8_t scale,
+                                               Displacement displacement) noexcept
+    {
+        return { .slot = Slot::Memory,
+                 .role = Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(index),
+                 .value = memoryValueOf(scale, displacement) };
+    }
+
+    /// The condition code @p condition.
+    [[nodiscard]] constexpr StepOperand condition(ConditionCode condition) noexcept
+    {
+        return { .slot = Slot::Condition, .role = Role::Value, .value = std::to_underlying(condition) };
+    }
+
+    /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
+    [[nodiscard]] constexpr StepOperand clampZero() noexcept
+    {
+        return { .slot = Slot::ClampZero, .role = Role::Value };
+    }
+
+    /// The instruction's immediate @p which, through @p transform.
+    [[nodiscard]] constexpr StepOperand immediateOf(
+        uint8_t which, ImmediateTransform transform = ImmediateTransform::Itself) noexcept
+    {
+        return { .slot = Slot::InstructionImmediate,
+                 .role = Role::Value,
+                 .a = which,
+                 .b = std::to_underlying(transform) };
+    }
+
+    /// A step of @p kind with @p operands, applying under @p when and none of @p unless.
+    [[nodiscard]] constexpr Step stepOf(StepKind kind,
+                                        uint16_t form,
+                                        std::initializer_list<StepOperand> operands,
+                                        Facts when,
+                                        Facts unless) noexcept
+    {
+        auto step = Step { .kind = kind, .form = form, .when = when, .unless = unless };
+        for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+            step.operands[position] = operands.begin()[position];
+        step.count = static_cast<uint8_t>(operands.size());
+        return step;
+    }
+
+    /// The instruction @p form of @p operands, in its encoding row's order.
+    [[nodiscard]] constexpr Step instruction(Mnemonic form,
+                                             std::initializer_list<StepOperand> operands,
+                                             Facts when = {},
+                                             Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Instruction, std::to_underlying(form), operands, when, unless);
+    }
+
+    /// A branch to a trap site of @p code on @p cc (Pseudo::TrapIf).
+    [[nodiscard]] constexpr Step trapIf(ConditionCode cc,
+                                        runtime::TrapCode code,
+                                        Facts when = {},
+                                        Facts unless = {}) noexcept
+    {
+        auto step = stepOf(StepKind::Trap, 0, { condition(cc) }, when, unless);
+        step.trap = code;
+        return step;
+    }
+
+    /// @p slot, a new General register holding the instruction's immediate @p which through @p transform, at
+    /// 64 bits (materializeInteger()).
+    [[nodiscard]] constexpr Step constant(
+        Slot slot, uint8_t which, ImmediateTransform transform, Facts when = {}, Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Constant,
+                      std::to_underlying(IntegerWidth::Bits64),
+                      { def(slot), immediateOf(which, transform) },
+                      when,
+                      unless);
+    }
+
+    /// The first of @p operands, defined by @p provider from the rest.
+    [[nodiscard]] constexpr Step derive(StepProvider provider,
+                                        std::initializer_list<StepOperand> operands,
+                                        Facts when = {},
+                                        Facts unless = {}) noexcept
+    {
+        auto step = stepOf(StepKind::Derive, 0, operands, when, unless);
+        step.derive = std::to_underlying(provider);
+        return step;
+    }
+
+    /// The result, the guarded address @p address (a Memory operand) folded into the accesses of it.
+    [[nodiscard]] constexpr Step bind(StepOperand address, Facts when = {}, Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Bind, 0, { def(Slot::Result), address }, when, unless);
+    }
+
+    using enum machine::Slot;
+    using enum machine::Fact;
+    using enum ConditionCode;
+    using enum StepProvider;
+    using enum ImmediateTransform;
+    using runtime::TrapCode;
+
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) \
+    inline constexpr auto Name##Steps = std::to_array<machine::Step>({ __VA_ARGS__ });
+#include <isoline/compiler/x86_64/StepRows.def>
+#undef ISOLINE_X86_64_STEP_ROW
+} // namespace rowSteps
+
+/// One row of StepRowTable.
+struct StepRow
+{
+    StepRowId row = StepRowId {};         ///< The row.
+    std::string_view name;                ///< Its name in StepRows.def.
+    std::span<machine::Step const> steps; ///< Its steps.
+};
+
+/// Every row that is steps, at the index of its StepRowId.
+inline constexpr auto StepRowTable = std::to_array<StepRow>({
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) \
+    { .row = StepRowId::Name, .name = #Name, .steps = rowSteps::Name##Steps },
+#include <isoline/compiler/x86_64/StepRows.def>
+#undef ISOLINE_X86_64_STEP_ROW
+});
+
+/// The last StepRowId enumerator.
+inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size() - 1);
+
+/// @return Whether every row of StepRowTable sits at its StepRowId's index and is well formed.
+[[nodiscard]] constexpr bool stepRowsAreWellFormed() noexcept
+{
+    for (auto const index: std::views::iota(std::size_t { 0 }, StepRowTable.size()))
+        if (std::to_underlying(StepRowTable[index].row) != index
+            || machine::isWellFormed(StepRowTable[index].steps) != machine::WellFormedness::Ok)
+            return false;
+    return true;
+}
+
+static_assert(stepRowsAreWellFormed(),
+              "every row of StepRows.def must be well formed under every combination of its facts");
+
+/// The steps of @p row.
+/// @return Its StepRowTable row's steps.
+[[nodiscard]] constexpr std::span<machine::Step const> stepsOf(StepRowId row) noexcept
+{
+    return StepRowTable[std::to_underlying(row)].steps;
+}
+
+/// What a row's steps read of the instruction they lower: its facts, operands and immediates, computed by the
+/// selector once, before the first step.
+struct StepInputs
+{
+    machine::Facts facts {};                               ///< What holds of the instruction.
+    std::span<machine::VirtualRegister const> operands {}; ///< Its operands' registers: Operand0 on.
+    std::span<uint64_t const> immediates {};               ///< Its immediates.
+    /// The bound - size register its bound's definition made for every check of it, if it made one
+    /// (StepProvider::BoundLess).
+    std::optional<machine::VirtualRegister> sharedLimit {};
+};
+
+/// What a row's steps bound to their slots: a register per register slot, and the guarded address a Bind step
+/// made the result.
+struct StepBindings
+{
+    std::array<std::optional<machine::VirtualRegister>, machine::SlotCount> registers {}; ///< By Slot.
+    std::optional<GuardedAddress> address {}; ///< The result, where a Bind step bound it.
+};
+
+/// Emits the steps of @p steps that apply under @p inputs' facts, in order, through @p writer.
+/// @param writer Where the instructions go.
+/// @param steps A well-formed row's steps.
+/// @param inputs The instruction's facts, operands and immediates.
+/// @return What the steps bound: the result's register, or its guarded address.
+[[nodiscard]] StepBindings emitSteps(Writer const& writer,
+                                     std::span<machine::Step const> steps,
+                                     StepInputs const& inputs);
+
+} // namespace isoline::compiler::x86_64

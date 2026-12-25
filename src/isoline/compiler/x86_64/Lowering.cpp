@@ -127,19 +127,21 @@ namespace
         return copy;
     }
 
-    /// @p a with its high half zero, to be read only: @p a itself when the block last wrote it with a 32-bit
-    /// form, or the row of the value it holds did in any block (Writer::highHalfOf()), else the block's
-    /// zero-extending copy of it (Writer::zeroExtensionOf()), made here the first time.
-    VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
-    {
-        if (writer.highHalfOf(a) == HighHalf::Zero)
-            return a;
-        if (auto const copy = writer.zeroExtensionOf(a))
-            return *copy;
-        auto const copy = copyInteger(writer, IntegerWidth::Bits32, a);
-        writer.zeroExtendedInto(a, copy);
-        return copy;
-    }
+} // namespace
+
+VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
+{
+    if (writer.highHalfOf(a) == HighHalf::Zero)
+        return a;
+    if (auto const copy = writer.zeroExtensionOf(a))
+        return *copy;
+    auto const copy = copyInteger(writer, IntegerWidth::Bits32, a);
+    writer.zeroExtendedInto(a, copy);
+    return copy;
+}
+
+namespace
+{
 
     /// A copy of @p a in a new Float register.
     VirtualRegister copyFloat(Writer const& writer, VirtualRegister a)
@@ -1062,27 +1064,6 @@ namespace
     }
 } // namespace
 
-GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check)
-{
-    // An I32 index is its low 32 bits, zero-extended (Guards.hpp); index + offset + size < 2^34 never wraps.
-    auto const index = zeroExtended(writer, check.index);
-    if (check.clamp == intermediate::MemoryClamp::Index)
-    {
-        // Without an offset, reach is a copy of the index (clampReach's cmova writes it): a whole copy, which
-        // the allocator may coalesce and the encoder then leaves out, not a lea of the register alone.
-        auto const reach = check.offset == 0 ? copyInteger(writer, IntegerWidth::Bits64, index)
-                                             : effectiveAddress(writer, index, std::nullopt, check.offset);
-        return clampReach(writer, check, reach);
-    }
-    auto const end = effectiveAddress(writer, index, std::nullopt, check.offset + check.size);
-    auto const pointer = effectiveAddress(writer, check.base, index, check.offset);
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(check.bound) });
-    trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
-    if (check.spectre == SpectreGuard::Enabled)
-        clampToZero(writer, ConditionCode::Above, pointer);
-    return GuardedAddress { .base = pointer };
-}
-
 GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
 {
     if (check.clamp == intermediate::MemoryClamp::Index)
@@ -1114,30 +1095,6 @@ GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
     if (check.spectre == SpectreGuard::Enabled)
         clampToZero(writer, ConditionCode::Above, pointer);
     return GuardedAddress { .base = pointer };
-}
-
-GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
-{
-    Require(check.offset <= Int32Maximum);
-    auto const displacement = static_cast<int64_t>(check.offset);
-    if (check.spectre == SpectreGuard::Disabled)
-    {
-        auto const index = zeroExtended(writer, check.index);
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.bound) });
-        trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess);
-        return GuardedAddress { .base = check.base, .index = index, .displacement = displacement };
-    }
-    // The index is clamped, not the address: the select writes a copy of its own, one mov, which
-    // zero-extends it too unless its high half is known to be zero already. A misspeculated access then
-    // reads base + offset, whose offset + size the guard holds (StrategyRule::BeyondTheGuard).
-    auto const index = copyInteger(writer,
-                                   writer.highHalfOf(check.index) == HighHalf::Zero ? IntegerWidth::Bits64
-                                                                                    : IntegerWidth::Bits32,
-                                   check.index);
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.bound) });
-    trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess);
-    clampToZero(writer, ConditionCode::AboveOrEqual, index);
-    return GuardedAddress { .base = check.base, .index = index, .displacement = displacement };
 }
 
 GuardedAddress clampAddress32(GuardedAddress const& dominating, VirtualRegister base, uint64_t offset)

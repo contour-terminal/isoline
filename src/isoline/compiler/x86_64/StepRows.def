@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's rows that are steps (#528): one row per lowering written as data, its steps in order
+// (machine/Steps.hpp), each applying under the facts it names. A selection row names one with steps(Name);
+// StepInterpreter.hpp generates the StepRowId enumerator and the row from each, and checks every row well
+// formed at build time.
+//
+//     ISOLINE_X86_64_STEP_ROW(Name, steps...)
+//
+// Name   the StepRowId enumerator.
+// steps  the row's steps, spelled with namespace rowSteps' builders (StepInterpreter.hpp): instruction(form,
+//        { operands }, when, unless), trapIf(condition, code, when, unless), constant(slot, immediate,
+//        transform, when, unless), derive(provider, { operands }, when, unless) and bind(address, when,
+//        unless); `when` and `unless` are Facts { … }. Operand0 to Operand3 are the instruction's operands,
+//        immediateOf(k) and displacementOf(k) its immediate k.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_STEP_ROW.
+//
+// clang-format off
+
+// i32.add of two registers: lea r32, [a + b], three-address, so that an operand that stays live needs no
+// copy; the 32-bit form zeroes the high half, so an index it makes needs no zero-extension.
+ISOLINE_X86_64_STEP_ROW(AddRegisters32,
+    instruction(Mnemonic::Lea32RM, { def(Result), memory(Operand0, Operand1, 1, NoDisplacement) }))
+
+// i64.add of two registers: lea r64, [a + b].
+ISOLINE_X86_64_STEP_ROW(AddRegisters64,
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(Operand0, Operand1, 1, NoDisplacement) }))
+
+// checkMemoryIndex(index, base, bound) [memory, offset, span] of a 32-bit memory under guard pages
+// (BoundsStrategy::IndexOnly): the index zero-extended, `cmp index, bound; jae trap`, and the access reads
+// [base + index + offset]; the offset and span lie within the guard. Under SpectreGuard the index is a copy
+// of its own, one mov (zero-extending unless its high half is known zero), which `cmovae` replaces by the
+// function's 0 after the compare: a misspeculated access reads base + offset, which the guard holds
+// (StrategyRule::BeyondTheGuard). The offset fits a signed 32-bit displacement (runtime::MaximumGuardBytes).
+ISOLINE_X86_64_STEP_ROW(CheckMemoryIndex,
+    derive(ZeroExtended, { def(General0), use(Operand0) }, {}, Facts { SpectreGuard }),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }, Facts { SpectreGuard, HighHalfZero }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, Facts { SpectreGuard }, Facts { HighHalfZero }),
+    instruction(Mnemonic::Cmp64RR, { use(General0), use(Operand2) }),
+    trapIf(AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General0), clampZero() }, Facts { SpectreGuard }),
+    bind(memory(Operand1, General0, 1, displacementOf(1))))
+
+// checkMemory(index, base, bound) [memory, offset, span] of a 32-bit memory, the index zero-extended
+// (Guards.hpp); index + offset + span < 2^34 never wraps in 64 bits.
+//
+// IndexClamp (intermediate::MemoryClamp::Index, the access within the memory's declared minimum): reach =
+// index + offset, `cmp reach, bound - span; ja trap`, then under SpectreGuard `cmova reach, 0`, and the
+// access reads [base + reach]. Without an offset reach is a whole copy of the index, which the allocator may
+// coalesce and the encoder then leaves out, not a lea of the register alone; an offset past INT32_MAX is
+// mov, mov imm and add.
+//
+// Otherwise (MemoryClamp::Pointer): end = index + offset + span and pointer = base + index + offset, each a
+// lea where its constant fits a displacement, else mov, add and mov imm, add; `cmp end, bound; ja trap`, then
+// under SpectreGuard `cmova pointer, 0`, and the access reads [pointer].
+ISOLINE_X86_64_STEP_ROW(CheckMemory32,
+    derive(ZeroExtended, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(General0) }, Facts { IndexClamp, OffsetIsZero }),
+    instruction(Mnemonic::Lea64RM, { def(General1), memory(General0, None, 1, displacementOf(1)) },
+                Facts { IndexClamp, OffsetFitsDisplacement }, Facts { OffsetIsZero }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(General0) },
+                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    constant(General2, 1, Itself, Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General1), use(General2) },
+                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    derive(BoundLess, { def(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmp64RR, { use(General1), use(General3) }, Facts { IndexClamp }),
+    trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General1), clampZero() },
+                Facts { IndexClamp, SpectreGuard }),
+    bind(memory(Operand1, General1, 1, NoDisplacement), Facts { IndexClamp }),
+
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General0, None, 1, displacementOf(1, PlusNext)) },
+                Facts { EndFitsDisplacement }, Facts { IndexClamp }),
+    instruction(Mnemonic::Mov64RR, { def(General4), use(General0) }, {}, Facts { IndexClamp, EndFitsDisplacement }),
+    constant(General5, 1, PlusNext, {}, Facts { IndexClamp, EndFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General4), use(General5) }, {}, Facts { IndexClamp, EndFitsDisplacement }),
+    instruction(Mnemonic::Lea64RM, { def(General6), memory(Operand1, General0, 1, displacementOf(1)) },
+                Facts { OffsetFitsDisplacement }, Facts { IndexClamp }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General0) }, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
+    constant(General7, 1, Itself, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General7) }, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(Operand2) }, {}, Facts { IndexClamp }),
+    trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, {}, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General6), clampZero() },
+                Facts { SpectreGuard }, Facts { IndexClamp }),
+    bind(memory(General6, None, 1, NoDisplacement), {}, Facts { IndexClamp }))
+
+// clang-format on

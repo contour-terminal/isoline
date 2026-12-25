@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// The memory guards StepRows.def writes as steps, run on a Writer from a MemoryCheck, as the lowering tests
+// call them: the facts the selector computes of a checkMemory or checkMemoryIndex instruction (factsOf()),
+// made here from the check's fields instead. Test support, linked into no shipped binary.
+
+#include <array>
+#include <cstdint>
+#include <limits>
+
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/StepInterpreter.hpp>
+
+namespace isoline::compiler::x86_64::testing
+{
+
+/// The facts of a memory check of @p check, read from it and from @p writer as the selector reads them of an
+/// instruction: the spectre guard and the clamp it names, its index's high half, its offset and span.
+[[nodiscard]] inline machine::Facts factsOf(Writer const& writer, MemoryCheck const& check)
+{
+    using machine::Fact;
+    constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
+    auto facts = machine::Facts {};
+    if (check.spectre == SpectreGuard::Enabled)
+        facts = facts.with(Fact::SpectreGuard);
+    if (writer.highHalfOf(check.index) == HighHalf::Zero)
+        facts = facts.with(Fact::HighHalfZero);
+    if (check.offset == 0)
+        facts = facts.with(Fact::OffsetIsZero);
+    if (check.offset <= Int32Maximum)
+        facts = facts.with(Fact::OffsetFitsDisplacement);
+    if (check.offset + check.size <= Int32Maximum)
+        facts = facts.with(Fact::EndFitsDisplacement);
+    if (check.clamp == intermediate::MemoryClamp::Index)
+        facts = facts.with(Fact::IndexClamp);
+    return facts;
+}
+
+/// StepRows.def's @p row of @p check: its operands index, base and bound, its immediates [memory 0, offset,
+/// size].
+/// @return The guarded address its Bind step made.
+[[nodiscard]] inline GuardedAddress guardOf(Writer const& writer, StepRowId row, MemoryCheck const& check)
+{
+    auto const operands = std::array { check.index, check.base, check.bound };
+    auto const immediates = std::array<uint64_t, 3> { 0, check.offset, check.size };
+    auto const bindings = emitSteps(writer,
+                                    stepsOf(row),
+                                    StepInputs { .facts = factsOf(writer, check),
+                                                 .operands = operands,
+                                                 .immediates = immediates,
+                                                 .sharedLimit = check.limit });
+    return *bindings.address;
+}
+
+/// checkMemory of a 32-bit memory (StepRows.def's CheckMemory32) of @p check.
+[[nodiscard]] inline GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check)
+{
+    return guardOf(writer, StepRowId::CheckMemory32, check);
+}
+
+/// checkMemoryIndex of a 32-bit memory (StepRows.def's CheckMemoryIndex) of @p check.
+[[nodiscard]] inline GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
+{
+    return guardOf(writer, StepRowId::CheckMemoryIndex, check);
+}
+
+} // namespace isoline::compiler::x86_64::testing

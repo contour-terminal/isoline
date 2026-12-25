@@ -47,6 +47,7 @@
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/StepGuards.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -1313,7 +1314,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "MovdRX", "Mov32RI", "UcomissRR", "Cmovcc32RR", "MovdXR" } },
         { "checkMemory32 (Enabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory32(
+              std::ignore = x64::testing::checkMemory32(
                   w,
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
@@ -1321,23 +1322,24 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov32RR", "Lea64RM", "Lea64RM", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
         { "checkMemory32 (Disabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory32(w,
-                                               x64::MemoryCheck { .index = general(w),
-                                                                  .base = general(w),
-                                                                  .bound = general(w),
-                                                                  .offset = 8,
-                                                                  .size = 4,
-                                                                  .spectre = SpectreGuard::Disabled });
+              std::ignore =
+                  x64::testing::checkMemory32(w,
+                                              x64::MemoryCheck { .index = general(w),
+                                                                 .base = general(w),
+                                                                 .bound = general(w),
+                                                                 .offset = 8,
+                                                                 .size = 4,
+                                                                 .spectre = SpectreGuard::Disabled });
           },
           { "Mov32RR", "Lea64RM", "Lea64RM", "Cmp64RR", "trap-if" } },
         { "checkMemory32 of an offset past INT32_MAX: mov imm and add, never a lea",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory32(w,
-                                               x64::MemoryCheck { .index = general(w),
-                                                                  .base = general(w),
-                                                                  .bound = general(w),
-                                                                  .offset = 0x8000'0000U,
-                                                                  .size = 4 });
+              std::ignore = x64::testing::checkMemory32(w,
+                                                        x64::MemoryCheck { .index = general(w),
+                                                                           .base = general(w),
+                                                                           .bound = general(w),
+                                                                           .offset = 0x8000'0000U,
+                                                                           .size = 4 });
           },
           { "Mov32RR",
             "Mov64RR",
@@ -1367,7 +1369,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc64RM" } },
         { "checkMemoryIndex32 (Enabled): the index clamped",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemoryIndex32(
+              std::ignore = x64::testing::checkMemoryIndex32(
                   w,
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
@@ -1375,13 +1377,14 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov32RR", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
         { "checkMemoryIndex32 (Disabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemoryIndex32(w,
-                                                    x64::MemoryCheck { .index = general(w),
-                                                                       .base = general(w),
-                                                                       .bound = general(w),
-                                                                       .offset = 8,
-                                                                       .size = 4,
-                                                                       .spectre = SpectreGuard::Disabled });
+              std::ignore =
+                  x64::testing::checkMemoryIndex32(w,
+                                                   x64::MemoryCheck { .index = general(w),
+                                                                      .base = general(w),
+                                                                      .bound = general(w),
+                                                                      .offset = 8,
+                                                                      .size = 4,
+                                                                      .spectre = SpectreGuard::Disabled });
           },
           { "Mov32RR", "Cmp64RR", "trap-if" } },
         { "clampAddress32: the dominating guard's selected index, no instruction of its own",
@@ -1607,8 +1610,9 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                                                       .offset = edge.offset,
                                                       .size = edge.size,
                                                       .spectre = spectre };
-                auto const address = edge.indexType == Type::I32 ? x64::checkMemory32(scratch.writer, check)
-                                                                 : x64::checkMemory64(scratch.writer, check);
+                auto const address = edge.indexType == Type::I32
+                                         ? x64::testing::checkMemory32(scratch.writer, check)
+                                         : x64::checkMemory64(scratch.writer, check);
                 auto const evaluation = evaluate(scratch.function,
                                                  scratch.block,
                                                  { { std::to_underlying(index), edge.index },
@@ -1650,16 +1654,16 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                     // index at another offset, which traps where it would have.
                     auto const address =
                         clamp ? x64::clampAddress32(
-                                    x64::checkMemoryIndex32(scratch.writer,
-                                                            x64::MemoryCheck { .index = index,
-                                                                               .base = base,
-                                                                               .bound = bound,
-                                                                               .offset = 0,
-                                                                               .size = 1,
-                                                                               .spectre = spectre }),
+                                    x64::testing::checkMemoryIndex32(scratch.writer,
+                                                                     x64::MemoryCheck { .index = index,
+                                                                                        .base = base,
+                                                                                        .bound = bound,
+                                                                                        .offset = 0,
+                                                                                        .size = 1,
+                                                                                        .spectre = spectre }),
                                     base,
                                     edge.offset)
-                              : x64::checkMemoryIndex32(scratch.writer, check);
+                              : x64::testing::checkMemoryIndex32(scratch.writer, check);
                     auto const evaluation = evaluate(scratch.function,
                                                      scratch.block,
                                                      { { std::to_underlying(index), edge.index },
@@ -1812,7 +1816,7 @@ TEST_CASE("Lowering.inBoundsAddressTakesWideOffsets")
     auto const index = scratch.writer.general();
     auto const base = scratch.writer.general();
     auto const bound = scratch.writer.general();
-    auto const address = x64::checkMemory32(
+    auto const address = x64::testing::checkMemory32(
         scratch.writer,
         x64::MemoryCheck { .index = index, .base = base, .bound = bound, .offset = 0xFFFF'FFF0U, .size = 4 });
     auto const evaluation = evaluate(scratch.function,
@@ -1903,7 +1907,7 @@ TEST_CASE("Lowering.indexClampStaysWithinTheMinimum")
                                                           .size = shape.size,
                                                           .clamp = MemoryClamp::Index };
                     auto const checked = shape.indexType == Type::I32
-                                             ? x64::checkMemory32(scratch.writer, check)
+                                             ? x64::testing::checkMemory32(scratch.writer, check)
                                              : x64::checkMemory64(scratch.writer, check);
                     auto const address = delta == 0 ? checked : x64::movedOn(checked, delta);
                     auto const evaluation = evaluate(scratch.function,
@@ -1941,13 +1945,13 @@ TEST_CASE("Lowering.indexClampFoldsThePointer")
     auto const base = scratch.writer.general();
     auto const bound = scratch.writer.general();
     for (auto const offset: { uint64_t { 8 }, uint64_t { 12 } })
-        std::ignore = x64::checkMemory32(scratch.writer,
-                                         x64::MemoryCheck { .index = index,
-                                                            .base = base,
-                                                            .bound = bound,
-                                                            .offset = offset,
-                                                            .size = 4,
-                                                            .clamp = MemoryClamp::Index });
+        std::ignore = x64::testing::checkMemory32(scratch.writer,
+                                                  x64::MemoryCheck { .index = index,
+                                                                     .base = base,
+                                                                     .bound = bound,
+                                                                     .offset = offset,
+                                                                     .size = 4,
+                                                                     .clamp = MemoryClamp::Index });
     auto const names = namesOf(scratch.function, scratch.block);
     INFO(joined(names));
     CHECK(names

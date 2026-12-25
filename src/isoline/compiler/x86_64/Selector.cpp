@@ -2464,6 +2464,82 @@ namespace
 
         void emitRow(SelectionRow const& row, uint32_t index);
 
+        /// The instruction operands a row's steps name: Operand0 to Operand3.
+        static constexpr auto StepOperandSlots = std::size_t { 4 };
+
+        /// The largest displacement x86-64 encodes, the bound of the displacement facts.
+        static constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
+
+        /// The operations whose immediates are a memory check's: [memory, offset, span].
+        static constexpr auto MemoryCheckOperations = std::to_array<Operation>({
+            Operation::CheckMemory,
+            Operation::CheckMemoryContained,
+            Operation::CheckMemoryIndex,
+        });
+
+        /// What holds of the instruction at @p index, its operands in @p registers, as its row's steps test
+        /// it: read once, before the first step, so that a step's write does not change what a later one
+        /// tests.
+        [[nodiscard]] machine::Facts factsOf(uint32_t index, std::span<VirtualRegister const> registers) const
+        {
+            using machine::Fact;
+            auto const& instruction = _function.instruction(index);
+            auto facts = machine::Facts {};
+            // A guard that needs no select (checkMemoryContained's) emits none, as on arm64; x86-64's stores
+            // never tear, so translation emits none for it today.
+            auto const guard = intermediate::guardRowOf(instruction.operation);
+            if (_context.config.spectre == SpectreGuard::Enabled
+                && !(guard && intermediate::needsNoSelect(*guard)))
+                facts = facts.with(Fact::SpectreGuard);
+            auto const operands = operandsOf(index);
+            if (!registers.empty()
+                && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
+                && _writer.highHalfOf(registers[0]) == HighHalf::Zero)
+                facts = facts.with(Fact::HighHalfZero);
+            if (!std::ranges::contains(MemoryCheckOperations, instruction.operation))
+                return facts;
+            auto const immediates = immediatesOf(index);
+            auto const offset = immediates[1];
+            auto const span = immediates[2];
+            if (offset == 0)
+                facts = facts.with(Fact::OffsetIsZero);
+            if (offset <= Int32Maximum)
+                facts = facts.with(Fact::OffsetFitsDisplacement);
+            if (offset + span <= Int32Maximum)
+                facts = facts.with(Fact::EndFitsDisplacement);
+            if (intermediate::memoryClampOf(offset, span, memoryMinimumOf(immediates[0]))
+                == intermediate::MemoryClamp::Index)
+                facts = facts.with(Fact::IndexClamp);
+            return facts;
+        }
+
+        /// Emits StepRows.def's @p row for the instruction at @p index, and defines its result: the
+        /// register the steps bound to it, or the guarded address a Bind step made it.
+        void emitStepRow(StepRowId row, uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            Require(operands.size() <= StepOperandSlots);
+            auto registers = std::array<VirtualRegister, StepOperandSlots> {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+                registers[position] = registerOf(operands[position]);
+            auto const used = std::span<VirtualRegister const>(registers).first(operands.size());
+            auto const immediates = immediatesOf(index);
+            // A memory check's bound - span, where the bound's definition made it (BoundLess).
+            auto const isMemoryCheck =
+                std::ranges::contains(MemoryCheckOperations, _function.instruction(index).operation);
+            auto const inputs =
+                StepInputs { .facts = factsOf(index, used),
+                             .operands = used,
+                             .immediates = immediates,
+                             .sharedLimit =
+                                 isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt };
+            auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
+            if (bindings.address)
+                defineAddress(index, *bindings.address);
+            else
+                define(index, *bindings.registers[std::to_underlying(machine::Slot::Result)]);
+        }
+
         /// Records, for every I32 result of the instruction at @p index, whether the row just emitted (the
         /// instructions from the @p before-th on) wrote its register only with 32-bit forms, which zero the
         /// high half (Writer::zeroThroughout()): what a guard of it as an index then needs not copy again, in
@@ -2785,7 +2861,9 @@ namespace
             _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
-        if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
+        if (kind == EmitterKind::Steps)
+            emitStepRow(static_cast<StepRowId>(row.emitter.parameter), index);
+        else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
             emitAggregate(row, index);
         else if (kind <= EmitterKind::CanonicalizeNanVector)
             emitArithmetic(row, index);
@@ -3130,17 +3208,6 @@ namespace
                 define(index, result);
             }
                 return;
-            case EmitterKind::AddRegisters: {
-                // lea rather than add: the result is a register of its own, so an operand that stays live
-                // needs no copy. An I32's is the 32-bit form, its high half zero, so an index it makes needs
-                // no zero-extension.
-                auto const result = _writer.general();
-                _writer.emit(leaOf(type),
-                             { _writer.def(result),
-                               _writer.indexed(registerOf(operands[0]), registerOf(operands[1]), 1) });
-                define(index, result);
-            }
-                return;
             case EmitterKind::ScaledAdd: {
                 // lea dst, [a + b × scale]: the folded shl's index scaled in the address, with no shl and no
                 // copy.
@@ -3400,6 +3467,11 @@ namespace
             case EmitterKind::SwizzleStub:
             case EmitterKind::FusedMultiplyAddStub: emitVectorStub(row, index); return;
             case EmitterKind::CheckMemory: {
+                if (_function.typeOf(operands[0]) == Type::I32)
+                {
+                    emitStepRow(StepRowId::CheckMemory32, index);
+                    return;
+                }
                 auto const check = MemoryCheck {
                     .index = registerOf(operands[0]),
                     .base = registerOf(operands[1]),
@@ -3415,9 +3487,7 @@ namespace
                         immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
                     .limit = boundLessOf(operands[2], immediates[2])
                 };
-                defineAddress(index,
-                              _function.typeOf(operands[0]) == Type::I32 ? checkMemory32(_writer, check)
-                                                                         : checkMemory64(_writer, check));
+                defineAddress(index, checkMemory64(_writer, check));
             }
                 return;
             case EmitterKind::GuardAddress:
@@ -3439,7 +3509,6 @@ namespace
                 defineAddress(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
             }
                 return;
-            case EmitterKind::CheckMemoryIndex:
             case EmitterKind::UnguardedAddress: {
                 // Guard pages serve 32-bit memories only (runtime::boundsStrategyFor(); the verifier).
                 Require(_function.typeOf(operands[0]) == Type::I32);
@@ -3450,10 +3519,7 @@ namespace
                                                  .offset = immediates[1],
                                                  .size = immediates[2],
                                                  .spectre = spectre };
-                defineAddress(index,
-                              row.emitter.kind == EmitterKind::CheckMemoryIndex
-                                  ? checkMemoryIndex32(_writer, check)
-                                  : unguardedAddress32(_writer, check));
+                defineAddress(index, unguardedAddress32(_writer, check));
             }
                 return;
             case EmitterKind::Load: {
