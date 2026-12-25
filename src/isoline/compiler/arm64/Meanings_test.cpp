@@ -274,8 +274,8 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
     // Every form with a SIMD and floating-point register operand and a meaning (the NEON forms of #537, and
     // stage 1's), run on 128 inputs: its Float registers in v0 to v3 (the destination first), its General
     // ones in x0 to x3, an immediate drawn until the encoder takes it (a shift's range, a lane's, ext's
-    // index); what it writes, every vector and General register and NZCV compared with its meaning. A form of
-    // the float lanes is stage 4's.
+    // index); what it writes, every vector and General register and NZCV compared with its meaning. A form
+    // whose meaning applies a kernel is Arm64Meanings.floatAgreeWithTheCpu's (#538).
     using isoline::compiler::arm64::OperandRole;
     if (isoline::HostArchitecture != Architecture::Arm64)
         SKIP("the code is arm64's");
@@ -291,7 +291,10 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
         };
         if (std::ranges::none_of(encoding.slots,
                                  [](auto const& slot) { return slot.role == OperandRole::Float; })
-            || !std::ranges::all_of(encoding.slots, isRegisterOrImmediate))
+            || !std::ranges::all_of(encoding.slots, isRegisterOrImmediate)
+            || !std::ranges::all_of(row.nodes, [](auto const& node) {
+                   return isoline::compiler::machine::evaluateInterprets(node.op);
+               }))
             continue;
         CAPTURE(encoding.name);
         auto failures = 0U;
