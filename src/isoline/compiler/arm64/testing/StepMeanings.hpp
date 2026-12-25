@@ -112,19 +112,23 @@ inline RunOperand runOperandOf(machine::StepOperand const& operand,
     return kind == EmitterKind::Steps;
 }
 
-/// Whether a step of @p row reads an immediate of its IR instruction (a float constant's bits), which
-/// composedResultOf() is not given: such a row's composition waits.
+/// Whether a step of @p row reads what composedResultOf() is not given of its IR instruction: an immediate
+/// (a float constant's bits), a fact other than a shift count's (its type's width), or a trap site's
+/// condition: such a row's composition waits.
 /// @param row A row whose emitter composes().
-[[nodiscard]] inline bool readsInstructionImmediates(SelectionRow const& row)
+[[nodiscard]] inline bool readsTheInstruction(SelectionRow const& row)
 {
-    return std::ranges::any_of(
-        stepRow(static_cast<StepRowId>(row.emitter.parameter)).used(), [](machine::Step const& step) {
-            return std::ranges::any_of(
-                std::span { step.operands }.first(step.count), [](machine::StepOperand const& operand) {
-                    return operand.slot == machine::Slot::InstructionImmediate
-                           && static_cast<ImmediateSource>(operand.value) == ImmediateSource::Immediate;
-                });
-        });
+    auto const steps = stepRow(static_cast<StepRowId>(row.emitter.parameter)).used();
+    if (!machine::Facts { machine::Fact::CountIsZero }.containsAll(machine::namedFactsOf(steps)))
+        return true;
+    auto const readsAnImmediate = [](machine::StepOperand const& operand) {
+        return operand.slot == machine::Slot::InstructionImmediate
+               && static_cast<ImmediateSource>(operand.value) == ImmediateSource::Immediate;
+    };
+    return std::ranges::any_of(steps, [&](machine::Step const& step) {
+        return step.kind == machine::StepKind::Trap
+               || std::ranges::any_of(std::span { step.operands }.first(step.count), readsAnImmediate);
+    });
 }
 
 /// The forms @p row emits, each a step's form in the row's: what composedResultOf() runs.
@@ -167,8 +171,16 @@ inline machine::BitVector composedResultOf(SelectionRow const& row,
                                    : machine::Facts {};
             for (auto const& step: stepRow(static_cast<StepRowId>(emitter.parameter)).used())
             {
-                if (!machine::appliesUnder(step, facts))
+                if (!machine::appliesUnder(step, facts) || step.kind == machine::StepKind::Derive)
+                    continue; // a Derive step here reserves a register (Derivation::Reserved)
+                if (step.kind == machine::StepKind::Bind)
+                {
+                    // The result bound to the register a step defined.
+                    REQUIRE(step.count == 2);
+                    state.slots[std::to_underlying(Slot::Result)] =
+                        state.slots[std::to_underlying(step.operands[1].slot)];
                     continue;
+                }
                 if (step.kind == machine::StepKind::Pseudo)
                 {
                     // A constant into a General register (Pseudo::MoveConstant), a row constant's bits.

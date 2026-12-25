@@ -137,34 +137,6 @@ VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualR
     return result;
 }
 
-VirtualRegister copySign(Writer const& writer,
-                         FloatWidth width,
-                         VirtualRegister magnitude,
-                         VirtualRegister sign)
-{
-    auto const& forms = floatFormsOf(width);
-    auto const toGeneral = [&](VirtualRegister value) {
-        auto const bits = writer.create(RegisterClass::General);
-        writer.emit(forms.toGeneral, { writer.def(bits), writer.use(value) });
-        return bits;
-    };
-    auto const masked = [&](VirtualRegister bits, uint64_t mask) {
-        auto const result = writer.create(RegisterClass::General);
-        writer.emit(forms.andImmediate,
-                    { writer.def(result), writer.use(bits), immediate(static_cast<int64_t>(mask)) });
-        return result;
-    };
-    auto const magnitudeBits = toGeneral(magnitude);
-    auto const signBits = toGeneral(sign);
-    auto const cleared = masked(magnitudeBits, ~forms.signMask & maskOf(forms.bits));
-    auto const signOnly = masked(signBits, forms.signMask);
-    auto const combined = writer.create(RegisterClass::General);
-    writer.emit(forms.orr, { writer.def(combined), writer.use(cleared), writer.use(signOnly) });
-    auto const result = writer.create(RegisterClass::Float);
-    writer.emit(forms.toFloat, { writer.def(result), writer.use(combined) });
-    return result;
-}
-
 VirtualRegister truncateChecked(Writer const& writer,
                                 CheckedTruncation const& truncation,
                                 VirtualRegister value)

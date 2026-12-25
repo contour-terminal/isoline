@@ -278,7 +278,6 @@ enum class EmitterKind : uint8_t
 {
     Nothing,            ///< Emits nothing: a removed instruction.
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
-    CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
     LoadContext,        ///< A context value: the step countdown, memory 0's base or bound.
     StoreContext,       ///< The step countdown stored.

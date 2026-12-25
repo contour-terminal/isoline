@@ -777,12 +777,8 @@ struct FloatForms
     OperandWidth bits;      ///< The General register width that holds its bits.
     Mnemonic compare;       ///< fcmp.
     Mnemonic select;        ///< fcsel.
-    Mnemonic toGeneral;     ///< fmov of its bits into a General register.
     Mnemonic toFloat;       ///< fmov of a General register's bits into it.
     Mnemonic fromImmediate; ///< fmov of an 8-bit float immediate.
-    Mnemonic andImmediate;  ///< and of a bit mask, at bits' width.
-    Mnemonic orr;           ///< orr of two registers, at bits' width.
-    uint64_t signMask;      ///< Its sign bit.
     uint64_t canonicalNan;  ///< Its canonical NaN: positive, quiet, the payload's top bit alone.
 };
 
@@ -792,23 +788,15 @@ inline constexpr auto FloatFormTable = std::to_array<FloatForms>({
       .bits = OperandWidth::W32,
       .compare = Mnemonic::FcmpS,
       .select = Mnemonic::FcselS,
-      .toGeneral = Mnemonic::FmovWS,
       .toFloat = Mnemonic::FmovSW,
       .fromImmediate = Mnemonic::FmovSImmediate,
-      .andImmediate = Mnemonic::AndImmediateW,
-      .orr = Mnemonic::OrrW,
-      .signMask = 0x8000'0000,
       .canonicalNan = 0x7FC0'0000 },
     { .width = FloatWidth::Double,
       .bits = OperandWidth::X64,
       .compare = Mnemonic::FcmpD,
       .select = Mnemonic::FcselD,
-      .toGeneral = Mnemonic::FmovXD,
       .toFloat = Mnemonic::FmovDX,
       .fromImmediate = Mnemonic::FmovDImmediate,
-      .andImmediate = Mnemonic::AndImmediateX,
-      .orr = Mnemonic::OrrX,
-      .signMask = 0x8000'0000'0000'0000,
       .canonicalNan = 0x7FF8'0000'0000'0000 },
 });
 
@@ -837,13 +825,6 @@ void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, machin
 [[nodiscard]] machine::VirtualRegister canonicalizeNan(Writer const& writer,
                                                        FloatWidth width,
                                                        machine::VirtualRegister value);
-
-/// The magnitude of @p magnitude with the sign of @p sign, on their bits through General registers: a NaN
-/// keeps its payload, as Wasm's copysign must.
-[[nodiscard]] machine::VirtualRegister copySign(Writer const& writer,
-                                                FloatWidth width,
-                                                machine::VirtualRegister magnitude,
-                                                machine::VirtualRegister sign);
 
 /// A trapping float-to-integer truncation: its conversion and the open interval it converts.
 struct CheckedTruncation
