@@ -1,14 +1,16 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Holds #528's two lists of selection rows to scripts/lowering-data-lists.txt, which may only shrink.
+"""Holds #528's three lists to scripts/lowering-data-lists.txt, which may only shrink.
 
 Lowering as data (#528, docs/design/528-lowering-as-data.md) converts every row of both targets' Selection.def to
-the step form, and gives every row a meaning. Two lists say how far that has come:
+the step form, and gives every row a meaning. Three lists say how far that has come:
 
-  [emitter]  rows that still name an emitter written in C++: anything but steps(), nothing() and the step data a
-             target already had (x86-64's vectorSequence, vexSequence, evexSequence and vectorChoice; arm64's
-             sequence).
-  [meaning]  rows whose root operation has no row in intermediate/OperationMeanings.def.
+  [emitter]   rows that still name an emitter written in C++: anything but steps(), nothing() and the step data a
+              target already had (x86-64's vectorSequence, vexSequence, evexSequence and vectorChoice; arm64's
+              sequence).
+  [meaning]   rows whose root operation has no row in intermediate/OperationMeanings.def.
+  [provider]  the providers of Derive steps that emit code (each target's StepProviders.def rows marked
+              EmitsCode): C++ a step calls, which is no data yet.
 
 The lists file must name exactly the rows the tables compute, so that a converted row is taken off it in the same
 change. It is also compared with an older copy of itself, the base: a line it has that the base has not is refused,
@@ -44,12 +46,22 @@ TARGETS = {
               {"steps", "nothing", "sequence"}),
 }
 
-SECTIONS = ("emitter", "meaning")
+# Per target: its table of Derive step providers, and the macro of a row (Name, Effect, "meaning").
+PROVIDERS = {
+    "x86_64": (pathlib.Path("src/isoline/compiler/x86_64/StepProviders.def"), "ISOLINE_X86_64_STEP_PROVIDER"),
+    "arm64": (pathlib.Path("src/isoline/compiler/arm64/StepProviders.def"), "ISOLINE_ARM64_STEP_PROVIDER"),
+}
+
+# A provider row's effects (machine::ProviderEffect).
+EFFECTS = ("EmitsNothing", "EmitsCode")
+
+SECTIONS = ("emitter", "meaning", "provider")
 
 HEADER = """\
-# #528's two lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in C++,
-# and the rows whose operation has no meaning. Each line is <target>:<row>. A row leaves a list in the change that
-# converts it, and no row joins one: the lists only shrink, and #528 is done when both are empty.
+# #528's three lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
+# C++, the rows whose operation has no meaning, and the Derive step providers that emit code. Each line is
+# <target>:<row> or <target>:<provider>. A name leaves a list in the change that converts it, and none joins one:
+# the lists only shrink, and #528 is done when they are empty.
 """
 
 
@@ -90,8 +102,19 @@ def meaningsOf(text):
     return set(re.findall(r"^\s*ISOLINE_(?:[A-Z]+_)*OPERATION_MEANING\(\s*([A-Za-z0-9_]+)", text, re.MULTILINE))
 
 
+def providersOf(text, macro):
+    """Each provider of a StepProviders.def text: {name: effect}."""
+    providers = {}
+    for name, effect in re.findall(r"^\s*" + macro + r"\(\s*([A-Za-z0-9_]+)\s*,\s*([A-Za-z]+)\s*,", text,
+                                   re.MULTILINE):
+        if effect not in EFFECTS:
+            raise SystemExit(f"{macro}({name}): unknown effect {effect}, not one of {', '.join(EFFECTS)}")
+        providers[name] = effect
+    return providers
+
+
 def computeLists(root):
-    """The two lists the tables under @p root compute: {section: set of '<target>:<row>'}."""
+    """The lists the tables under @p root compute: {section: set of '<target>:<name>'}."""
     meanings = meaningsOf((root / MEANINGS).read_text(encoding="utf-8")) if (root / MEANINGS).exists() else set()
     lists = {section: set() for section in SECTIONS}
     for target, (table, macro, data) in TARGETS.items():
@@ -100,6 +123,10 @@ def computeLists(root):
                 lists["emitter"].add(f"{target}:{name}")
             if operation not in meanings:
                 lists["meaning"].add(f"{target}:{name}")
+    for target, (table, macro) in PROVIDERS.items():
+        for name, effect in providersOf((root / table).read_text(encoding="utf-8"), macro).items():
+            if effect == "EmitsCode":
+                lists["provider"].add(f"{target}:{name}")
     return lists
 
 
@@ -141,8 +168,8 @@ def problemsOf(computed, recorded, base=None, baseSections=SECTIONS):
     problems = []
     for section in SECTIONS:
         for entry in sorted(computed[section] - recorded[section]):
-            problems.append(f"[{section}] {entry} joins the list: convert it, or give its operation a meaning; "
-                            "the lists only shrink")
+            problems.append(f"[{section}] {entry} joins the list: convert it, give its operation a meaning, or "
+                            "make its provider steps; the lists only shrink")
         for entry in sorted(recorded[section] - computed[section]):
             problems.append(f"[{section}] {entry} has left the list: remove its line from {LISTS}")
         if base is not None and section in baseSections:
@@ -201,7 +228,7 @@ def main(argv=None):
     if problems:
         return 1
     print(f"lowering data: {len(recorded['emitter'])} rows name a C++ emitter, "
-          f"{len(recorded['meaning'])} rows have no meaning"
+          f"{len(recorded['meaning'])} rows have no meaning, {len(recorded['provider'])} providers emit code"
           + (f"; none new against {baseName}" if base is not None else "; no base to compare with"))
     return 0
 

@@ -172,6 +172,34 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
     });
 }
 
+/// What a Derive step's provider does to the code. A provider is C++ a step calls, not data: each target's
+/// table of them (its StepProviders.def) marks each, and scripts/lowering-data-lists.txt's [provider] lists
+/// those that emit code, which #528 makes steps.
+enum class ProviderEffect : uint8_t
+{
+    EmitsNothing, ///< It names a register that already holds the value, or creates one: no instruction.
+    EmitsCode,    ///< It may emit instructions (the first time, where it keeps a memo).
+};
+
+/// @return Whether @p table holds one row per enumerator of its provider enum, at the enumerator's index,
+///         @p provider the member that names it.
+template <typename Row, typename Provider>
+[[nodiscard]] constexpr bool isProviderTable(std::span<Row const> table, Provider Row::* provider) noexcept
+{
+    for (auto const index: std::views::iota(std::size_t { 0 }, table.size()))
+        if (static_cast<std::size_t>(std::to_underlying(table[index].*provider)) != index)
+            return false;
+    return true;
+}
+
+/// @return Whether @p table holds one row per enumerator of its provider enum, at the enumerator's index.
+template <typename Row, std::size_t N, typename Provider>
+[[nodiscard]] constexpr bool isProviderTable(std::array<Row, N> const& table,
+                                             Provider Row::* provider) noexcept
+{
+    return isProviderTable(std::span<Row const>(table), provider);
+}
+
 /// What a step does.
 enum class StepKind : uint8_t
 {

@@ -242,7 +242,7 @@ namespace
         void derive(Step const& step)
         {
             auto const derivation = static_cast<Derivation>(step.derive);
-            if (derivation >= Derivation::TableView)
+            if (effectOf(derivation) == machine::ProviderEffect::EmitsCode)
             {
                 // The selector's register, which it may make here.
                 Require(step.count == 1 && step.operands[0].role == Role::Def

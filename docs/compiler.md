@@ -1506,7 +1506,9 @@ target or instruction form is a matter of rows.
   immediate of the instruction, a condition, a memory operand made of slots, the function's zero. A register is
   created at the step that defines it, so the order of virtual registers is the handwritten code's.
 - **Derived operands** keep the memos the handwritten code kept: `ZeroExtended` (the block's zero-extending copy),
-  `BoundLess`.
+  `BoundLess`. Their providers are C++, so each target's `StepProviders.def` is a table of them, each marked
+  `EmitsNothing` or `EmitsCode` (`machine::ProviderEffect`) with what it defines; the table, not an enumerator's
+  place, classifies a provider (arm64's interpreter asks the selector for those that emit code).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's.
 - **Meanings** (`machine/Meaning.hpp`) are expressions over bit vectors: per IR operation in
@@ -1519,8 +1521,8 @@ target or instruction form is a matter of rows.
   instruction in each target's `Meanings.def` (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
   an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
 - **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
-  rows that still name a C++ emitter and those without a meaning: the file names exactly the rows the tables
-  compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
+  rows that still name a C++ emitter, those without a meaning, and (`[provider]`) the providers that emit code:
+  the file names exactly what the tables compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
   `--base` names) and refuses a line the base has not, so the lists only shrink, and #528 ends with them empty.
   Without git, that ref or the file at the merge base (an offline tarball, the file's first version), there is no
   base, and only the match with the tables is checked.

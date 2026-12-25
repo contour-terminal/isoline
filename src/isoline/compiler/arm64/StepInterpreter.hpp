@@ -21,7 +21,7 @@
 namespace isoline::compiler::arm64
 {
 
-/// The registers a row's Derive steps take from the selector (Derivation::TableView and those after it):
+/// The registers a row's Derive steps take from the selector (the providers DerivationTable marks EmitsCode):
 /// what it keeps per function or block for the instruction whose row it emits, made by the call where it has
 /// not made them yet, so that a row reuses them as the handwritten code did.
 class StepProviders

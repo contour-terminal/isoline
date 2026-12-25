@@ -2095,6 +2095,45 @@ TEST_CASE("X86_64Steps.highHalfZeroIsOnlyOfAnOperandTheRowReads")
     CHECK_FALSE(operandHighHalfIsZero(writer, 0b00, registers));
 }
 
+TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
+{
+    // Each provider StepProviderTable marks EmitsNothing emits nothing, run on a sample of its operands; a
+    // new one needs a sample here. Those that emit code are scripts/lowering-data-lists.txt's [provider].
+    using namespace isoline::compiler::x86_64::rowSteps;
+    using isoline::compiler::machine::ProviderEffect;
+    using isoline::compiler::x86_64::StepProvider;
+    CHECK(isoline::compiler::x86_64::effectOf(StepProvider::FoldedComparison) == ProviderEffect::EmitsCode);
+    CHECK(isoline::compiler::x86_64::effectOf(StepProvider::Reserve) == ProviderEffect::EmitsNothing);
+    for (auto const& provider: isoline::compiler::x86_64::StepProviderTable)
+    {
+        INFO(provider.name);
+        CHECK(!provider.meaning.empty());
+        if (provider.effect != ProviderEffect::EmitsNothing)
+            continue;
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+        auto const writer = isoline::compiler::x86_64::Writer { function, block };
+        auto const operands = std::array { writer.general() };
+        auto const addresses = std::array { std::optional { isoline::compiler::x86_64::GuardedAddress {
+            .base = writer.general(), .index = writer.general(), .displacement = 0 } } };
+        auto const row = [&]() -> std::optional<Step> {
+            switch (provider.provider)
+            {
+                case StepProvider::Reserve: return reserve(General0);
+                case StepProvider::AddressIndex: return addressIndex(General0, 0);
+                default: return std::nullopt;
+            }
+        }();
+        REQUIRE(row.has_value());
+        std::ignore = isoline::compiler::x86_64::emitSteps(
+            writer,
+            std::span { &*row, 1 },
+            isoline::compiler::x86_64::StepInputs { .operands = operands, .addresses = addresses });
+        CHECK(function.instructions(block).empty());
+    }
+}
+
 TEST_CASE("X86_64Steps.i8x16NeSequencesHaveItsMeaning")
 {
     // i8x16.ne's three x86-64 sequences, legacy SSE, VEX and AVX-512, each step's instruction meaning run in
