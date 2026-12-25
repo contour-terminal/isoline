@@ -2198,3 +2198,68 @@ TEST_CASE("Arm64Steps.guardsClampExactlyWhereTheirMeaningsTrap")
         check->check();
     }
 }
+
+TEST_CASE("Arm64Steps.immediateEdgesFollowTheEncoder")
+{
+    // The edges of arm64's add/sub immediate (a 12-bit field, shifted by 12 or not), from the encoder's rule:
+    // below 4096 as it is, a multiple of 4096 below 2^24 shifted, nothing else. The rows' transforms give
+    // that field and shift; an in-bounds address's offset (OffsetEncodes) is one add where it encodes, else a
+    // constant and an add; a memory check's end (SpanEncodes, offset + size) gives the end's field.
+    struct Encoding
+    {
+        int64_t field;
+        int64_t shift;
+    };
+    auto const ruleOf = [](uint64_t value) -> std::optional<Encoding> {
+        if (value < 4096)
+            return Encoding { .field = static_cast<int64_t>(value), .shift = 0 };
+        if (value % 4096 == 0 && (value >> 12U) < 4096)
+            return Encoding { .field = static_cast<int64_t>(value >> 12U), .shift = 1 };
+        return std::nullopt;
+    };
+    for (auto const value: { uint64_t { 0xFFF },
+                             uint64_t { 4095 },
+                             uint64_t { 0x1000 },
+                             uint64_t { 4096 },
+                             uint64_t { 0xFFF000 },
+                             uint64_t { 0xFFF001 },
+                             uint64_t { 0x1000000 } })
+    {
+        INFO("value " << value);
+        auto const rule = ruleOf(value);
+        auto const encoded = arm64::encodeArithmeticImmediate(static_cast<int64_t>(value));
+        REQUIRE(encoded.has_value() == rule.has_value());
+        if (rule)
+        {
+            CHECK(encoded->sign == arm64::ImmediateSign::AsIs);
+            CHECK(arm64::transformedImmediate(arm64::ImmediateTransform::ArithmeticImmediate12, value, 64)
+                  == rule->field);
+            CHECK(arm64::transformedImmediate(arm64::ImmediateTransform::ArithmeticImmediateShift, value, 64)
+                  == rule->shift);
+            CHECK(arm64::pairedImmediate(arm64::ImmediateTransform::StaticEnd12, value - 1, 1)
+                  == rule->field);
+            CHECK(arm64::pairedImmediate(arm64::ImmediateTransform::StaticEndShift, value - 1, 1)
+                  == rule->shift);
+        }
+        // InBoundsAddress of the offset: its facts as the selector computes them, from the encoder.
+        auto scratch = Scratch {};
+        auto const base = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+        auto const operands = std::array { std::optional { base } };
+        auto const immediates = std::array { uint64_t { 0 }, value, uint64_t { 1 } };
+        auto const facts =
+            rule ? isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::OffsetEncodes }
+                 : isoline::compiler::machine::Facts {};
+        std::ignore = emitRow(scratch, arm64::StepRowId::InBoundsAddress, facts, operands, immediates);
+        auto const instructions = scratch.function.instructions(scratch.block);
+        REQUIRE(instructions.size() == (rule ? 1U : 2U));
+        if (rule)
+        {
+            auto const added = scratch.function.operands(instructions[0]);
+            REQUIRE(added.size() == 4);
+            CHECK(added[2]
+                  == isoline::compiler::machine::MachineOperand { Immediate { .value = rule->field } });
+            CHECK(added[3]
+                  == isoline::compiler::machine::MachineOperand { Immediate { .value = rule->shift } });
+        }
+    }
+}
