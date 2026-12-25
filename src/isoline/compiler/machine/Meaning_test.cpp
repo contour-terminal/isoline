@@ -19,12 +19,16 @@
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/runtime/Value.hpp>
 
+using isoline::compiler::machine::applyEffects;
 using isoline::compiler::machine::BitVector;
+using isoline::compiler::machine::builtEffectsOf;
+using isoline::compiler::machine::EffectTerms;
 using isoline::compiler::machine::evaluate;
 using isoline::compiler::machine::Meaning;
 using isoline::compiler::machine::MeaningBuilder;
 using isoline::compiler::machine::testing::evaluateWithKernels;
 using isoline::compiler::machine::testing::smtLibDeclarationsOf;
+using isoline::compiler::machine::testing::smtLibMemoryOf;
 using isoline::compiler::machine::testing::smtLibOf;
 using isoline::numerics::NumericKernel;
 namespace meaning = isoline::compiler::machine::meaning;
@@ -625,4 +629,106 @@ TEST_CASE("Meaning.perLaneOfI16x8Add")
             std::array { bits(lhs.lanes[0], 128, lhs.lanes[1]), bits(rhs.lanes[0], 128, rhs.lanes[1]) };
         CHECK(evaluate(Add.nodes, Add.root, variables) == bits(expected.lanes[0], 128, expected.lanes[1]));
     }
+}
+
+namespace
+{
+
+/// A read-modify-write at build time (#528's E7): the 32 bits at v0 replaced by their sum with v1, and a byte
+/// 0xAB written at v0 + 4 where v2's low bit is set; its result the old bits.
+struct AddInMemory
+{
+    Meaning<16> meaning;
+    isoline::compiler::machine::BuiltEffects effects;
+};
+
+constexpr auto addInMemory()
+{
+    auto builder = MeaningBuilder<16> {};
+    auto const address = builder.variable(0, 64);
+    auto const old = meaning::load(address, 4);
+    auto effects = EffectTerms<16> {};
+    effects.add(meaning::store(address, meaning::add(old, builder.variable(1, 32))));
+    effects.add(meaning::storeWhen(meaning::extract(builder.variable(2, 8), 0, 0),
+                                   meaning::add(address, builder.constant(4, 64)),
+                                   builder.constant(0xAB, 8)));
+    return AddInMemory { .meaning = builder.finish(old), .effects = builtEffectsOf(effects) };
+}
+
+constexpr auto AddInMemoryMeaning = addInMemory();
+
+/// The memory after AddInMemoryMeaning's writes, on @p memory, at build time too.
+constexpr std::array<uint8_t, 8> afterAddInMemory(std::array<uint8_t, 8> memory,
+                                                  uint64_t addend,
+                                                  uint64_t flag)
+{
+    auto const variables = std::array { bits(0, 64), bits(addend, 32), bits(flag, 8) };
+    applyEffects(AddInMemoryMeaning.meaning.nodes, AddInMemoryMeaning.effects.view(), variables, memory);
+    return memory;
+}
+
+} // namespace
+
+TEST_CASE("Meaning.effectsWriteLittleEndianInOrder")
+{
+    constexpr auto Before = std::array<uint8_t, 8> { 0xFF, 0xFF, 0xFF, 0xFF, 0x11, 0x22, 0x33, 0x44 };
+    static_assert(afterAddInMemory(Before, 2, 0)
+                  == std::array<uint8_t, 8> { 1, 0, 0, 0, 0x11, 0x22, 0x33, 0x44 });
+    CHECK(afterAddInMemory(Before, 2, 1) == std::array<uint8_t, 8> { 1, 0, 0, 0, 0xAB, 0x22, 0x33, 0x44 });
+    // The result reads the memory before the writes.
+    auto const variables = std::array { bits(0, 64), bits(2, 32), bits(1, 8) };
+    CHECK(evaluate(AddInMemoryMeaning.meaning.nodes, AddInMemoryMeaning.meaning.root, variables, Before)
+          == bits(0xFFFF'FFFF, 32));
+}
+
+TEST_CASE("Meaning.effectsReadTheMemoryBeforeTheFirstWrite")
+{
+    // Two writes to one byte: the second's value reads the byte as it was, and its bytes win.
+    auto builder = MeaningBuilder<8> {};
+    auto const address = builder.variable(0, 64);
+    auto const old = meaning::load(address, 1);
+    auto effects = EffectTerms<8> {};
+    effects.add(meaning::store(address, builder.constant(0x55, 8)));
+    effects.add(meaning::store(address, meaning::add(old, builder.constant(1, 8))));
+    auto const built = builder.finish(old);
+    auto memory = std::array<uint8_t, 2> { 0x10, 0x20 };
+    auto const variables = std::array { bits(1, 64) };
+    applyEffects(built.nodes, builtEffectsOf(effects).view(), variables, memory);
+    CHECK(memory == std::array<uint8_t, 2> { 0x10, 0x21 });
+}
+
+TEST_CASE("Meaning.effectsPrintAsStoreChains")
+{
+    auto const& built = AddInMemoryMeaning;
+    CHECK(smtLibMemoryOf(built.meaning.nodes, {}) == "mem");
+    CHECK(
+        smtLibMemoryOf(built.meaning.nodes, built.effects.view().first(1))
+        == "(store (store (store (store mem v0 ((_ extract 7 0) (bvadd (concat (select mem (bvadd v0 "
+           "#x0000000000000003)) (select mem (bvadd v0 #x0000000000000002)) (select mem (bvadd v0 "
+           "#x0000000000000001)) (select mem v0)) v1))) (bvadd v0 #x0000000000000001) ((_ extract 15 8) "
+           "(bvadd "
+           "(concat (select mem (bvadd v0 #x0000000000000003)) (select mem (bvadd v0 #x0000000000000002)) "
+           "(select mem (bvadd v0 #x0000000000000001)) (select mem v0)) v1))) (bvadd v0 #x0000000000000002) "
+           "((_ extract 23 16) (bvadd (concat (select mem (bvadd v0 #x0000000000000003)) (select mem (bvadd "
+           "v0 "
+           "#x0000000000000002)) (select mem (bvadd v0 #x0000000000000001)) (select mem v0)) v1))) (bvadd v0 "
+           "#x0000000000000003) ((_ extract 31 24) (bvadd (concat (select mem (bvadd v0 #x0000000000000003)) "
+           "(select mem (bvadd v0 #x0000000000000002)) (select mem (bvadd v0 #x0000000000000001)) (select "
+           "mem "
+           "v0)) v1)))");
+    auto builder = MeaningBuilder<6> {};
+    auto effects = EffectTerms<6> {};
+    effects.add(meaning::storeWhen(
+        meaning::extract(builder.variable(1, 8), 0, 0), builder.variable(0, 64), builder.constant(0xAB, 8)));
+    auto const conditional = builder.finish(builder.variable(0, 64));
+    CHECK(smtLibMemoryOf(conditional.nodes, builtEffectsOf(effects).view())
+          == "(ite (= ((_ extract 0 0) v1) #b1) (store mem v0 ((_ extract 7 0) #xab)) mem)");
+}
+
+TEST_CASE("Meaning.memoryOrdersAreOrderedByStrength")
+{
+    using isoline::compiler::machine::MemoryOrder;
+    static_assert(std::to_underlying(MemoryOrder::Plain) == 0,
+                  "a zero-initialized order is a plain access's");
+    STATIC_CHECK(std::to_underlying(MemoryOrder::SequentiallyConsistent) == 4);
 }
