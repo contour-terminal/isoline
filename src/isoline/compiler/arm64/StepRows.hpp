@@ -404,7 +404,9 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::LaneIsWord,
                                                        machine::Fact::SignExtends,
                                                        machine::Fact::ScalarIsFloat,
-                                                       machine::Fact::ImmediateIsZero };
+                                                       machine::Fact::ImmediateIsZero,
+                                                       machine::Fact::HighHalfSecond,
+                                                       machine::Fact::LanesAreDoubles };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().

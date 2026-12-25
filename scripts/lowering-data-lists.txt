@@ -24,17 +24,12 @@ arm64:CallImport
 arm64:CallIndirect
 arm64:CallReference
 arm64:CallStub
-arm64:CanonicalizeNanVector
 arm64:CaughtValue
 arm64:ConvertView
 arm64:CopyArrayInline
 arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
-arm64:F32x4MulSplat
-arm64:F64x2ConvertHighI32x4S
-arm64:F64x2ConvertHighI32x4U
-arm64:F64x2MulSplat
 arm64:Fence
 arm64:HeapBase
 arm64:I31Get
