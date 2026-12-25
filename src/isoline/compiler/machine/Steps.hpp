@@ -98,8 +98,8 @@ enum class Fact : uint8_t
     /// replaceLane's scalar (its second operand) is a float, in a Float register: its lane 0 is inserted, not
     /// a General register.
     ScalarIsFloat,
-    /// The instruction's immediate 0 is 0: a float constant's bits are +0.0's, which a register's xor with
-    /// itself makes (x86-64's FloatConstant).
+    /// The instruction's immediate 0, masked to its type's width, is 0: a float constant's bits are +0.0's, which
+    /// a register's xor with itself (x86-64) or an fmov of the zero register (arm64) makes.
     ImmediateIsZero,
 };
 

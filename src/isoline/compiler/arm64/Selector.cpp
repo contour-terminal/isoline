@@ -1913,7 +1913,6 @@ namespace
                     return ConditionCode::Equal;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::FloatConstant:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
@@ -2627,10 +2626,30 @@ namespace
             return 0;
         }
 
-        /// The folded constant second operand encodes as an add/sub immediate as it is, not negated; or
-        /// v128.const's constant as a vector modified immediate.
+        /// The bits of the float constant at @p index, masked to its type's width.
+        [[nodiscard]] uint64_t floatConstantBitsOf(uint32_t index) const
+        {
+            auto const bits = immediatesOf(index)[0];
+            return _function.instruction(index).type == Type::F32
+                       ? bits & std::numeric_limits<uint32_t>::max()
+                       : bits;
+        }
+
+        /// The folded constant second operand encodes as an add/sub immediate as it is, not negated;
+        /// v128.const's constant as a vector modified immediate; or a float constant as fmov's immediate.
         [[nodiscard]] machine::Facts immediateFactsOf(uint32_t index) const
         {
+            if (auto const operation = _function.instruction(index).operation;
+                operation == Operation::F32Const || operation == Operation::F64Const)
+            {
+                auto const bits = floatConstantBitsOf(index);
+                auto const value =
+                    operation == Operation::F32Const
+                        ? static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(bits)))
+                        : std::bit_cast<double>(bits);
+                return encodeFloatImmediate(value) ? machine::Facts { machine::Fact::ImmediateEncodes }
+                                                   : machine::Facts {};
+            }
             // v128.const's: both halves one constant a vector modified immediate writes (movi, mvni, fmov).
             if (_function.instruction(index).operation == Operation::V128Const)
             {
@@ -2788,6 +2807,13 @@ namespace
                        : machine::Facts {};
         }
 
+        /// The float constant at @p index is +0: its bits, masked to its width, are 0.
+        [[nodiscard]] machine::Facts zeroFactsOf(uint32_t index) const
+        {
+            return floatConstantBitsOf(index) == 0 ? machine::Facts { machine::Fact::ImmediateIsZero }
+                                                   : machine::Facts {};
+        }
+
         /// replaceLane's scalar, its second operand, is in a Float register.
         [[nodiscard]] machine::Facts scalarFactsOf(uint32_t index) const
         {
@@ -2852,6 +2878,8 @@ namespace
                   .holds = &FunctionSelection::extensionFactsOf },
                 { .facts = machine::Facts { machine::Fact::ScalarIsFloat },
                   .holds = &FunctionSelection::scalarFactsOf },
+                { .facts = machine::Facts { machine::Fact::ImmediateIsZero },
+                  .holds = &FunctionSelection::zeroFactsOf },
             });
 
             static_assert(
@@ -3842,10 +3870,6 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::FloatConstant:
-                floatConstant(
-                    _writer, floatWidthOf(instruction.type), immediatesOf(index)[0], resultOf(index));
-                return;
             case EmitterKind::TruncateChecked: {
                 // Every TruncateChecked row's root has bounds (EveryCheckedTruncationHasBounds).
                 auto const bounds = intermediate::truncationBoundsOf(instruction.operation)

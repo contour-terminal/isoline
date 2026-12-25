@@ -1010,3 +1010,19 @@ ISOLINE_ARM64_STEP_ROW(F64Lt, instruction(FcmpD, { use(Operand0), use(Operand1) 
 ISOLINE_ARM64_STEP_ROW(F64Gt, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(Greater))
 ISOLINE_ARM64_STEP_ROW(F64Le, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(LowerOrSame))
 ISOLINE_ARM64_STEP_ROW(F64Ge, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(GreaterOrEqual))
+
+// A float constant (its immediate the bits): fmov's 8-bit immediate where it stands for them exactly
+// (ImmediateEncodes), the zero register's bits for +0 (ImmediateIsZero), else the bits moved into a General register
+// (Pseudo::MoveConstant) and from it, the result's register created first.
+ISOLINE_ARM64_STEP_ROW(F32Const,
+    instruction(FmovSImmediate, { def(Result), immediateOf(0, ImmediateTransform::FloatImmediateSingle) }).when(ImmediateEncodes),
+    instruction(FmovSW, { def(Result), use(Zero) }).when(ImmediateIsZero).unless(ImmediateEncodes),
+    reserve(Result).unless(ImmediateEncodes, ImmediateIsZero),
+    pseudo(Pseudo::MoveConstant, { def(General0), immediateOf(0, ImmediateTransform::MaskedToWidth), imm(W32) }).unless(ImmediateEncodes, ImmediateIsZero),
+    instruction(FmovSW, { def(Result), use(General0) }).unless(ImmediateEncodes, ImmediateIsZero))
+ISOLINE_ARM64_STEP_ROW(F64Const,
+    instruction(FmovDImmediate, { def(Result), immediateOf(0, ImmediateTransform::FloatImmediateDouble) }).when(ImmediateEncodes),
+    instruction(FmovDX, { def(Result), use(Zero) }).when(ImmediateIsZero).unless(ImmediateEncodes),
+    reserve(Result).unless(ImmediateEncodes, ImmediateIsZero),
+    pseudo(Pseudo::MoveConstant, { def(General0), immediateOf(0), imm(X64) }).unless(ImmediateEncodes, ImmediateIsZero),
+    instruction(FmovDX, { def(Result), use(General0) }).unless(ImmediateEncodes, ImmediateIsZero))

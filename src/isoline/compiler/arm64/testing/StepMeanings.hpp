@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -109,6 +110,21 @@ inline RunOperand runOperandOf(machine::StepOperand const& operand,
 [[nodiscard]] constexpr bool composes(EmitterKind kind) noexcept
 {
     return kind == EmitterKind::Steps;
+}
+
+/// Whether a step of @p row reads an immediate of its IR instruction (a float constant's bits), which
+/// composedResultOf() is not given: such a row's composition waits.
+/// @param row A row whose emitter composes().
+[[nodiscard]] inline bool readsInstructionImmediates(SelectionRow const& row)
+{
+    return std::ranges::any_of(
+        stepRow(static_cast<StepRowId>(row.emitter.parameter)).used(), [](machine::Step const& step) {
+            return std::ranges::any_of(
+                std::span { step.operands }.first(step.count), [](machine::StepOperand const& operand) {
+                    return operand.slot == machine::Slot::InstructionImmediate
+                           && static_cast<ImmediateSource>(operand.value) == ImmediateSource::Immediate;
+                });
+        });
 }
 
 /// The forms @p row emits, each a step's form in the row's: what composedResultOf() runs.
