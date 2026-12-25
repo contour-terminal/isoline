@@ -19,6 +19,7 @@
 
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
@@ -33,6 +34,9 @@ struct InstructionMeaning
     std::span<machine::MeaningNode const> nodes; ///< Its meaning's nodes.
     std::optional<uint16_t> result;              ///< The node of what it writes into its destination, if any.
     std::optional<uint16_t> flags;               ///< The 4-bit node of the NZCV it writes, N highest, if any.
+    /// How its NaN results bind the CPU (#538): AnyNan where a float form's NaN may be any NaN.
+    machine::NanRule nanRule = machine::NanRule::Exact;
+    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
 };
 
 /// The variable of an instruction's meaning that holds its operand at position @p position of its encoding
@@ -58,6 +62,9 @@ struct InstructionTerms
     std::optional<machine::MeaningTerm<N>> result; ///< What it writes into its destination.
     std::optional<machine::MeaningTerm<N>> flags;  ///< The NZCV it writes, 4 bits.
     machine::MeaningTerm<N> root;                  ///< A node of the meaning: the result, or any.
+    /// How its NaN results bind the CPU: Exact but for a float form whose NaN may be any NaN (anyNan()).
+    machine::NanRule nanRule = machine::NanRule::Exact;
+    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
 };
 
 /// The terms of a form that writes @p result and no flags.
@@ -73,6 +80,13 @@ template <std::size_t N>
                                                       machine::MeaningTerm<N> nzcv) noexcept
 {
     return { .result = result, .flags = nzcv, .root = nzcv };
+}
+
+/// The terms of a form that writes only the flags @p nzcv (fcmp).
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> setsOnlyFlags(machine::MeaningTerm<N> nzcv) noexcept
+{
+    return { .result = std::nullopt, .flags = nzcv, .root = nzcv };
 }
 
 /// The terms of a form that writes nothing a meaning holds (a barrier).
@@ -282,8 +296,72 @@ template <std::size_t N>
     return meaning::ifThenElse(meaning::unsignedLess(topBit, rotation), inserted, extracted);
 }
 
-/// A row's meaning, built at build time.
-/// @tparam N The builder's capacity.
+// The float instructions' building blocks (#538): a scalar form's source, the low bits of its V register; its
+// result, which zeroes the rest; fcmp's NZCV of the kernels' predicates; fmov's immediate; the NaN rule.
+
+/// The float in the low @p width bits of the V register at operand @p position: an S or D form's source.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> floatSourceOf(machine::MeaningBuilder<N>& build,
+                                                              std::size_t position,
+                                                              uint8_t width)
+{
+    return machine::meaning::extract(
+        build.variable(operandVariableOf(position), 128), static_cast<uint8_t>(width - 1U), 0);
+}
+
+/// What an S or D form writes into its V register: @p value, every bit above it zero.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> scalarFloatResult(machine::MeaningTerm<N> value)
+{
+    return machine::meaning::zeroExtend(value, 128);
+}
+
+/// The terms @p terms of a float form whose NaN results may be any NaN, its result's float lanes @p laneBits
+/// wide (NanRule::AnyNan): the CPU's NaN (quieted, its payload kept, or the default NaN) need not be the
+/// canonical one the kernel computes.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> anyNan(InstructionTerms<N> terms, uint8_t laneBits) noexcept
+{
+    terms.nanRule = machine::NanRule::AnyNan;
+    terms.nanLaneBits = laneBits;
+    return terms;
+}
+
+/// The NZCV fcmp sets of @p lhs and @p rhs: unordered 0011, equal 0110, less 1000, greater 0010; by the
+/// kernels
+/// @p less and @p equal, and an unordered pair (a NaN) on bits.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> floatCompareFlags(numerics::NumericKernel less,
+                                                                  numerics::NumericKernel equal,
+                                                                  machine::MeaningTerm<N> lhs,
+                                                                  machine::MeaningTerm<N> rhs)
+{
+    namespace meaning = machine::meaning;
+    auto const isLess = meaning::apply(less, lhs, rhs);
+    auto const unordered = meaning::bitOr(meaning::isNan(lhs), meaning::isNan(rhs));
+    return meaning::concat(meaning::concat(isLess, meaning::apply(equal, lhs, rhs)),
+                           meaning::concat(meaning::bitNot(isLess), unordered));
+}
+
+/// The float of @p width bits fmov's 8-bit immediate @p imm8 names (the ARM ARM's VFPExpandImm): its sign
+/// bit 7, its exponent NOT(b6), b6 repeated, b5:b4, its fraction b3:b0 then zeros.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> expandedFloatImmediate(machine::MeaningTerm<N> imm8,
+                                                                       uint8_t width)
+{
+    namespace meaning = machine::meaning;
+    auto const exponentBits = width == 32 ? uint8_t { 8 } : uint8_t { 11 };
+    auto const fractionBits = static_cast<uint8_t>(width - exponentBits - 1U);
+    auto const b6 = meaning::extract(imm8, 6, 6);
+    auto const exponent =
+        meaning::concat(meaning::concat(meaning::bitNot(b6),
+                                        meaning::signExtend(b6, static_cast<uint8_t>(exponentBits - 3U))),
+                        meaning::extract(imm8, 5, 4));
+    auto const fraction = meaning::concat(meaning::extract(imm8, 3, 0),
+                                          imm8.builder->constant(0, static_cast<uint8_t>(fractionBits - 4U)));
+    return meaning::concat(meaning::concat(meaning::extract(imm8, 7, 7), exponent), fraction);
+}
+
 // The vector instructions' building blocks (#537).
 
 /// sshl and ushl of one lane: @p value shifted by the signed low byte of @p count, left where it is positive,
@@ -306,12 +384,16 @@ template <std::size_t N>
                                meaning::shl(value, meaning::zeroExtend(amount, width)));
 }
 
+/// A row's meaning, built at build time.
+/// @tparam N The builder's capacity.
 template <std::size_t N>
 struct BuiltInstructionMeaning
 {
-    machine::Meaning<N> meaning;    ///< Its nodes.
-    std::optional<uint16_t> result; ///< The node of its result, if any.
-    std::optional<uint16_t> flags;  ///< The node of its flags, if any.
+    machine::Meaning<N> meaning;                        ///< Its nodes.
+    std::optional<uint16_t> result;                     ///< The node of its result, if any.
+    std::optional<uint16_t> flags;                      ///< The node of its flags, if any.
+    machine::NanRule nanRule = machine::NanRule::Exact; ///< How its NaN results bind the CPU.
+    uint8_t nanLaneBits = 0;                            ///< Under AnyNan, its float lanes.
 };
 
 /// Builds a row's meaning with @p build.
@@ -330,7 +412,9 @@ template <std::size_t N, typename Build>
     };
     return { .meaning = builder.finish(terms.root),
              .result = terms.result.transform(indexOf),
-             .flags = terms.flags.transform(indexOf) };
+             .flags = terms.flags.transform(indexOf),
+             .nanRule = terms.nanRule,
+             .nanLaneBits = terms.nanLaneBits };
 }
 
 namespace detail
@@ -347,7 +431,9 @@ inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning
     { .mnemonic = Mnemonic::Name,                   \
       .nodes = detail::Name##Meaning.meaning.nodes, \
       .result = detail::Name##Meaning.result,       \
-      .flags = detail::Name##Meaning.flags },
+      .flags = detail::Name##Meaning.flags,         \
+      .nanRule = detail::Name##Meaning.nanRule,     \
+      .nanLaneBits = detail::Name##Meaning.nanLaneBits },
 #include <isoline/compiler/arm64/Meanings.def>
 #undef ISOLINE_ARM64_MEANING
 });
