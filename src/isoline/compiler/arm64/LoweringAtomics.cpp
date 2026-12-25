@@ -51,20 +51,6 @@ namespace
         return RegisterOperand { .name = RegisterName::of(physical(general)) };
     }
 
-    /// The [Xn] of @p access, a fault site where it may fault: the countdown named to the block's trap sites
-    /// recorded with it (Writer::trapCountdownName()), as a plain access's (indexedAccess()).
-    [[nodiscard]] MachineOperand accessOf(Writer const& writer, AtomicAccess const& access)
-    {
-        auto operand = std::get<MemoryOperand>(writer.at(access.address));
-        if (access.faultMode == FaultMode::MayFault)
-        {
-            operand.faultMode = FaultMode::MayFault;
-            operand.memory = access.memory;
-            operand.countdown = writer.trapCountdownName();
-        }
-        return operand;
-    }
-
     /// The row of read-modify-write operation @p operation in AtomicOperationTable: Add is its first.
     [[nodiscard]] std::size_t operationIndexOf(binary::AtomicOperation operation) noexcept
     {
@@ -266,11 +252,6 @@ AtomicOperationForms const& atomicOperationForms(binary::AtomicOperation operati
     // Judged by the out-of-process death tests (Contract.Arm64Atomics.*): an operation past the table aborts.
     ISOLINE_PRECONDITION(operation >= binary::AtomicOperation::Add && index < AtomicOperationTable.size());
     return AtomicOperationTable[index];
-}
-
-void atomicLoad(Writer const& writer, AtomicAccess const& access, VirtualRegister result)
-{
-    writer.emit(atomicWidthForms(access.bytes).acquireLoad, { writer.def(result), accessOf(writer, access) });
 }
 
 void expandExclusiveLoop(IAssembler& assembler, Pseudo pseudo, std::span<MachineOperand const> operands)

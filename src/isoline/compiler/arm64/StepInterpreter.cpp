@@ -197,8 +197,21 @@ namespace
                                                       .role = operandRoleOf(operand.role) };
                 case Slot::Memory: {
                     // [base, #displacement]: a constant (memoryAtOffset()), or an immediate of the
-                    // instruction (memoryAt()).
-                    Require(static_cast<Slot>(operand.b) == Slot::None);
+                    // instruction (memoryAt()); a pinned register's field (contextAt(), stateAt()); or
+                    // [base, index] (indexedAt()).
+                    if ((operand.value & (PinnedContextMemory | PinnedStateMemory)) != 0)
+                    {
+                        auto const pinned = (operand.value & PinnedStateMemory) != 0
+                                                ? ExecutionStateRegister
+                                                : InstanceContextRegister;
+                        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(pinned)),
+                                                        .displacement = static_cast<int64_t>(
+                                                            operand.value & PinnedDisplacementMask) };
+                    }
+                    if (static_cast<Slot>(operand.b) != Slot::None)
+                        return _writer.indexed(registerOf(static_cast<Slot>(operand.a), Role::Use),
+                                               registerOf(static_cast<Slot>(operand.b), Role::Use),
+                                               1);
                     if ((operand.value & FaultSiteMemory) != 0)
                     {
                         // [base], a fault site: the memory the instruction's immediate 0 names, the block's
@@ -215,8 +228,10 @@ namespace
                     if ((operand.value & DisplacementFromImmediate) != 0)
                     {
                         auto const which = static_cast<std::size_t>(operand.value & 0xFF);
+                        auto const transform = static_cast<ImmediateTransform>(
+                            (operand.value & ~DisplacementFromImmediate) >> DisplacementTransformShift);
                         Require(which < _inputs.immediates.size());
-                        displacement = static_cast<int64_t>(_inputs.immediates[which]);
+                        displacement = transformedImmediate(transform, _inputs.immediates[which], 64);
                     }
                     return _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use), displacement);
                 }

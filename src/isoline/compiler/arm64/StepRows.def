@@ -1297,3 +1297,55 @@ ISOLINE_ARM64_STEP_ROW(I31Get,
 ISOLINE_ARM64_STEP_ROW(LoadDispatchType,
     instruction(LdrW, { def(General0), memoryAtOffset(Operand0, DispatchTypeIdOffset) }),
     bind({ def(Result), use(General0) }))
+
+// Sizes, types and function references (#540). An entry of an array the instance context points at (its field,
+// loaded from [x27]): the entry the instruction's immediate 0 indexes, of a field's width (its transform) by ldr's
+// scaled offset where it reaches (OffsetFitsDisplacement: at most 4095 entries), else from the offset made in a
+// register after the entry's, by the register-offset form (ISOLINE_ARM64_CONTEXT_ENTRY, into General1).
+#define ISOLINE_ARM64_CONTEXT_ENTRY(Field, Transform, Scaled, RegisterOffset) \
+    instruction(LdrX, { def(General0), contextAt(InstanceContextField::Field) }), \
+    instruction(Scaled, { def(General1), memoryAt(General0, 0, ImmediateTransform::Transform) }).when(OffsetFitsDisplacement), \
+    reserve(General1).unless(OffsetFitsDisplacement), \
+    pseudo(Pseudo::MoveConstant, { def(General2), immediateOf(0, ImmediateTransform::Transform), imm(X64) }).unless(OffsetFitsDisplacement), \
+    instruction(RegisterOffset, { def(General1), indexedAt(General0, General2) }).unless(OffsetFitsDisplacement)
+
+// memory_base and memory_bound [memory]: the memory's view, then its base or its length in bytes.
+ISOLINE_ARM64_STEP_ROW(MemoryBase,
+    ISOLINE_ARM64_CONTEXT_ENTRY(Memories, TimesPointer, LdrX, LdrXRegister),
+    instruction(LdrX, { def(General3), memoryAtOffset(General1, MemoryViewBase) }),
+    bind({ def(Result), use(General3) }))
+ISOLINE_ARM64_STEP_ROW(MemoryBound,
+    ISOLINE_ARM64_CONTEXT_ENTRY(Memories, TimesPointer, LdrX, LdrXRegister),
+    instruction(LdrX, { def(General3), memoryAtOffset(General1, MemoryViewBytes) }),
+    bind({ def(Result), use(General3) }))
+
+// A shared memory's size [memory]: a sequentially consistent read of the length its view embeds (P21 D4), ldar of
+// its address.
+ISOLINE_ARM64_STEP_ROW(SharedMemorySize,
+    ISOLINE_ARM64_CONTEXT_ENTRY(Memories, TimesPointer, LdrX, LdrXRegister),
+    instruction(AddImmediateX, { def(General3), use(General1), imm(MemoryViewBytes), imm(0) }),
+    instruction(LdarX, { def(Result), memoryAtOffset(General3, 0) }))
+
+// table.size [table]: the table's view (Derivation::TableView), its size word.
+ISOLINE_ARM64_STEP_ROW(TableSize,
+    derive(Derivation::TableView, { def(General0) }),
+    instruction(LdrX, { def(General1), memoryAtOffset(General0, TableViewSize) }),
+    bind({ def(Result), use(General1) }))
+
+// A module type's id [type], from the instance context's TypeIds.
+ISOLINE_ARM64_STEP_ROW(TypeId,
+    ISOLINE_ARM64_CONTEXT_ENTRY(TypeIds, TimesTypeId, LdrW, LdrWRegister),
+    bind({ def(Result), use(General1) }))
+
+// ref.func [function]: the function's address from the instance context's functions, shifted above the kind and
+// heap kind of a function (RefFuncBits, a constant made after the address's register).
+ISOLINE_ARM64_STEP_ROW(RefFunc,
+    ISOLINE_ARM64_CONTEXT_ENTRY(Functions, TimesFunctionAddress, LdrW, LdrWRegister),
+    pseudo(Pseudo::MoveConstant, { def(General3), imm(RefFuncBits), imm(X64) }),
+    instruction(OrrShiftedX, { def(Result), use(General3), use(General1), imm(0), imm(RefAddressShift) }))
+
+// ref.is_null: the kind byte tested (a null's is 0), cset eq: a comparison a branch or a trap folds
+// (Comparison::RefIsNull), which no select does.
+ISOLINE_ARM64_STEP_ROW(RefIsNull,
+    instruction(AndsImmediateX, { def(Zero), use(Operand0), imm(RefKindMask) }),
+    cset(Equal))

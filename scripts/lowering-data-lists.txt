@@ -38,21 +38,16 @@ arm64:LoadLane
 arm64:LoadRegisterOffset
 arm64:LoadTableElement
 arm64:LoadVector
-arm64:MemoryBase
-arm64:MemoryBound
 arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
 arm64:PollStoredAtEntry
-arm64:RefFunc
-arm64:RefIsNull
 arm64:ReserveArray
 arm64:ReserveObject
 arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
-arm64:SharedMemorySize
 arm64:Store
 arm64:StoreContext
 arm64:StoreField
@@ -62,7 +57,6 @@ arm64:StoreLane
 arm64:StoreRegisterOffset
 arm64:StoreTableElement
 arm64:Switch
-arm64:TableSize
 arm64:TestCast
 arm64:Throw
 arm64:ThrowReference
@@ -70,7 +64,6 @@ arm64:Trap
 arm64:TrapCountdown
 arm64:TrapIf
 arm64:TrapIfCompare
-arm64:TypeId
 x86_64:Branch
 x86_64:BranchCompare
 x86_64:Call

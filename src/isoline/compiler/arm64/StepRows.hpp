@@ -92,6 +92,10 @@ enum class ImmediateTransform : uint8_t
     /// A null Ref's word of the heap kind immediate `a`: its kind runtime::RefKind::Null, the heap kind at
     /// runtime::RefWordHeapKindShift.
     NullReference,
+    // An entry of an array the instance context points at (#540), immediate `a` its index: its offset.
+    TimesPointer,         ///< A pointer's: a memory's or a table's view, a global's cell.
+    TimesTypeId,          ///< A type's id (runtime::TypeId).
+    TimesFunctionAddress, ///< A function's address (runtime::FuncAddr).
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -141,6 +145,27 @@ static_assert(layoutOf(FunctionDispatchField::TypeId).size == 4
                   && layoutOf(FunctionDispatchField::TypeId).offset % 4 == 0
                   && layoutOf(FunctionDispatchField::TypeId).offset / 4 <= 4095,
               "a dispatch row's type id is a word one scaled ldr w reaches (stepRows::DispatchTypeIdOffset)");
+
+static_assert(
+    layoutOf(MemoryViewField::Base).size == 8 && layoutOf(MemoryViewField::Bytes).size == 8
+        && layoutOf(TableViewField::Size).size == 8 && layoutOf(MemoryViewField::Base).offset % 8 == 0
+        && layoutOf(MemoryViewField::Bytes).offset % 8 == 0 && layoutOf(TableViewField::Size).offset % 8 == 0
+        && layoutOf(MemoryViewField::Bytes).offset <= 0xFFF && layoutOf(TableViewField::Size).offset <= 0xFFF,
+    "a view's base, length and size are words one scaled ldr x reaches, the length an add immediate's "
+    "(stepRows::MemoryViewBase, MemoryViewBytes, TableViewSize)");
+
+static_assert(sizeof(runtime::TypeId) == 4 && sizeof(runtime::FuncAddr) == 4 && sizeof(void*) == 8,
+              "a type's id and a function's address are words ldr w reads, a context entry a doubleword "
+              "(ImmediateTransform::TimesTypeId, TimesFunctionAddress, TimesPointer)");
+
+static_assert(
+    std::ranges::all_of(std::views::iota(uint8_t { 0 },
+                                         uint8_t { std::to_underlying(LastInstanceContextField) + 1U }),
+                        [](uint8_t field) {
+                            auto const& layout = layoutOf(static_cast<InstanceContextField>(field));
+                            return layout.offset % 8 == 0 && layout.offset / 8 <= 4095;
+                        }),
+    "every field of the instance context is a doubleword one scaled ldr x reaches (stepRows::contextAt())");
 
 static_assert(garbagecollection::ArrayHeaderBytes + 16 <= 0xFFF,
               "ImmediateTransform::ElementEnd is an add immediate of 12 bits, unshifted");
@@ -336,6 +361,21 @@ inline constexpr auto SelectedValueCount =
 /// the block's trap countdown, as a guard-page access's operand does.
 inline constexpr auto FaultSiteMemory = int32_t { 1 } << 29;
 
+/// A Memory operand based at the pinned InstanceContextRegister (x27) rather than a slot
+/// (stepRows::contextAt()): set in its `value`, whose bits below PinnedStateMemory are then the displacement.
+inline constexpr auto PinnedContextMemory = int32_t { 1 } << 28;
+
+/// A Memory operand based at the pinned ExecutionStateRegister (x28) (stepRows::stateAt()), as
+/// PinnedContextMemory.
+inline constexpr auto PinnedStateMemory = int32_t { 1 } << 27;
+
+/// The displacement bits of a pinned Memory operand's `value`.
+inline constexpr auto PinnedDisplacementMask = PinnedStateMemory - 1;
+
+/// Where a memoryAt() operand's transform of its immediate lies in its `value`: the bits above the
+/// immediate's position.
+inline constexpr auto DisplacementTransformShift = 8;
+
 /// Where a Steps row's main and alternate forms come from where the selection row names a table rather than
 /// forms of its own (emitters::steps(row, FormTable), tableFormsOf()): chosen by the instruction's
 /// immediates.
@@ -406,6 +446,10 @@ enum class FormTable : uint8_t
         case ImmediateTransform::NullReference:
             return static_cast<int64_t>(uint64_t { std::to_underlying(runtime::RefKind::Null) }
                                         | (value << runtime::RefWordHeapKindShift));
+        case ImmediateTransform::TimesPointer: return static_cast<int64_t>(value * sizeof(void*));
+        case ImmediateTransform::TimesTypeId: return static_cast<int64_t>(value * sizeof(runtime::TypeId));
+        case ImmediateTransform::TimesFunctionAddress:
+            return static_cast<int64_t>(value * sizeof(runtime::FuncAddr));
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -457,7 +501,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::PointerBiasIsZero,
                                                        machine::Fact::GuardedOffsetIsZero,
                                                        machine::Fact::GuardedOffsetEncodes,
-                                                       machine::Fact::OperandTransformed };
+                                                       machine::Fact::OperandTransformed,
+                                                       machine::Fact::OffsetFitsDisplacement };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -639,6 +684,7 @@ namespace stepRows
     /// A function address shifted to its dispatch row's offset: log2 of sizeof(runtime::FunctionDispatch).
     inline constexpr auto DispatchRowShift =
         static_cast<int64_t>(std::countr_zero(sizeof(runtime::FunctionDispatch)));
+    static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
     /// The mask of a Ref's kind byte, which is 0 for a null one (runtime::RefKind::Null).
     inline constexpr auto RefKindMask = int64_t { 0xFF };
     /// Every bit of a Ref's word but its heap kind byte (runtime::RefWordHeapKindShift): what tells two Refs
@@ -658,6 +704,16 @@ namespace stepRows
 
     /// Where a table view's data word lies, its size word right above it (TableViewField).
     inline constexpr auto TableViewData = static_cast<int32_t>(layoutOf(TableViewField::Data).offset);
+    /// Where a table view's size word lies.
+    inline constexpr auto TableViewSize = static_cast<int32_t>(layoutOf(TableViewField::Size).offset);
+    /// Where a memory's view holds its base.
+    inline constexpr auto MemoryViewBase = static_cast<int32_t>(layoutOf(MemoryViewField::Base).offset);
+    /// Where a memory's view holds its length in bytes.
+    inline constexpr auto MemoryViewBytes = static_cast<int32_t>(layoutOf(MemoryViewField::Bytes).offset);
+    /// A function Ref's word but its address: its kind runtime::RefKind::Func, its heap kind func's.
+    inline constexpr auto RefFuncBits = static_cast<int64_t>(
+        uint64_t { std::to_underlying(runtime::RefKind::Func) }
+        | (uint64_t { std::to_underlying(binary::AbstractHeapType::Func) } << runtime::RefWordHeapKindShift));
 
     // The widths a pseudo-instruction's width operand names.
     inline constexpr auto W32 = static_cast<int64_t>(std::to_underlying(OperandWidth::W32)); ///< 32 bits.
@@ -769,13 +825,46 @@ namespace stepRows
     /// The memory operand [@p base, #displacement], the displacement the IR instruction's immediate @p which:
     /// a Memory slot without an index (Slot::None), whose `value` names the immediate
     /// (DisplacementFromImmediate).
-    constexpr machine::StepOperand memoryAt(machine::Slot base, uint8_t which) noexcept
+    constexpr machine::StepOperand memoryAt(machine::Slot base,
+                                            uint8_t which,
+                                            ImmediateTransform transform = ImmediateTransform::AsIs) noexcept
     {
         return { .slot = machine::Slot::Memory,
                  .role = machine::Role::Value,
                  .a = std::to_underlying(base),
                  .b = std::to_underlying(machine::Slot::None),
-                 .value = DisplacementFromImmediate | which };
+                 .value = DisplacementFromImmediate | which
+                          | (std::to_underlying(transform) << DisplacementTransformShift) };
+    }
+
+    /// The memory operand [@p base, @p index]: a Memory slot of an index, no displacement (a register-offset
+    /// form's).
+    constexpr machine::StepOperand indexedAt(machine::Slot base, machine::Slot index) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(index) };
+    }
+
+    /// The instance context's @p field: [x27, #offset] (PinnedContextMemory).
+    constexpr machine::StepOperand contextAt(InstanceContextField field) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(machine::Slot::None),
+                 .b = std::to_underlying(machine::Slot::None),
+                 .value = PinnedContextMemory | static_cast<int32_t>(layoutOf(field).offset) };
+    }
+
+    /// The execution state's @p field: [x28, #offset] (PinnedStateMemory).
+    constexpr machine::StepOperand stateAt(ExecutionStateField field) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(machine::Slot::None),
+                 .b = std::to_underlying(machine::Slot::None),
+                 .value = PinnedStateMemory | static_cast<int32_t>(layoutOf(field).offset) };
     }
 
     /// The memory operand [@p base, #@p displacement]: a Memory slot without an index, of a constant

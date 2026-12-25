@@ -112,6 +112,10 @@ namespace
                                           .role = role };
     }
 
+    /// How many of its units ldr's scaled unsigned offset reaches: the last entry of an array the instance
+    /// context points at that one load reaches (Fact::OffsetFitsDisplacement).
+    constexpr auto ScaledEntryReach = uint64_t { 4095 };
+
     /// The largest value an int64_t holds, as an unsigned count.
     constexpr auto Int64Maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 
@@ -1887,7 +1891,6 @@ namespace
         [[nodiscard]] ConditionCode emitFlags(uint32_t compare)
         {
             auto const& emitter = _table[_rows[compare]].emitter;
-            auto const operands = operandsOf(compare);
             switch (emitter.kind)
             {
                 case EmitterKind::Steps: {
@@ -1898,10 +1901,6 @@ namespace
                     std::ignore = emitStepsOf(emitter, comparisonFlagSteps(row), compare);
                     return *condition;
                 }
-                case EmitterKind::RefIsNull:
-                    // A null's kind byte is 0 (the RefIsNull emitter's tst): eq when it is null.
-                    emitRefKindTest(operands[0]);
-                    return ConditionCode::Equal;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::Jump:
@@ -1927,17 +1926,11 @@ namespace
                 case EmitterKind::TrapIf:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
-                case EmitterKind::MemoryBase:
-                case EmitterKind::MemoryBound:
                 case EmitterKind::LoadTableElement:
                 case EmitterKind::StoreTableElement:
-                case EmitterKind::TableSize:
-                case EmitterKind::TypeId:
-                case EmitterKind::RefFunc:
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
-                case EmitterKind::SharedMemorySize:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
                 case EmitterKind::LaneStore:
@@ -2026,15 +2019,6 @@ namespace
             for (auto const [position, value]:
                  core::views::enumerate(_function.operands(_function.instruction(index).results)))
                 bind(value, registers[static_cast<std::size_t>(position)]);
-        }
-
-        /// The flags of a ref.is_null of @p reference: tst of its kind byte (ands into the zero register), eq
-        /// when it is null.
-        void emitRefKindTest(ValueId reference)
-        {
-            static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-            _writer.emit(Mnemonic::AndsImmediateX,
-                         { zeroRegister(machine::OperandRole::Def), use(reference), immediate(0xFF) });
         }
 
         /// The trap-if pseudo of the IR's trap at @p index, on the flags of its condition: the comparison it
@@ -2711,6 +2695,15 @@ namespace
             return facts;
         }
 
+        /// The entry the instruction's immediate 0 indexes, of an array the instance context points at, is
+        /// within ldr's scaled offset: at most 4095 entries (an entry's width is the form's unit).
+        [[nodiscard]] machine::Facts entryFactsOf(uint32_t index) const
+        {
+            return immediatesOf(index)[0] <= ScaledEntryReach
+                       ? machine::Facts { machine::Fact::OffsetFitsDisplacement }
+                       : machine::Facts {};
+        }
+
         /// An atomic read-modify-write's operation (immediate 2) transforms its operand for its FEAT_LSE
         /// form.
         [[nodiscard]] machine::Facts operandTransformFactsOf(uint32_t index) const
@@ -2889,6 +2882,8 @@ namespace
                   .holds = &FunctionSelection::accessAddressFactsOf },
                 { .facts = machine::Facts { machine::Fact::OperandTransformed },
                   .holds = &FunctionSelection::operandTransformFactsOf },
+                { .facts = machine::Facts { machine::Fact::OffsetFitsDisplacement },
+                  .holds = &FunctionSelection::entryFactsOf },
             });
 
             static_assert(
@@ -4043,32 +4038,6 @@ namespace
             case EmitterKind::TrapIf: emitTrapIf(index); return;
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;
-            case EmitterKind::MemoryBase:
-            case EmitterKind::MemoryBound: {
-                auto const field =
-                    emitter.kind == EmitterKind::MemoryBase ? MemoryViewField::Base : MemoryViewField::Bytes;
-                define(index,
-                       loadField(_writer,
-                                 pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]),
-                                 layoutOf(field).offset,
-                                 layoutOf(field).size));
-            }
-                return;
-            case EmitterKind::SharedMemorySize: {
-                // A sequentially consistent read of the length the shared memory's view embeds (P21 D4):
-                // ldar of its address.
-                auto const& bytes = layoutOf(MemoryViewField::Bytes);
-                Require(bytes.size == 8);
-                auto const view = pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]);
-                auto const address = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::AddImmediateX,
-                             { _writer.def(address),
-                               _writer.use(view),
-                               immediate(static_cast<int64_t>(bytes.offset)),
-                               immediate(0) });
-                atomicLoad(_writer, AtomicAccess { .address = address, .bytes = 8 }, resultOf(index));
-            }
-                return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const immediates = immediatesOf(index);
@@ -4088,51 +4057,6 @@ namespace
                                         .spectre = _context.config.spectre,
                                         .barrier = _context.config.speculationBarrier });
                 }
-            }
-                return;
-            case EmitterKind::TableSize:
-                define(index,
-                       loadField(_writer,
-                                 tableViewOf(immediatesOf(index)[0]),
-                                 layoutOf(TableViewField::Size).offset,
-                                 layoutOf(TableViewField::Size).size));
-                return;
-            case EmitterKind::TypeId:
-                define(index,
-                       loadField(_writer,
-                                 contextPointer(InstanceContextField::TypeIds),
-                                 immediatesOf(index)[0] * sizeof(runtime::TypeId),
-                                 sizeof(runtime::TypeId)));
-                return;
-            case EmitterKind::RefFunc: {
-                auto const address = loadField(_writer,
-                                               contextPointer(InstanceContextField::Functions),
-                                               immediatesOf(index)[0] * sizeof(runtime::FuncAddr),
-                                               sizeof(runtime::FuncAddr));
-                auto const kinds = _writer.create(RegisterClass::General);
-                _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(kinds),
-                               immediate(static_cast<int64_t>(
-                                   uint64_t { std::to_underlying(runtime::RefKind::Func) }
-                                   | (uint64_t { std::to_underlying(binary::AbstractHeapType::Func) }
-                                      << intermediate::RefWordHeapKindShift))),
-                               immediate(std::to_underlying(OperandWidth::X64)) });
-                _writer.emit(Mnemonic::OrrShiftedX,
-                             { _writer.def(resultOf(index)),
-                               _writer.use(kinds),
-                               _writer.use(address),
-                               immediate(0),
-                               immediate(intermediate::RefWordAddressShift) });
-            }
-                return;
-            case EmitterKind::RefIsNull: {
-                // The kind byte's test, then cset eq: csinc of the zero register on ne.
-                emitRefKindTest(operands[0]);
-                _writer.emit(Mnemonic::CsincW,
-                             { _writer.def(resultOf(index)),
-                               zeroRegister(machine::OperandRole::Use),
-                               zeroRegister(machine::OperandRole::Use),
-                               conditionOperand(ConditionCode::NotEqual) });
             }
                 return;
             case EmitterKind::LoadGlobal:

@@ -535,19 +535,12 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                 std::ranges::for_each(isoline::compiler::arm64::StoreFormTable, add);
             return { forms };
         }
-        case EmitterKind::MemoryBase:
-        case EmitterKind::MemoryBound:
-        case EmitterKind::TableSize:
         case EmitterKind::LoadGlobal:
         case EmitterKind::StoreGlobal: return { { "LdrX" } };
         case EmitterKind::LoadTableElement: return { { "LdurX" } };
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
-        case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
-        case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
-        case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::SharedMemorySize: return { { "AddImmediateX" }, { "LdarX" } };
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
         case EmitterKind::Trap: return { { "Trap" } };
@@ -586,18 +579,11 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallImport:
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
-        case EmitterKind::MemoryBase:
-        case EmitterKind::MemoryBound:
         case EmitterKind::LoadTableElement:
         case EmitterKind::StoreTableElement:
-        case EmitterKind::TableSize:
-        case EmitterKind::TypeId:
-        case EmitterKind::RefFunc:
-        case EmitterKind::RefIsNull:
         case EmitterKind::LoadGlobal:
         case EmitterKind::StoreGlobal:
         case EmitterKind::CallIndirect:
-        case EmitterKind::SharedMemorySize:
         case EmitterKind::Switch:
         case EmitterKind::Return:
         case EmitterKind::Trap:

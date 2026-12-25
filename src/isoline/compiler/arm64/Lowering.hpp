@@ -1455,20 +1455,6 @@ inline constexpr auto AtomicOperationTable = std::to_array<AtomicOperationForms>
 /// The forms of read-modify-write @p operation (Require: Add … Exchange).
 [[nodiscard]] AtomicOperationForms const& atomicOperationForms(binary::AtomicOperation operation) noexcept;
 
-/// One atomic access, as its selection gives it.
-struct AtomicAccess
-{
-    machine::VirtualRegister address {}; ///< Its start: [Xn].
-    uint64_t bytes = 0;                  ///< Its width: 1, 2, 4 or 8.
-    /// Whether it may fault in the guard pages or past a shared memory's committed length: MayFault where a
-    /// guard-page guard left its address, so that each instruction reaching it records a fault site.
-    FaultMode faultMode = FaultMode::CannotFault;
-    uint32_t memory = 0; ///< The memory it accesses: what a fault site names.
-};
-
-/// @p result read from @p access by ldar, zero-extended.
-void atomicLoad(Writer const& writer, AtomicAccess const& access, machine::VirtualRegister result);
-
 /// Where verifyExclusivePairs() found an exclusive pair broken.
 struct ExclusivePairFailure
 {

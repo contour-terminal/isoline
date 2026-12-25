@@ -11157,6 +11157,183 @@ B ?3
 )" },
 });
 
+/// Threads on: a shared memory's size.
+SelectionOptions threadsOptions()
+{
+    auto options = SelectionOptions {};
+    options.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    return options;
+}
+
+/// Sizes, types and function references (#540): memory_base and memory_bound of a second memory, a shared
+/// memory's size, table.size, a call_indirect's type id, ref.func and ref.is_null.
+constexpr auto SizesAndReferences = std::to_array<OldCode>({
+    { "memory.size of memory 1",
+      SelectionRowId::MemoryBound,
+      R"((module (memory 1) (memory 2) (func (result i32) (memory.size 1))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,8]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,8]
+UbfmX vg6:d vg5:u #16 #63
+OrrW vg7:d pg32:u vg6:u
+B ?3
+B ?3
+)" },
+    { "a load of memory 1 reads its base",
+      SelectionRowId::MemoryBase,
+      R"((module (memory 1) (memory 2) (func (param i32) (result i32) (i32.load (local.get 0)) (i32.load 1 (local.get 0)) (i32.add))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg3:d pg32:u vg0:u
+AddImmediateX vg4:d vg3:u #4 #0
+SubsX pg32:d vg4:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg4:u
+CselX vg6:d vg5:u pg32:u #9
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+LdrX vg8:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg9:d [vg8,-,s1,x0,f0,c-,8]
+LdrX vg10:d [vg9,-,s1,x0,f0,c-,0]
+LdrX vg11:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg12:d [vg11,-,s1,x0,f0,c-,8]
+LdrX vg13:d [vg12,-,s1,x0,f0,c-,8]
+AddImmediateX vg14:d vg3:u #4 #0
+SubsX pg32:d vg14:u vg13:u
+TrapIf #8 #4
+AddX vg15:d vg10:u vg14:u
+CselX vg16:d vg15:u pg32:u #9
+LdurW vg17:d [vg16,-,s1,x0,f0,c-,-4]
+AddW vg18:d vg7:u vg17:u
+B ?3
+B ?3
+)" },
+    { "memory.size of a shared memory",
+      SelectionRowId::SharedMemorySize,
+      R"((module (memory 1 2 shared) (func (result i32) (memory.size))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+AddImmediateX vg2:d vg1:u #8 #0
+LdarX vg3:d [vg2,-,s1,x0,f0,c-,0]
+UbfmX vg4:d vg3:u #16 #63
+OrrW vg5:d pg32:u vg4:u
+B ?3
+B ?3
+)",
+      &threadsOptions },
+    { "memory.size of shared memory 1",
+      SelectionRowId::SharedMemorySize,
+      R"((module (memory 1) (memory 1 2 shared) (func (result i32) (memory.size 1))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,8]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,8]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,8]
+LdrX vg7:d [vg6,-,s1,x0,f0,c-,8]
+AddImmediateX vg8:d vg7:u #8 #0
+LdarX vg9:d [vg8,-,s1,x0,f0,c-,0]
+UbfmX vg10:d vg9:u #16 #63
+OrrW vg11:d pg32:u vg10:u
+B ?3
+B ?3
+)",
+      &threadsOptions },
+    { "table.size of table 0",
+      SelectionRowId::TableSize,
+      R"((module (table 1 funcref) (func (result i32) (table.size 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,64]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,8]
+OrrW vg2:d pg32:u vg1:u
+B ?3
+B ?3
+)" },
+    { "table.size of table 1",
+      SelectionRowId::TableSize,
+      R"((module (table 1 funcref) (table 2 externref) (func (result i32) (table.size 1))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,16]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,8]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,8]
+OrrW vg3:d pg32:u vg2:u
+B ?3
+B ?3
+)" },
+    { "call_indirect reads the type id",
+      SelectionRowId::TypeId,
+      R"((module (type $t (func)) (table 1 funcref) (func (call_indirect (type $t) (i32.const 0)))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg0:d #0 #0
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg4:d pg32:u vg0:u
+SubsX pg32:d vg4:u vg3:u
+TrapIfSubject #2 #6 vg4:u
+AddShiftedX vg5:d vg2:u vg4:u #0 #4
+CselX vg6:d vg5:u pg32:u #3
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg7:u #7 vg0:u
+LdrW vg8:d [vg7,-,s1,x0,f0,c-,16]
+LdrX vg9:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg8:u vg10:u
+TrapIf #1 #8
+OrrX vg11:d pg32:u pg27:u
+CallDispatched vg7:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 #0 #0 #0 #0 #0
+RestoreInstanceContext vg11:u
+B ?3
+B ?3
+)" },
+    { "ref.func",
+      SelectionRowId::RefFunc,
+      R"((module (func (result funcref) (ref.func 1)) (func) (elem declare func 1)))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,40]
+LdrW vg1:d [vg0,-,s1,x0,f0,c-,4]
+MoveConstant vg2:d #1 #1
+OrrShiftedX vg3:d vg2:u vg1:u #0 #32
+B ?3
+B ?3
+)" },
+    { "ref.is_null",
+      SelectionRowId::RefIsNull,
+      R"((module (func (param externref) (result i32) (ref.is_null (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "ref.is_null of a funcref",
+      SelectionRowId::RefIsNull,
+      R"((module (func (param funcref) (result i32) (ref.is_null (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -11481,6 +11658,36 @@ TEST_CASE("Arm64Steps.atomicsEmitTheOldCode")
 TEST_CASE("Arm64Steps.referencesEmitTheOldCode")
 {
     checkOldCode(References);
+}
+
+TEST_CASE("Arm64Steps.sizesAndReferencesEmitTheOldCode")
+{
+    checkOldCode(SizesAndReferences);
+}
+
+TEST_CASE("Arm64Steps.contextEntryPastTheScaledReachEmitsTheOldCode")
+{
+    // ref.func of function 4097: its address's offset, 16'388, is past ldr w's scaled reach (4095 words), so
+    // it is made in a register after the address's and read by the register-offset form.
+    auto wat = std::string { "(module (func (result funcref) (ref.func 4097))" };
+    for (auto const function: std::views::iota(0, 4100))
+    {
+        std::ignore = function;
+        wat += " (func)";
+    }
+    wat += " (elem declare func 4097))";
+    auto const cases = std::to_array<OldCode>(
+        { { "ref.func of function 4097", SelectionRowId::RefFunc, wat, R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,40]
+MoveConstant vg2:d #16388 #1
+LdrWRegister vg1:d [vg0,vg2,s1,x0,f0,c-,0]
+MoveConstant vg3:d #1 #1
+OrrShiftedX vg4:d vg3:u vg1:u #0 #32
+B ?3
+B ?3
+)" } });
+    checkOldCode(cases);
 }
 
 TEST_CASE("Arm64Steps.singleStepRowsEmitAsTheLoopDoes")

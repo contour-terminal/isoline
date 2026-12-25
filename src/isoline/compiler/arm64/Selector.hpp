@@ -296,19 +296,12 @@ enum class EmitterKind : uint8_t
     TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
     Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
     Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
-    MemoryBase,       ///< A memory's base through the instance's views.
-    MemoryBound,      ///< A memory's size in bytes through the instance's views.
     LoadTableElement, ///< loadRef().
     StoreTableElement, ///< storeRef().
-    TableSize,         ///< A table's size through its view.
-    TypeId,            ///< A module type's TypeId.
-    RefFunc,           ///< A function's Ref word, from its address.
-    RefIsNull,         ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
     LoadGlobal,        ///< A global's cell read.
     StoreGlobal,       ///< A global's cell written.
     CallIndirect,      ///< A call through loadTableRow's or checkFunctionReference's row
                        ///< (Pseudo::CallDispatched).
-    SharedMemorySize,  ///< A shared memory's length, ldar of its view's bytes.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,
@@ -502,11 +495,14 @@ enum class Comparison : uint8_t
 {
     switch (emitter.kind)
     {
-        case EmitterKind::RefIsNull: return Comparison::RefIsNull;
         case EmitterKind::Steps: {
             auto const row = static_cast<StepRowId>(emitter.parameter);
             if (!comparisonConditionOf(row))
                 return Comparison::None;
+            // ref.is_null's row is a comparison of its kind byte's test, which a branch or a trap folds and a
+            // select does not.
+            if (row == StepRowId::RefIsNull)
+                return Comparison::RefIsNull;
             return comparesFloats(row) ? Comparison::Float : Comparison::Integer;
         }
         default: return Comparison::None;
