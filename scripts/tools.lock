@@ -128,14 +128,14 @@ extension.contour.tree.wit = de74159f1ce27bd95fd922131247285bdad7864e
 
 # The CMake and Ninja the C++ module lanes build with (.github/workflows/build.yml): CMake 4.3 is
 # the modules floor (cmake/IsolineModuleSupport.cmake), and neither runner image ships it.
-cmake.version = 4.3.0
+cmake.version = 4.3.7
 cmake.url = https://github.com/Kitware/CMake/releases/download/v{version}/{archive}
 cmake.archive.x86_64-linux = cmake-{version}-linux-x86_64.tar.gz
 cmake.archive.x86_64-windows = cmake-{version}-windows-x86_64.zip
 cmake.executable.x86_64-linux = cmake-{version}-linux-x86_64/bin/cmake
 cmake.executable.x86_64-windows = cmake-{version}-windows-x86_64/bin/cmake.exe
-cmake.sha256.x86_64-linux = 201bdabe17a54e017f119cffa247648e9c44327e52473c2cc60a88fded94652a
-cmake.sha256.x86_64-windows = 0f664f44eeb5b35b77f83e0984459c0dfa70539bd215c54ae1059604fd4f77ea
+cmake.sha256.x86_64-linux = 86016affd6c4ce1dde66ebcc343d30f5575091a1ae34b7370c024e3d3103e889
+cmake.sha256.x86_64-windows = d2f778a0df40e4bbad7dc23d367bcdac0d9b8c23d6ecb5bd3ccf9702cb2125cf
 
 ninja.version = 1.13.2
 ninja.url = https://github.com/ninja-build/ninja/releases/download/v{version}/{archive}
