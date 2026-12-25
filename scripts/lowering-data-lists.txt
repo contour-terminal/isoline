@@ -710,9 +710,7 @@ arm64:CheckAlignment
 arm64:CheckArrayIndex
 arm64:CheckFunctionReference
 arm64:CheckMemory
-arm64:CheckMemoryContained
 arm64:CheckTable
-arm64:ClampAddress
 arm64:ConvertView
 arm64:CopyArrayInline
 arm64:CountdownPastEntry
@@ -844,7 +842,6 @@ arm64:FusedMultiplyAddF32x4
 arm64:FusedMultiplyAddF64x2
 arm64:FusedNegatedMultiplyAddF32x4
 arm64:FusedNegatedMultiplyAddF64x2
-arm64:GuardAddress
 arm64:HeapBase
 arm64:I16x8Abs
 arm64:I16x8Add
@@ -1041,7 +1038,6 @@ arm64:I8x16Sub
 arm64:I8x16SubSatS
 arm64:I8x16SubSatU
 arm64:I8x16Swizzle
-arm64:InBoundsAddress
 arm64:InterruptFlagAddress
 arm64:Jump
 arm64:LeaveCheckedFrame
@@ -1100,7 +1096,6 @@ arm64:TrapCountdown
 arm64:TrapIf
 arm64:TrapIfCompare
 arm64:TypeId
-arm64:UnguardedAddress
 arm64:V128And
 arm64:V128Andnot
 arm64:V128AnyTrue
@@ -1135,9 +1130,7 @@ x86_64:CheckAlignment
 x86_64:CheckArrayIndex
 x86_64:CheckFunctionReference
 x86_64:CheckMemory
-x86_64:CheckMemoryContained
 x86_64:CheckTable
-x86_64:ClampAddress
 x86_64:ConvertView
 x86_64:CopyArrayInline
 x86_64:CopyMemory
@@ -1380,7 +1373,6 @@ x86_64:FusedNegatedMultiplyAddF32x4
 x86_64:FusedNegatedMultiplyAddF32x4Fma
 x86_64:FusedNegatedMultiplyAddF64x2
 x86_64:FusedNegatedMultiplyAddF64x2Fma
-x86_64:GuardAddress
 x86_64:HeapBase
 x86_64:I16x8Abs
 x86_64:I16x8AbsAvx
@@ -1844,7 +1836,6 @@ x86_64:I8x16SubSatUAvx
 x86_64:I8x16Swizzle
 x86_64:I8x16SwizzleAvx
 x86_64:I8x16SwizzleSsse3
-x86_64:InBoundsAddress
 x86_64:InterruptFlagAddress
 x86_64:Jump
 x86_64:LeaveCheckedFrame
@@ -1908,7 +1899,6 @@ x86_64:TrapCountdown
 x86_64:TrapIf
 x86_64:TrapIfCompare
 x86_64:TypeId
-x86_64:UnguardedAddress
 x86_64:V128And
 x86_64:V128AndAvx
 x86_64:V128AndTernaryLogicAvx512

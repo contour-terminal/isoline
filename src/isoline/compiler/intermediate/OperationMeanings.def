@@ -389,3 +389,53 @@ ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemoryIndex, 10, OutOfBoundsMemoryAccess
     return trappingTerms(meaning::add(base, meaning::add(index, offset)),
                          meaning::bitNot(meaning::unsignedLess(index, bound)));
 }))
+
+// check_memory_contained(index, base, bound) [memory, offset, span]: guardMemoryAccess(I32, …)'s body, built
+// term by term. The index is guardedIndexOf(I32, …); it traps where index + offset + span, taken without
+// wrapping (here at 128 bits), passes the bound, and gives base + index + offset otherwise. Its index is an
+// I32's (a 32-bit memory's, the only kind the layout contains).
+ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemoryContained, 24, OutOfBoundsMemoryAccess, ([](auto& build) {
+    auto const index = meaning::zeroExtend(meaning::extract(build.variable(operationVariableOf(0), 64), 31, 0), 64);
+    auto const base = build.variable(operationVariableOf(1), 64);
+    auto const bound = build.variable(operationVariableOf(2), 64);
+    auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
+    auto const span = build.variable(operationVariableOf(ImmediateField::Span), 64);
+    auto const end = meaning::add(meaning::add(meaning::zeroExtend(index, 128), meaning::zeroExtend(offset, 128)),
+                                  meaning::zeroExtend(span, 128));
+    return trappingTerms(meaning::add(base, meaning::add(index, offset)),
+                         meaning::unsignedLess(meaning::zeroExtend(bound, 128), end));
+}))
+
+// guard_address(address) [offset]: the address moved on by the offset, which its dominating check covered
+// (guardCovers()). It traps nowhere; the select that keeps a clamped 0 at 0 is the Spectre clamp, not the
+// meaning.
+ISOLINE_OPERATION_MEANING(GuardAddress, 3, ([](auto& build) {
+    return operationTerms(meaning::add(build.variable(operationVariableOf(0), 64),
+                                       build.variable(operationVariableOf(ImmediateField::Offset), 64)));
+}))
+
+// in_bounds_address(base) [memory, offset, span]: base + offset, an access within the memory's declared
+// minimum (liesWithin()); it traps nowhere.
+ISOLINE_OPERATION_MEANING(InBoundsAddress, 3, ([](auto& build) {
+    return operationTerms(meaning::add(build.variable(operationVariableOf(0), 64),
+                                       build.variable(operationVariableOf(ImmediateField::Offset), 64)));
+}))
+
+// clamp_address(index, base, dominating) [memory, offset, span]: guardMemoryIndex()'s value past the base,
+// base + index + offset, the index guardedIndexOf(I32, …); the dominating guard compared it, so it traps
+// nowhere.
+ISOLINE_OPERATION_MEANING(ClampAddress, 7, ([](auto& build) {
+    auto const index = meaning::zeroExtend(meaning::extract(build.variable(operationVariableOf(0), 64), 31, 0), 64);
+    auto const base = build.variable(operationVariableOf(1), 64);
+    auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
+    return operationTerms(meaning::add(base, meaning::add(index, offset)));
+}))
+
+// unguarded_address(index, base[, bound]) [memory, offset, span]: base + index + offset, the index
+// guardedIndexOf(I32, …); the layout's reservation and guard hold every index, so it traps nowhere.
+ISOLINE_OPERATION_MEANING(UnguardedAddress, 7, ([](auto& build) {
+    auto const index = meaning::zeroExtend(meaning::extract(build.variable(operationVariableOf(0), 64), 31, 0), 64);
+    auto const base = build.variable(operationVariableOf(1), 64);
+    auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
+    return operationTerms(meaning::add(base, meaning::add(index, offset)));
+}))

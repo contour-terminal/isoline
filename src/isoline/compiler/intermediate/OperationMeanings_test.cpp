@@ -496,3 +496,80 @@ TEST_CASE("OperationMeanings.everyIntegerOperationHasAMeaning")
     // The table above checks each of them, and nothing else.
     CHECK(integerOperations == IntegerRows.size());
 }
+
+TEST_CASE("OperationMeanings.checkMemoryContainedAgreesWithGuards")
+{
+    // Its trap condition is !guardMemoryAccess(I32, ...) on the edges of index, offset, span and bound (the
+    // index's high half ignored, an end past 2^64 trapping), its result base + *guardMemoryAccess(...).
+    using isoline::compiler::intermediate::guardMemoryAccess;
+    using isoline::compiler::intermediate::Type;
+    auto const row = meaningOf(Operation::CheckMemoryContained);
+    REQUIRE(row.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trap == TrapCode::OutOfBoundsMemoryAccess);
+    constexpr auto Base = uint64_t { 0x7000'0000'0000 };
+    auto variables = Variables {};
+    for (auto const bound:
+         { uint64_t { 0 }, uint64_t { 4 }, uint64_t { 0x1'0000 }, uint64_t { 0xFFFF'FFFF } })
+        for (auto const index: { uint64_t { 0 },
+                                 bound - 1,
+                                 bound,
+                                 uint64_t { 0xFFFF'FFFF },
+                                 uint64_t { 0xDEAD'BEEF'0000'0010 } })
+            for (auto const offset: { uint64_t { 0 }, uint64_t { 16 }, uint64_t { 0xFFFF'FFFF'FFFF'FFF0 } })
+                for (auto const span: { uint64_t { 1 }, uint64_t { 4 }, uint64_t { 16 } })
+                {
+                    variables[operationVariableOf(0)] = word(index);
+                    variables[operationVariableOf(1)] = word(Base);
+                    variables[operationVariableOf(2)] = word(bound);
+                    variables[operationVariableOf(ImmediateField::Offset)] = word(offset);
+                    variables[operationVariableOf(ImmediateField::Span)] = word(span);
+                    auto const guarded = guardMemoryAccess(Type::I32, index, offset, span, bound);
+                    CAPTURE(index, offset, span, bound);
+                    CHECK(evaluate(row->nodes, *row->trapsWhen, variables)
+                          == BitVector { .low = guarded.has_value() ? 0U : 1U, .width = 1 });
+                    if (guarded.has_value())
+                        CHECK(resultOf(*row, variables) == word(Base + *guarded));
+                }
+}
+
+TEST_CASE("OperationMeanings.addressGuardsAgreeWithGuards")
+{
+    // The guards that compare nothing trap nowhere. clampAddress and unguardedAddress give base +
+    // guardMemoryIndex()'s value (its index an I32's low 32 bits) wherever that has one; guardAddress and
+    // inBoundsAddress their pointer + offset.
+    auto variables = Variables {};
+    constexpr auto Base = uint64_t { 0x7000'0000'0000 };
+    for (auto const operation: { Operation::ClampAddress, Operation::UnguardedAddress })
+    {
+        auto const row = meaningOf(operation);
+        REQUIRE(row.has_value());
+        CHECK_FALSE(row->trapsWhen.has_value());
+        for (auto const index:
+             { uint64_t { 0 }, uint64_t { 0xFFFF'FFFE }, uint64_t { 0xDEAD'BEEF'0000'0010 } })
+            for (auto const offset: { uint64_t { 0 }, uint64_t { 16 }, uint64_t { 0x7FFF'FFFF } })
+            {
+                variables[operationVariableOf(0)] = word(index);
+                variables[operationVariableOf(1)] = word(Base);
+                variables[operationVariableOf(ImmediateField::Offset)] = word(offset);
+                auto const guarded = guardMemoryIndex(index, offset, 0xFFFF'FFFF);
+                REQUIRE(guarded.has_value());
+                CAPTURE(index, offset);
+                CHECK(resultOf(*row, variables) == word(Base + *guarded));
+            }
+    }
+    for (auto const operation: { Operation::GuardAddress, Operation::InBoundsAddress })
+    {
+        auto const row = meaningOf(operation);
+        REQUIRE(row.has_value());
+        CHECK_FALSE(row->trapsWhen.has_value());
+        for (auto const pointer: { uint64_t { 0 }, Base, ~uint64_t { 0 } })
+            for (auto const offset: { uint64_t { 0 }, uint64_t { 4 }, uint64_t { 0x7FFF'FFFF } })
+            {
+                variables[operationVariableOf(0)] = word(pointer);
+                variables[operationVariableOf(ImmediateField::Offset)] = word(offset);
+                CAPTURE(pointer, offset);
+                CHECK(resultOf(*row, variables) == word(pointer + offset));
+            }
+    }
+}
