@@ -277,7 +277,6 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 enum class EmitterKind : uint8_t
 {
     Nothing,            ///< Emits nothing: a removed instruction.
-    FloatConstant,      ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().

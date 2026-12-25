@@ -452,8 +452,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return {};
-        case EmitterKind::FloatConstant:
-            return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
         case EmitterKind::HighHalf: return { { form }, { alternate } };
         case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
         case EmitterKind::CopySign:
@@ -595,7 +593,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::FloatConstant:
         case EmitterKind::CopySign:
         case EmitterKind::CanonicalizeNan:
         case EmitterKind::BitTestBranch:

@@ -22,6 +22,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
@@ -82,6 +83,10 @@ enum class ImmediateTransform : uint8_t
     /// Operand `a`'s constant modulo the selection row's lane bits (StepInputs::laneBits, emitters::steps()'s
     /// `lanes`), which the interpreter passes as the width: a vector shift's count, as Wasm takes it.
     LaneAmount,
+    /// fmov's 8-bit immediate for the f32 immediate `a`'s low 32 bits (encodeFloatImmediate()): the row's
+    /// fact (ImmediateEncodes) says it encodes.
+    FloatImmediateSingle,
+    FloatImmediateDouble, ///< fmov's 8-bit immediate for the f64 immediate `a`.
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -348,6 +353,12 @@ enum class ImmediateSource : uint8_t
         case ImmediateTransform::ElementShift: return std::countr_zero(value);
         case ImmediateTransform::ElementEnd:
             return static_cast<int64_t>(garbagecollection::ArrayHeaderBytes + value);
+        case ImmediateTransform::FloatImmediateSingle:
+            return encodeFloatImmediate(
+                       static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(value))))
+                .value_or(0);
+        case ImmediateTransform::FloatImmediateDouble:
+            return encodeFloatImmediate(std::bit_cast<double>(value)).value_or(0);
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -391,7 +402,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::LaneIsHalfword,
                                                        machine::Fact::LaneIsWord,
                                                        machine::Fact::SignExtends,
-                                                       machine::Fact::ScalarIsFloat };
+                                                       machine::Fact::ScalarIsFloat,
+                                                       machine::Fact::ImmediateIsZero };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
