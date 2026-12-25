@@ -22,9 +22,9 @@
 
 set -eu
 
-# The image is pinned by its multi-arch manifest digest (debian:trixie as of 2026-11-26), so the base
+# The image is pinned by its multi-arch manifest digest (debian:trixie as of 2026-12-25), so the base
 # system is reproducible; apt-get still installs the packages current in the trixie archive.
-image="docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2"
+image="docker.io/library/debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c"
 packages="libc6-dev libstdc++-14-dev libgcc-14-dev linux-libc-dev"
 
 refresh=no

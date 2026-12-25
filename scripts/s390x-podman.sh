@@ -21,9 +21,9 @@
 
 set -eu
 
-# The image is pinned by its multi-arch manifest digest (ubuntu:24.04 as of 2026-08-17), so the base
+# The image is pinned by its multi-arch manifest digest (ubuntu:24.04 as of 2026-12-25), so the base
 # system is reproducible; apt-get still installs the packages current in the noble archive.
-base="docker.io/library/ubuntu:24.04@sha256:33ceb71981b602c1a7443a53469e4dba065f7503eab3078a2d7a57a2ab987517"
+base="docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
 # binutils and pkgconf: tests/c reads the C library's exports with the host's nm and checks its pkg-config file,
 # tools a GitHub runner has preinstalled.
 # CMake is not among them: noble's (3.28) knows no C++26 dialect, so the run fetches the CMake tools.lock pins.
