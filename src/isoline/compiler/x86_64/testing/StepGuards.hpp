@@ -302,7 +302,7 @@ struct FunctionReferenceCheck
     if (check.spectre == SpectreGuard::Enabled)
         facts = facts.with(Fact::SpectreGuard);
     if (check.nullness == intermediate::Nullness::NonNull)
-        facts = facts.with(Fact::ReferenceNonNull);
+        facts = facts.with(Fact::ReferenceTypedNonNull);
     auto selection = GivenSelection { machine::VirtualRegister {}, check.rows };
     auto const operands = std::array { check.reference };
     auto const immediates =

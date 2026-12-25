@@ -39,21 +39,29 @@ enum class Fact : uint8_t
     /// The offset plus the access's span, saturated at 2^64 - 1 (intermediate::staticEndOverflows()), fits
     /// the target's address displacement (x86-64's checkMemory end).
     EndFitsDisplacement,
-    DivisionByShift,         ///< A division by a constant is a shift: the divisor is a power of two.
-    DivisionAddsBack,        ///< A division by a constant multiplies, then adds the dividend back.
-    ShiftIsZero,             ///< A division by a constant's final shift is 0: the divisor is 1.
+    /// A division by a constant divides by a power of two: a shift (machine::UnsignedDivisionKind::Shift).
+    DivisionByShift,
+    /// A division by a constant adds the dividend back to its product's high half: its multiplier has 33 bits
+    /// (machine::UnsignedDivisionKind::MultiplyAdd).
+    DivisionAddsBack,
+    DivisorIsOne,            ///< A division by a constant divides by 1 (its plan's final shift is 0).
     MultiplierFitsImmediate, ///< A division by a constant's multiplier fits a signed 32-bit immediate.
-    FloatType,               ///< The instruction's type is a scalar float's (f32, f64).
-    VectorType,              ///< The instruction's type is v128.
+    ResultIsFloat,           ///< The instruction's result is a scalar float (f32 or f64).
+    ResultIsVector,          ///< The instruction's result is a v128.
     VexEncoding,             ///< The function's vector forms are VEX's, not the legacy SSE ones.
-    Index64,                 ///< The guard's index is an i64: its memory's address type is I64.
-    /// The guard's trap code names its index as the trap's subject (UndefinedElement, UninitializedElement).
+    Index64,                 ///< The guard's index is an i64: read whole, never zero-extended.
+    /// The guard's trap code names its index as the trap's subject (runtime::Trap::subject: UndefinedElement,
+    /// UninitializedElement).
     TrapNamesSubject,
-    ReferenceNonNull, ///< The guarded reference is proved not null (intermediate::Nullness::NonNull).
-    WideElement,   ///< The array's element is 16 bytes wide, which no scale addresses: the index is shifted.
-    AccessIsByte,  ///< The access is one byte wide: always aligned.
-    OffsetAligned, ///< The static offset is a multiple of the access's span: the index alone decides
-                   ///< alignment.
+    /// The guarded reference's type proves it not null (its immediate intermediate::Nullness::NonNull).
+    ReferenceTypedNonNull,
+    /// The guarded reference is known not to be null by a test: a trapIf or branch on its ref.is_null before
+    /// it (arm64's isKnownNonNull()).
+    ReferenceTestedNonNull,
+    WideElement, ///< The array's element is 16 bytes wide, which no scale addresses: the index is shifted.
+    SpanIsOne,   ///< An alignment check's span is 1 byte: every address is aligned.
+    /// The static offset is a multiple of the alignment check's span: the index alone decides alignment.
+    OffsetAlignedToSpan,
     /// The instruction a row folds is its first operand, not its second (arm64's shifted-register and
     /// multiply-accumulate forms of a commuting root).
     FirstOperandFolded,
@@ -66,14 +74,13 @@ enum class Fact : uint8_t
     SpanEncodes,  ///< A memory check's offset + size encodes as an add immediate as it is.
     IndexWidened, ///< A memory check's index is zero-extended already: a W write's, or its checks' shared
                   ///< one.
-    DivisorIsOne = ShiftIsZero,          ///< arm64's synonym, until the reconciliation (#536).
-    ResultIsFloat = FloatType,           ///< arm64's synonym, until the reconciliation (#536).
-    ResultIsVector = VectorType,         ///< arm64's synonym, until the reconciliation (#536).
-    SpanIsOne = AccessIsByte,            ///< arm64's synonym, until the reconciliation (#536).
-    OffsetAlignedToSpan = OffsetAligned, ///< arm64's synonym, until the reconciliation (#536).
-    IndexIsWide = Index64,               ///< arm64's synonym, until the reconciliation (#536).
-    TrapHasSubject = TrapNamesSubject,   ///< arm64's synonym, until the reconciliation (#536).
 };
+
+/// The last Fact: a Facts holds one bit per Fact.
+inline constexpr auto LastFact = Fact::IndexWidened;
+
+static_assert(std::to_underlying(LastFact) < 32,
+              "Facts holds a bit per Fact in 32 bits: widen it (#528's E1)");
 
 /// A set of Facts: one bit per Fact.
 class Facts
@@ -198,12 +205,94 @@ enum class Slot : uint8_t
 /// The number of Slot enumerators.
 inline constexpr auto SlotCount = std::size_t { std::to_underlying(Slot::None) + 1U };
 
+/// What a Slot names: a register of a class, or a value that is no register. A target classifies a slot by
+/// its kind, never by its position among the enumerators, which every target's additions move.
+enum class SlotKind : uint8_t
+{
+    Value,   ///< No register: an immediate, a condition, an address, a pool entry, a folded load, or None.
+    Result,  ///< The instruction's result, a register of its type.
+    Operand, ///< A register of the instruction's operands, defined before the first step.
+    /// A register defined before the first step that isWellFormed() does not track (arm64's folded operands).
+    Entry,
+    General, ///< A general-purpose register a step defines: a temporary, or an instruction's second result.
+    Float,   ///< A floating-point temporary.
+    Vector,  ///< A vector temporary.
+};
+
+/// One row of SlotKinds.
+struct SlotKindRow
+{
+    Slot slot;     ///< The slot; equal to the row's index.
+    SlotKind kind; ///< What it names.
+};
+
+/// The kind of every Slot, at the index of its enumerator.
+inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
+    { .slot = Slot::Result, .kind = SlotKind::Result },
+    { .slot = Slot::Operand0, .kind = SlotKind::Operand },
+    { .slot = Slot::Operand1, .kind = SlotKind::Operand },
+    { .slot = Slot::Operand2, .kind = SlotKind::Operand },
+    { .slot = Slot::Operand3, .kind = SlotKind::Operand },
+    { .slot = Slot::General0, .kind = SlotKind::General },
+    { .slot = Slot::General1, .kind = SlotKind::General },
+    { .slot = Slot::General2, .kind = SlotKind::General },
+    { .slot = Slot::General3, .kind = SlotKind::General },
+    { .slot = Slot::General4, .kind = SlotKind::General },
+    { .slot = Slot::General5, .kind = SlotKind::General },
+    { .slot = Slot::General6, .kind = SlotKind::General },
+    { .slot = Slot::General7, .kind = SlotKind::General },
+    { .slot = Slot::Float0, .kind = SlotKind::Float },
+    { .slot = Slot::Float1, .kind = SlotKind::Float },
+    { .slot = Slot::Float2, .kind = SlotKind::Float },
+    { .slot = Slot::Float3, .kind = SlotKind::Float },
+    { .slot = Slot::Vector0, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector1, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector2, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector3, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector4, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector5, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector6, .kind = SlotKind::Vector },
+    { .slot = Slot::Vector7, .kind = SlotKind::Vector },
+    { .slot = Slot::Immediate, .kind = SlotKind::Value },
+    { .slot = Slot::InstructionImmediate, .kind = SlotKind::Value },
+    { .slot = Slot::Condition, .kind = SlotKind::Value },
+    { .slot = Slot::Memory, .kind = SlotKind::Value },
+    { .slot = Slot::ClampZero, .kind = SlotKind::Value },
+    { .slot = Slot::Pool, .kind = SlotKind::Value },
+    { .slot = Slot::General8, .kind = SlotKind::General },
+    { .slot = Slot::General9, .kind = SlotKind::General },
+    { .slot = Slot::General10, .kind = SlotKind::General },
+    { .slot = Slot::General11, .kind = SlotKind::General },
+    { .slot = Slot::Result1, .kind = SlotKind::General },
+    { .slot = Slot::FoldedLoad, .kind = SlotKind::Value },
+    { .slot = Slot::OperandAddress, .kind = SlotKind::Value },
+    { .slot = Slot::Folded0, .kind = SlotKind::Entry },
+    { .slot = Slot::Folded1, .kind = SlotKind::Entry },
+    { .slot = Slot::None, .kind = SlotKind::Value },
+});
+
+static_assert(
+    [] {
+        if (SlotKinds.size() != SlotCount)
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 0 }, SlotKinds.size()))
+            if (std::to_underlying(SlotKinds[index].slot) != index)
+                return false;
+        return true;
+    }(),
+    "SlotKinds must hold one row per Slot, at the index of its enumerator");
+
+/// @return What @p slot names.
+[[nodiscard]] constexpr SlotKind slotKindOf(Slot slot) noexcept
+{
+    return SlotKinds[std::to_underlying(slot)].kind;
+}
+
 /// @return Whether @p slot names a register, whose definition isWellFormed() tracks.
 [[nodiscard]] constexpr bool isRegisterSlot(Slot slot) noexcept
 {
-    auto const at = std::to_underlying(slot);
-    return at <= std::to_underlying(Slot::Vector7)
-           || (at >= std::to_underlying(Slot::General8) && at <= std::to_underlying(Slot::Result1));
+    auto const kind = slotKindOf(slot);
+    return kind != SlotKind::Value && kind != SlotKind::Entry;
 }
 
 static_assert(std::to_underlying(Slot::None) < 64, "a set of slots is one bit per Slot of a 64-bit word");

@@ -2697,9 +2697,8 @@ namespace
                     facts = facts.with(machine::Fact::OffsetAlignedToSpan);
             }
             // A guard's index is an i64, read whole; or an i32 whose high half a W write left 0.
-            if (named.contains(machine::Fact::IndexIsWide)
-                && _function.typeOf(operandsOf(index)[0]) == Type::I64)
-                facts = facts.with(machine::Fact::IndexIsWide);
+            if (named.contains(machine::Fact::Index64) && _function.typeOf(operandsOf(index)[0]) == Type::I64)
+                facts = facts.with(machine::Fact::Index64);
             if (named.contains(machine::Fact::HighHalfZero) && isZeroExtendedI32(operandsOf(index)[0]))
                 facts = facts.with(machine::Fact::HighHalfZero);
             // A memory check's form (memoryCheckFactsOf()).
@@ -2707,14 +2706,14 @@ namespace
                     machine::Fact::EndIsAWordAdd, machine::Fact::SpanEncodes, machine::Fact::IndexWidened }))
                 facts = facts.unitedWith(memoryCheckFactsAt(index));
             // A test earlier ruled the reference out as null.
-            if (named.contains(machine::Fact::ReferenceNonNull)
+            if (named.contains(machine::Fact::ReferenceTestedNonNull)
                 && isKnownNonNull(operandsOf(index)[0], index))
-                facts = facts.with(machine::Fact::ReferenceNonNull);
+                facts = facts.with(machine::Fact::ReferenceTestedNonNull);
             // The trap code the instruction carries names a subject.
-            if (named.contains(machine::Fact::TrapHasSubject)
+            if (named.contains(machine::Fact::TrapNamesSubject)
                 && trapNamesASubject(static_cast<runtime::TrapCode>(
                     immediateFieldOf(index, intermediate::ImmediateField::Trap))))
-                facts = facts.with(machine::Fact::TrapHasSubject);
+                facts = facts.with(machine::Fact::TrapNamesSubject);
             // A guard clamps where its operation's guard needs a select; a guardAddress where its root's
             // does.
             if (named.contains(machine::Fact::SpectreGuard))

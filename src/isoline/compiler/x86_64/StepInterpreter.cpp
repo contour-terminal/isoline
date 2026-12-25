@@ -96,7 +96,6 @@ namespace
             auto& reserved = _reserved[std::to_underlying(slot)];
             if (reserved)
                 return *std::exchange(reserved, std::nullopt);
-            auto const at = std::to_underlying(slot);
             if (slot == Slot::Result)
                 switch (_inputs.result)
                 {
@@ -104,11 +103,17 @@ namespace
                     case ResultClass::Float: return _writer.vector();
                     case ResultClass::Wide: return _writer.wide();
                 }
-            if (at >= std::to_underlying(Slot::Float0) && at <= std::to_underlying(Slot::Float3))
-                return _writer.vector();
-            if (at >= std::to_underlying(Slot::Vector0) && at <= std::to_underlying(Slot::Vector7))
-                return _writer.wide();
-            Require(machine::isRegisterSlot(slot) && at >= std::to_underlying(Slot::General0));
+            switch (machine::slotKindOf(slot))
+            {
+                case machine::SlotKind::Float: return _writer.vector();
+                case machine::SlotKind::Vector: return _writer.wide();
+                case machine::SlotKind::General: return _writer.general();
+                case machine::SlotKind::Result:
+                case machine::SlotKind::Operand:
+                case machine::SlotKind::Entry:
+                case machine::SlotKind::Value: break;
+            }
+            Require(false); // uncovered(exhaustive-switch)
             return _writer.general();
         }
 

@@ -2487,7 +2487,7 @@ namespace
               .fact = machine::Fact::TrapNamesSubject,
               .holds = [](std::span<uint64_t const> immediates) { return namesSubject(immediates[2]); } },
             { .operation = Operation::CheckFunctionReference,
-              .fact = machine::Fact::ReferenceNonNull,
+              .fact = machine::Fact::ReferenceTypedNonNull,
               .holds =
                   [](std::span<uint64_t const> immediates) {
                       return immediates[1] == std::to_underlying(intermediate::Nullness::NonNull);
@@ -2496,10 +2496,10 @@ namespace
               .fact = machine::Fact::WideElement,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 16; } },
             { .operation = Operation::CheckAlignment,
-              .fact = machine::Fact::AccessIsByte,
+              .fact = machine::Fact::SpanIsOne,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[2] == 1; } },
             { .operation = Operation::CheckAlignment,
-              .fact = machine::Fact::OffsetAligned,
+              .fact = machine::Fact::OffsetAlignedToSpan,
               .holds =
                   [](std::span<uint64_t const> immediates) {
                       return immediates[2] != 0 && (immediates[1] & (immediates[2] - 1)) == 0;
@@ -2539,9 +2539,9 @@ namespace
                      && _writer.highHalfOf(registers[0]) == HighHalf::Zero)
                 facts = facts.with(Fact::HighHalfZero);
             if (instruction.type == Type::F32 || instruction.type == Type::F64)
-                facts = facts.with(Fact::FloatType);
+                facts = facts.with(Fact::ResultIsFloat);
             if (instruction.type == Type::V128)
-                facts = facts.with(Fact::VectorType);
+                facts = facts.with(Fact::ResultIsVector);
             if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
             // A guard's index, by its GuardTable row: an i64 of a 64-bit memory or table.
@@ -2584,8 +2584,8 @@ namespace
                 facts = facts.with(Fact::DivisionByShift);
             if (plan->kind == machine::UnsignedDivisionKind::MultiplyAdd)
                 facts = facts.with(Fact::DivisionAddsBack);
-            if (plan->shift == 0)
-                facts = facts.with(Fact::ShiftIsZero);
+            if (plan->divisor == 1)
+                facts = facts.with(Fact::DivisorIsOne);
             if (plan->multiplier <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
                 facts = facts.with(Fact::MultiplierFitsImmediate);
             return facts;
