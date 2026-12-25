@@ -3145,6 +3145,625 @@ B ?3
 )" },
 });
 
+/// A selection without the passes, under @p Spectre and @p Barrier.
+template <SpectreGuard Spectre, SpeculationBarrier Barrier>
+SelectionOptions spectreOptions()
+{
+    auto options = SelectionOptions {};
+    options.spectre = Spectre;
+    options.speculationBarrier = Barrier;
+    return options;
+}
+
+/// A guard-page layout of 4 GiB with arm64's straddling stores, which may tear: a wide store's check is
+/// contained (runtime::BoundsStrategy::Contained).
+SelectionOptions containedOptions()
+{
+    auto options = SelectionOptions { .frame = testing::FrameRewrite::None };
+    options.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    options.translation.storeAtomicity =
+        isoline::runtime::storeFaultAtomicityOf(isoline::platform::Architecture::Arm64);
+    return options;
+}
+
+/// A call_indirect through table 0 of a type of no parameters.
+constexpr auto CallIndirect = std::string_view {
+    R"((module (type $t (func (result i32))) (table 1 funcref) (func (param i32) (result i32) (call_indirect (type $t) (local.get 0)))))"
+};
+
+/// A call_ref of a nullable reference.
+constexpr auto CallReference = std::string_view {
+    R"((module (type $t (func (result i32))) (func (param (ref null $t)) (result i32) (call_ref $t (local.get 0)))))"
+};
+
+/// The table guards: checkTable and loadTableRow, of an index whose high half is unknown, zero, or an i64's,
+/// of table 0 and another, a slot trap and an access trap, clamped and not.
+constexpr auto TableGuards = std::to_array<OldCode>({
+    { "call_indirect, clamped", SelectionRowId::LoadTableRow, CallIndirect, R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg4:d pg32:u vg0:u
+SubsX pg32:d vg4:u vg3:u
+TrapIfSubject #2 #6 vg4:u
+AddShiftedX vg5:d vg2:u vg4:u #0 #4
+CselX vg6:d vg5:u pg32:u #3
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg7:u #7 vg0:u
+LdrW vg8:d [vg7,-,s1,x0,f0,c-,16]
+LdrX vg9:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg8:u vg10:u
+TrapIf #1 #8
+OrrX vg11:d pg32:u pg27:u
+CallDispatched vg7:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg12:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg11:u
+B ?3
+B ?3
+)" },
+    { "call_indirect, unclamped",
+      SelectionRowId::LoadTableRow,
+      CallIndirect,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg4:d pg32:u vg0:u
+SubsX pg32:d vg4:u vg3:u
+TrapIfSubject #2 #6 vg4:u
+AddShiftedX vg5:d vg2:u vg4:u #0 #4
+LdurX vg6:d [vg5,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg6:u #7 vg0:u
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,16]
+LdrX vg8:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg9:d [vg8,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg7:u vg9:u
+TrapIf #1 #8
+OrrX vg10:d pg32:u pg27:u
+CallDispatched vg6:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg11:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg10:u
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "call_indirect, clamped with a barrier",
+      SelectionRowId::CheckTable,
+      CallIndirect,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg4:d pg32:u vg0:u
+SubsX pg32:d vg4:u vg3:u
+TrapIfSubject #2 #6 vg4:u
+AddShiftedX vg5:d vg2:u vg4:u #0 #4
+CselX vg6:d vg5:u pg32:u #3
+Csdb
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg7:u #7 vg0:u
+LdrW vg8:d [vg7,-,s1,x0,f0,c-,16]
+LdrX vg9:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg8:u vg10:u
+TrapIf #1 #8
+OrrX vg11:d pg32:u pg27:u
+CallDispatched vg7:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg12:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg11:u
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "an index whose high half is zero",
+      SelectionRowId::CheckTable,
+      R"((module (type $t (func (result i32))) (table 1 funcref) (func (param i32) (result i32) (call_indirect (type $t) (i32.add (local.get 0) (i32.const 1))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddImmediateW vg1:d vg0:u #1 #0
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+SubsX pg32:d vg1:u vg4:u
+TrapIfSubject #2 #6 vg1:u
+AddShiftedX vg5:d vg3:u vg1:u #0 #4
+CselX vg6:d vg5:u pg32:u #3
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg7:u #7 vg1:u
+LdrW vg8:d [vg7,-,s1,x0,f0,c-,16]
+LdrX vg9:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg8:u vg10:u
+TrapIf #1 #8
+OrrX vg11:d pg32:u pg27:u
+CallDispatched vg7:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg12:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg11:u
+B ?3
+B ?3
+)" },
+    { "a 64-bit table's",
+      SelectionRowId::CheckTable,
+      R"((module (type $t (func (result i32))) (table i64 1 funcref) (func (param i64) (result i32) (call_indirect (type $t) (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubsX pg32:d vg0:u vg3:u
+TrapIfSubject #2 #6 vg0:u
+AddShiftedX vg4:d vg2:u vg0:u #0 #4
+CselX vg5:d vg4:u pg32:u #3
+LdurX vg6:d [vg5,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg6:u #7 vg0:u
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,16]
+LdrX vg8:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg9:d [vg8,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg7:u vg9:u
+TrapIf #1 #8
+OrrX vg10:d pg32:u pg27:u
+CallDispatched vg6:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg11:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg10:u
+B ?3
+B ?3
+)" },
+    { "a second table's",
+      SelectionRowId::CheckTable,
+      R"((module (type $t (func (result i32))) (table 1 funcref) (table $u 1 funcref) (func (param i32) (result i32) (call_indirect $u (type $t) (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,16]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,8]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIfSubject #2 #6 vg5:u
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+CselX vg7:d vg6:u pg32:u #3
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,8]
+TrapIfZeroSubject vg8:u #7 vg0:u
+LdrW vg9:d [vg8,-,s1,x0,f0,c-,16]
+LdrX vg10:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg11:d [vg10,-,s1,x0,f0,c-,0]
+SubsW pg32:d vg9:u vg11:u
+TrapIf #1 #8
+OrrX vg12:d pg32:u pg27:u
+CallDispatched vg8:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg13:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg12:u
+B ?3
+B ?3
+)" },
+    { "table.get, an access trap",
+      SelectionRowId::CheckTable,
+      R"((module (table 1 externref) (func (param i32) (result externref) (table.get 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg4:d pg32:u vg0:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #2 #5
+AddShiftedX vg5:d vg2:u vg4:u #0 #4
+CselX vg6:d vg5:u pg32:u #3
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+});
+
+/// The function reference checks: of a reference that may be null and of one known not to be, clamped and
+/// not.
+constexpr auto FunctionReferenceChecks = std::to_array<OldCode>({
+    { "call_ref, clamped", SelectionRowId::CheckFunctionReference, CallReference, R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg2:d [pg28,-,s1,x0,f0,c-,92]
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #9
+UbfmX vg3:d vg0:u #32 #63
+AddShiftedX vg4:d vg1:u vg3:u #0 #5
+SubsX pg32:d vg3:u vg2:u
+CselX vg5:d vg4:u pg32:u #3
+OrrX vg6:d pg32:u pg27:u
+CallDispatched vg5:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg7:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg6:u
+B ?3
+B ?3
+)" },
+    { "call_ref, unclamped",
+      SelectionRowId::CheckFunctionReference,
+      CallReference,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg28,-,s1,x0,f0,c-,56]
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #9
+UbfmX vg2:d vg0:u #32 #63
+AddShiftedX vg3:d vg1:u vg2:u #0 #5
+OrrX vg4:d pg32:u pg27:u
+CallDispatched vg3:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg5:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg4:u
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "call_ref, clamped with a barrier",
+      SelectionRowId::CheckFunctionReference,
+      CallReference,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg2:d [pg28,-,s1,x0,f0,c-,92]
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #9
+UbfmX vg3:d vg0:u #32 #63
+AddShiftedX vg4:d vg1:u vg3:u #0 #5
+SubsX pg32:d vg3:u vg2:u
+CselX vg5:d vg4:u pg32:u #3
+Csdb
+OrrX vg6:d pg32:u pg27:u
+CallDispatched vg5:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg7:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg6:u
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "a reference known not to be null",
+      SelectionRowId::CheckFunctionReference,
+      R"((module (type $t (func (result i32))) (func (param (ref null $t)) (result i32) (call_ref $t (ref.as_non_null (local.get 0))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #10
+LdrX vg1:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg2:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg3:d vg0:u #32 #63
+AddShiftedX vg4:d vg1:u vg3:u #0 #5
+SubsX pg32:d vg3:u vg2:u
+CselX vg5:d vg4:u pg32:u #3
+OrrX vg6:d pg32:u pg27:u
+CallDispatched vg5:u #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 #0 ?6 vg7:d #0 #0 #0 #0 #0
+RestoreInstanceContext vg6:u
+B ?3
+B ?3
+)" },
+});
+
+/// A load of a 64-bit memory at offset 4.
+constexpr auto Memory64Load = std::string_view {
+    R"((module (memory i64 1) (func (param i64) (result i32) (i32.load offset=4 (local.get 0)))))"
+};
+
+/// The memory checks: of a 64-bit memory; of a 32-bit one by its forms, an end of one W add, of a widened
+/// index (its own, a W write's, or its checks' shared), of a constant span, index-clamped; the address
+/// folded; clamped and not; and the contained store check.
+constexpr auto MemoryChecks = std::to_array<OldCode>({
+    { "a 64-bit memory's, clamped", SelectionRowId::CheckMemory, Memory64Load, R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #8 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "a 64-bit memory's, unclamped",
+      SelectionRowId::CheckMemory,
+      Memory64Load,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #8 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "a 64-bit memory's, clamped with a barrier",
+      SelectionRowId::CheckMemory,
+      Memory64Load,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #8 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+Csdb
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "a 64-bit memory's, folded into its access",
+      SelectionRowId::CheckMemory,
+      R"((module (memory i64 1) (func (param i64) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #4 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+LdrWRegister vg6:d [vg1,vg0,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "an end of one W add",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load offset=16 (i32.and (local.get 0) (i32.const 0xFFFF))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndImmediateW vg1:d vg0:u #65535
+AddImmediateW vg4:d vg1:u #20 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg5:d vg2:u vg4:u
+CselX vg6:d vg5:u pg32:u #9
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "an end of one W add, unclamped",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load offset=16 (i32.and (local.get 0) (i32.const 0xFFFF))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndImmediateW vg1:d vg0:u #65535
+AddImmediateW vg4:d vg1:u #20 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg5:d vg2:u vg4:u
+LdurW vg6:d [vg5,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "a widened index's",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #20 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "a W write's index",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32 i32) (result i32) (i32.load offset=16 (i32.add (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+AddW vg2:d vg0:u vg1:u
+AddImmediateX vg5:d vg2:u #20 #0
+SubsX pg32:d vg5:u vg4:u
+TrapIf #8 #4
+AddX vg6:d vg3:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "an index two checks share",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.add (i32.load offset=16 (local.get 0)) (i32.load offset=256 (local.get 0))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg3:d pg32:u vg0:u
+AddImmediateX vg4:d vg3:u #20 #0
+SubsX pg32:d vg4:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg4:u
+CselX vg6:d vg5:u pg32:u #9
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+AddImmediateX vg8:d vg3:u #260 #0
+SubsX pg32:d vg8:u vg2:u
+TrapIf #8 #4
+AddX vg9:d vg1:u vg8:u
+CselX vg10:d vg9:u pg32:u #9
+LdurW vg11:d [vg10,-,s1,x0,f0,c-,-4]
+AddW vg12:d vg7:u vg11:u
+B ?3
+B ?3
+)" },
+    { "a constant span",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load offset=0x12345 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #74569 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "a constant span past 2^32",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load offset=0xFFFFFFFE (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4294967298 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "folded into its access",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+LdrWRegister vg5:d [vg1,vg0,s1,x1,f0,c-,0]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "index-clamped",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubImmediateX vg4:d vg3:u #4 #0
+OrrW vg5:d pg32:u vg0:u
+AddX vg6:d vg2:u vg5:u
+SubsX pg32:d vg4:u vg5:u
+TrapIf #3 #4
+CselX vg7:d vg6:u vg2:u #2
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,0]
+Return vg8:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "index-clamped, with a barrier",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubImmediateX vg4:d vg3:u #4 #0
+OrrW vg5:d pg32:u vg0:u
+AddX vg6:d vg2:u vg5:u
+SubsX pg32:d vg4:u vg5:u
+TrapIf #3 #4
+CselX vg7:d vg6:u vg2:u #2
+Csdb
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,0]
+Return vg8:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "index-clamped, unclamped",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load offset=4 (local.get 0)))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #8 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+Return vg7:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "index-clamped, of a W write's index",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32 i32) (result i32) (i32.load (i32.add (local.get 0) (local.get 1))))))",
+      R"(Entry #1 #2 #5
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+SubImmediateX vg5:d vg4:u #4 #0
+AddW vg6:d vg0:u vg1:u
+AddX vg7:d vg3:u vg6:u
+SubsX pg32:d vg5:u vg6:u
+TrapIf #3 #4
+CselX vg8:d vg7:u vg3:u #2
+LdurW vg9:d [vg8,-,s1,x0,f0,c-,0]
+Return vg9:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "index-clamped, two checks of one index",
+      SelectionRowId::CheckMemory,
+      R"((module (memory 1) (func (param i32) (v128.store (local.get 0) (v128.const i64x2 0 0)) (v128.store offset=0 (local.get 0) (v128.const i64x2 1 1)))))",
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubImmediateX vg4:d vg3:u #16 #0
+VectorModifiedImmediate vf5:d #0
+OrrW vg6:d pg32:u vg0:u
+AddX vg7:d vg2:u vg6:u
+SubsX pg32:d vg4:u vg6:u
+TrapIf #3 #4
+CselX vg8:d vg7:u vg2:u #2
+SturQ vf5:u [vg8,-,s1,x0,f0,c-,0]
+LoadVectorConstant vf9:d #1 #1
+SturQ vf9:u [vg8,-,s1,x0,f0,c-,0]
+Return #0 #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "the contained store check",
+      SelectionRowId::CheckMemoryContained,
+      R"((module (memory 1) (func (param i32) (i64.store offset=16 (local.get 0) (i64.const 1)))))",
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+MoveConstant vg5:d #1 #1
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #24 #0
+SubsX pg32:d vg6:u vg4:u
+TrapIf #8 #4
+AddX vg8:d vg3:u vg6:u
+SturX vg5:u [vg8,-,s1,x0,f0,c-,-8]
+Return #0 #0 #0 #0
+)",
+      &containedOptions },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -3210,4 +3829,19 @@ TEST_CASE("Arm64Steps.guardAddressesEmitTheOldCode")
 TEST_CASE("Arm64Steps.alignmentChecksEmitTheOldCode")
 {
     checkOldCode(AlignmentChecks);
+}
+
+TEST_CASE("Arm64Steps.tableGuardsEmitTheOldCode")
+{
+    checkOldCode(TableGuards);
+}
+
+TEST_CASE("Arm64Steps.functionReferenceChecksEmitTheOldCode")
+{
+    checkOldCode(FunctionReferenceChecks);
+}
+
+TEST_CASE("Arm64Steps.memoryChecksEmitTheOldCode")
+{
+    checkOldCode(MemoryChecks);
 }

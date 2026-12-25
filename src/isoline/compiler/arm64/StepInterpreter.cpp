@@ -75,6 +75,12 @@ namespace
                     _writer.emit(static_cast<Pseudo>(step.form), operandsOf(step, 0));
                     return;
                 case StepKind::Trap: {
+                    if (carriesItsTrapCode(step))
+                    {
+                        // Its operands as written, the code the instruction carries second.
+                        _writer.emitTrap(static_cast<Pseudo>(step.form), operandsOf(step, 0));
+                        return;
+                    }
                     // Its condition, then its code, then the rest: the order of Pseudo::TrapIf and
                     // TrapIfSubject.
                     Require(step.count >= 1);
@@ -174,7 +180,14 @@ namespace
                     return machine::RegisterOperand { .name = machine::RegisterName::of(
                                                           physical(GeneralRegister::Zero)),
                                                       .role = operandRoleOf(operand.role) };
-                case Slot::Memory:
+                case Slot::Memory: {
+                    // [base, #displacement], the displacement an immediate of the instruction (memoryAt()).
+                    Require(static_cast<Slot>(operand.b) == Slot::None && operand.value >= 0
+                            && static_cast<std::size_t>(operand.value) < _inputs.immediates.size());
+                    return _writer.at(
+                        registerOf(static_cast<Slot>(operand.a), Role::Use),
+                        static_cast<int64_t>(_inputs.immediates[static_cast<std::size_t>(operand.value)]));
+                }
                 case Slot::Pool:
                 case Slot::None: Require(false); return {}; // no arm64 row names one yet
                 default: break;

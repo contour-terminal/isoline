@@ -1197,23 +1197,6 @@ struct TableCheck
 /// past 0.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
-/// One loadTableRow's operands.
-struct TableRowLoad
-{
-    machine::VirtualRegister slot {};  ///< The slot: checkTable's guarded address.
-    machine::VirtualRegister index {}; ///< The slot's index, which the trap names.
-    int64_t rowOffset = 0;             ///< Where the slot's row lies (runtime::RefSlotLayout::rowOffset).
-    runtime::TrapCode code =
-        runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
-};
-
-/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cbz row` to a trap
-/// naming the index where it is null. Nothing selects the row, under either SpeculationBarrier: the store
-/// formed it within its rows where it made the slot (runtime::Store::slotOf(), storeRef's clamp and its
-/// csdb), and the slot's pointer is checkTable's, 0 under SpectreGuard::Enabled ahead of a mispredicted
-/// check. A misspeculated null row reaches only the first page.
-[[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
-
 /// One checkFunctionReference's operands.
 /// Whether a function reference's check tests it for null.
 enum class ReferenceNullness : uint8_t

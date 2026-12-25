@@ -309,7 +309,6 @@ arm64:LoadGuardPage
 arm64:LoadLane
 arm64:LoadRegisterOffset
 arm64:LoadTableElement
-arm64:LoadTableRow
 arm64:LoadVector
 arm64:MemoryBase
 arm64:MemoryBound
