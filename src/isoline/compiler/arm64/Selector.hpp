@@ -351,9 +351,6 @@ enum class EmitterKind : uint8_t
     ExtractLane, ///< extractLane: umov, smov, or mov of a float lane, by its size, extension and type.
     ReplaceLane, ///< replaceLane: the vector copied, then ins of the scalar into its lane.
     Shuffle,     ///< i8x16.shuffle by ShufflePatternTable's cheapest match (P5b Decision D12).
-    /// v128.const: a vector modified immediate (movi, mvni, fmov) where both halves are one it writes (P5b
-    /// Decision D11), else Pseudo::LoadVectorConstant from the module's pool.
-    VectorConstant,
     // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
     HeapBase,    ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
     LoadField,   ///< loadField: an object's heap-bound check (D12), then the field's load.
