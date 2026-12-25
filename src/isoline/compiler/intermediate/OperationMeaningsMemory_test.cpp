@@ -16,15 +16,25 @@
 #include <vector>
 
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/AtomicKernels.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
 
 using isoline::binary::AtomicOperation;
+using isoline::compiler::intermediate::Extension;
 using isoline::compiler::intermediate::ImmediateField;
 using isoline::compiler::intermediate::meaningOf;
 using isoline::compiler::intermediate::Operation;
+using isoline::compiler::intermediate::OperationContext;
 using isoline::compiler::intermediate::OperationMeaning;
+using isoline::compiler::intermediate::operationTypeVariableOf;
 using isoline::compiler::intermediate::operationVariableOf;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::machine::applyEffects;
@@ -221,4 +231,440 @@ TEST_CASE("OperationMeanings.everyAtomicOperationHasAMeaning")
     REQUIRE(fence.has_value());
     CHECK(fence->effects.empty());
     CHECK_FALSE(fence->result.has_value());
+}
+
+namespace
+{
+
+/// A memory image of the runtime's records (#540): 8 KiB, 16-byte aligned, every record at an offset of its
+/// own so that a meaning's address arithmetic reaches it there, the others a pattern.
+struct alignas(16) Records
+{
+    std::array<uint8_t, 8192> bytes {};
+
+    Records()
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, bytes.size()))
+            bytes[index] = static_cast<uint8_t>(0x5AU ^ index);
+    }
+
+    /// Writes the low @p count bytes of @p value at @p offset.
+    void put(std::size_t offset, uint64_t value, std::size_t count = 8)
+    {
+        std::memcpy(bytes.data() + offset, &value, count);
+    }
+
+    /// The @p count bytes at @p offset.
+    [[nodiscard]] uint64_t get(std::size_t offset, std::size_t count = 8) const
+    {
+        auto value = uint64_t { 0 };
+        std::memcpy(&value, bytes.data() + offset, count);
+        return value;
+    }
+};
+
+// Where each record lies in a Records image.
+constexpr auto ContextAt = std::size_t { 0 };     ///< The instance context, its fields below TableOfAt.
+constexpr auto TableOfAt = std::size_t { 2048 };  ///< A table of pointers the context names (memories, …).
+constexpr auto RecordAt = std::size_t { 2304 };   ///< The record the table's entry 1 points at.
+constexpr auto StateAt = std::size_t { 4096 };    ///< The execution state, its fields below HeapViewAt.
+constexpr auto HeapViewAt = std::size_t { 6144 }; ///< The GC heap's view.
+
+/// Variables naming ContextAt and StateAt as the instance context and execution state.
+Variables contextVariables()
+{
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::InstanceContext)] = word(ContextAt);
+    variables[operationVariableOf(OperationContext::ExecutionState)] = word(StateAt);
+    return variables;
+}
+
+/// What @p row computes on @p variables and @p records, at its result's width.
+BitVector resultOn(OperationMeaning const& row, Variables const& variables, Records const& records)
+{
+    return evaluate(row.nodes, *row.result, variables, records.bytes);
+}
+
+/// @p records after @p row's writes on @p variables.
+Records writtenOn(OperationMeaning const& row, Variables const& variables, Records records)
+{
+    applyEffects(row.nodes, row.effects, variables, records.bytes);
+    return records;
+}
+
+/// The meaning of @p operation, which must have one.
+OperationMeaning rowOf(Operation operation)
+{
+    auto const row = meaningOf(operation);
+    REQUIRE(row.has_value());
+    return *row;
+}
+
+/// A 32-bit value as a BitVector of @p width bits.
+constexpr BitVector bitsOf(uint64_t value, uint8_t width)
+{
+    return BitVector { .low = value, .width = width };
+}
+
+} // namespace
+
+TEST_CASE("OperationMeanings.memoryEffectsAgreeWithTheInterpreter")
+{
+    using isoline::compiler::InstanceContextField;
+    using isoline::compiler::layoutOf;
+    for (auto const& row: isoline::compiler::InstanceContextLayout)
+        REQUIRE(row.offset + row.size <= TableOfAt - ContextAt);
+    for (auto const& row: isoline::compiler::ExecutionStateLayout)
+        REQUIRE(row.offset + row.size <= HeapViewAt - StateAt);
+
+    SECTION("load and store: the bytes little-endian, extended as the plain kernels read them")
+    {
+        auto const load = rowOf(Operation::Load);
+        auto const store = rowOf(Operation::Store);
+        CHECK(load.order == MemoryOrder::Plain);
+        CHECK(store.order == MemoryOrder::Plain);
+        CHECK_FALSE(store.result.has_value());
+        auto before = Image {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, before.bytes.size()))
+            before.bytes[index] = static_cast<uint8_t>(0x80U + (index * 7U));
+        struct Case
+        {
+            uint8_t bytes;
+            Extension extension;
+            Type type;
+            uint64_t expected; ///< What the interpreter's load gives, at the type's width.
+        };
+        auto const* const at = reinterpret_cast<std::byte const*>(before.bytes.data() + AccessAddress);
+        using isoline::runtime::plainLoad;
+        auto const cases = std::to_array<Case>({
+            { 1, Extension::Zero, Type::I32, plainLoad<uint8_t>(at) },
+            { 1,
+              Extension::Sign,
+              Type::I32,
+              static_cast<uint32_t>(static_cast<int8_t>(plainLoad<uint8_t>(at))) },
+            { 1,
+              Extension::Sign,
+              Type::I64,
+              static_cast<uint64_t>(static_cast<int8_t>(plainLoad<uint8_t>(at))) },
+            { 2,
+              Extension::Sign,
+              Type::I32,
+              static_cast<uint32_t>(static_cast<int16_t>(plainLoad<uint16_t>(at))) },
+            { 2, Extension::Zero, Type::I64, plainLoad<uint16_t>(at) },
+            { 4,
+              Extension::Sign,
+              Type::I64,
+              static_cast<uint64_t>(static_cast<int32_t>(plainLoad<uint32_t>(at))) },
+            { 4, Extension::Zero, Type::F32, plainLoad<uint32_t>(at) },
+            { 8, Extension::Zero, Type::I64, plainLoad<uint64_t>(at) },
+            { 8, Extension::Zero, Type::Ref, plainLoad<uint64_t>(at) },
+        });
+        for (auto const& each: cases)
+        {
+            CAPTURE(each.bytes, std::to_underlying(each.extension), std::to_underlying(each.type));
+            auto variables = Variables {};
+            variables[operationVariableOf(0)] = word(AccessAddress);
+            variables[operationVariableOf(ImmediateField::Size)] = word(each.bytes);
+            variables[operationVariableOf(ImmediateField::Extension)] =
+                word(std::to_underlying(each.extension));
+            variables[operationVariableOf(ImmediateField::Type)] = word(std::to_underlying(each.type));
+            CHECK(resultOf(load, variables, before) == BitVector { .low = each.expected, .width = 128 });
+        }
+        // A v128's sixteen bytes.
+        auto variables = Variables {};
+        variables[operationVariableOf(0)] = word(AccessAddress);
+        variables[operationVariableOf(ImmediateField::Size)] = word(16);
+        variables[operationVariableOf(ImmediateField::Type)] = word(std::to_underlying(Type::V128));
+        CHECK(resultOf(load, variables, before)
+              == BitVector {
+                  .low = plainLoad<uint64_t>(at), .high = plainLoad<uint64_t>(at + 8), .width = 128 });
+
+        for (auto const bytes: { 1U, 2U, 4U, 8U, 16U })
+        {
+            CAPTURE(bytes);
+            auto const value =
+                BitVector { .low = 0x0123'4567'89AB'CDEF, .high = 0xFEDC'BA98'7654'3210, .width = 128 };
+            variables[operationVariableOf(1)] = value;
+            variables[operationVariableOf(ImmediateField::Size)] = word(bytes);
+            auto expected = before;
+            auto* const into = reinterpret_cast<std::byte*>(expected.bytes.data() + AccessAddress);
+            switch (bytes)
+            {
+                case 1: isoline::runtime::plainStore<uint8_t>(into, static_cast<uint8_t>(value.low)); break;
+                case 2: isoline::runtime::plainStore<uint16_t>(into, static_cast<uint16_t>(value.low)); break;
+                case 4: isoline::runtime::plainStore<uint32_t>(into, static_cast<uint32_t>(value.low)); break;
+                case 8: isoline::runtime::plainStore<uint64_t>(into, value.low); break;
+                default:
+                    isoline::runtime::plainStore<uint64_t>(into, value.low);
+                    isoline::runtime::plainStore<uint64_t>(into + 8, value.high);
+            }
+            CHECK(writtenBy(store, variables, before).bytes == expected.bytes);
+        }
+    }
+
+    SECTION("memory_base, memory_bound and table_size read the views the context names")
+    {
+        auto records = Records {};
+        records.put(ContextAt + layoutOf(InstanceContextField::Memories).offset, TableOfAt);
+        records.put(TableOfAt + 8, RecordAt);
+        records.put(RecordAt + layoutOf(isoline::compiler::MemoryViewField::Base).offset, 0x7000'1234'5678);
+        records.put(RecordAt + layoutOf(isoline::compiler::MemoryViewField::Bytes).offset, 0x2'0000);
+        auto variables = contextVariables();
+        variables[operationVariableOf(ImmediateField::Memory)] = word(1);
+        CHECK(resultOn(rowOf(Operation::MemoryBase), variables, records) == word(0x7000'1234'5678));
+        CHECK(resultOn(rowOf(Operation::MemoryBound), variables, records) == word(0x2'0000));
+        CHECK(resultOn(rowOf(Operation::SharedMemorySize), variables, records) == word(0x2'0000));
+
+        records.put(ContextAt + layoutOf(InstanceContextField::Tables).offset, TableOfAt);
+        records.put(RecordAt + layoutOf(isoline::compiler::TableViewField::Size).offset, 77);
+        records.put(StateAt, 0); // not read
+        variables[operationVariableOf(ImmediateField::Table)] = word(1);
+        CHECK(resultOn(rowOf(Operation::TableSize), variables, records) == word(77));
+        records.put(ContextAt + layoutOf(InstanceContextField::Table0).offset, RecordAt + 16);
+        records.put(RecordAt + 16 + layoutOf(isoline::compiler::TableViewField::Size).offset, 5);
+        variables[operationVariableOf(ImmediateField::Table)] = word(0);
+        CHECK(resultOn(rowOf(Operation::TableSize), variables, records) == word(5));
+    }
+
+    SECTION("table elements: the word, then the slot's dispatch row as the store computes it")
+    {
+        constexpr auto SlotAt = std::size_t { 7168 };
+        auto const slotLayout = isoline::runtime::RefSlot::layout();
+        auto records = Records {};
+        records.put(StateAt + layoutOf(isoline::compiler::ExecutionStateField::DispatchRows).offset,
+                    0x10'0000);
+        auto variables = contextVariables();
+        variables[operationVariableOf(0)] = word(SlotAt);
+        variables[operationVariableOf(ImmediateField::WordOffset)] = word(slotLayout.wordOffset);
+        variables[operationVariableOf(ImmediateField::RowOffset)] = word(slotLayout.rowOffset);
+        auto const function = isoline::runtime::wordOf(
+            isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Func,
+                                    .heap = { .kind = isoline::binary::AbstractHeapType::Func },
+                                    .address = 3 });
+        auto const other = isoline::runtime::wordOf(
+            isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Extern,
+                                    .heap = { .kind = isoline::binary::AbstractHeapType::Extern },
+                                    .address = 3 });
+        for (auto const [stored, row]:
+             { std::pair { function,
+                           uint64_t { 0x10'0000 + (3 * sizeof(isoline::runtime::FunctionDispatch)) } },
+               std::pair { other, uint64_t { 0 } } })
+        {
+            variables[operationVariableOf(1)] = word(stored);
+            auto const written = writtenOn(rowOf(Operation::StoreTableElement), variables, records);
+            CHECK(written.get(SlotAt + slotLayout.wordOffset) == stored);
+            CHECK(written.get(SlotAt + slotLayout.rowOffset) == row);
+            CHECK(resultOn(rowOf(Operation::LoadTableElement), variables, written) == word(stored));
+        }
+    }
+
+    SECTION("globals: the cell the runtime encodes (runtime::encodeValue()), both ways")
+    {
+        using isoline::runtime::Value;
+        auto records = Records {};
+        records.put(ContextAt + layoutOf(InstanceContextField::Globals).offset, TableOfAt);
+        records.put(TableOfAt + 8, RecordAt);
+        auto variables = contextVariables();
+        variables[operationVariableOf(ImmediateField::Global)] = word(1);
+        auto const reference =
+            isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Struct,
+                                    .heap = { .kind = isoline::binary::AbstractHeapType::Any },
+                                    .address = 0x1234'5678 };
+        struct Case
+        {
+            Type type;
+            Value value;
+            BitVector bits; ///< Its register's bits.
+        };
+        auto const cases = std::to_array<Case>({
+            { Type::I32, isoline::runtime::I32 { 0x8765'4321 }, bitsOf(0x8765'4321, 128) },
+            { Type::I64,
+              isoline::runtime::I64 { 0x8765'4321'0FED'CBA9 },
+              bitsOf(0x8765'4321'0FED'CBA9, 128) },
+            { Type::F32, isoline::runtime::F32 { 0x7FC0'0001 }, bitsOf(0x7FC0'0001, 128) },
+            { Type::F64,
+              isoline::runtime::F64 { 0xFFF8'0000'0000'0001 },
+              bitsOf(0xFFF8'0000'0000'0001, 128) },
+            { Type::V128,
+              isoline::runtime::V128 { .lanes = { 0x0011'2233'4455'6677, 0x8899'AABB'CCDD'EEFF } },
+              BitVector { .low = 0x0011'2233'4455'6677, .high = 0x8899'AABB'CCDD'EEFF, .width = 128 } },
+            { Type::Ref, reference, bitsOf(isoline::runtime::wordOf(reference), 128) },
+        });
+        for (auto const& each: cases)
+        {
+            CAPTURE(std::to_underlying(each.type));
+            auto const cell = isoline::runtime::encodeValue(each.value);
+            variables[operationVariableOf(0)] = each.bits;
+            variables[operationTypeVariableOf(0)] = word(std::to_underlying(each.type));
+            variables[operationVariableOf(ImmediateField::Type)] = word(std::to_underlying(each.type));
+            auto const written = writtenOn(rowOf(Operation::StoreGlobal), variables, records);
+            auto encoded = records;
+            encoded.put(RecordAt, cell.words[0]);
+            encoded.put(RecordAt + 8, cell.words[1]);
+            // A number's store writes its own width: the rest of word 0 and word 1 are the cell's as they
+            // were, which the runtime's cell holds zero (encodeValue()); compare what the value's width
+            // covers.
+            auto const width =
+                isoline::compiler::intermediate::TypeTable[std::to_underlying(each.type)].bytes;
+            auto const covered = each.type == Type::Ref ? std::size_t { 16 } : std::size_t { width };
+            CHECK(std::ranges::equal(std::span(written.bytes).subspan(RecordAt, covered),
+                                     std::span(encoded.bytes).subspan(RecordAt, covered)));
+            CHECK(resultOn(rowOf(Operation::LoadGlobal), variables, encoded) == each.bits);
+        }
+    }
+
+    SECTION("references: the words runtime::wordOf() gives")
+    {
+        using isoline::binary::AbstractHeapType;
+        using isoline::runtime::Ref;
+        using isoline::runtime::RefKind;
+        using isoline::runtime::wordOf;
+        auto variables = contextVariables();
+        for (auto const heap: { AbstractHeapType::Func, AbstractHeapType::Extern, AbstractHeapType::None })
+        {
+            variables[operationVariableOf(ImmediateField::Heap)] = word(std::to_underlying(heap));
+            CHECK(evaluate(rowOf(Operation::RefNull).nodes, *rowOf(Operation::RefNull).result, variables)
+                  == word(wordOf(Ref { .kind = RefKind::Null, .heap = { .kind = heap }, .address = 0 })));
+        }
+        auto records = Records {};
+        records.put(ContextAt + layoutOf(InstanceContextField::Functions).offset, TableOfAt);
+        records.put(TableOfAt + (2 * sizeof(isoline::runtime::FuncAddr)),
+                    0x00AB'CDEF,
+                    sizeof(isoline::runtime::FuncAddr));
+        variables[operationVariableOf(ImmediateField::Function)] = word(2);
+        CHECK(resultOn(rowOf(Operation::RefFunc), variables, records)
+              == word(wordOf(Ref { .kind = RefKind::Func,
+                                   .heap = { .kind = AbstractHeapType::Func },
+                                   .address = 0x00AB'CDEF })));
+
+        auto const object =
+            Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Any }, .address = 0x40 };
+        auto const viewed =
+            Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Extern }, .address = 0x40 };
+        auto const null =
+            Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None }, .address = 0 };
+        auto const resultFor = [&](Operation operation, uint64_t first, uint64_t second = 0) {
+            variables[operationVariableOf(0)] = word(first);
+            variables[operationVariableOf(1)] = word(second);
+            auto const row = rowOf(operation);
+            return evaluate(row.nodes, *row.result, variables);
+        };
+        CHECK(resultFor(Operation::RefIsNull, wordOf(null)) == bitsOf(1, 32));
+        CHECK(resultFor(Operation::RefIsNull, wordOf(object)) == bitsOf(0, 32));
+        CHECK(resultFor(Operation::RefEq, wordOf(object), wordOf(viewed)) == bitsOf(1, 32));
+        CHECK(resultFor(Operation::RefEq, wordOf(object), wordOf(null)) == bitsOf(0, 32));
+        for (auto const top: { AbstractHeapType::Any, AbstractHeapType::Extern })
+        {
+            variables[operationVariableOf(ImmediateField::Heap)] = word(std::to_underlying(top));
+            for (auto const& reference: { object, viewed, null })
+                CHECK(resultFor(Operation::ConvertView, wordOf(reference))
+                      == word(wordOf(isoline::runtime::viewedBy(reference, top))));
+        }
+        for (auto const value: { uint32_t { 0 },
+                                 uint32_t { 1 },
+                                 uint32_t { 0x3FFF'FFFF },
+                                 uint32_t { 0x4000'0000 },
+                                 uint32_t { 0xFFFF'FFFF } })
+        {
+            CAPTURE(value);
+            auto const boxed = resultFor(Operation::RefI31, 0xDEAD'0000'0000'0000 | value);
+            CHECK(boxed
+                  == word(wordOf(Ref { .kind = RefKind::I31,
+                                       .heap = { .kind = AbstractHeapType::Any },
+                                       .address = value & 0x7FFF'FFFFU })));
+            variables[operationVariableOf(ImmediateField::Extension)] =
+                word(std::to_underlying(Extension::Zero));
+            CHECK(resultFor(Operation::I31Get, boxed.low) == bitsOf(value & 0x7FFF'FFFFU, 32));
+            variables[operationVariableOf(ImmediateField::Extension)] =
+                word(std::to_underlying(Extension::Sign));
+            auto const signedValue = static_cast<uint32_t>(static_cast<int32_t>(value << 1U) >> 1U);
+            CHECK(resultFor(Operation::I31Get, boxed.low) == bitsOf(signedValue, 32));
+        }
+    }
+
+    SECTION("the GC heap: fields and lengths off the heap's base, their reach held to its bound")
+    {
+        using isoline::compiler::GcHeapViewField;
+        constexpr auto HeapAt = std::size_t { 7168 }; // the heap's base: a heap offset is past it
+        auto records = Records {};
+        records.put(StateAt + layoutOf(isoline::compiler::ExecutionStateField::GcHeap).offset, HeapViewAt);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Base).offset, HeapAt);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::ActiveHalfStart).offset, 0x10, 4);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Bound).offset, 0x30);
+        auto variables = contextVariables();
+        CHECK(resultOn(rowOf(Operation::HeapBase), variables, records) == word(HeapAt));
+
+        // An array at heap offset 0x20: its length in its header, then a field at offset 16.
+        constexpr auto Array = uint64_t { 0x20 };
+        records.put(HeapAt + Array + isoline::garbagecollection::ArrayLengthOffset, 9, 4);
+        variables[operationVariableOf(0)] = word(HeapAt);
+        variables[operationVariableOf(1)] =
+            word((Array << 32U) | std::to_underlying(isoline::runtime::RefKind::Array));
+        auto const length = rowOf(Operation::ArrayLength);
+        CHECK(length.trap == isoline::runtime::TrapCode::HeapCorrupted);
+        CHECK(resultOn(length, variables, records) == bitsOf(9, 32));
+        CHECK(evaluate(length.nodes, *length.trapsWhen, variables, records.bytes) == bitsOf(0, 1));
+
+        variables[operationVariableOf(ImmediateField::Offset)] = word(16);
+        variables[operationVariableOf(ImmediateField::Size)] = word(4);
+        variables[operationVariableOf(ImmediateField::Type)] = word(std::to_underlying(Type::I32));
+        variables[operationVariableOf(2)] = word(0xCAFE'F00D);
+        auto const store = rowOf(Operation::StoreField);
+        auto const load = rowOf(Operation::LoadField);
+        auto const written = writtenOn(store, variables, records);
+        CHECK(written.get(HeapAt + Array + 16, 4) == 0xCAFE'F00D);
+        CHECK(resultOn(load, variables, written) == bitsOf(0xCAFE'F00D, 128));
+        // Its reach: 0x20 - 0x10 + 16 + 4 = 0x24, within the bound 0x30; at offset 32 it passes it.
+        CHECK(evaluate(load.nodes, *load.trapsWhen, variables, records.bytes) == bitsOf(0, 1));
+        variables[operationVariableOf(ImmediateField::Offset)] = word(32);
+        CHECK(evaluate(load.nodes, *load.trapsWhen, variables, records.bytes) == bitsOf(1, 1));
+        CHECK(evaluate(store.nodes, *store.trapsWhen, variables, records.bytes) == bitsOf(1, 1));
+        // An object below the active half's start wraps in 32 bits, far past the bound.
+        variables[operationVariableOf(ImmediateField::Offset)] = word(0);
+        variables[operationVariableOf(1)] = word(uint64_t { 0x8 } << 32U);
+        CHECK(evaluate(load.nodes, *load.trapsWhen, variables, records.bytes) == bitsOf(1, 1));
+    }
+}
+
+TEST_CASE("OperationMeanings.everyMemoryOperationHasAMeaning")
+{
+    // Stage 6's operations (#540) but those whose lowering calls a stub (allocateStruct, allocateArray,
+    // bulkArray, copyArrayInline: their contracts are #541's), those a module's types decide (reserveObject's
+    // and reserveArray's kind and steps, testCast's display depth) and the vector accesses (stage 3's).
+    for (auto const operation: { Operation::Load,
+                                 Operation::Store,
+                                 Operation::MemoryBase,
+                                 Operation::MemoryBound,
+                                 Operation::LoadTableElement,
+                                 Operation::StoreTableElement,
+                                 Operation::TableSize,
+                                 Operation::LoadDispatchType,
+                                 Operation::TypeId,
+                                 Operation::RefNull,
+                                 Operation::RefFunc,
+                                 Operation::RefIsNull,
+                                 Operation::LoadGlobal,
+                                 Operation::StoreGlobal,
+                                 Operation::HeapBase,
+                                 Operation::LoadField,
+                                 Operation::StoreField,
+                                 Operation::WriteBarrier,
+                                 Operation::ArrayLength,
+                                 Operation::RefEq,
+                                 Operation::RefI31,
+                                 Operation::I31Get,
+                                 Operation::ConvertView })
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(operation));
+        auto const row = meaningOf(operation);
+        REQUIRE(row.has_value());
+        CHECK(row->order == MemoryOrder::Plain);
+        // What writes memory states its writes; a write barrier (BarrierKind::None's) writes nothing.
+        auto const writes = isoline::compiler::intermediate::effectOf(operation)
+                            == isoline::compiler::intermediate::Effect::WritesMemory;
+        CHECK(row->effects.empty() == (!writes || operation == Operation::WriteBarrier));
+    }
+    auto const barrier = rowOf(Operation::WriteBarrier);
+    CHECK_FALSE(barrier.result.has_value());
+    CHECK_FALSE(barrier.trapsWhen.has_value());
 }
