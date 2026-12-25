@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cstdint>
+#include <initializer_list>
+#include <ranges>
+
+#include <isoline/compiler/machine/Steps.hpp>
+
+using isoline::compiler::machine::appliesUnder;
+using isoline::compiler::machine::Fact;
+using isoline::compiler::machine::Facts;
+using isoline::compiler::machine::isWellFormed;
+using isoline::compiler::machine::MaxSteps;
+using isoline::compiler::machine::Role;
+using isoline::compiler::machine::Slot;
+using isoline::compiler::machine::Step;
+using isoline::compiler::machine::StepKind;
+using isoline::compiler::machine::StepOperand;
+using isoline::compiler::machine::WellFormedness;
+
+namespace
+{
+
+constexpr StepOperand def(Slot slot)
+{
+    return { .slot = slot, .role = Role::Def };
+}
+
+constexpr StepOperand use(Slot slot)
+{
+    return { .slot = slot, .role = Role::Use };
+}
+
+constexpr StepOperand useDef(Slot slot)
+{
+    return { .slot = slot, .role = Role::UseDef };
+}
+
+constexpr StepOperand early(Slot slot)
+{
+    return { .slot = slot, .role = Role::Early };
+}
+
+constexpr StepOperand immediate(int32_t value)
+{
+    return { .slot = Slot::Immediate, .role = Role::Value, .value = value };
+}
+
+constexpr StepOperand memory(Slot base, Slot index)
+{
+    return { .slot = Slot::Memory,
+             .role = Role::Value,
+             .a = static_cast<uint8_t>(base),
+             .b = static_cast<uint8_t>(index) };
+}
+
+/// A step of @p kind over @p operands, applying when every fact of @p when holds and none of @p unless.
+constexpr Step step(StepKind kind,
+                    std::initializer_list<StepOperand> operands,
+                    Facts when = {},
+                    Facts unless = {})
+{
+    auto built = Step { .kind = kind, .when = when, .unless = unless };
+    for (auto const& operand: operands)
+    {
+        built.operands[built.count] = operand;
+        ++built.count;
+    }
+    return built;
+}
+
+constexpr auto WellFormedRow = std::array {
+    step(StepKind::Instruction, { def(Slot::General0), memory(Slot::Operand0, Slot::Operand1) }),
+    step(StepKind::Instruction, { useDef(Slot::General0), immediate(1) }),
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::General0) }, Facts { Fact::SpectreGuard }),
+    step(
+        StepKind::Copy, { early(Slot::Result), use(Slot::Operand0) }, Facts {}, Facts { Fact::SpectreGuard }),
+};
+
+constexpr auto ReadBeforeDefinedRow = std::array {
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::General0) }),
+    step(StepKind::Constant, { def(Slot::General0), immediate(0) }),
+};
+
+constexpr auto MemoryIndexReadBeforeDefinedRow = std::array {
+    step(StepKind::Instruction, { def(Slot::Result), memory(Slot::Operand0, Slot::General1) }),
+};
+
+constexpr auto DefinedTwiceRow = std::array {
+    step(StepKind::Constant, { def(Slot::General0), immediate(0) }, Facts { Fact::SpectreGuard }),
+    step(StepKind::Constant, { def(Slot::General0), immediate(1) }),
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::General0) }),
+};
+
+constexpr auto OperandRedefinedRow = std::array {
+    step(StepKind::Constant, { def(Slot::Operand0), immediate(0) }),
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }),
+};
+
+constexpr auto DefinedUnderAFactRow = std::array {
+    step(StepKind::Constant, { def(Slot::General0), immediate(0) }, Facts { Fact::SpectreGuard }),
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::General0) }),
+};
+
+constexpr auto NeverAppliesRow = std::array {
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }),
+    step(StepKind::Trap, { use(Slot::Operand0) }, Facts { Fact::OffsetIsZero }, Facts { Fact::OffsetIsZero }),
+};
+
+constexpr auto ResultUndefinedRow = std::array {
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts { Fact::HighHalfZero }),
+    step(StepKind::Trap, { use(Slot::Operand1) }, Facts { Fact::SpectreGuard }),
+};
+
+constexpr auto TooManyFactsRow = std::array {
+    step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }),
+    step(StepKind::Trap,
+         { use(Slot::Operand0) },
+         Facts {
+             Fact::OffsetIsZero, Fact::OffsetFitsDisplacement, Fact::ImmediateEncodes, Fact::SpectreGuard },
+         Facts { Fact::SpeculationBarrier, Fact::IndexClamp, Fact::HighHalfZero }),
+};
+
+constexpr auto TooManyOperandsRow = std::array {
+    Step { .kind = StepKind::Copy, .count = 6 },
+};
+
+constexpr auto TooManyStepsRow = [] {
+    auto steps = std::array<Step, MaxSteps + 1> {};
+    for (auto& each: steps)
+        each = step(StepKind::Copy, { early(Slot::Result), use(Slot::Operand0) });
+    return steps;
+}();
+
+} // namespace
+
+TEST_CASE("Steps.wellFormedRowIsOk")
+{
+    static_assert(isWellFormed(WellFormedRow) == WellFormedness::Ok);
+    CHECK(isWellFormed(WellFormedRow) == WellFormedness::Ok);
+}
+
+TEST_CASE("Steps.readBeforeDefinedIsRefused")
+{
+    static_assert(isWellFormed(ReadBeforeDefinedRow) == WellFormedness::ReadBeforeDefined);
+    static_assert(isWellFormed(MemoryIndexReadBeforeDefinedRow) == WellFormedness::ReadBeforeDefined);
+    CHECK(isWellFormed(ReadBeforeDefinedRow) == WellFormedness::ReadBeforeDefined);
+    CHECK(isWellFormed(MemoryIndexReadBeforeDefinedRow) == WellFormedness::ReadBeforeDefined);
+}
+
+TEST_CASE("Steps.definedTwiceUnderOneFactIsRefused")
+{
+    static_assert(isWellFormed(DefinedTwiceRow) == WellFormedness::DefinedTwice);
+    static_assert(isWellFormed(OperandRedefinedRow) == WellFormedness::DefinedTwice);
+    CHECK(isWellFormed(DefinedTwiceRow) == WellFormedness::DefinedTwice);
+    CHECK(isWellFormed(OperandRedefinedRow) == WellFormedness::DefinedTwice);
+}
+
+TEST_CASE("Steps.slotDefinedUnderAFactAndReadWithoutItIsRefused")
+{
+    static_assert(isWellFormed(DefinedUnderAFactRow) == WellFormedness::ReadBeforeDefined);
+    CHECK(isWellFormed(DefinedUnderAFactRow) == WellFormedness::ReadBeforeDefined);
+}
+
+TEST_CASE("Steps.stepThatNeverAppliesIsRefused")
+{
+    static_assert(isWellFormed(NeverAppliesRow) == WellFormedness::NeverApplies);
+    CHECK(isWellFormed(NeverAppliesRow) == WellFormedness::NeverApplies);
+}
+
+TEST_CASE("Steps.resultMustBeDefinedUnderEveryFactCombination")
+{
+    static_assert(isWellFormed(ResultUndefinedRow) == WellFormedness::ResultUndefined);
+    CHECK(isWellFormed(ResultUndefinedRow) == WellFormedness::ResultUndefined);
+    static_assert(isWellFormed(std::span<Step const> {}) == WellFormedness::ResultUndefined);
+}
+
+TEST_CASE("Steps.boundsOfTheCheckAreRefused")
+{
+    static_assert(isWellFormed(TooManyFactsRow) == WellFormedness::TooManyFacts);
+    static_assert(isWellFormed(TooManyOperandsRow) == WellFormedness::TooManyOperands);
+    static_assert(isWellFormed(TooManyStepsRow) == WellFormedness::TooManySteps);
+    CHECK(isWellFormed(TooManyFactsRow) == WellFormedness::TooManyFacts);
+    CHECK(isWellFormed(TooManyOperandsRow) == WellFormedness::TooManyOperands);
+    CHECK(isWellFormed(TooManyStepsRow) == WellFormedness::TooManySteps);
+}
+
+TEST_CASE("Steps.factsAreASet")
+{
+    constexpr auto Guarded = Facts { Fact::SpectreGuard, Fact::HighHalfZero };
+    static_assert(Guarded.contains(Fact::SpectreGuard) && Guarded.contains(Fact::HighHalfZero));
+    static_assert(!Guarded.contains(Fact::OffsetIsZero));
+    static_assert(Guarded.with(Fact::OffsetIsZero).containsAll(Guarded));
+    static_assert(!Guarded.containsAll(Guarded.with(Fact::OffsetIsZero)));
+    static_assert(Guarded.intersects(Facts { Fact::HighHalfZero, Fact::SharedLimit }));
+    static_assert(!Guarded.intersects(Facts { Fact::SharedLimit }));
+    static_assert(Facts {}.empty() && !Guarded.empty());
+    static_assert(Facts::fromBits(Guarded.bits()) == Guarded);
+    static_assert(Facts { Fact::SharedLimit }.unitedWith(Guarded).bits()
+                  == Guarded.with(Fact::SharedLimit).bits());
+    CHECK(Guarded.bits()
+          == ((1U << static_cast<unsigned>(Fact::SpectreGuard))
+              | (1U << static_cast<unsigned>(Fact::HighHalfZero))));
+}
+
+TEST_CASE("Steps.appliesUnderItsFacts")
+{
+    constexpr auto Clamp =
+        step(StepKind::Instruction, {}, Facts { Fact::SpectreGuard }, Facts { Fact::AddressFolded });
+    static_assert(appliesUnder(Clamp, Facts { Fact::SpectreGuard }));
+    static_assert(appliesUnder(Clamp, Facts { Fact::SpectreGuard, Fact::HighHalfZero }));
+    static_assert(!appliesUnder(Clamp, Facts {}));
+    static_assert(!appliesUnder(Clamp, Facts { Fact::SpectreGuard, Fact::AddressFolded }));
+    CHECK(appliesUnder(Clamp, Facts { Fact::SpectreGuard }));
+    CHECK_FALSE(appliesUnder(Clamp, Facts {}));
+}

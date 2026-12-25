@@ -124,6 +124,7 @@ target_sources(isoline_core
             machine/Registers.hpp
             machine/ShadowStack.hpp
             machine/ShadowStackSamples.hpp
+            machine/Steps.hpp
             machine/Target.hpp
             machine/VectorConstantPool.hpp
             machine/TargetTable.hpp
