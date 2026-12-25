@@ -103,6 +103,7 @@ constexpr auto GoldenRows = [] {
           { tierNamed("AVX2").with(Gfni).with(AvxVnni) },
           Matrix },
         { OperatingSystemAbi::SystemV, "x64-zen5.sha256", { Zen5 }, Matrix },
+        { OperatingSystemAbi::Windows, "x64-windows-zen5.sha256", { Zen5 }, Matrix },
         { OperatingSystemAbi::SystemV,
           "x64-zen5-guard-parity.sha256",
           { Zen5, GoldenBounds::WasmtimeParity },

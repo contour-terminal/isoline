@@ -404,3 +404,4 @@
 8.63 isoline_crosshost_matrix.x64-zen5-guard-capped
 8.63 isoline_crosshost_matrix.x64-spectre-off
 8.63 isoline_crosshost_matrix.x64-polls
+8.63 isoline_crosshost_matrix.x64-windows-zen5

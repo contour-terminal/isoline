@@ -97,6 +97,7 @@ constexpr auto GoldenRows = [] {
         { OperatingSystemAbi::SystemV, "arm64-cssc.sha256", { None.with(Cssc) }, Matrix },
         { OperatingSystemAbi::SystemV, "arm64-lse-cssc.sha256", { None.with(Lse).with(Cssc) }, Matrix },
         { OperatingSystemAbi::Apple, "arm64-apple-lse.sha256", { None.with(Lse) }, Matrix },
+        { OperatingSystemAbi::Windows, "arm64-windows-lse.sha256", { None.with(Lse) }, Matrix },
         { OperatingSystemAbi::Apple,
           "arm64-apple-lse-guard-parity.sha256",
           { None.with(Lse), GoldenBounds::WasmtimeParity },

@@ -34,8 +34,8 @@ target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR
 isoline_apply_target_policy(isoline_crosshost_x64_test TEST)
 set(isolineCrossHostX64Rows systemv windows)
 set(isolineCrossHostX64MatrixRows
-    ssse3 sse4.1 sse4.2 avx2 avx512 avx512-full scalar-gfni avx2-gfni-avxvnni zen5 zen5-guard-parity zen5-guard-capped
-    spectre-off polls)
+    ssse3 sse4.1 sse4.2 avx2 avx512 avx512-full scalar-gfni avx2-gfni-avxvnni zen5 windows-zen5 zen5-guard-parity
+    zen5-guard-capped spectre-off polls)
 foreach(row IN LISTS isolineCrossHostX64Rows)
     add_test(NAME isoline_crosshost_x64_test.${row}
              COMMAND isoline_crosshost_x64_test "CrossHost.x64CodeIsIdenticalOnEveryHost")
@@ -68,18 +68,18 @@ isoline_apply_target_policy(isoline_crosshost_test TEST)
 # x86-64's are.
 set(isolineCrossHostRows linux apple windows)
 set(isolineCrossHostMatrixRows
-    lse cssc lse-cssc apple-lse apple-lse-guard-parity apple-lse-guard-capped spectre-off polls)
+    lse cssc lse-cssc apple-lse windows-lse apple-lse-guard-parity apple-lse-guard-capped spectre-off polls)
 foreach(row IN LISTS isolineCrossHostRows)
     add_test(NAME isoline_crosshost_test.${row}
              COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_test.${row} PROPERTIES
-                         LABELS "unit;goldens" ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
 endforeach()
 foreach(row IN LISTS isolineCrossHostMatrixRows)
     add_test(NAME isoline_crosshost_matrix.arm64-${row}
              COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_matrix.arm64-${row} PROPERTIES
-                         LABELS "unit;goldens" ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
 endforeach()
 add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~CrossHost.arm64CodeIsIdenticalOnEveryHost")
 string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows};${isolineCrossHostMatrixRows}")

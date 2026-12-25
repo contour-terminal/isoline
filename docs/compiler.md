@@ -1507,7 +1507,9 @@ observer polls. Each row is one ctest entry and one file, `x64-<row>.sha256` or 
 `ctest -L goldens` runs both lanes' entries. `CrossHost.*EverySelectionRowIsInAGolden` holds every row of either
 `SelectionTable` to some golden whose features it applies under, so that a row gated on a new feature cannot go
 unchecked. A change meant to change code regenerates the goldens it touches with
-`ISOLINE_WRITE_CROSSHOST_GOLDEN=1`; a change meant not to (#528's) leaves every one of them as it is.
+`ISOLINE_WRITE_CROSSHOST_GOLDEN=1`; a change meant not to (#528's) leaves every one of them as it is. The corpus is every file
+of `benchmarks/guests/`, so adding or rebuilding a guest is such a change too: it regenerates every golden, in a
+pull request of its own.
 
 ## Compile time
 
@@ -1536,8 +1538,8 @@ is open), its `compile-time-module-simd` fixture making it first.
 Measured on an Apple M1 Max (Apple Clang, Release, Production), where the scalar module compiles for x86-64 in 1.6 s.
 
 **The baseline of #528** (lowering as data), against which each of its pull requests holds compile time within 2 %
-and the arena's peak at most where it is: three runs on `7ce85274e`, Apple M1 Max, Apple Clang, Release, the host
-loaded by other sessions. The scalar module compiles for the host (arm64).
+and the arena's peak at most where it is. Provisional: measured with the host loaded by other sessions, so it
+is re-measured on a quiet machine before stage 1 lands. Three runs on `7ce85274e`, Apple M1 Max, Apple Clang, Release. The scalar module compiles for the host (arm64).
 
 | Module | Target | Code | Compile time (three runs) | Arena peak | Allocation peak |
 |---|---|---:|---:|---:|---:|

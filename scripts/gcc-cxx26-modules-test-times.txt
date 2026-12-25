@@ -363,3 +363,5 @@
 19.03 isoline_crosshost_matrix.arm64-apple-lse-guard-capped
 19.03 isoline_crosshost_matrix.arm64-spectre-off
 19.03 isoline_crosshost_matrix.arm64-polls
+7.80 isoline_crosshost_matrix.x64-windows-zen5
+19.03 isoline_crosshost_matrix.arm64-windows-lse
