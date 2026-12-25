@@ -215,13 +215,17 @@ namespace
         {
             switch (canon.builtin)
             {
-                case binary::CanonBuiltin::Lift:
+                case binary::CanonBuiltin::Lift: {
                     Require(slot < _info.functions.size() && !canon.immediates.empty());
-                    _plan.steps.emplace_back(LiftFunction { .slot = slot,
-                                                            .coreFunction = canon.immediates[0],
-                                                            .type = _info.functions[slot],
-                                                            .options = canon.options });
+                    auto const view = _info.liftLayoutViews.find(slot);
+                    _plan.steps.emplace_back(LiftFunction {
+                        .slot = slot,
+                        .coreFunction = canon.immediates[0],
+                        .type = _info.functions[slot],
+                        .options = canon.options,
+                        .layoutView = view != _info.liftLayoutViews.end() ? view->second : 0 });
                     return;
+                }
                 case binary::CanonBuiltin::Lower:
                     Require(!canon.immediates.empty() && canon.immediates[0] < _info.functions.size());
                     _plan.steps.emplace_back(LowerFunction { .slot = slot,

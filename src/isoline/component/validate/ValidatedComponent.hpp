@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -56,6 +57,10 @@ struct ScopeInfo
     std::vector<types::FunctionTypeId> functions {};          ///< Sort func.
     std::vector<types::InstanceTypeId> instances {};          ///< Sort instance.
     std::vector<types::ComponentTypeId> components {};        ///< Sort component.
+    /// The lifted functions, by their index of sort func, whose parameters lower through a wide borrow view
+    /// of the layouts (canonical::LayoutTable::view()): those of a component that defines `(rep i64)`
+    /// resources. A lift missing here lowers through the layouts themselves.
+    std::map<uint32_t, uint32_t> liftLayoutViews {};
 };
 
 /// What the bounded walks of one validation cost: the work counts tests pin the validator's time

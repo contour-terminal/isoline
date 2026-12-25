@@ -1013,12 +1013,22 @@ namespace
                     return write(placement, address, bytes, CoreValueKind::I32, value.flagBits());
                 case ValueShape::Handle: {
                     Require(type.resource.has_value());
-                    auto const index = type.kind == ValueKind::Own
-                                           ? context().handles.lowerOwn(*type.resource, value.resource())
-                                           : context().handles.lowerBorrow(*type.resource, value.resource());
-                    if (!index)
-                        return std::unexpected { index.error() };
-                    return write(placement, address, bytes, CoreValueKind::I32, *index);
+                    if (type.kind == ValueKind::Own)
+                    {
+                        auto const index = context().handles.lowerOwn(*type.resource, value.resource());
+                        if (!index)
+                            return std::unexpected { index.error() };
+                        return write(placement, address, bytes, CoreValueKind::I32, *index);
+                    }
+                    // A borrow: a handle, or the representation into its implementor, an i64 one where the
+                    // layout is a wide borrow view's. One past 32 bits never reaches an i32 truncated.
+                    auto const lowered = context().handles.lowerBorrow(*type.resource, value.resource());
+                    if (!lowered)
+                        return std::unexpected { lowered.error() };
+                    auto const flat = layout.flat.front();
+                    if (flat == CoreValueKind::I32 && *lowered > std::numeric_limits<uint32_t>::max())
+                        return std::unexpected { trapOf(TrapCode::RepresentationTooWide, *lowered) };
+                    return write(placement, address, bytes, flat, *lowered);
                 }
                 case ValueShape::End: {
                     auto const index = context().handles.lowerEnd(context().arena, id, value.endValue());

@@ -907,7 +907,10 @@ namespace
         [[nodiscard]] Result<isoline::binary::FuncType> lowered(types::FunctionTypeInfo const& signature,
                                                                 CanonicalOptions const& options,
                                                                 canonical::FlattenContext context,
+                                                                uint32_t layoutView,
                                                                 DefinitionPosition position);
+        [[nodiscard]] uint32_t liftLayoutView();
+        void pushLiftedFunction(types::FunctionTypeId function, uint32_t layoutView);
         [[nodiscard]] Result<types::ResourceTypeId> resourceAt(uint32_t index, DefinitionPosition position);
         [[nodiscard]] Result<binary::CoreValueKind> localResourceAt(uint32_t index,
                                                                     DefinitionPosition position);
@@ -3743,8 +3746,9 @@ namespace
                 }
                 if (auto checkedAsync = asyncnessOf(*checked, _arena[*function], position); !checkedAsync)
                     return std::unexpected { checkedAsync.error() };
-                auto const expected =
-                    lowered(_arena[*function], *checked, canonical::FlattenContext::Lift, position);
+                auto const layoutView = liftLayoutView();
+                auto const expected = lowered(
+                    _arena[*function], *checked, canonical::FlattenContext::Lift, layoutView, position);
                 if (!expected)
                     return std::unexpected { expected.error() };
                 if (expected->params != signature.params)
@@ -3759,7 +3763,7 @@ namespace
                                                              coreTypeListText(expected->results),
                                                              coreTypeListText(signature.results),
                                                              position) };
-                current().spaces.functions.push_back(*function);
+                pushLiftedFunction(*function, layoutView);
                 return {};
             }
             case CanonBuiltin::Lower: {
@@ -3774,7 +3778,7 @@ namespace
                     .and_then([&] { return asyncnessOf(*checked, _arena[*function], position); })
                     .and_then([&] {
                         return lowered(
-                            _arena[*function], *checked, canonical::FlattenContext::Lower, position);
+                            _arena[*function], *checked, canonical::FlattenContext::Lower, 0, position);
                     })
                     .and_then([&](isoline::binary::FuncType type) {
                         return pushCoreFunction(std::move(type), position);
@@ -3845,7 +3849,7 @@ namespace
                 return {};
             })
             .and_then(
-                [&] { return lowered(signature, *checked, canonical::FlattenContext::Lower, position); })
+                [&] { return lowered(signature, *checked, canonical::FlattenContext::Lower, 0, position); })
             .and_then(
                 [&](isoline::binary::FuncType type) { return pushCoreFunction(std::move(type), position); });
     }
@@ -4206,9 +4210,37 @@ namespace
         return checked;
     }
 
+    uint32_t ComponentValidator::liftLayoutView()
+    {
+        // FlattenCx::borrow_type (component_types.rs, wasm-tools 1.264): a lift receives a borrow of a
+        // resource its component defines as the resource's representation, which for a `(rep i64)` one is an
+        // i64.
+        auto wide = std::vector<types::ResourceTypeId> {};
+        for (auto const& [resource, rep]: current().localResources)
+            if (rep == binary::CoreValueKind::I64)
+                wide.push_back(resource);
+        if (wide.empty())
+            return 0;
+        layOutCopies();
+        auto const view = _layouts.addWideBorrows(_arena, std::move(wide));
+        // Every layout is held to a worst case whose borrows are all wide: no view can be larger.
+        Require(view.has_value());
+        return *view;
+    }
+
+    void ComponentValidator::pushLiftedFunction(types::FunctionTypeId function, uint32_t layoutView)
+    {
+        // A lift with a wide borrow view records it by its index of sort func, for the plan's LiftFunction.
+        auto& spaces = current().spaces;
+        if (layoutView != 0)
+            spaces.liftLayoutViews.emplace(static_cast<uint32_t>(spaces.functions.size()), layoutView);
+        spaces.functions.push_back(function);
+    }
+
     Result<isoline::binary::FuncType> ComponentValidator::lowered(types::FunctionTypeInfo const& signature,
                                                                   CanonicalOptions const& options,
                                                                   canonical::FlattenContext context,
+                                                                  uint32_t layoutView,
                                                                   DefinitionPosition position)
     {
         // ComponentFuncType::lower (component_types.rs:1242-1376): the signature is
@@ -4226,8 +4258,11 @@ namespace
                 return {};
             });
         };
+        // A lift of a component that defines `(rep i64)` resources reads its wide borrow view
+        // (liftLayoutView()); every other lowering the layouts themselves.
+        auto const& layouts = _layouts.view(layoutView);
         auto const holdsPointer = [&](TypeId type) {
-            return _layouts[type].pointers == canonical::PointerContent::Held;
+            return layouts[type].pointers == canonical::PointerContent::Held;
         };
         auto const isLower = context == canonical::FlattenContext::Lower;
         auto const isAsync = options.async == canonical::AsyncOption::Async;
@@ -4242,7 +4277,7 @@ namespace
         auto const maxFlatParams =
             isLower && isAsync ? canonical::MaxFlatAsyncParams : canonical::MaxFlatParams;
         auto const paramsNeedMemory =
-            canonical::flatParamsShape(_layouts, signature, options.pointer, maxFlatParams)
+            canonical::flatParamsShape(layouts, signature, options.pointer, maxFlatParams)
                 == canonical::FlatShape::Overflows
             || std::ranges::any_of(signature.params,
                                    [&](auto const& param) { return holdsPointer(param.second); });
@@ -4262,7 +4297,7 @@ namespace
             // does, through its out pointer; an async lift's is given to `task.return`, through memory
             // when it holds a pointer or spills past MaxFlatParams.
             auto const resultNeedsMemory = [&] {
-                auto const flat = canonical::flattening(_layouts[*signature.result], options.pointer).size();
+                auto const flat = canonical::flattening(layouts[*signature.result], options.pointer).size();
                 if (!isAsync)
                     return flat > canonical::MaxFlatResults;
                 return isLower || flat > canonical::MaxFlatParams || holdsPointer(*signature.result);
@@ -4273,7 +4308,7 @@ namespace
                     return std::unexpected { required.error() };
             }
         }
-        auto const flat = canonical::flattenFunction(_layouts, signature, options.abi(), context);
+        auto const flat = canonical::flattenFunction(layouts, signature, options.abi(), context);
         auto lowered = isoline::binary::FuncType {};
         for (auto const kind: flat.params)
             lowered.params.push_back(coreValueOf(kind));

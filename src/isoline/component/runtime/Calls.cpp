@@ -395,7 +395,6 @@ namespace
         return lowerArguments(callee.context, callee.handles, type, std::move(*started));
     }
 
-
     /// An implicit thread of a stackful or synchronous lift, on its own fiber: definitions.py's thread_func
     /// (2057-2117) without the callback loop. It enters at once: one that had to wait to enter was staged
     /// (runStagedThread()).
@@ -1080,7 +1079,7 @@ std::expected<uint32_t, Trap> NoHandleOps::lowerOwn(types::ResourceTypeId, canon
     return std::unexpected { trapOf(TrapCode::CannotEnter) };
 }
 
-std::expected<uint32_t, Trap> NoHandleOps::lowerBorrow(types::ResourceTypeId,
+std::expected<uint64_t, Trap> NoHandleOps::lowerBorrow(types::ResourceTypeId,
                                                        canonical::ResourceValue) noexcept
 {
     ISOLINE_PRECONDITION(false);

@@ -59,6 +59,7 @@ using isoline::component::runtime::WaitableEntry;
 using isoline::component::runtime::WaitableKind;
 using isoline::component::runtime::waitableSetAt;
 using isoline::component::runtime::WaitableSetEntry;
+using isoline::component::runtime::testing::borrowHandleIn;
 using isoline::component::runtime::testing::CoreStore;
 using isoline::component::runtime::testing::DestructorCall;
 using isoline::component::runtime::testing::FakeBuiltinHost;
@@ -209,7 +210,7 @@ TEST_CASE("Handles.everyMisuseTraps")
         auto const task = taskScope.id();
         auto callee = ResourceOperations { resources, host.ends(), b, bindB, BorrowScope { task } };
         auto const lent = ResourceValue { .type = r1, .rep = 7, .ownership = Ownership::Borrow };
-        auto const index = valueIn(callee.lowerBorrow(ArenaR, lent));
+        auto const index = borrowHandleIn(callee.lowerBorrow(ArenaR, lent));
         CHECK(resources.tasks().find(task)->borrowCount == 1);
         CHECK(handleAt(host, b, index).borrowScope == task);
 
@@ -321,7 +322,7 @@ TEST_CASE("Handles.borrowOutlivingItsCall")
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
     auto ops = ResourceOperations { resources, host.ends(), callee, bindings, BorrowScope { task } };
-    auto const index = valueIn(ops.lowerBorrow(ArenaR, ResourceValue { .type = r, .rep = 3 }));
+    auto const index = borrowHandleIn(ops.lowerBorrow(ArenaR, ResourceValue { .type = r, .rep = 3 }));
     CHECK(trapIn(resources.tasks().resolve(task)).code == TrapCode::BorrowOutstanding);
     taskScope.end();
     CHECK(resources.tasks().find(task) == nullptr);
@@ -492,7 +493,7 @@ TEST_CASE("Handles.borrowIntoImplementorIsRep")
 
     // Into any other instance, a borrow handle lent to the task.
     auto intoOther = ResourceOperations { resources, host.ends(), other, bindings, BorrowScope { task } };
-    auto const index = valueIn(intoOther.lowerBorrow(ArenaR, borrowed));
+    auto const index = borrowHandleIn(intoOther.lowerBorrow(ArenaR, borrowed));
     CHECK(index == 1);
     CHECK(handleAt(host, other, index)
           == ResourceHandle {
@@ -523,7 +524,7 @@ TEST_CASE("Handles.hostDestructorRunsOnDrop")
         REQUIRE(resourceDrop(host, guest, hosted, dropped).has_value());
         CHECK(recorder->destroyed == std::vector<uint32_t> { 5 });
 
-        auto const borrow = valueIn(side.lowerBorrow(
+        auto const borrow = borrowHandleIn(side.lowerBorrow(
             ArenaR, ResourceValue { .type = hosted, .rep = 6, .ownership = Ownership::Borrow }));
         REQUIRE(resourceDrop(host, guest, hosted, borrow).has_value());
         CHECK(recorder->destroyed == std::vector<uint32_t> { 5 });
@@ -762,9 +763,8 @@ TEST_CASE("Handles.matchDefinitions")
 
 TEST_CASE("Handles.borrowIntoImplementorOfAWideRep")
 {
-    // A `(rep i64)` resource's borrow lowered into its implementor is its representation, as an i32: the
-    // validator flattens every borrow to i32, as wasmparser 0.262 does. A representation past 32 bits
-    // traps, never truncated; one that fits passes whole.
+    // A `(rep i64)` resource's borrow lowered into its implementor is its representation, all 64 bits of it
+    // (definitions.py's pass_rep_not_handle, component-model fed10b0): no handle, and no borrow counted.
     auto host = FakeBuiltinHost {};
     auto& resources = host.resources();
     auto const implementor = resources.instances().add();
@@ -777,9 +777,7 @@ TEST_CASE("Handles.borrowIntoImplementorOfAWideRep")
         ResourceOperations { resources, host.ends(), implementor, bindings, BorrowScope { taskScope.id() } };
 
     auto const wide = ResourceValue { .type = r, .rep = 0x1'0000'0002, .ownership = Ownership::Borrow };
-    auto const trap = trapIn(intoImplementor.lowerBorrow(ArenaR, wide));
-    CHECK(trap.code == TrapCode::RepresentationTooWide);
-    CHECK(trap.message() == "resource representation 4294967298 does not fit a borrow's i32");
+    CHECK(valueIn(intoImplementor.lowerBorrow(ArenaR, wide)) == 0x1'0000'0002);
     auto const widest = ResourceValue { .type = r, .rep = 0xFFFF'FFFF, .ownership = Ownership::Borrow };
     CHECK(valueIn(intoImplementor.lowerBorrow(ArenaR, widest)) == 0xFFFF'FFFF);
     CHECK(resources.tasks().find(taskScope.id())->borrowCount == 0);

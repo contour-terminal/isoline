@@ -449,7 +449,7 @@ class ResourceOperations final: public canonical::HandleOps
                                                          ResourceValue value) override;
     /// Precondition (checked): the scope is a TaskId of a task in progress.
     /// @return As HandleOps::lowerBorrow(); or WrongHandleType as lowerOwn() reports it.
-    [[nodiscard]] std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
+    [[nodiscard]] std::expected<uint64_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                             ResourceValue value) override;
 
     [[nodiscard]] std::expected<canonical::EndValue, Trap> liftEnd(types::TypeArena const& arena,

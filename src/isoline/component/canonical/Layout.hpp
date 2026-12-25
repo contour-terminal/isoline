@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -128,6 +129,10 @@ struct Layout
     FlatShape flatShape64 = FlatShape::Fits; ///< Whether flat64 holds all of it.
     std::vector<uint32_t> fieldOffsets64 {}; ///< fieldOffsets of i64; filled only when pointers is Held.
     uint32_t payloadOffset64 = 0;            ///< payloadOffset of i64.
+    /// The worst-case elem_size(t), which the size limit holds (Binary.md): 64-bit pointers, and every borrow
+    /// an i64 representation, as a lowering into the instance that defines a `(rep i64)` resource has it.
+    uint32_t sizeWorst = 0;
+    uint32_t alignmentWorst = 1; ///< The worst-case alignment(t), as sizeWorst's.
 
     /// Two layouts are equal when every member is.
     bool operator==(Layout const&) const = default;
@@ -198,7 +203,7 @@ struct Layout
 /// Why a value type has no layout.
 enum class LayoutErrorCode : uint8_t
 {
-    ExceedsMaximumByteSize, ///< Its size with 64-bit pointers reaches MaxValueByteSize.
+    ExceedsMaximumByteSize, ///< Its worst-case size (Layout::sizeWorst) reaches MaxValueByteSize.
     FlagsLabelCount,        ///< A `flags` of no label or of more than MaxFlagLabels.
 };
 
@@ -255,6 +260,13 @@ struct LayoutError
 /// computing the layouts in id order is a post-order walk with no stack at all: no recursion, and
 /// each type costs its own children and at most MaxFlatParams + 1 flat entries per child, whatever
 /// the children share. steps() counts that work.
+///
+/// Wide borrow views. Lowered into the instance that defines a `(rep i64)` resource, a borrow of it is
+/// that representation, not a handle (definitions.py's pass_rep_not_handle, component-model fed10b0): 8
+/// bytes, 8-aligned, flattened to i64, and so are the types that hold one. A lift whose component defines
+/// such resources lowers its parameters through a view of the table (addWideBorrows(), view()): a table
+/// of its own whose layouts are this one's, but those of the types that hold a borrow of one of its
+/// resources. Every other lowering reads this table itself, so a view costs nothing where none is made.
 class LayoutTable
 {
   public:
@@ -262,11 +274,25 @@ class LayoutTable
     /// @param arena The identity of the arena whose types it lays out.
     explicit LayoutTable(types::TypeArenaId arena) noexcept: _arena { arena } {}
 
-    /// Lays out every type @p arena added since the last call, in id order.
+    /// Lays out every type @p arena added since the last call, in id order, in its views too.
     /// @param arena The arena the table was made for (checked).
     /// @return Nothing, or the first type that has no layout; the table then ends before that type,
     ///         and a later call refuses it again.
     [[nodiscard]] std::expected<void, LayoutError> extend(types::TypeArena const& arena);
+
+    /// The view whose borrows of @p resources are their i64 representations, made and laid out up to this
+    /// table's types if it is new (the same resources are the same view).
+    /// @param arena The arena the table was made for (checked).
+    /// @param resources The `(rep i64)` resources the lowering's instance defines; at least one.
+    /// @return The view's index for view(), never 0; or the first type whose wide layout reaches
+    ///         MaxValueByteSize.
+    [[nodiscard]] std::expected<uint32_t, LayoutError> addWideBorrows(
+        types::TypeArena const& arena, std::vector<types::ResourceTypeId> resources);
+
+    /// A wide borrow view, or this table.
+    /// @param index An index addWideBorrows() returned, or 0 for this table itself (checked).
+    /// @return The view's table.
+    [[nodiscard]] LayoutTable const& view(uint32_t index) const noexcept;
 
     /// The layout of a value type.
     /// @param id A type the table has laid out (checked).
@@ -286,9 +312,27 @@ class LayoutTable
     [[nodiscard]] uint64_t steps() const noexcept { return _steps; }
 
   private:
+    /// A view for the borrows of @p resources (sorted), laid out by extendView().
+    LayoutTable(types::TypeArenaId arena, std::vector<types::ResourceTypeId> resources) noexcept:
+        _arena { arena }, _wideBorrows { std::move(resources) }
+    {
+    }
+
+    /// Lays out the types of @p base this view does not have yet: a borrow of one of its resources as
+    /// that representation, a type holding one from its children's view layouts, any other as @p base has
+    /// it.
+    [[nodiscard]] std::expected<void, LayoutError> extendView(types::TypeArena const& arena,
+                                                              std::span<Layout const> base);
+
     types::TypeArenaId _arena;
     std::vector<Layout> _layouts {};
     uint64_t _steps = 0;
+    /// A view's resources, whose borrows are their i64 representations; empty for a table.
+    std::vector<types::ResourceTypeId> _wideBorrows {};
+    /// A view's types laid out apart from the base table's, by TypeId: those that hold a wide borrow.
+    std::vector<uint8_t> _widened {};
+    /// A table's views; empty for a view.
+    std::vector<std::unique_ptr<LayoutTable>> _views {};
 };
 
 /// The layouts of every value type of @p arena.

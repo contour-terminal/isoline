@@ -313,7 +313,7 @@ class FakeHandleOps final: public HandleOps
         return add(type, value, Ownership::Own);
     }
 
-    [[nodiscard]] std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
+    [[nodiscard]] std::expected<uint64_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                             ResourceValue value) override
     {
         return add(type, value, Ownership::Borrow);

@@ -3307,3 +3307,39 @@ TEST_CASE("Validator.namesOfANestedInstanceLastForItsInstanceType")
         (export "i" (type $I))))"))
           == "type not valid to be used as export");
 }
+
+TEST_CASE("Validator.liftedBorrowOfAWideLocalResource")
+{
+    // wasm-tools 1.264 (memory64/resources.wast, ff6e28c4c): a lift receives a borrow of a `(rep i64)`
+    // resource its component defines as that i64 representation, in a compound too; a borrow of any other
+    // resource, and every borrow a lower passes, is an i32 handle.
+    auto const features = ComponentFeatureSet::wasi03().with(isoline::component::ComponentFeature::Memory64);
+    auto const lifting = [](std::string_view params, std::string_view core) {
+        return poolOfText(std::format(R"((component
+          (type $x (resource (rep i64)))
+          (import "y" (type $y (sub resource)))
+          (core module $m (func (export "f") (param {})))
+          (core instance $m (instantiate $m))
+          (func (param "x" {}) (canon lift (core func $m "f")))))",
+                                      core,
+                                      params));
+    };
+    CHECK(validatedUnder(lifting("(borrow $x)", "i64"), features).has_value());
+    CHECK(validatedUnder(lifting("(option (borrow $x))", "i32 i64"), features).has_value());
+    CHECK(validatedUnder(lifting("(tuple u32 (borrow $x) (own $x))", "i32 i64 i32"), features).has_value());
+    CHECK(validatedUnder(lifting("(borrow $y)", "i32"), features).has_value());
+    auto const narrow = validatedUnder(lifting("(borrow $x)", "i32"), features);
+    REQUIRE_FALSE(narrow.has_value());
+    CHECK(specMessage(narrow.error())
+              .starts_with("lowered parameter types `[I64]` do not match parameter types `[I32]`"));
+    // A lower passes an i32 handle, the lower of the resource's own component's lift too.
+    auto const lowered = validatedUnder(poolOfText(R"((component
+          (type $x (resource (rep i64)))
+          (core module $m (func (export "f") (param i64)))
+          (core instance $m (instantiate $m))
+          (func $g (param "x" (borrow $x)) (canon lift (core func $m "f")))
+          (core func (canon lower (func $g)))))"),
+                                        features);
+    REQUIRE(lowered.has_value());
+    CHECK(coreFunctionType(lowered, 1) == FuncType { .params = { I32 }, .results = {} });
+}

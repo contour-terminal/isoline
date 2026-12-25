@@ -716,7 +716,11 @@ struct ComponentStore::Instantiation
         if (auto identified = identifyEnds(frame, step.type); !identified)
             return identified;
         auto core = std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, step.coreFunction));
-        store._lifted.push_back(LiftedFunction { .side = sideOf(frame),
+        // Its parameters lower through its layout view: a borrow of a `(rep i64)` resource its component
+        // defines is the representation there, an i64 (definitions.py's pass_rep_not_handle).
+        auto side = sideOf(frame);
+        side.layouts = &side.layouts->view(step.layoutView);
+        store._lifted.push_back(LiftedFunction { .side = side,
                                                  .core = std::move(core),
                                                  .type = step.type,
                                                  .options = resolve(frame, step.options) });

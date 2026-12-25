@@ -61,12 +61,13 @@ class HandleOps
     [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerOwn(types::ResourceTypeId type,
                                                                  ResourceValue value) = 0;
 
-    /// lower_borrow: the representation, when the destination implements the resource; else a borrow
-    /// handle added to the table for the current call.
+    /// lower_borrow: the representation, all of a `(rep i64)` one's 64 bits, when the destination
+    /// implements the resource (definitions.py's pass_rep_not_handle); else a borrow handle added to the
+    /// table for the current call.
     /// @param type The resource type the destination's type names.
     /// @param value The resource.
     /// @return The core value to pass; or Handles when the store's handles are exhausted.
-    [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
+    [[nodiscard]] virtual std::expected<uint64_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                                     ResourceValue value) = 0;
 
     /// lift_async_value: removes the readable end at @p index, which no instance holds then.

@@ -10,7 +10,6 @@
 #include <expected>
 #include <format>
 #include <functional>
-#include <limits>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -363,7 +362,7 @@ void ResourceOperations::rollBackLoweredOwns() noexcept
     _loweredEnds.clear();
 }
 
-std::expected<uint32_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTypeId type, ResourceValue value)
+std::expected<uint64_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTypeId type, ResourceValue value)
 {
     auto const* const taskId = std::get_if<TaskId>(&_scope);
     Require(taskId != nullptr);
@@ -372,17 +371,12 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTyp
     auto const expected = checkLowered(type, value);
     if (!expected)
         return std::unexpected { expected.error() };
-    // Into the instance that implements the resource, a borrow is its representation: no handle.
-    // definitions.py's flatten_borrow gives it the rep's own core type there; the validator, as
-    // wasmparser 0.262's push_wasm_types does, flattens every borrow to i32, so a `(rep i64)`
-    // representation past 32 bits traps rather than reaching the core function truncated.
+    // Into the instance that implements the resource, a borrow is its representation, of the rep's own core
+    // type (definitions.py's pass_rep_not_handle and flatten_borrow): no handle. The destination's layout
+    // (canonical::LayoutTable's wide borrow view) holds an i64 one whole.
     if (auto const* guest = std::get_if<GuestImplementor>(&_resources->types()[*expected]);
         guest != nullptr && guest->componentInstance == _instance)
-    {
-        if (value.rep > std::numeric_limits<uint32_t>::max())
-            return std::unexpected { trapOf(TrapCode::RepresentationTooWide, value.rep) };
-        return static_cast<uint32_t>(value.rep);
-    }
+        return value.rep;
     auto const index = table().add(ResourceHandle {
         .type = *expected, .rep = value.rep, .ownership = Ownership::Borrow, .borrowScope = *taskId });
     if (index)

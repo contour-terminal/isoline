@@ -44,6 +44,9 @@ namespace
         uint8_t bytes = 0;                       ///< For Scalar: its size and alignment.
         CoreValueKind flat = CoreValueKind::I32; ///< For Scalar: its one flat type.
         uint8_t cases = 0; ///< For Variant: its fixed case count, or 0 for one case per label.
+        /// For Scalar: its worst-case size and alignment, where it differs from bytes: a borrow's, which is
+        /// an i64 representation lowered into the instance that defines a `(rep i64)` resource.
+        uint8_t worstBytes = 0;
     };
 
     /// Every value kind's layout rule (definitions.py's alignment, elem_size and flatten_type at the
@@ -74,7 +77,7 @@ namespace
         { .kind = ValueKind::Flags, .rule = LayoutRule::Flags },
         { .kind = ValueKind::Map, .rule = LayoutRule::PointerPair },
         { .kind = ValueKind::Own, .rule = LayoutRule::Scalar, .bytes = 4 },
-        { .kind = ValueKind::Borrow, .rule = LayoutRule::Scalar, .bytes = 4 },
+        { .kind = ValueKind::Borrow, .rule = LayoutRule::Scalar, .bytes = 4, .worstBytes = 8 },
         { .kind = ValueKind::Stream, .rule = LayoutRule::Scalar, .bytes = 4 },
         { .kind = ValueKind::Future, .rule = LayoutRule::Scalar, .bytes = 4 },
     });
@@ -113,8 +116,15 @@ namespace
         uint64_t alignment = 1;
     };
 
-    /// The footprints of one type, one per pointer type, by its index.
-    using Footprints = std::array<Footprint, PointerTypes.size()>;
+    /// The footprints of one type: one per pointer type, by its index, then the worst case (WorstCase).
+    using Footprints = std::array<Footprint, PointerTypes.size() + 1>;
+
+    /// The index of the 64-bit pointer type's footprint.
+    constexpr auto Wide = static_cast<std::size_t>(PointerType::I64);
+
+    /// The index of the worst-case footprint: 64-bit pointers, and every borrow an i64 representation,
+    /// which Binary.md holds every defvaltype's size to (below MaxValueByteSize), as wasm-tools 1.264 does.
+    constexpr auto WorstCase = PointerTypes.size();
 
     /// definitions.py's align_to, for a power-of-two @p alignment.
     [[nodiscard]] constexpr uint64_t alignTo(uint64_t offset, uint64_t alignment) noexcept
@@ -129,6 +139,7 @@ namespace
         for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
             footprints[width] = Footprint { .size = elementSize(layout, PointerTypes[width]),
                                             .alignment = elementAlignment(layout, PointerTypes[width]) };
+        footprints[WorstCase] = Footprint { .size = layout.sizeWorst, .alignment = layout.alignmentWorst };
         return footprints;
     }
 
@@ -182,7 +193,7 @@ namespace
             auto const& row = LayoutRuleTable[static_cast<std::size_t>(type.kind)];
             switch (row.rule)
             {
-                case LayoutRule::Scalar: return scalar(row.bytes, row.flat);
+                case LayoutRule::Scalar: return scalar(row.bytes, row.flat, row.worstBytes);
                 case LayoutRule::PointerPair: return pointerPair();
                 case LayoutRule::Flags: return flags(type.labels.size());
                 case LayoutRule::Record: return record(type.children);
@@ -262,15 +273,18 @@ namespace
 
         [[nodiscard]] std::expected<Layout, LayoutError> finish(Footprints const& footprints)
         {
-            auto const& [narrow, wide] = footprints;
-            if (wide.size >= MaxValueByteSize)
+            auto const& [narrow, wide, worst] = footprints;
+            if (worst.size >= MaxValueByteSize)
                 return std::unexpected { LayoutError {
-                    .code = LayoutErrorCode::ExceedsMaximumByteSize, .type = _id, .value = wide.size } };
-            // Every narrow size is at most its wide one: pointers and their alignments only shrink.
+                    .code = LayoutErrorCode::ExceedsMaximumByteSize, .type = _id, .value = worst.size } };
+            // Every narrow size is at most its wide one, and that at most the worst case: pointers, borrows
+            // and their alignments only shrink.
             _layout.size = static_cast<uint32_t>(narrow.size);
             _layout.alignment = static_cast<uint32_t>(narrow.alignment);
             _layout.size64 = static_cast<uint32_t>(wide.size);
             _layout.alignment64 = static_cast<uint32_t>(wide.alignment);
+            _layout.sizeWorst = static_cast<uint32_t>(worst.size);
+            _layout.alignmentWorst = static_cast<uint32_t>(worst.alignment);
             _layout.flatShape = _layout.flat.size() > MaxFlatParams ? FlatShape::Overflows : FlatShape::Fits;
             _layout.flatShape64 =
                 _layout.flat64.size() > MaxFlatParams ? FlatShape::Overflows : FlatShape::Fits;
@@ -292,10 +306,15 @@ namespace
             return footprints;
         }
 
-        [[nodiscard]] std::expected<Layout, LayoutError> scalar(uint8_t bytes, CoreValueKind flat)
+        [[nodiscard]] std::expected<Layout, LayoutError> scalar(uint8_t bytes,
+                                                                CoreValueKind flat,
+                                                                uint8_t worstBytes)
         {
             pushFlat(flat);
-            return finish(uniform(bytes));
+            auto footprints = uniform(bytes);
+            if (worstBytes != 0)
+                footprints[WorstCase] = Footprint { .size = worstBytes, .alignment = worstBytes };
+            return finish(footprints);
         }
 
         [[nodiscard]] std::expected<Layout, LayoutError> pointerPair()
@@ -311,6 +330,7 @@ namespace
                 appendFlat(PointerTypes[width], pair);
                 footprints[width] = Footprint { .size = uint64_t { 2 } * row.bytes, .alignment = row.bytes };
             }
+            footprints[WorstCase] = footprints[Wide];
             return finish(footprints);
         }
 
@@ -334,7 +354,7 @@ namespace
             {
                 auto const& layout = child(field);
                 auto const childFootprints = footprintsOf(layout);
-                for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
+                for (auto const width: std::views::iota(std::size_t { 0 }, footprints.size()))
                 {
                     auto& footprint = footprints[width];
                     footprint.size = alignTo(footprint.size, childFootprints[width].alignment)
@@ -342,12 +362,12 @@ namespace
                     footprint.alignment = std::max(footprint.alignment, childFootprints[width].alignment);
                 }
                 // Refused as soon as it is too large, so that an offset always fits 32 bits.
-                if (footprints.back().size >= MaxValueByteSize)
+                if (footprints[WorstCase].size >= MaxValueByteSize)
                     return finish(footprints);
                 _layout.fieldOffsets.push_back(
                     static_cast<uint32_t>(footprints.front().size - childFootprints.front().size));
                 _layout.fieldOffsets64.push_back(
-                    static_cast<uint32_t>(footprints.back().size - childFootprints.back().size));
+                    static_cast<uint32_t>(footprints[Wide].size - childFootprints[Wide].size));
                 appendFlat(layout);
             }
             for (auto& footprint: footprints)
@@ -370,7 +390,7 @@ namespace
                     continue;
                 auto const& layout = child(payload);
                 auto const caseFootprints = footprintsOf(layout);
-                for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
+                for (auto const width: std::views::iota(std::size_t { 0 }, payloadFootprints.size()))
                 {
                     auto& footprint = payloadFootprints[width];
                     footprint.size = std::max(footprint.size, caseFootprints[width].size);
@@ -393,7 +413,7 @@ namespace
                 }
             }
             auto footprints = Footprints {};
-            for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
+            for (auto const width: std::views::iota(std::size_t { 0 }, footprints.size()))
             {
                 auto& footprint = footprints[width];
                 auto const& payloadFootprint = payloadFootprints[width];
@@ -405,7 +425,7 @@ namespace
             _layout.payloadOffset = static_cast<uint32_t>(
                 alignTo(_layout.discriminantBytes, payloadFootprints.front().alignment));
             _layout.payloadOffset64 =
-                static_cast<uint32_t>(alignTo(_layout.discriminantBytes, payloadFootprints.back().alignment));
+                static_cast<uint32_t>(alignTo(_layout.discriminantBytes, payloadFootprints[Wide].alignment));
             return finish(footprints);
         }
 
@@ -441,7 +461,7 @@ namespace
 
 std::expected<void, LayoutError> LayoutTable::extend(types::TypeArena const& arena)
 {
-    Require(arena.id() == _arena);
+    Require(arena.id() == _arena && _wideBorrows.empty());
     for (auto const index: std::views::iota(_layouts.size(), arena.valueTypeCount()))
     {
         auto const id = types::TypeId { static_cast<uint32_t>(index) };
@@ -449,6 +469,82 @@ std::expected<void, LayoutError> LayoutTable::extend(types::TypeArena const& are
         if (!layout)
             return std::unexpected { layout.error() };
         _layouts.push_back(std::move(*layout));
+    }
+    // A view's work is the table's too: steps() counts every layout made.
+    for (auto const& view: _views)
+    {
+        auto const before = view->_steps;
+        auto extended = view->extendView(arena, _layouts);
+        _steps += view->_steps - before;
+        if (!extended)
+            return extended;
+    }
+    return {};
+}
+
+std::expected<uint32_t, LayoutError> LayoutTable::addWideBorrows(types::TypeArena const& arena,
+                                                                 std::vector<types::ResourceTypeId> resources)
+{
+    Require(arena.id() == _arena && _wideBorrows.empty() && !resources.empty());
+    std::ranges::sort(resources);
+    auto const [first, last] = std::ranges::unique(resources);
+    resources.erase(first, last);
+    auto const found = std::ranges::find(
+        _views,
+        resources,
+        [](std::unique_ptr<LayoutTable> const& view) -> std::vector<types::ResourceTypeId> const& {
+            return view->_wideBorrows;
+        });
+    if (found != _views.end())
+        return static_cast<uint32_t>(found - _views.begin()) + 1;
+    auto view = std::unique_ptr<LayoutTable> { new LayoutTable { _arena, std::move(resources) } };
+    if (auto extended = view->extendView(arena, _layouts); !extended)
+        return std::unexpected { extended.error() };
+    _steps += view->_steps;
+    _views.push_back(std::move(view));
+    return static_cast<uint32_t>(_views.size());
+}
+
+LayoutTable const& LayoutTable::view(uint32_t index) const noexcept
+{
+    ISOLINE_PRECONDITION(index <= _views.size());
+    return index == 0 ? *this : *_views[index - 1];
+}
+
+std::expected<void, LayoutError> LayoutTable::extendView(types::TypeArena const& arena,
+                                                         std::span<Layout const> base)
+{
+    // A borrow of one of the view's resources is its representation, an i64 (definitions.py's
+    // elem_size_borrow, alignment_borrow and flatten_borrow with pass_rep_not_handle); a type is laid out
+    // anew when a child of it is, and shares the base table's layout otherwise.
+    for (auto const index: std::views::iota(_layouts.size(), base.size()))
+    {
+        auto const id = types::TypeId { static_cast<uint32_t>(index) };
+        auto const& type = arena[id];
+        auto const isWideBorrow =
+            type.kind == types::ValueKind::Borrow && std::ranges::binary_search(_wideBorrows, *type.resource);
+        auto const holdsOne = std::ranges::any_of(type.children, [&](auto const& child) {
+            return child.has_value() && _widened[child->value] != 0;
+        });
+        ++_steps;
+        if (isWideBorrow)
+            _layouts.push_back(Layout { .size = 8,
+                                        .alignment = 8,
+                                        .flat = { CoreValueKind::I64 },
+                                        .size64 = 8,
+                                        .alignment64 = 8,
+                                        .sizeWorst = 8,
+                                        .alignmentWorst = 8 });
+        else if (holdsOne)
+        {
+            auto layout = LayoutBuilder { id, _layouts, _steps }.build(type);
+            if (!layout)
+                return std::unexpected { layout.error() };
+            _layouts.push_back(std::move(*layout));
+        }
+        else
+            _layouts.push_back(base[index]);
+        _widened.push_back(isWideBorrow || holdsOne ? 1 : 0);
     }
     return {};
 }

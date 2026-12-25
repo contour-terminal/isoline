@@ -45,6 +45,8 @@ using isoline::component::canonical::PointerType;
 using isoline::component::canonical::pointerTypeRow;
 using isoline::component::types::DefinedType;
 using isoline::component::types::FunctionTypeInfo;
+using isoline::component::types::ResourceTypeId;
+using isoline::component::types::ResourceTypeInfo;
 using isoline::component::types::SharedName;
 using isoline::component::types::TypeArena;
 using isoline::component::types::TypeId;
@@ -125,6 +127,14 @@ class Types
     [[nodiscard]] TypeId repeated(TypeId element, std::size_t count)
     {
         return tuple(std::vector<TypeId>(count, element));
+    }
+
+    /// A resource type of @p rep, and the borrow of it.
+    [[nodiscard]] std::pair<ResourceTypeId, TypeId> borrowOfResource(CoreValueKind rep)
+    {
+        auto const resource = _arena.newResource(ResourceTypeInfo { .rep = rep });
+        REQUIRE(resource.has_value());
+        return { *resource, intern(DefinedType { .kind = ValueKind::Borrow, .resource = *resource }) };
     }
 
     [[nodiscard]] TypeArena const& arena() const noexcept { return _arena; }
@@ -689,4 +699,53 @@ TEST_CASE("Layout.flattenFunctionMemory64")
     CHECK(flattenFunction(layouts, seventeen, options, FlattenContext::Lift)
           == CoreSignature { .params = { I64 }, .results = {} });
     CHECK(flatParamsShape(layouts, seventeen, PointerType::I64, MaxFlatParams) == FlatShape::Overflows);
+}
+
+TEST_CASE("Layout.wideBorrowView")
+{
+    // definitions.py's pass_rep_not_handle (component-model fed10b0): lowered into the instance that defines
+    // a `(rep i64)` resource, a borrow of it is that representation: 8 bytes, 8-aligned, flattened to i64,
+    // and so are the types that hold one. A view of the table lays those out; every other type is the
+    // table's.
+    auto types = Types {};
+    auto const [wide, borrowWide] = types.borrowOfResource(I64);
+    auto const [other, borrowOther] = types.borrowOfResource(I64);
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const pair = types.tuple({ u32, borrowWide });
+    auto const maybe = types.wrap(ValueKind::Option, { borrowWide });
+    auto const string = types.primitive(ValueKind::String);
+    auto table = types.layouts();
+    CHECK(&table.view(0) == &table);
+    auto const index = table.addWideBorrows(types.arena(), { wide });
+    REQUIRE(index.has_value());
+    CHECK(*index != 0);
+    // The same resources are the same view.
+    CHECK(table.addWideBorrows(types.arena(), { wide }) == index);
+    auto const& view = table.view(*index);
+
+    CHECK(table[borrowWide].size == 4);
+    CHECK(table[borrowWide].flat == std::vector { I32 });
+    CHECK(view[borrowWide].size == 8);
+    CHECK(view[borrowWide].alignment == 8);
+    CHECK(elementSize(view[borrowWide], PointerType::I64) == 8);
+    CHECK(view[borrowWide].flat == std::vector { I64 });
+    CHECK(view[pair].size == 16);
+    CHECK(view[pair].alignment == 8);
+    CHECK(view[pair].fieldOffsets == std::vector<uint32_t> { 0, 8 });
+    CHECK(view[pair].flat == std::vector { I32, I64 });
+    CHECK(table[pair].flat == std::vector { I32, I32 });
+    CHECK(view[maybe].flat == std::vector { I32, I64 });
+    // Another resource's borrow, and types without a borrow, are as the table has them.
+    CHECK(view[borrowOther] == table[borrowOther]);
+    CHECK(view[u32] == table[u32]);
+    CHECK(view[string] == table[string]);
+    CHECK(flattenFunction(view, functionOf({ borrowWide }, u32), FlattenOptions {}, FlattenContext::Lift)
+          == CoreSignature { .params = { I64 }, .results = { I32 } });
+
+    // A type added later is laid out in the view too, as the table extends.
+    auto const later = types.tuple({ borrowWide, borrowWide });
+    REQUIRE(table.extend(types.arena()).has_value());
+    CHECK(table.view(*index)[later].size == 16);
+    CHECK(table.view(*index)[later].flat == std::vector { I64, I64 });
+    CHECK(table.view(*index).all().size() == table.all().size());
 }

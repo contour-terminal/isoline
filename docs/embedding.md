@@ -1145,10 +1145,11 @@ pointers and lengths as `i64`, and a resource it defines with `(rep i64)` has 64
 `canonical::ResourceValue::rep` is a `uint64_t`. A host resource type's rep stays a `uint32_t` in the
 host's API (`HostResourceTable`, `HostResourceType`'s destructor, and `Own<R>::hostRep()` and
 `Borrow<R>::hostRep()`); `Own<R>::rep()` and `Borrow<R>::rep()` return the whole `uint64_t`, since a guest's
-resource may hold any rep it chooses. Every borrow flattens to an `i32`, as wasmparser flattens it, so a
-borrow lowered into the component that implements its `(rep i64)` resource traps
-(`RepresentationTooWide`) when its rep passes 32 bits, rather than arriving truncated. A typed call of a function lifted with a
-64-bit memory takes the `Values` route, as the direct route is 32-bit only.
+resource may hold any rep it chooses. A borrow lowered into the component that defines its `(rep i64)`
+resource is that rep, an `i64` of 8 bytes in memory (the canonical ABI's `pass_rep_not_handle`, component-model
+fed10b0): such a lift lowers its parameters through a wide borrow view of the layouts
+(`canonical::LayoutTable::view()`), and every other borrow is an `i32` handle. A typed call of a function lifted
+with a 64-bit memory takes the `Values` route, as the direct route is 32-bit only.
 
 ## Precompiled code and the cache
 

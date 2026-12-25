@@ -1155,3 +1155,54 @@ TEST_CASE("ComponentStore.coreDefinitionRefused")
     CHECK(failureOf(tight.instantiate()).kind == InstantiationFailureKind::CoreDefinition);
     CHECK(tight.store->state() == StoreState::LockedDown);
 }
+
+TEST_CASE("ComponentStore.borrowIntoItsDefinerIsItsWideRep")
+{
+    // definitions.py's pass_rep_not_handle (component-model fed10b0): a borrow lowered into the instance that
+    // defines its `(rep i64)` resource (🐘) is the representation itself, all 64 bits of it, as the core
+    // function's i64 parameter; elsewhere a borrow is an i32 handle.
+    using isoline::component::runtime::testing::componentOfText;
+    auto const engine = GENERATE(from_range(Engines));
+    auto const bytes = componentOfText(R"((component
+  (component $C
+    (type $x (resource (rep i64)))
+    (core func $new (canon resource.new $x))
+    (core module $m
+      (import "" "new" (func $new (param i64) (result i32)))
+      (func (export "make") (result i32) (call $new (i64.const 0x100000002)))
+      (func (export "get") (param i64) (result i64) (local.get 0))
+      (func (export "pair") (param i32 i64) (result i64)
+        (i64.add (i64.extend_i32_u (local.get 0)) (local.get 1))))
+    (core instance $i (instantiate $m (with "" (instance (export "new" (func $new))))))
+    (export $xe "x" (type $x))
+    (func (export "make") (result (own $xe)) (canon lift (core func $i "make")))
+    (func (export "get") (param "b" (borrow $xe)) (result u64) (canon lift (core func $i "get")))
+    (func (export "pair") (param "p" (tuple u32 (borrow $xe))) (result u64) (canon lift (core func $i "pair"))))
+  (instance $c (instantiate $C))
+  (core func $make (canon lower (func $c "make")))
+  (core func $get (canon lower (func $c "get")))
+  (core func $pair (canon lower (func $c "pair")))
+  (core module $n
+    (import "" "make" (func $make (result i32)))
+    (import "" "get" (func $get (param i32) (result i64)))
+    (import "" "pair" (func $pair (param i32 i32) (result i64)))
+    (func (export "run") (result i64) (call $get (call $make)))
+    (func (export "run-pair") (result i64) (call $pair (i32.const 5) (call $make))))
+  (core instance $j (instantiate $n (with "" (instance
+    (export "make" (func $make)) (export "get" (func $get)) (export "pair" (func $pair))))))
+  (func (export "run") (result u64) (canon lift (core func $j "run")))
+  (func (export "run-pair") (result u64) (canon lift (core func $j "run-pair")))))");
+    auto harness =
+        Harness { bytes,
+                  HarnessOptions { .engine = engine,
+                                   .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                       isoline::component::ComponentFeature::Memory64) } };
+    auto const root = harness.instance();
+    auto const u64Result = [](auto const& outcome) {
+        REQUIRE(outcome.result.has_value());
+        REQUIRE(outcome.values.has_value());
+        return outcome.values->root(0).template scalar<uint64_t>();
+    };
+    CHECK(u64Result(call(*harness.store, root, "run")) == 0x1'0000'0002);
+    CHECK(u64Result(call(*harness.store, root, "run-pair")) == 0x1'0000'0007);
+}

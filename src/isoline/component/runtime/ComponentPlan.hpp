@@ -106,6 +106,9 @@ struct LiftFunction
     uint32_t coreFunction = 0;                   ///< The core function slot lifted.
     types::FunctionTypeId type {};               ///< Its component function type, in the arena.
     std::vector<binary::CanonOption> options {}; ///< Its options; their indices are slots of their sorts.
+    /// The view of the layouts its parameters lower through (canonical::LayoutTable::view()): a wide borrow
+    /// one where its component defines `(rep i64)` resources, else 0, the layouts themselves.
+    uint32_t layoutView = 0;
 };
 
 /// `canon lower`: a core function calling a component function through the canonical ABI.

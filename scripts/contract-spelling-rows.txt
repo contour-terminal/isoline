@@ -62,6 +62,7 @@ component/canonical/GuestMemory.cpp | rangeTrap | 1 | a throwing interface
 component/canonical/Layout.cpp | LayoutBuilder::build | 1 | a throwing interface
 component/canonical/Layout.cpp | LayoutBuilder::child | 1 | a throwing interface
 component/canonical/Layout.cpp | LayoutBuilder::fixedList | 1 | a throwing interface
+component/canonical/Layout.cpp | LayoutTable::addWideBorrows | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Layout.cpp | LayoutTable::extend | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Layout.cpp | flattenFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | coreKindOf | 1 | a throwing interface
@@ -207,6 +208,7 @@ component/validate/Subtyping.cpp | TypeRelation::advance | 1 | a throwing interf
 component/validate/Subtyping.cpp | TypeRelation::context | 1 | a throwing interface
 component/validate/Subtyping.cpp | TypeRelation::startOpen | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::layOutCopies | 1 | a throwing interface
+component/validate/Validator.cpp | ComponentValidator::liftLayoutView | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::run | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::open | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::finish | 2 | allocates (std::bad_alloc reaches the P17 boundary)

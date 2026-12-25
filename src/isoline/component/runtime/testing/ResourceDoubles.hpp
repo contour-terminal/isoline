@@ -53,6 +53,15 @@ template <typename T>
     return *result;
 }
 
+/// The borrow handle a lowerBorrow() into a non-implementing instance made: an index of its handle table,
+/// which fits 32 bits (REQUIREd).
+[[nodiscard]] inline uint32_t borrowHandleIn(std::expected<uint64_t, Trap> const& result)
+{
+    auto const handle = valueIn(result);
+    REQUIRE(handle <= std::numeric_limits<uint32_t>::max());
+    return static_cast<uint32_t>(handle);
+}
+
 /// A synchronous task of a store's TaskTable, held for a test's scope: begun when constructed, ended when the
 /// scope exits, the unwinding of a failed REQUIRE included. A failed assertion mid-call then reports instead
 /// of aborting the binary through ~ResourceStore's "no task in progress" check, which stays checked.
