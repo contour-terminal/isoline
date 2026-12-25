@@ -96,19 +96,6 @@ namespace
         return result;
     }
 
-    /// A branch to a trap site of @p code on @p condition, naming @p subject when the code has one.
-    void trapNaming(Writer const& writer, ConditionCode condition, TrapCode code, VirtualRegister subject)
-    {
-        if (std::ranges::find(SubjectTrapCodes, code) == SubjectTrapCodes.end())
-        {
-            trapIf(writer, condition, code);
-            return;
-        }
-        writer.emitTrap(
-            Pseudo::TrapIfSubject,
-            { conditionOperand(condition), immediate(std::to_underlying(code)), writer.use(subject) });
-    }
-
     /// An index of @p type as a guard reads it: an I32's low 32 bits zero-extended by a W move (orr from the
     /// zero register) unless @p highHalf says they are already, an I64 as it is.
     [[nodiscard]] VirtualRegister guardedIndex(Writer const& writer,
@@ -372,22 +359,9 @@ VirtualRegister loadField(Writer const& writer, VirtualRegister record, uint64_t
     return value;
 }
 
-VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
+bool trapNamesASubject(TrapCode code) noexcept
 {
-    static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
-    auto const index = guardedIndex(writer, check.indexType, check.index, check.indexHighHalf);
-    compare(writer, index, check.size);
-    trapNaming(writer, ConditionCode::CarrySet, check.code, index);
-    auto const pointer = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::AddShiftedX,
-                { writer.def(pointer),
-                  writer.use(check.data),
-                  writer.use(index),
-                  immediate(0),
-                  immediate(std::countr_zero(RefSlotBytes)) });
-    if (check.spectre == SpectreGuard::Disabled)
-        return pointer;
-    return clamped(writer, pointer, ConditionCode::CarryClear, check.barrier);
+    return std::ranges::contains(SubjectTrapCodes, code);
 }
 
 VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)

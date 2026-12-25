@@ -181,12 +181,17 @@ namespace
                                                           physical(GeneralRegister::Zero)),
                                                       .role = operandRoleOf(operand.role) };
                 case Slot::Memory: {
-                    // [base, #displacement], the displacement an immediate of the instruction (memoryAt()).
-                    Require(static_cast<Slot>(operand.b) == Slot::None && operand.value >= 0
-                            && static_cast<std::size_t>(operand.value) < _inputs.immediates.size());
-                    return _writer.at(
-                        registerOf(static_cast<Slot>(operand.a), Role::Use),
-                        static_cast<int64_t>(_inputs.immediates[static_cast<std::size_t>(operand.value)]));
+                    // [base, #displacement]: a constant (memoryAtOffset()), or an immediate of the
+                    // instruction (memoryAt()).
+                    Require(static_cast<Slot>(operand.b) == Slot::None);
+                    auto displacement = static_cast<int64_t>(operand.value);
+                    if ((operand.value & DisplacementFromImmediate) != 0)
+                    {
+                        auto const which = static_cast<std::size_t>(operand.value & 0xFF);
+                        Require(which < _inputs.immediates.size());
+                        displacement = static_cast<int64_t>(_inputs.immediates[which]);
+                    }
+                    return _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use), displacement);
                 }
                 case Slot::Pool:
                 case Slot::None: Require(false); return {}; // no arm64 row names one yet
@@ -227,11 +232,28 @@ namespace
         }
 
         /// A Derive step: its first operand's slot given the register its provider names, which already holds
-        /// it, nothing emitted and nothing created; or a Reserved slot's register, created and nothing
-        /// emitted.
+        /// it, nothing emitted and nothing created; a Reserved slot's register, created and nothing emitted;
+        /// or the selector's register (StepProviders), which it may make here.
         void derive(Step const& step)
         {
-            if (static_cast<Derivation>(step.derive) == Derivation::Reserved)
+            auto const derivation = static_cast<Derivation>(step.derive);
+            if (derivation >= Derivation::TableView)
+            {
+                // The selector's register, which it may make here.
+                Require(step.count == 1 && step.operands[0].role == Role::Def
+                        && _inputs.providers != nullptr);
+                _bindings.registers[std::to_underlying(step.operands[0].slot)] =
+                    _inputs.providers->derived(derivation);
+                return;
+            }
+            if (derivation == Derivation::SameAs)
+            {
+                Require(step.count == 2 && step.operands[0].role == Role::Def);
+                _bindings.registers[std::to_underlying(step.operands[0].slot)] =
+                    registerOf(step.operands[1].slot, Role::Use);
+                return;
+            }
+            if (derivation == Derivation::Reserved)
             {
                 // A new register, created now, for the slot a later step defines.
                 Require(step.count == 1 && step.operands[0].slot == Slot::Immediate);

@@ -230,7 +230,6 @@ enum class EmitterKind : uint8_t
     Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
     MemoryBase,       ///< A memory's base through the instance's views.
     MemoryBound,      ///< A memory's size in bytes through the instance's views.
-    CheckTable,       ///< checkTable() on the table's view.
     LoadTableElement, ///< loadRef().
     StoreTableElement,      ///< storeRef().
     TableSize,              ///< A table's size through its view.

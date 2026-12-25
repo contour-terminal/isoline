@@ -784,12 +784,6 @@ namespace
             return writes != 0;
         }
 
-        /// What a guard of the I32 index @p value knows of its register's upper half (IndexHighHalf).
-        [[nodiscard]] IndexHighHalf indexHighHalfOf(ValueId value) const noexcept
-        {
-            return isZeroExtendedI32(value) ? IndexHighHalf::Zero : IndexHighHalf::Unknown;
-        }
-
         /// The constant @p value is, if an integer constant defines it: its bits, zero above an I32's.
         [[nodiscard]] std::optional<uint64_t> constantOf(ValueId value) const noexcept
         {
@@ -1548,35 +1542,6 @@ namespace
             _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), _writer.at(view, offset) });
         }
 
-        /// checkTable of the table its immediate names: its view's data and size by one ldp, then the guard.
-        void emitCheckTable(uint32_t index)
-        {
-            auto const operands = operandsOf(index);
-            auto const immediates = immediatesOf(index);
-            auto const view = tableViewOf(immediates[0]);
-            // The view's data and size, adjacent words, by one ldp.
-            static_assert(layoutOf(TableViewField::Size).offset == layoutOf(TableViewField::Data).offset + 8
-                              && layoutOf(TableViewField::Data).size == 8
-                              && layoutOf(TableViewField::Size).size == 8,
-                          "a table view's data and size are one pair of words");
-            auto const data = _writer.create(RegisterClass::General);
-            auto const size = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdpX,
-                         { _writer.def(data),
-                           _writer.def(size),
-                           _writer.at(view, static_cast<int64_t>(layoutOf(TableViewField::Data).offset)) });
-            define(index,
-                   checkTable(_writer,
-                              TableCheck { .index = registerOf(operands[0]),
-                                           .indexType = _function.typeOf(operands[0]),
-                                           .indexHighHalf = indexHighHalfOf(operands[0]),
-                                           .data = data,
-                                           .size = size,
-                                           .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                           .spectre = _context.config.spectre,
-                                           .barrier = _context.config.speculationBarrier }));
-        }
-
         /// Whether @p reference is non-null at the instruction at @p index: a trapIf on its ref.is_null (as
         /// ref.as_non_null makes) comes before it, in its block or, while a block has only one incoming edge,
         /// in the block it comes from; or such a block ends in a branch on its ref.is_null (as br_on_null
@@ -1983,7 +1948,6 @@ namespace
                 case EmitterKind::Store:
                 case EmitterKind::MemoryBase:
                 case EmitterKind::MemoryBound:
-                case EmitterKind::CheckTable:
                 case EmitterKind::LoadTableElement:
                 case EmitterKind::StoreTableElement:
                 case EmitterKind::TableSize:
@@ -2735,6 +2699,17 @@ namespace
                 if (alignmentRemainder(staticOffsetOf(index), span) == 0)
                     facts = facts.with(machine::Fact::OffsetAlignedToSpan);
             }
+            // A guard's index is an i64, read whole; or an i32 whose high half a W write left 0.
+            if (named.contains(machine::Fact::IndexIsWide)
+                && _function.typeOf(operandsOf(index)[0]) == Type::I64)
+                facts = facts.with(machine::Fact::IndexIsWide);
+            if (named.contains(machine::Fact::HighHalfZero) && isZeroExtendedI32(operandsOf(index)[0]))
+                facts = facts.with(machine::Fact::HighHalfZero);
+            // The trap code the instruction carries names a subject.
+            if (named.contains(machine::Fact::TrapHasSubject)
+                && trapNamesASubject(static_cast<runtime::TrapCode>(
+                    immediateFieldOf(index, intermediate::ImmediateField::Trap))))
+                facts = facts.with(machine::Fact::TrapHasSubject);
             // A guard clamps where its operation's guard needs a select; a guardAddress where its root's
             // does.
             if (named.contains(machine::Fact::SpectreGuard))
@@ -2751,6 +2726,40 @@ namespace
                 facts = facts.with(machine::Fact::SpeculationBarrier);
             return facts;
         }
+
+        /// The register @p derivation names for the instruction at @p index (StepProviders): made here where
+        /// the selector has not made it yet.
+        [[nodiscard]] VirtualRegister derivedOf(Derivation derivation, uint32_t index)
+        {
+            switch (derivation)
+            {
+                case Derivation::TableView: return tableViewOf(immediatesOf(index)[0]);
+                case Derivation::GuardedIndex:
+                case Derivation::Reserved:
+                case Derivation::SameAs: break;
+            }
+            Require(false); // the interpreter derives the others itself
+            return {};
+        }
+
+        /// The selector's registers for the instruction at an index, which its row's Derive steps read.
+        class InstructionProviders final: public StepProviders
+        {
+          public:
+            InstructionProviders(FunctionSelection& selection, uint32_t index) noexcept:
+                _selection { selection }, _index { index }
+            {
+            }
+
+            [[nodiscard]] VirtualRegister derived(Derivation derivation) override
+            {
+                return _selection.derivedOf(derivation, _index);
+            }
+
+          private:
+            FunctionSelection& _selection;
+            uint32_t _index;
+        };
 
         /// @p steps, of the row @p row, for the instruction at @p index (StepInterpreter.hpp): its operands'
         /// registers, in operand order, before the first step.
@@ -2801,6 +2810,7 @@ namespace
                         static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 }
             }
+            auto providers = InstructionProviders { *this, index };
             return emitSteps(_writer,
                              steps,
                              factsOf(named.named, index),
@@ -2811,7 +2821,8 @@ namespace
                                           .foldedOperation = foldedOperation,
                                           .foldedCondition = foldedCondition,
                                           .guarded = std::span { guarded }.first(operands.size()),
-                                          .resultType = _function.instruction(index).type });
+                                          .resultType = _function.instruction(index).type,
+                                          .providers = &providers });
         }
 
         /// The row @p row's steps for the instruction at @p index (emitStepsOf()), then its result, a
@@ -4000,7 +4011,6 @@ namespace
                 atomicLoad(_writer, AtomicAccess { .address = address, .bytes = 8 }, resultOf(index));
             }
                 return;
-            case EmitterKind::CheckTable: emitCheckTable(index); return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const immediates = immediatesOf(index);

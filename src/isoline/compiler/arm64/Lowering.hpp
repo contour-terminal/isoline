@@ -1177,25 +1177,11 @@ enum class IndexHighHalf : uint8_t
     Zero,    ///< A W register's write zeroed it.
 };
 
-/// One checkTable's operands: the index and the table's view, loaded.
-struct TableCheck
-{
-    machine::VirtualRegister index {};                      ///< The index.
-    intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
-    IndexHighHalf indexHighHalf = IndexHighHalf::Unknown;   ///< An I32 index's upper half.
-    machine::VirtualRegister data {};                       ///< TableView::data.
-    machine::VirtualRegister size {};                       ///< TableView::size.
-    runtime::TrapCode code =
-        runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
-    SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the pointer is clamped.
-    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
-};
-
-/// checkTable: an I32 index zero-extended by a W move unless its upper half is 0, `cmp index, size; b.hs
-/// trap`, the element's address data + index << log2(sizeof(RefSlot)), and under SpectreGuard::Enabled `csel
-/// …, xzr, lo; csdb`. Its fields are then read at their RefSlot offsets, within the slot or the first bytes
-/// past 0.
-[[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
+/// Whether a trap of @p code names a subject (runtime::Trap::subject): UndefinedElement and
+/// UninitializedElement name the element index (TrapIfSubject, TrapIfZeroSubject).
+/// @param code The trap's code.
+/// @return Whether it names one.
+[[nodiscard]] bool trapNamesASubject(runtime::TrapCode code) noexcept;
 
 /// One checkFunctionReference's operands.
 /// Whether a function reference's check tests it for null.
