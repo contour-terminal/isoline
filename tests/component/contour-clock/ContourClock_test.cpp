@@ -242,7 +242,7 @@ constexpr auto ContourComponentFeatures = ComponentFeatureSet::defaults();
 
 /// The address of wasi-libc's reactor guard in the main module's memory: the word `_initialize` checks is 0
 /// and sets to 1 (its first `i32.load`, `wasm-tools print clock.wasm`), trapping when it runs a second time.
-constexpr auto InitializeGuardAddress = std::size_t { 1'054'608 };
+constexpr auto InitializeGuardAddress = std::size_t { 1'054'624 };
 
 /// Who binds an import of clock.wasm.
 enum class Binder : uint8_t
