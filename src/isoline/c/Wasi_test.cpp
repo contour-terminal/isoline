@@ -16,8 +16,8 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <random>
 #include <ranges>
 #include <sstream>
@@ -958,8 +958,7 @@ TEST_CASE("wasi.blockingWorkAfterHostIsNoOp", "[c-api][wasi][threading]")
             == nullptr);
     auto* grants = tree.grants();
     {
-        auto rig =
-            std::optional<WasiRig> { std::in_place, componentText("preopen-open.wat"), options, grants };
+        auto rig = std::make_unique<WasiRig>(componentText("preopen-open.wat"), options, grants);
         executor.isStashing = 1;
         auto* call = rig->start("try-open", [](isoline_component_value_builder_t* builder) {
             REQUIRE(isoline_component_value_builder_string(builder, "inside.txt", 10) == nullptr);
@@ -1000,8 +999,7 @@ TEST_CASE("wasi.hostEndsWithPoolWorkInFlight", "[c-api][wasi][threading]")
     for (auto const round: std::views::iota(0, 20))
     {
         static_cast<void>(round);
-        auto rig =
-            std::optional<WasiRig> { std::in_place, componentText("preopen-open.wat"), nullptr, grants };
+        auto rig = std::make_unique<WasiRig>(componentText("preopen-open.wat"), nullptr, grants);
         auto* call = rig->start("try-open", [](isoline_component_value_builder_t* builder) {
             REQUIRE(isoline_component_value_builder_string(builder, "inside.txt", 10) == nullptr);
             for (auto const value: { SymlinkFollow, uint32_t { 0 }, DescriptorRead })
