@@ -218,7 +218,7 @@ std::vector<AccessCase> accessCases()
     auto const unknown = MemoryMinimums::Unknown;
     auto const guard = Bounds::GuardPages;
     auto const checked = Bounds::Explicit;
-    auto const I64 = isoline::binary::AddressType::I64;
+    auto const i64Address = isoline::binary::AddressType::I64;
     return {
         // clang-format off
         { "index on unknown 0",        CheckMemoryIndex, on,  Parameter, 0, guard, 1, declared, Straight },
@@ -250,21 +250,21 @@ std::vector<AccessCase> accessCases()
         { "pointer off 80000000",      CheckMemory,      off, Parameter, 0x8000'0000, checked, 1, unknown, Straight },
         { "pointer on zero 16",        CheckMemory,      on,  Sum,       16,          checked, 1, unknown, Straight },
         { "pointer on in loop",        CheckMemory,      on,  Parameter, 16,          checked, 1, unknown, InLoop },
-        { "clamp64 on 0",              CheckMemory,      on,  Parameter, 0,           checked, Big, declared, Straight, I64 },
-        { "clamp64 on 16",             CheckMemory,      on,  Parameter, 16,          checked, Big, declared, Straight, I64 },
-        { "clamp64 on 7fffffff",       CheckMemory,      on,  Parameter, 0x7FFF'FFFF, checked, Big, declared, Straight, I64 },
-        { "clamp64 on 80000000",       CheckMemory,      on,  Parameter, 0x8000'0000, checked, Big, declared, Straight, I64 },
-        { "clamp64 off 16",            CheckMemory,      off, Parameter, 16,          checked, Big, declared, Straight, I64 },
-        { "clamp64 off 80000000",      CheckMemory,      off, Parameter, 0x8000'0000, checked, Big, declared, Straight, I64 },
-        { "clamp64 on sum 16",         CheckMemory,      on,  Sum,       16,          checked, Big, declared, Straight, I64 },
-        { "pointer64 on 0",            CheckMemory,      on,  Parameter, 0,           checked, 1, unknown, Straight, I64 },
-        { "pointer64 on 16",           CheckMemory,      on,  Parameter, 16,          checked, 1, unknown, Straight, I64 },
-        { "pointer64 on 7ffffff0",     CheckMemory,      on,  Parameter, 0x7FFF'FFF0, checked, 1, unknown, Straight, I64 },
-        { "pointer64 on 7fffffff",     CheckMemory,      on,  Parameter, 0x7FFF'FFFF, checked, 1, unknown, Straight, I64 },
-        { "pointer64 on 80000000",     CheckMemory,      on,  Parameter, 0x8000'0000, checked, 1, unknown, Straight, I64 },
-        { "pointer64 off 16",          CheckMemory,      off, Parameter, 16,          checked, 1, unknown, Straight, I64 },
-        { "pointer64 off 80000000",    CheckMemory,      off, Parameter, 0x8000'0000, checked, 1, unknown, Straight, I64 },
-        { "pointer64 on sum 16",       CheckMemory,      on,  Sum,       16,          checked, 1, unknown, Straight, I64 },
+        { "clamp64 on 0",              CheckMemory,      on,  Parameter, 0,           checked, Big, declared, Straight, i64Address },
+        { "clamp64 on 16",             CheckMemory,      on,  Parameter, 16,          checked, Big, declared, Straight, i64Address },
+        { "clamp64 on 7fffffff",       CheckMemory,      on,  Parameter, 0x7FFF'FFFF, checked, Big, declared, Straight, i64Address },
+        { "clamp64 on 80000000",       CheckMemory,      on,  Parameter, 0x8000'0000, checked, Big, declared, Straight, i64Address },
+        { "clamp64 off 16",            CheckMemory,      off, Parameter, 16,          checked, Big, declared, Straight, i64Address },
+        { "clamp64 off 80000000",      CheckMemory,      off, Parameter, 0x8000'0000, checked, Big, declared, Straight, i64Address },
+        { "clamp64 on sum 16",         CheckMemory,      on,  Sum,       16,          checked, Big, declared, Straight, i64Address },
+        { "pointer64 on 0",            CheckMemory,      on,  Parameter, 0,           checked, 1, unknown, Straight, i64Address },
+        { "pointer64 on 16",           CheckMemory,      on,  Parameter, 16,          checked, 1, unknown, Straight, i64Address },
+        { "pointer64 on 7ffffff0",     CheckMemory,      on,  Parameter, 0x7FFF'FFF0, checked, 1, unknown, Straight, i64Address },
+        { "pointer64 on 7fffffff",     CheckMemory,      on,  Parameter, 0x7FFF'FFFF, checked, 1, unknown, Straight, i64Address },
+        { "pointer64 on 80000000",     CheckMemory,      on,  Parameter, 0x8000'0000, checked, 1, unknown, Straight, i64Address },
+        { "pointer64 off 16",          CheckMemory,      off, Parameter, 16,          checked, 1, unknown, Straight, i64Address },
+        { "pointer64 off 80000000",    CheckMemory,      off, Parameter, 0x8000'0000, checked, 1, unknown, Straight, i64Address },
+        { "pointer64 on sum 16",       CheckMemory,      on,  Sum,       16,          checked, 1, unknown, Straight, i64Address },
         // clang-format on
     };
 }
@@ -1463,10 +1463,10 @@ std::vector<IntegerCase> integerCases()
 {
     using enum SelectionRowId;
     using enum Tier;
-    constexpr auto i32 = uint8_t { 0x7F };
-    constexpr auto i64 = uint8_t { 0x7E };
-    constexpr auto f32 = uint8_t { 0x7D };
-    constexpr auto f64 = uint8_t { 0x7C };
+    constexpr auto I32Code = uint8_t { 0x7F };
+    constexpr auto I64Code = uint8_t { 0x7E };
+    constexpr auto F32Code = uint8_t { 0x7D };
+    constexpr auto F64Code = uint8_t { 0x7C };
     auto const p1 = localGet(1);
     auto cases = std::vector<IntegerCase> {};
     auto const add = [&](IntegerCase c) {
@@ -1474,14 +1474,24 @@ std::vector<IntegerCase> integerCases()
     };
     // Constants.
     for (auto const value: { 0, 1, -1, 0x7FFF'FFFF, std::numeric_limits<int32_t>::min() })
-        add({ "constant", std::format("i32.const {}", value), I32Const, i32, i32, i32Const(value) });
+        add({ "constant",
+              std::format("i32.const {}", value),
+              I32Const,
+              I32Code,
+              I32Code,
+              i32Const(value) });
     for (auto const value: { int64_t { 0 },
                              int64_t { -1 },
                              int64_t { 0xFFFF'FFFF },
                              int64_t { 0x1'0000'0000 },
                              int64_t { 0x7FFF'FFFF'FFFF'FFFF },
                              int64_t { -0x8000'0000 } })
-        add({ "constant", std::format("i64.const {}", value), I64Const, i64, i64, i64Const(value) });
+        add({ "constant",
+              std::format("i64.const {}", value),
+              I64Const,
+              I64Code,
+              I64Code,
+              i64Const(value) });
     // Two registers, two-address.
     struct Binary
     {
@@ -1491,7 +1501,7 @@ std::vector<IntegerCase> integerCases()
         uint8_t opcode64;
         SelectionRowId row64;
     };
-    static auto const Binaries = std::to_array<Binary>({
+    static auto const binaries = std::to_array<Binary>({
         { "sub", 0x6B, I32Sub, 0x7D, I64Sub },
         { "mul", 0x6C, I32Mul, 0x7E, I64Mul },
         { "and", 0x71, I32And, 0x83, I64And },
@@ -1503,19 +1513,19 @@ std::vector<IntegerCase> integerCases()
         { "rotl", 0x77, I32Rotl, 0x89, I64Rotl },
         { "rotr", 0x78, I32Rotr, 0x8A, I64Rotr },
     });
-    for (auto const& binary: Binaries)
+    for (auto const& binary: binaries)
     {
         add({ "binary",
               std::format("i32.{}", binary.name),
               binary.row32,
-              i32,
-              i32,
+              I32Code,
+              I32Code,
               binaryOf(p1, binary.opcode32) });
         add({ "binary",
               std::format("i64.{}", binary.name),
               binary.row64,
-              i64,
-              i64,
+              I64Code,
+              I64Code,
               binaryOf(p1, binary.opcode64) });
     }
     // A register and a constant.
@@ -1529,7 +1539,7 @@ std::vector<IntegerCase> integerCases()
         int64_t value;
         Tier tier = Baseline;
     };
-    static auto const Immediates = std::to_array<Immediate>({
+    static auto const immediates = std::to_array<Immediate>({
         { "binaryImmediate", "sub", 0x6B, I32SubImmediate, false, 5 },
         { "binaryImmediate", "sub", 0x6B, I32SubImmediate, false, 1000 },
         { "binaryImmediate", "and", 0x71, I32AndImmediate, false, -128 },
@@ -1591,21 +1601,22 @@ std::vector<IntegerCase> integerCases()
         { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 16 },
         { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, -1 },
     });
-    for (auto const& immediate: Immediates)
+    for (auto const& immediate: immediates)
     {
-        auto const type = immediate.is64 ? i64 : i32;
+        auto const type = immediate.is64 ? I64Code : I32Code;
         auto const isCompare = immediate.family == "compareImmediate";
         auto const rhs =
             immediate.is64 ? i64Const(immediate.value) : i32Const(static_cast<int32_t>(immediate.value));
         add({ immediate.family,
-              std::format("{}.{} {}", immediate.is64 ? "i64" : "i32", immediate.name, immediate.value),
+              std::format(
+                  "{}.{} {}", immediate.is64 ? "i64" : "i32", immediate.name, immediate.value),
               immediate.row,
               type,
-              isCompare ? i32 : type,
+              isCompare ? I32Code : type,
               binaryOf(rhs, immediate.opcode),
               immediate.tier });
     }
-    // Comparisons of two registers, and the zero tests.
+    // comparisons of two registers, and the zero tests.
     struct Comparison
     {
         std::string_view name;
@@ -1613,7 +1624,7 @@ std::vector<IntegerCase> integerCases()
         SelectionRowId row;
         bool is64;
     };
-    static auto const Comparisons = std::to_array<Comparison>({
+    static auto const comparisons = std::to_array<Comparison>({
         { "eq", 0x46, I32Eq, false },
         { "lt_u", 0x49, I32LtU, false },
         { "ge_s", 0x4E, I32GeS, false },
@@ -1622,15 +1633,20 @@ std::vector<IntegerCase> integerCases()
         { "gt_s", 0x55, I64GtS, true },
         { "lt_u", 0x54, I64LtU, true },
     });
-    for (auto const& comparison: Comparisons)
+    for (auto const& comparison: comparisons)
         add({ "compare",
               std::format("{}.{}", comparison.is64 ? "i64" : "i32", comparison.name),
               comparison.row,
-              comparison.is64 ? i64 : i32,
-              i32,
+              comparison.is64 ? I64Code : I32Code,
+              I32Code,
               binaryOf(p1, comparison.opcode) });
-    add({ "compare", std::string { "i32.eqz" }, I32Eqz, i32, i32, code({ localGet(0), { 0x45 } }) });
-    add({ "compare", "i64.eqz", I64Eqz, i64, i32, code({ localGet(0), { 0x50 } }) });
+    add({ "compare",
+          std::string { "i32.eqz" },
+          I32Eqz,
+          I32Code,
+          I32Code,
+          code({ localGet(0), { 0x45 } }) });
+    add({ "compare", "i64.eqz", I64Eqz, I64Code, I32Code, code({ localGet(0), { 0x50 } }) });
     // One register.
     struct Unary
     {
@@ -1642,29 +1658,29 @@ std::vector<IntegerCase> integerCases()
         Tier tier;
         std::string_view family = "unary";
     };
-    static auto const Unaries = std::to_array<Unary>({
-        { "i32.clz", 0x67, I32ClzLzcnt, i32, i32, Every },
-        { "i32.ctz", 0x68, I32CtzTzcnt, i32, i32, Every },
-        { "i32.popcnt", 0x69, I32PopcntPopcnt, i32, i32, Every },
-        { "i64.clz", 0x79, I64ClzLzcnt, i64, i64, Every },
-        { "i64.ctz", 0x7A, I64CtzTzcnt, i64, i64, Every },
-        { "i64.popcnt", 0x7B, I64PopcntPopcnt, i64, i64, Every },
-        { "i32.wrap_i64", 0xA7, I32WrapI64, i64, i32, Baseline },
-        { "i64.extend_i32_s", 0xAC, I64ExtendI32S, i32, i64, Baseline },
-        { "i64.extend_i32_u", 0xAD, I64ExtendI32U, i32, i64, Baseline },
-        { "i32.extend8_s", 0xC0, I32Extend8S, i32, i32, Baseline },
-        { "i32.extend16_s", 0xC1, I32Extend16S, i32, i32, Baseline },
-        { "i64.extend8_s", 0xC2, I64Extend8S, i64, i64, Baseline },
-        { "i64.extend16_s", 0xC3, I64Extend16S, i64, i64, Baseline },
-        { "i64.extend32_s", 0xC4, I64Extend32S, i64, i64, Baseline },
-        { "i32.clz baseline", 0x67, I32Clz, i32, i32, Baseline, "bitCount" },
-        { "i32.ctz baseline", 0x68, I32Ctz, i32, i32, Baseline, "bitCount" },
-        { "i32.popcnt baseline", 0x69, I32Popcnt, i32, i32, Baseline, "bitCount" },
-        { "i64.clz baseline", 0x79, I64Clz, i64, i64, Baseline, "bitCount" },
-        { "i64.ctz baseline", 0x7A, I64Ctz, i64, i64, Baseline, "bitCount" },
-        { "i64.popcnt baseline", 0x7B, I64Popcnt, i64, i64, Baseline, "bitCount" },
+    static auto const unaries = std::to_array<Unary>({
+        { "i32.clz", 0x67, I32ClzLzcnt, I32Code, I32Code, Every },
+        { "i32.ctz", 0x68, I32CtzTzcnt, I32Code, I32Code, Every },
+        { "i32.popcnt", 0x69, I32PopcntPopcnt, I32Code, I32Code, Every },
+        { "i64.clz", 0x79, I64ClzLzcnt, I64Code, I64Code, Every },
+        { "i64.ctz", 0x7A, I64CtzTzcnt, I64Code, I64Code, Every },
+        { "i64.popcnt", 0x7B, I64PopcntPopcnt, I64Code, I64Code, Every },
+        { "i32.wrap_i64", 0xA7, I32WrapI64, I64Code, I32Code, Baseline },
+        { "i64.extend_i32_s", 0xAC, I64ExtendI32S, I32Code, I64Code, Baseline },
+        { "i64.extend_i32_u", 0xAD, I64ExtendI32U, I32Code, I64Code, Baseline },
+        { "i32.extend8_s", 0xC0, I32Extend8S, I32Code, I32Code, Baseline },
+        { "i32.extend16_s", 0xC1, I32Extend16S, I32Code, I32Code, Baseline },
+        { "i64.extend8_s", 0xC2, I64Extend8S, I64Code, I64Code, Baseline },
+        { "i64.extend16_s", 0xC3, I64Extend16S, I64Code, I64Code, Baseline },
+        { "i64.extend32_s", 0xC4, I64Extend32S, I64Code, I64Code, Baseline },
+        { "i32.clz baseline", 0x67, I32Clz, I32Code, I32Code, Baseline, "bitCount" },
+        { "i32.ctz baseline", 0x68, I32Ctz, I32Code, I32Code, Baseline, "bitCount" },
+        { "i32.popcnt baseline", 0x69, I32Popcnt, I32Code, I32Code, Baseline, "bitCount" },
+        { "i64.clz baseline", 0x79, I64Clz, I64Code, I64Code, Baseline, "bitCount" },
+        { "i64.ctz baseline", 0x7A, I64Ctz, I64Code, I64Code, Baseline, "bitCount" },
+        { "i64.popcnt baseline", 0x7B, I64Popcnt, I64Code, I64Code, Baseline, "bitCount" },
     });
-    for (auto const& unary: Unaries)
+    for (auto const& unary: unaries)
         add({ unary.family,
               std::string { unary.name },
               unary.row,
@@ -1680,7 +1696,7 @@ std::vector<IntegerCase> integerCases()
         SelectionRowId row;
         bool is64;
     };
-    static auto const Divisions = std::to_array<Division>({
+    static auto const divisions = std::to_array<Division>({
         { "div_s", 0x6D, I32DivS, false },
         { "div_u", 0x6E, I32DivU, false },
         { "rem_s", 0x6F, I32RemS, false },
@@ -1690,100 +1706,100 @@ std::vector<IntegerCase> integerCases()
         { "rem_s", 0x81, I64RemS, true },
         { "rem_u", 0x82, I64RemU, true },
     });
-    for (auto const& division: Divisions)
+    for (auto const& division: divisions)
         add({ "divide",
               std::format("{}.{}", division.is64 ? "i64" : "i32", division.name),
               division.row,
-              division.is64 ? i64 : i32,
-              division.is64 ? i64 : i32,
+              division.is64 ? I64Code : I32Code,
+              division.is64 ? I64Code : I32Code,
               binaryOf(p1, division.opcode) });
     // The lea forms and andn, which fold an operand's definition.
     add({ "leaForms",
           std::string { "i32 (a + b) + 5" },
           I32AddOfAdd,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, { 0x6A }, i32Const(5), { 0x6A } }) });
     add({ "leaForms",
           std::string { "i64 (a + b) + -3" },
           I64AddOfAdd,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, { 0x7C }, i64Const(-3), { 0x7C } }) });
     add({ "leaForms",
           std::string { "i32 a + (b << 2)" },
           I32AddScaled,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, i32Const(2), { 0x74 }, { 0x6A } }) });
     add({ "leaForms",
           std::string { "i32 (b << 3) + a" },
           I32AddScaled,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ p1, i32Const(3), { 0x74 }, localGet(0), { 0x6A } }) });
     add({ "leaForms",
           std::string { "i64 a + (b << 1)" },
           I64AddScaled,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, i64Const(1), { 0x86 }, { 0x7C } }) });
     add({ "andNot",
           std::string { "i32 a & ~b" },
           I32AndNot,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, i32Const(-1), { 0x73 }, { 0x71 } }),
           Every });
     add({ "andNot",
           std::string { "i32 ~a & b" },
           I32AndNot,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), i32Const(-1), { 0x73 }, p1, { 0x71 } }),
           Every });
     add({ "andNot",
           std::string { "i64 a & ~b" },
           I64AndNot,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, i64Const(-1), { 0x85 }, { 0x83 } }),
           Every });
     // A folded load.
     add({ "binaryMemory",
           std::string { "i32 a + load b" },
           I32AddMemory,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, memoryAccess(0x28, 2, 4), { 0x6A } }),
           Baseline,
           true });
     add({ "binaryMemory",
           std::string { "i32 a - load b" },
           I32SubMemory,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, memoryAccess(0x28, 2, 0), { 0x6B } }),
           Baseline,
           true });
     add({ "binaryMemory",
           std::string { "i32 a * load b" },
           I32MulMemory,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, memoryAccess(0x28, 2, 0), { 0x6C } }),
           Baseline,
           true });
     add({ "binaryMemory",
           std::string { "i32 a xor load b" },
           I32XorMemory,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, memoryAccess(0x28, 2, 0), { 0x73 } }),
           Baseline,
           true });
     // Selects.
-    for (auto const type: { i32, i64, f32, f64 })
+    for (auto const type: { I32Code, I64Code, F32Code, F64Code })
         add({ "select",
               std::format("select {:#x}", type),
               Select,
@@ -1796,35 +1812,39 @@ std::vector<IntegerCase> integerCases()
     add({ "select",
           std::string { "select i32 by lt_u" },
           SelectCompare,
-          i32,
-          i32,
+          I32Code,
+          I32Code,
           code({ localGet(0), p1, localGet(0), p1, { 0x49 }, { 0x1B } }) });
     add({ "select",
           std::string { "select i64 by eq 5" },
           SelectCompare,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, localGet(0), i64Const(5), { 0x51 }, { 0x1B } }) });
     add({ "select",
           std::string { "select f64 by eqz" },
           SelectCompare,
-          f64,
-          f64,
+          F64Code,
+          F64Code,
           code({ localGet(0), p1, localGet(2), { 0x45 }, { 0x1B } }),
           Baseline,
           false,
           true });
     // Selects of two V128s: the condition's mask, pand, pandn and por, in the legacy encoding (Baseline, and
     // AllFeatures, which has no AVX) and in VEX's (Avx).
-    constexpr auto v128 = uint8_t { 0x7B };
+    constexpr auto V128Code = uint8_t { 0x7B };
     for (auto const tier: { Baseline, Every, Avx })
     {
-        auto const tierName = tier == Baseline ? "legacy" : (tier == Every ? "vex" : "avx");
+        auto const tierName = [tier] {
+            if (tier == Baseline)
+                return "legacy";
+            return tier == Every ? "vex" : "avx";
+        }();
         add({ "select",
               std::format("select v128 {}", tierName),
               Select,
-              v128,
-              v128,
+              V128Code,
+              V128Code,
               code({ localGet(0), p1, localGet(2), { 0x1B } }),
               tier,
               false,
@@ -1832,8 +1852,8 @@ std::vector<IntegerCase> integerCases()
         add({ "select",
               std::format("select v128 by lt_u 5 {}", tierName),
               SelectCompare,
-              v128,
-              v128,
+              V128Code,
+              V128Code,
               code({ localGet(0), p1, localGet(2), i32Const(5), { 0x49 }, { 0x1B } }),
               tier,
               false,
@@ -1842,8 +1862,8 @@ std::vector<IntegerCase> integerCases()
     add({ "binaryMemory",
           std::string { "i64 a and load b" },
           I64AndMemory,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, { 0xA7 }, memoryAccess(0x29, 3, 8), { 0x83 } }),
           Baseline,
           true });
@@ -1851,44 +1871,44 @@ std::vector<IntegerCase> integerCases()
     add({ "wide",
           std::string { "i64.add128" },
           I64Add128,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, p1, localGet(0), { 0xFC, 19 }, { 0x85 } }) });
     add({ "wide",
           std::string { "i64.sub128" },
           I64Sub128,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, p1, localGet(0), { 0xFC, 20 }, { 0x85 } }) });
     add({ "wide",
           std::string { "i64.add128 high 5" },
           I64Add128Immediate,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, p1, i64Const(5), { 0xFC, 19 }, { 0x85 } }) });
     add({ "wide",
           std::string { "i64.sub128 high -128" },
           I64Sub128Immediate,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, p1, i64Const(-128), { 0xFC, 20 }, { 0x85 } }) });
     add({ "wide",
           std::string { "i64.mul_wide_s" },
           I64MulWideS,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, { 0xFC, 21 }, { 0x85 } }) });
     add({ "wide",
           std::string { "i64.mul_wide_u" },
           I64MulWideU,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, { 0xFC, 22 }, { 0x85 } }) });
     add({ "wide",
           std::string { "i64.mul_wide_u mulx" },
           I64MulWideUMulx,
-          i64,
-          i64,
+          I64Code,
+          I64Code,
           code({ localGet(0), p1, { 0xFC, 22 }, { 0x85 } }),
           Every });
     return cases;
