@@ -2630,6 +2630,203 @@ B ?3
 )" },
 });
 
+/// The selects of each type, of a condition compared with 0 and of a folded comparison's flags.
+constexpr auto Selects = std::to_array<OldCode>({
+    { "select of i32",
+      SelectionRowId::Select,
+      R"((module (func (param i32 i32 i32) (result i32) (select (result i32) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+CselW vg3:d vg0:u vg1:u #1
+B ?3
+B ?3
+)" },
+    { "select of i64",
+      SelectionRowId::Select,
+      R"((module (func (param i64 i64 i32) (result i64) (select (result i64) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+CselX vg3:d vg0:u vg1:u #1
+B ?3
+B ?3
+)" },
+    { "select of f32",
+      SelectionRowId::Select,
+      R"((module (func (param f32 f32 i32) (result f32) (select (result f32) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+OrrX vg2:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+FcselS vf3:d vf0:u vf1:u #1
+B ?3
+B ?3
+)" },
+    { "select of f64",
+      SelectionRowId::Select,
+      R"((module (func (param f64 f64 i32) (result f64) (select (result f64) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+OrrX vg2:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+FcselD vf3:d vf0:u vf1:u #1
+B ?3
+B ?3
+)" },
+    { "select of v128",
+      SelectionRowId::Select,
+      R"((module (func (param v128 v128 i32) (result v128) (select (result v128) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+OrrX vg2:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+CsinvX vg3:d pg32:u pg32:u #0
+DupGeneralTwoDoublewords vf4:d vg3:u
+BslSixteenBytes vf4:ud vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "select of funcref",
+      SelectionRowId::Select,
+      R"((module (func (param funcref funcref i32) (result funcref) (select (result funcref) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+CselX vg3:d vg0:u vg1:u #1
+B ?3
+B ?3
+)" },
+    { "select of externref",
+      SelectionRowId::Select,
+      R"((module (func (param externref externref i32) (result externref) (select (result externref) (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+SubsImmediateW pg32:d vg2:u #0 #0
+CselX vg3:d vg0:u vg1:u #1
+B ?3
+B ?3
+)" },
+    { "select of i32 on i32.lt_u",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param i32 i32 i32 i32) (result i32) (select (result i32) (local.get 0) (local.get 1) (i32.lt_u (local.get 2) (local.get 3))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+SubsW pg32:d vg2:u vg3:u
+CselW vg4:d vg0:u vg1:u #3
+B ?3
+B ?3
+)" },
+    { "select of i64 on i64.ne",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param i64 i64 i64 i64) (result i64) (select (result i64) (local.get 0) (local.get 1) (i64.ne (local.get 2) (i64.const -9))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+AddsImmediateX pg32:d vg2:u #9 #0
+CselX vg4:d vg0:u vg1:u #1
+B ?3
+B ?3
+)" },
+    { "select of f32 on f32.gt",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param f32 f32 f32 f32) (result f32) (select (result f32) (local.get 0) (local.get 1) (f32.gt (local.get 2) (local.get 3))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+FmovD vf2:d pf2:u
+FmovD vf3:d pf3:u
+B ?3
+FcmpS vf2:u vf3:u
+FcselS vf4:d vf0:u vf1:u #12
+B ?3
+B ?3
+)" },
+    { "select of f64 on f64.le",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param f64 f64 f64 f64) (result f64) (select (result f64) (local.get 0) (local.get 1) (f64.le (local.get 2) (local.get 3))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+FmovD vf2:d pf2:u
+FmovD vf3:d pf3:u
+B ?3
+FcmpD vf2:u vf3:u
+FcselD vf4:d vf0:u vf1:u #9
+B ?3
+B ?3
+)" },
+    { "select of v128 on i32.ge_s",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param v128 v128 i32 i32) (result v128) (select (result v128) (local.get 0) (local.get 1) (i32.ge_s (local.get 2) (i32.const 77))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+OrrX vg2:d pg32:u pg0:u
+OrrX vg3:d pg32:u pg1:u
+B ?3
+SubsImmediateW pg32:d vg2:u #77 #0
+CsinvX vg4:d pg32:u pg32:u #11
+DupGeneralTwoDoublewords vf5:d vg4:u
+BslSixteenBytes vf5:ud vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "select of funcref on i64.eqz",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param funcref funcref i64 i64) (result funcref) (select (result funcref) (local.get 0) (local.get 1) (i64.eqz (local.get 2))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+SubsImmediateX pg32:d vg2:u #0 #0
+CselX vg4:d vg0:u vg1:u #0
+B ?3
+B ?3
+)" },
+    { "select of externref on i32.eq",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param externref externref i32 i32) (result externref) (select (result externref) (local.get 0) (local.get 1) (i32.eq (local.get 2) (local.get 3))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+SubsW pg32:d vg2:u vg3:u
+CselX vg4:d vg0:u vg1:u #0
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -2680,4 +2877,9 @@ TEST_CASE("Arm64Steps.comparisonsEmitTheOldCode")
 TEST_CASE("Arm64Steps.shiftsAndProductsEmitTheOldCode")
 {
     checkOldCode(ShiftsAndProducts);
+}
+
+TEST_CASE("Arm64Steps.selectsEmitTheOldCode")
+{
+    checkOldCode(Selects);
 }

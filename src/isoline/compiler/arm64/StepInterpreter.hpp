@@ -37,6 +37,9 @@ struct StepInputs
     /// The operation of the instruction the row folds, which a folded shift's fields read; none where it
     /// folds nothing.
     std::optional<intermediate::Operation> foldedOperation;
+    /// The condition of the comparison the row folds, whose flags are set (ConditionSource::Folded); none
+    /// where it folds none.
+    std::optional<ConditionCode> foldedCondition;
     /// Each operand's guarded address, where an earlier guard's steps bound it to one, else none.
     std::span<std::optional<IndexedAddress> const> guarded;
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.

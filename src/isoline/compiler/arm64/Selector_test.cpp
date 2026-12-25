@@ -466,9 +466,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                      { "OrrW", "OrrX" },
                      { "FmovSW", "FmovDX" } };
         case EmitterKind::CanonicalizeNan: return { { "FcmpS", "FcmpD" }, { "FcselS", "FcselD" } };
-        case EmitterKind::Select:
-        case EmitterKind::CompareSelect:
-            return { { "CselW", "CselX", "FcselS", "FcselD", "BslSixteenBytes" } };
         case EmitterKind::SwappedBinary:
         case EmitterKind::ByLaneZero: return { { form } };
         case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
@@ -645,7 +642,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::FloatConstant:
         case EmitterKind::CopySign:
         case EmitterKind::CanonicalizeNan:
-        case EmitterKind::CompareSelect:
         case EmitterKind::BitTestBranch:
         case EmitterKind::ZeroTestBranch:
         case EmitterKind::CompareBranch:
@@ -730,7 +726,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::access(emitter.kind,
                                     static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
         case EmitterKind::HighHalf:
-        case EmitterKind::Select:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         case EmitterKind::FloatCompare:
             return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);

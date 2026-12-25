@@ -170,6 +170,14 @@ inline constexpr auto FoldableShiftTable = std::to_array<FoldableShift>({
 /// instruction's own operands' among an InstructionImmediate's constants.
 inline constexpr auto FoldedConstantBase = uint8_t { 4 };
 
+/// Where a Condition operand's code comes from.
+enum class ConditionSource : uint8_t
+{
+    AsWritten, ///< The code the operand holds.
+    Folded, ///< The condition of the comparison the row folds (comparisonConditionOf()), whose flags it sets.
+    FoldedInverse, ///< That condition's inverse.
+};
+
 /// What a Derive step's provider derives: a register that is already the value it names, so that the step
 /// emits nothing and creates nothing.
 enum class Derivation : uint8_t
@@ -238,10 +246,11 @@ enum class Derivation : uint8_t
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
 inline constexpr auto ComputedFacts =
-    machine::Facts { machine::Fact::SpectreGuard,      machine::Fact::SpeculationBarrier,
-                     machine::Fact::ImmediateEncodes,  machine::Fact::DivisionByShift,
-                     machine::Fact::DivisionAddsBack,  machine::Fact::DivisorIsOne,
-                     machine::Fact::FirstOperandFolded };
+    machine::Facts { machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier,
+                     machine::Fact::ImmediateEncodes,   machine::Fact::DivisionByShift,
+                     machine::Fact::DivisionAddsBack,   machine::Fact::DivisorIsOne,
+                     machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,
+                     machine::Fact::ResultIsFloat,      machine::Fact::ResultIsVector };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -349,6 +358,22 @@ namespace stepRows
         return { .slot = machine::Slot::Condition,
                  .role = machine::Role::Value,
                  .value = std::to_underlying(condition) };
+    }
+
+    /// The condition of the comparison the row folds, whose flags are set before the row's first step.
+    constexpr machine::StepOperand foldedCondition() noexcept
+    {
+        return { .slot = machine::Slot::Condition,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(ConditionSource::Folded) };
+    }
+
+    /// The inverse of the condition of the comparison the row folds (foldedCondition()).
+    constexpr machine::StepOperand foldedInverseCondition() noexcept
+    {
+        return { .slot = machine::Slot::Condition,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(ConditionSource::FoldedInverse) };
     }
 
     /// The IR instruction's immediate @p which, under @p transform.
@@ -479,6 +504,9 @@ struct StepRow
     /// Bit k for each instruction operand k a step reads as a register, bit FoldedConstantBase + j for the
     /// folded instruction's operand j.
     uint8_t operandRegisters = 0;
+    /// Folded where a step reads the condition of a comparison the row folds, whose flags the selector sets
+    /// before the first step; else AsWritten.
+    ConditionSource conditions = ConditionSource::AsWritten;
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -500,6 +528,9 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
             continue;
         for (auto const& operand: std::span { step.operands }.first(step.count))
         {
+            if (operand.slot == machine::Slot::Condition
+                && operand.a != std::to_underlying(ConditionSource::AsWritten))
+                row.conditions = ConditionSource::Folded;
             auto const slots =
                 std::array { operand.slot,
                              operand.slot == machine::Slot::Memory ? static_cast<machine::Slot>(operand.a)

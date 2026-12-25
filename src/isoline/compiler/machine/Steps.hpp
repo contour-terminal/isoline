@@ -57,7 +57,10 @@ enum class Fact : uint8_t
     /// The instruction a row folds is its first operand, not its second (arm64's shifted-register and
     /// multiply-accumulate forms of a commuting root).
     FirstOperandFolded,
-    DivisorIsOne = ShiftIsZero, ///< arm64's synonym, until the reconciliation (#536).
+    ResultIsWide, ///< The instruction's result is 64 bits wide: an i64, an f64, a reference or a pointer.
+    DivisorIsOne = ShiftIsZero,  ///< arm64's synonym, until the reconciliation (#536).
+    ResultIsFloat = FloatType,   ///< arm64's synonym, until the reconciliation (#536).
+    ResultIsVector = VectorType, ///< arm64's synonym, until the reconciliation (#536).
 };
 
 /// A set of Facts: one bit per Fact.
