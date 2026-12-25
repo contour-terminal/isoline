@@ -470,8 +470,9 @@ TEST_CASE("X86_64Meanings.vectorAgreeWithTheCpu")
     // Every form with a vector operand and a meaning (the SIMD forms of #537, and stage 1's), run on 64
     // inputs: its XMM operands in xmm0 to xmm3 (the destination first), its General ones in rax, rdx and rbx,
     // an immediate random; what it writes, and the vector and General registers it does not, compared with
-    // its meaning. A form of an opmask or a memory operand is left out (the harness has neither); a form
-    // whose features the host lacks is skipped.
+    // its meaning. A form of an opmask or a memory operand is left out (the harness has neither), as is one
+    // whose meaning applies a kernel (X86_64Meanings.floatAgreeWithTheCpu's, #538); a form whose features the
+    // host lacks is skipped.
     using isoline::compiler::x86_64::OperandKind;
     if (isoline::HostArchitecture != Architecture::X64)
         SKIP("the code is x86-64's");
@@ -492,7 +493,11 @@ TEST_CASE("X86_64Meanings.vectorAgreeWithTheCpu")
                    || slot.kind == OperandKind::General64 || slot.kind == OperandKind::Unsigned8
                    || slot.kind == OperandKind::Signed8;
         });
-        if (!isVector || !isHarnessed || !row.result || encoding.slots.size() != explicitSlots.size())
+        auto const isInterpreted = std::ranges::all_of(row.nodes, [](auto const& node) {
+            return isoline::compiler::machine::evaluateInterprets(node.op);
+        });
+        if (!isVector || !isHarnessed || !isInterpreted || !row.result
+            || encoding.slots.size() != explicitSlots.size())
             continue;
         if (!host.containsAll(hostFeaturesFor(row.mnemonic)))
         {

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -289,7 +290,7 @@ struct SampledOperands
 {
     std::vector<MachineOperand> operands;
     std::array<BitVector, InstructionVariables> variables {};
-    bool destinationIsFloat = false; ///< Whether operand 0 is a Float register (a local fact of the sample).
+    std::optional<std::size_t> floatDestination; ///< Operand 0's Float register, of v0 … v3, where it is one.
 };
 
 /// Draws the operands of @p row into @p input: each register slot the next register of its class, a float one
@@ -320,7 +321,8 @@ SampledOperands sampleOperands(isoline::compiler::arm64::EncodingRow const& row,
                                        ? FloatShape::Scalar
                                        : FloatShape::Lanes;
                 input.vectors[nextFloat] = floatValueOf(laneBits, shape, state);
-                sampled.destinationIsFloat = sampled.destinationIsFloat || index == 0;
+                if (index == 0)
+                    sampled.floatDestination = nextFloat;
                 variables[index] = BitVector { .low = input.vectors[nextFloat][0],
                                                .high = input.vectors[nextFloat][1],
                                                .width = 128 };
@@ -376,14 +378,13 @@ TEST_CASE("Arm64Meanings.floatAgreeWithTheCpu")
             input.flags = (splitMix(state) & 0xFU) << 28U;
             auto const sampled = sampleOperands(row, formLaneBits, input, state);
             auto const& variables = sampled.variables;
-            auto const destinationIsFloat = sampled.destinationIsFloat;
             auto const output = executeOne(Architecture::Arm64, bytesOf(mnemonic, sampled.operands), input);
             REQUIRE(output.has_value());
             auto expected = input;
             if (meaning->result)
             {
                 auto const value = evaluateWithKernels(meaning->nodes, *meaning->result, variables);
-                if (destinationIsFloat)
+                if (sampled.floatDestination)
                     expected.vectors[0] = { value.low, value.high };
                 else
                     expected.registers[0] = value.low;

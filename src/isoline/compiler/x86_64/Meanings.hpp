@@ -19,6 +19,8 @@
 #include <utility>
 
 #include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
+#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
@@ -34,7 +36,7 @@ enum class Flag : uint8_t
     Zero,     ///< ZF.
     Sign,     ///< SF.
     Overflow, ///< OF.
-    Parity,   ///< PF: read by a condition, written by no row with a meaning yet.
+    Parity,   ///< PF: read by a condition; written by ucomiss and ucomisd (an unordered pair), #538.
 };
 
 /// The most explicit operands an instruction's meaning names.
@@ -64,6 +66,8 @@ struct FlagTerms
     machine::MeaningTerm<N> zero;     ///< ZF.
     machine::MeaningTerm<N> sign;     ///< SF.
     machine::MeaningTerm<N> overflow; ///< OF.
+    /// PF, where the instruction's meaning states it (ucomiss, ucomisd); none where it leaves it unstated.
+    std::optional<machine::MeaningTerm<N>> parity = std::nullopt;
 
     /// These flags with @p written the result.
     [[nodiscard]] constexpr FlagTerms withResult(machine::MeaningTerm<N> written) const noexcept
@@ -84,6 +88,10 @@ struct InstructionTerms
     /// The flags it leaves undefined, as bits 1 << Flag: a meaning states nothing of them (imul's SF and ZF,
     /// a shift's OF), though `flags` carries a term for each.
     uint8_t undefinedFlags = 0;
+    /// How its NaN results bind the CPU (#538): Exact but for a float form whose NaN may be any NaN
+    /// (anyNan()).
+    machine::NanRule nanRule = machine::NanRule::Exact;
+    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
 };
 
 /// The terms of an instruction that writes @p result and sets no flag.
@@ -400,13 +408,213 @@ template <std::size_t N>
     return leavingUndefined(writingWithFlags(unlessCountIsZero(build, count, flags)), { Flag::Overflow });
 }
 
+// The float instructions' building blocks (#538): a scalar form's low float and the upper lanes it keeps
+// (operand 0's in the legacy encoding, operand 1's under VEX), ucomis's flags, cmpps's predicates, the
+// truncations' integer indefinite, a lane picked by an immediate, and the NaN rule.
+
+/// The terms @p terms of a float form whose NaN results may be any NaN, its result's float lanes @p laneBits
+/// wide (NanRule::AnyNan): the CPU's NaN (its first NaN operand quieted, or the default NaN, negative) need
+/// not be the canonical one the kernel computes.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> anyNan(InstructionTerms<N> terms, uint8_t laneBits) noexcept
+{
+    terms.nanRule = machine::NanRule::AnyNan;
+    terms.nanLaneBits = laneBits;
+    return terms;
+}
+
+/// The float in the low @p width bits of the XMM register @p value.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> lowFloatOf(machine::MeaningTerm<N> value, uint8_t width)
+{
+    return machine::meaning::extract(value, static_cast<uint8_t>(width - 1U), 0);
+}
+
+/// What a scalar float form writes into its XMM destination: @p low in the low bits, the upper bits those of
+/// @p upperFrom: operand 0's (the destination's own) in the legacy encoding, operand 1's (its first source)
+/// under VEX. A scalar row reads only the low bits; the upper ones are stated so that they are checked too.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> withUpperOf(machine::MeaningTerm<N> upperFrom,
+                                                            machine::MeaningTerm<N> low)
+{
+    return machine::meaning::concat(machine::meaning::extract(upperFrom, 127, low.width), low);
+}
+
+/// The flags ucomiss and ucomisd set of @p lhs and @p rhs: unordered ZF, PF and CF; less CF; equal ZF;
+/// greater none; OF and SF clear. By the kernels @p less and @p equal, an unordered pair (a NaN) on bits.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> unorderedCompareOf(numerics::NumericKernel less,
+                                                        numerics::NumericKernel equal,
+                                                        machine::MeaningTerm<N> lhs,
+                                                        machine::MeaningTerm<N> rhs)
+{
+    namespace meaning = machine::meaning;
+    auto const unordered = meaning::bitOr(meaning::isNan(lhs), meaning::isNan(rhs));
+    auto const clear = lhs.builder->constant(0, 1);
+    auto const carry = meaning::bitOr(meaning::apply(less, lhs, rhs), unordered);
+    return { .result = carry,
+             .carry = carry,
+             .zero = meaning::bitOr(meaning::apply(equal, lhs, rhs), unordered),
+             .sign = clear,
+             .overflow = clear,
+             .parity = unordered };
+}
+
+/// The scalar kernels of one float width a packed form applies lane by lane.
+struct LaneKernels
+{
+    numerics::NumericKernel equal;          ///< eq.
+    numerics::NumericKernel less;           ///< lt.
+    numerics::NumericKernel lessOrEqual;    ///< le.
+    numerics::NumericKernel greater;        ///< gt.
+    numerics::NumericKernel greaterOrEqual; ///< ge.
+};
+
+/// The kernels of f32 lanes.
+inline constexpr auto SingleLaneKernels = LaneKernels { .equal = numerics::NumericKernel::F32Eq,
+                                                        .less = numerics::NumericKernel::F32Lt,
+                                                        .lessOrEqual = numerics::NumericKernel::F32Le,
+                                                        .greater = numerics::NumericKernel::F32Gt,
+                                                        .greaterOrEqual = numerics::NumericKernel::F32Ge };
+
+/// The kernels of f64 lanes.
+inline constexpr auto DoubleLaneKernels = LaneKernels { .equal = numerics::NumericKernel::F64Eq,
+                                                        .less = numerics::NumericKernel::F64Lt,
+                                                        .lessOrEqual = numerics::NumericKernel::F64Le,
+                                                        .greater = numerics::NumericKernel::F64Gt,
+                                                        .greaterOrEqual = numerics::NumericKernel::F64Ge };
+
+/// The kernels of lanes of @p laneBits.
+[[nodiscard]] constexpr LaneKernels const& laneKernelsOf(uint8_t laneBits)
+{
+    Require(laneBits == 32 || laneBits == 64);
+    return laneBits == 32 ? SingleLaneKernels : DoubleLaneKernels;
+}
+
+/// minss, minps and their kin: per lane of @p laneBits, @p lhs where it is below (@p greater: above) @p rhs,
+/// else @p rhs, the second operand's bits: where either is a NaN or both are zeros. Exact.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> pickedExtremumOf(numerics::NumericKernel comparison,
+                                                                 uint8_t laneBits,
+                                                                 machine::MeaningTerm<N> lhs,
+                                                                 machine::MeaningTerm<N> rhs)
+{
+    namespace meaning = machine::meaning;
+    return meaning::perLane(lhs.width, laneBits, [&](unsigned index) {
+        auto const first = meaning::lane(lhs, index, laneBits);
+        auto const second = meaning::lane(rhs, index, laneBits);
+        return meaning::ifThenElse(meaning::apply(comparison, first, second), first, second);
+    });
+}
+
+/// cmpps's and cmppd's predicate @p predicate of @p lhs and @p rhs (its immediate's low four bits, Intel's
+/// order: eq, lt, le, unord, neq, nlt, nle, ord, eq_uq, nge, ngt, false, neq_oq, ge, gt, true; bit 4, VEX's,
+/// changes only which compare signals on a quiet NaN, which a meaning does not state), per lane of
+/// @p laneBits: all ones where it holds. Exact.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> comparedLanesOf(machine::MeaningTerm<N> predicate,
+                                                                uint8_t laneBits,
+                                                                machine::MeaningTerm<N> lhs,
+                                                                machine::MeaningTerm<N> rhs)
+{
+    namespace meaning = machine::meaning;
+    auto const& kernels = laneKernelsOf(laneBits);
+    auto const code = meaning::extract(predicate, 3, 0);
+    return meaning::perLane(lhs.width, laneBits, [&](unsigned index) {
+        auto const first = meaning::lane(lhs, index, laneBits);
+        auto const second = meaning::lane(rhs, index, laneBits);
+        auto const unordered = meaning::bitOr(meaning::isNan(first), meaning::isNan(second));
+        auto const less = meaning::apply(kernels.less, first, second);
+        auto const lessOrEqual = meaning::apply(kernels.lessOrEqual, first, second);
+        auto const equal = meaning::apply(kernels.equal, first, second);
+        auto const greater = meaning::apply(kernels.greater, first, second);
+        auto const greaterOrEqual = meaning::apply(kernels.greaterOrEqual, first, second);
+        auto const never = lhs.builder->constant(0, 1);
+        auto const predicates = std::array {
+            equal,
+            less,
+            lessOrEqual,
+            unordered,
+            meaning::bitNot(equal),
+            meaning::bitNot(less),
+            meaning::bitNot(lessOrEqual),
+            meaning::bitNot(unordered),
+            meaning::bitOr(equal, unordered),
+            meaning::bitNot(greaterOrEqual),
+            meaning::bitNot(greater),
+            never,
+            meaning::bitAnd(meaning::bitNot(equal), meaning::bitNot(unordered)),
+            greaterOrEqual,
+            greater,
+            meaning::bitNot(never),
+        };
+        auto holds = predicates[15];
+        for (auto const value: std::views::iota(0U, 15U) | std::views::reverse)
+            holds = meaning::ifThenElse(
+                meaning::equal(code, lhs.builder->constant(value, 4)), predicates[value], holds);
+        return meaning::signExtend(holds, laneBits);
+    });
+}
+
+/// roundss's, roundps's and their kin's result of @p value by the mode in the low two bits of @p mode
+/// (RoundingMode: 0 nearest, 1 floor, 2 ceil, 3 trunc; bit 2, MXCSR's mode, never set; bit 3 suppresses the
+/// precision exception, which a meaning does not state): the kernel of each mode.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> roundedBy(
+    machine::MeaningTerm<N> mode,
+    std::array<numerics::NumericKernel, 4> const& kernels,
+    machine::MeaningTerm<N> value)
+{
+    namespace meaning = machine::meaning;
+    auto const selector = meaning::extract(mode, 1, 0);
+    auto rounded = meaning::apply(kernels[3], value);
+    for (auto const index: std::views::iota(0U, 3U) | std::views::reverse)
+        rounded = meaning::ifThenElse(meaning::equal(selector, value.builder->constant(index, 2)),
+                                      meaning::apply(kernels[index], value),
+                                      rounded);
+    return rounded;
+}
+
+/// cvttss2si's, cvttps2dq's and their kin's result of the float @p value: its saturating truncation
+/// @p kernel where it lies inside the open interval @p bounds (TruncationBoundTable's, of the truncation of
+/// that sign and width), else the integer indefinite @p indefinite (the least signed value, or all ones for
+/// an unsigned AVX-512 form), a NaN included. Exact.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> truncatedOrIndefinite(
+    numerics::NumericKernel kernel,
+    intermediate::TruncationBoundRow const& bounds,
+    uint64_t indefinite,
+    machine::MeaningTerm<N> value)
+{
+    namespace meaning = machine::meaning;
+    auto const truncated = meaning::apply(kernel, value);
+    return meaning::ifThenElse(meaning::isInsideOpenInterval(value, bounds.lower, bounds.upper),
+                               truncated,
+                               value.builder->constant(indefinite, truncated.width));
+}
+
+/// The bounds of the trapping truncation @p operation (TruncationBoundTable).
+[[nodiscard]] constexpr intermediate::TruncationBoundRow boundsOf(intermediate::Operation operation)
+{
+    auto const bounds = intermediate::truncationBoundsOf(operation);
+    Require(bounds.has_value());
+    return *bounds;
+}
+
+/// How many flags an instruction's meaning may state: CF, ZF, SF, OF and PF, by Flag.
+inline constexpr auto StatedFlags = std::size_t { 5 };
+
 /// The meaning of one instruction form.
 struct InstructionMeaning
 {
-    Mnemonic mnemonic = Mnemonic::Ud2;               ///< The form.
-    std::span<machine::MeaningNode const> nodes;     ///< Its meaning's nodes.
-    std::optional<uint16_t> result;                  ///< The node of what it writes to its first operand.
-    std::array<std::optional<uint16_t>, 4> flags {}; ///< The nodes of the flags it sets, by Flag, CF to OF.
+    Mnemonic mnemonic = Mnemonic::Ud2;           ///< The form.
+    std::span<machine::MeaningNode const> nodes; ///< Its meaning's nodes.
+    std::optional<uint16_t> result;              ///< The node of what it writes to its first operand.
+    /// The nodes of the flags it sets, by Flag, CF to OF, then PF (ucomiss's and ucomisd's alone).
+    std::array<std::optional<uint16_t>, StatedFlags> flags {};
+    /// How its NaN results bind the CPU (#538): AnyNan where a float form's NaN may be any NaN.
+    machine::NanRule nanRule = machine::NanRule::Exact;
+    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
 };
 
 /// A row's meaning, built at build time.
@@ -414,9 +622,11 @@ struct InstructionMeaning
 template <std::size_t N>
 struct BuiltInstructionMeaning
 {
-    machine::Meaning<N> meaning;                     ///< Its nodes.
-    std::optional<uint16_t> result;                  ///< The node of its result, if it writes one.
-    std::array<std::optional<uint16_t>, 4> flags {}; ///< The nodes of its flags, if it sets them.
+    machine::Meaning<N> meaning;                               ///< Its nodes.
+    std::optional<uint16_t> result;                            ///< The node of its result, if it writes one.
+    std::array<std::optional<uint16_t>, StatedFlags> flags {}; ///< The nodes of its flags, if it sets them.
+    machine::NanRule nanRule = machine::NanRule::Exact;        ///< How its NaN results bind the CPU.
+    uint8_t nanLaneBits = 0;                                   ///< Under AnyNan, its float lanes.
 };
 
 /// Builds a row's meaning with @p build.
@@ -432,12 +642,15 @@ template <std::size_t N, typename Build>
     auto built = BuiltInstructionMeaning<N> {
         .meaning = builder.finish(terms.result.has_value() ? *terms.result : terms.flags->carry),
         .result = terms.result.transform([](auto const& term) { return term.index; }),
+        .nanRule = terms.nanRule,
+        .nanLaneBits = terms.nanLaneBits,
     };
     if (terms.flags.has_value())
         built.flags = { terms.flags->carry.index,
                         terms.flags->zero.index,
                         terms.flags->sign.index,
-                        terms.flags->overflow.index };
+                        terms.flags->overflow.index,
+                        terms.flags->parity.transform([](auto const& term) { return term.index; }) };
     for (auto const flag: std::views::iota(std::size_t { 0 }, built.flags.size()))
         if ((terms.undefinedFlags & (1U << flag)) != 0)
             built.flags[flag] = std::nullopt;
@@ -461,7 +674,9 @@ inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning
     { .mnemonic = Mnemonic::Name,                              \
       .nodes = detail::Name##InstructionMeaning.meaning.nodes, \
       .result = detail::Name##InstructionMeaning.result,       \
-      .flags = detail::Name##InstructionMeaning.flags },
+      .flags = detail::Name##InstructionMeaning.flags,         \
+      .nanRule = detail::Name##InstructionMeaning.nanRule,     \
+      .nanLaneBits = detail::Name##InstructionMeaning.nanLaneBits },
 #include <isoline/compiler/x86_64/Meanings.def>
 #undef ISOLINE_X86_64_MEANING
 });
