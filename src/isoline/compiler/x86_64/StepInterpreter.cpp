@@ -311,6 +311,9 @@ namespace
                 }
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };
                 case Slot::Pool:
+                    if (operand.b == ImmediatePoolEntry)
+                        return MachineOperand { _writer.function().addConstant(
+                            immediateValueOf(operand.a, ImmediateTransform::Itself)) };
                     Require(_inputs.selection != nullptr);
                     return _inputs.selection->floatConstantAt(operand.a);
                 case Slot::Memory: {

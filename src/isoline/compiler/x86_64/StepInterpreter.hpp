@@ -205,6 +205,10 @@ inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
 /// The `a` of an Immediate operand whose `value` is a WideConstant.
 inline constexpr auto WideImmediate = uint8_t { 1 };
 
+/// The `b` of a Pool operand that names the pool entry of an instruction's immediate (immediatePool()), not
+/// of a float constant operand's bits (floatConstantOperand()).
+inline constexpr auto ImmediatePoolEntry = uint8_t { 1 };
+
 /// The immediate an InstructionImmediate operand names by its index ConstantOperandIndex: the row's constant
 /// operand (StepInputs::constant), not one of the instruction's immediates.
 inline constexpr auto ConstantOperandIndex = uint8_t { 0xFE };
@@ -396,6 +400,13 @@ namespace rowSteps
     [[nodiscard]] constexpr StepOperand floatConstantOperand(uint8_t position) noexcept
     {
         return { .slot = Slot::Pool, .role = Role::Value, .a = position };
+    }
+
+    /// The function's pool entry of the instruction's immediate @p which, its bits (a float constant's), as a
+    /// memory operand.
+    [[nodiscard]] constexpr StepOperand immediatePool(uint8_t which) noexcept
+    {
+        return { .slot = Slot::Pool, .role = Role::Value, .a = which, .b = ImmediatePoolEntry };
     }
 
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
