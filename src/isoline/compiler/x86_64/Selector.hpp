@@ -304,9 +304,6 @@ enum class EmitterKind : uint8_t
 {
     Nothing,       ///< Emits nothing: a removed instruction.
     FloatConstant, ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    FloatCompare,  ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
-    FloatEqual,    ///< ucomis, sete and setnp, and'd.
-    FloatNotEqual, ///< ucomis, setne and setp, or'd.
     Rounding,      ///< roundss/roundsd with its mode (SSE4.1).
     RoundingStub,  ///< callStub(FloatRound) with its operation (baseline).
     Sequence,      ///< A lowering sequence (Lowering.hpp), by its Sequence.
@@ -436,13 +433,6 @@ enum class Sequence : uint8_t
 /// The last Sequence enumerator.
 inline constexpr auto LastSequence = Sequence::CanonicalizeNan;
 
-/// The order a FloatCompare row compares its operands in.
-enum class OperandOrder : uint8_t
-{
-    InOrder, ///< ucomis a, b.
-    Swapped, ///< ucomis b, a: lt and le as gt and ge.
-};
-
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission
 {
@@ -450,7 +440,7 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    /// A Sequence, a VectorSequence, an OperandOrder, a RoundingMode, a StepRowId or a
+    /// A Sequence, a VectorSequence, a RoundingMode, a StepRowId or a
     /// FloatRoundOperation: 16 bits wide, as VectorSequence is (P5b Task 21's integer sequences took it past
     /// 256).
     uint16_t parameter = 0;
@@ -484,15 +474,6 @@ namespace emitters
     constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
     {
         return Emission { .kind = kind, .form = form };
-    }
-
-    /// FloatCompare of @p form on @p condition, the operands in @p order.
-    constexpr Emission floatCompare(Mnemonic form, ConditionCode condition, OperandOrder order) noexcept
-    {
-        return Emission { .kind = EmitterKind::FloatCompare,
-                          .form = form,
-                          .condition = condition,
-                          .parameter = static_cast<uint8_t>(order) };
     }
 
     /// Rounding of @p form in @p mode.
@@ -690,7 +671,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum EmitterKind;                                            \
                        using enum ConditionCode;                                          \
                        using enum x86_64::Sequence;                                       \
-                       using enum OperandOrder;                                           \
                        using enum RoundingMode;                                           \
                        using enum FloatRoundOperation;                                    \
                        using enum VectorEncoding;                                         \

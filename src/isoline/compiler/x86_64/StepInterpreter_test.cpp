@@ -2871,6 +2871,13 @@ TEST_CASE("X86_64Steps.floatArithmeticEmitsTheOldCode")
     checkVectorFamily("floatArithmetic");
 }
 
+TEST_CASE("X86_64Steps.floatComparisonsEmitTheOldCode")
+{
+    // f32 and f64 eq, ne, lt, gt, le and ge into an I32 (#538): ucomis of the operands (lt and le
+    // exchanged), setcc and movzx; eq and ne each flag of two, and'd or or'd.
+    checkVectorFamily("floatCompare");
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32
