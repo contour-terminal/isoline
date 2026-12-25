@@ -317,13 +317,6 @@ namespace
     }
 } // namespace
 
-VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
-{
-    auto const word = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurX, { writer.def(word), writer.at(pointer, offsets.word) });
-    return word;
-}
-
 VirtualRegister slotRowOf(Writer const& writer, RefStore const& store)
 {
     auto const row =
@@ -342,13 +335,6 @@ VirtualRegister slotRowOf(Writer const& writer, RefStore const& store)
                    row,
                    ConditionCode::Equal,
                    store.spectre == SpectreGuard::Enabled ? store.barrier : SpeculationBarrier::None);
-}
-
-void storeRef(Writer const& writer, RefStore const& store)
-{
-    writer.emit(Mnemonic::SturX, { writer.use(store.word), writer.at(store.pointer, store.offsets.word) });
-    writer.emit(Mnemonic::SturX,
-                { writer.use(slotRowOf(writer, store)), writer.at(store.pointer, store.offsets.row) });
 }
 
 } // namespace isoline::compiler::arm64

@@ -32,11 +32,9 @@ arm64:LeaveFrame
 arm64:Load
 arm64:LoadContext
 arm64:LoadField
-arm64:LoadGlobal
 arm64:LoadGuardPage
 arm64:LoadLane
 arm64:LoadRegisterOffset
-arm64:LoadTableElement
 arm64:LoadVector
 arm64:Poll
 arm64:PollCountdown
@@ -51,11 +49,9 @@ arm64:ReturnCallReference
 arm64:Store
 arm64:StoreContext
 arm64:StoreField
-arm64:StoreGlobal
 arm64:StoreGuardPage
 arm64:StoreLane
 arm64:StoreRegisterOffset
-arm64:StoreTableElement
 arm64:Switch
 arm64:TestCast
 arm64:Throw

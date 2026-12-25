@@ -1309,6 +1309,54 @@ ISOLINE_ARM64_STEP_ROW(LoadDispatchType,
     pseudo(Pseudo::MoveConstant, { def(General2), immediateOf(0, ImmediateTransform::Transform), imm(X64) }).unless(OffsetFitsDisplacement), \
     instruction(RegisterOffset, { def(General1), indexedAt(General0, General2) }).unless(OffsetFitsDisplacement)
 
+// Tables (#540). load_table_element(slot) [table, word_offset, row_offset]: the slot's word (ldur x), the slot
+// checkTable's guarded address.
+ISOLINE_ARM64_STEP_ROW(LoadTableElement,
+    instruction(LdurX, { def(General0), memoryAt(Operand0, 1) }),
+    bind({ def(Result), use(General0) }))
+
+// store_table_element(slot, word): the word (stur x), then the row a slot holding it has, as the store makes it
+// (runtime::Store::slotOf()): the dispatch row of its address (the store's rows, through the execution state, + the
+// address << 5), under the Spectre guard 0 where the address is at or past the rows' capacity (csel lo, csdb under
+// the barrier), kept only for a function's kind (uxtb, cmp #Func, csel eq: a select of the zero register, which
+// takes the barrier where the guard is on), stored into the slot's row word.
+ISOLINE_ARM64_STEP_ROW(StoreTableElement,
+    derive(Derivation::DispatchRows, { def(General0) }),
+    derive(Derivation::DispatchCapacity, { def(General1) }).when(SpectreGuard),
+    instruction(SturX, { use(Operand1), memoryAt(Operand0, 1) }),
+    instruction(UbfmX, { def(General2), use(Operand1), imm(RefAddressShift), imm(63) }),
+    instruction(AddShiftedX, { def(General3), use(General0), use(General2), imm(0), imm(DispatchRowShift) }),
+    instruction(SubsX, { def(Zero), use(General2), use(General1) }).when(SpectreGuard),
+    instruction(CselX, { def(General4), use(General3), use(Zero), cond(CarryClear) }).when(SpectreGuard),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    derive(Derivation::SameAs, { def(General4), valueOf(General3) }).unless(SpectreGuard),
+    instruction(UbfmX, { def(General5), use(Operand1), imm(0), imm(7) }),
+    instruction(SubsImmediateX, { def(Zero), use(General5), imm(FunctionKind), imm(0) }),
+    instruction(CselX, { def(General6), use(General4), use(Zero), cond(Equal) }),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    instruction(SturX, { use(General6), memoryAt(Operand0, 2) }),
+    noResult())
+
+// Globals (#540). global.get and global.set [global]: the global's RawValue cell from the instance context's
+// globals; a value at its own width in word 0 (the row's form, its type's load or store: FormTable::GlobalLoad,
+// GlobalStore), a Ref (ReferenceValue) in both words: its kinds (ldrh, uxth) in word 0, its address (ldr w, lsr #32)
+// in word 1. A Ref's load makes the result's register before its words' registers.
+ISOLINE_ARM64_STEP_ROW(LoadGlobal,
+    ISOLINE_ARM64_CONTEXT_ENTRY(Globals, TimesPointer, LdrX, LdrXRegister),
+    rowForm({ def(Result), memoryAtOffset(General1, 0) }).unless(ReferenceValue),
+    reserve(Result).when(ReferenceValue),
+    instruction(LdrH, { def(General3), memoryAtOffset(General1, 0) }).when(ReferenceValue),
+    instruction(LdrW, { def(General4), memoryAtOffset(General1, CellHighWord) }).when(ReferenceValue),
+    instruction(OrrShiftedX, { def(Result), use(General3), use(General4), imm(0), imm(RefAddressShift) }).when(ReferenceValue))
+ISOLINE_ARM64_STEP_ROW(StoreGlobal,
+    ISOLINE_ARM64_CONTEXT_ENTRY(Globals, TimesPointer, LdrX, LdrXRegister),
+    rowForm({ use(Operand0), memoryAtOffset(General1, 0) }).unless(ReferenceValue),
+    instruction(UbfmX, { def(General3), use(Operand0), imm(0), imm(RefKindsTopBit) }).when(ReferenceValue),
+    instruction(StrX, { use(General3), memoryAtOffset(General1, 0) }).when(ReferenceValue),
+    instruction(UbfmX, { def(General4), use(Operand0), imm(RefAddressShift), imm(63) }).when(ReferenceValue),
+    instruction(StrX, { use(General4), memoryAtOffset(General1, CellHighWord) }).when(ReferenceValue),
+    noResult())
+
 // memory_base and memory_bound [memory]: the memory's view, then its base or its length in bytes.
 ISOLINE_ARM64_STEP_ROW(MemoryBase,
     ISOLINE_ARM64_CONTEXT_ENTRY(Memories, TimesPointer, LdrX, LdrXRegister),

@@ -1926,10 +1926,6 @@ namespace
                 case EmitterKind::TrapIf:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
-                case EmitterKind::LoadTableElement:
-                case EmitterKind::StoreTableElement:
-                case EmitterKind::LoadGlobal:
-                case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
@@ -2695,6 +2691,15 @@ namespace
             return facts;
         }
 
+        /// The value the instruction moves, its first operand or else its result, is a Ref.
+        [[nodiscard]] machine::Facts referenceValueFactsOf(uint32_t index) const
+        {
+            auto const operands = operandsOf(index);
+            auto const value =
+                operands.empty() ? _function.instruction(index).type : _function.typeOf(operands[0]);
+            return value == Type::Ref ? machine::Facts { machine::Fact::ReferenceValue } : machine::Facts {};
+        }
+
         /// The entry the instruction's immediate 0 indexes, of an array the instance context points at, is
         /// within ldr's scaled offset: at most 4095 entries (an entry's width is the form's unit).
         [[nodiscard]] machine::Facts entryFactsOf(uint32_t index) const
@@ -2884,6 +2889,8 @@ namespace
                   .holds = &FunctionSelection::operandTransformFactsOf },
                 { .facts = machine::Facts { machine::Fact::OffsetFitsDisplacement },
                   .holds = &FunctionSelection::entryFactsOf },
+                { .facts = machine::Facts { machine::Fact::ReferenceValue },
+                  .holds = &FunctionSelection::referenceValueFactsOf },
             });
 
             static_assert(
@@ -3064,7 +3071,10 @@ namespace
             }
             auto const forms = emitter.forms == FormTable::None
                                    ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
-                                   : tableFormsOf(emitter.forms, immediatesOf(index));
+                                   : tableFormsOf(emitter.forms,
+                                                  immediatesOf(index),
+                                                  operands.empty() ? _function.instruction(index).type
+                                                                   : _function.typeOf(operands[0]));
             auto providers = InstructionProviders { *this, index };
             return emitSteps(_writer,
                              steps,
@@ -3138,41 +3148,6 @@ namespace
             auto const& form = storeFormOf(_function.typeOf(value), size);
             auto const stored = storesZero(index) ? zeroRegister(machine::OperandRole::Use) : use(value);
             _writer.emit(mnemonicOf(form, access.form), { stored, access.operand });
-        }
-
-        /// The cell of global @p global and the value it moves: loaded into a new register of the
-        /// loadGlobal's type, or stored from storeGlobal's operand. A value at its own width in word 0, a Ref
-        /// in both words (refWordFromCellOf(), refWordToCellOf()).
-        void emitGlobal(EmitterKind kind, uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const cell = pointerAt(InstanceContextField::Globals, immediates[0]);
-            auto const isLoad = kind == EmitterKind::LoadGlobal;
-            auto const type =
-                isLoad ? static_cast<Type>(immediates[1]) : _function.typeOf(operandsOf(index)[0]);
-            auto const value = isLoad ? resultOf(index) : registerOf(operandsOf(index)[0]);
-            if (type != Type::Ref)
-            {
-                auto const& forms = valueFormOf(type);
-                if (isLoad)
-                    _writer.emit(forms.load, { _writer.def(value), _writer.at(cell) });
-                else
-                    _writer.emit(forms.store, { _writer.use(value), _writer.at(cell) });
-                return;
-            }
-            auto const low = _writer.create(RegisterClass::General);
-            auto const high = _writer.create(RegisterClass::General);
-            auto const reg = [&](RefRegister which, machine::OperandRole role) -> MachineOperand {
-                auto const name = std::array { value, low, high }[std::to_underlying(which)];
-                return machine::RegisterOperand { .name = _machine.name(name), .role = role };
-            };
-            auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-                _writer.emit(mnemonic, operands);
-            };
-            if (isLoad)
-                refWordFromCellOf(emit, reg, _writer.at(cell), _writer.at(cell, sizeof(uint64_t)));
-            else
-                refWordToCellOf(emit, reg, _writer.at(cell), _writer.at(cell, sizeof(uint64_t)));
         }
 
         /// The address of cell @p cell of ExecutionState::hostScratch, whose address @p cells holds, as a
@@ -4038,29 +4013,6 @@ namespace
             case EmitterKind::TrapIf: emitTrapIf(index); return;
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;
-            case EmitterKind::LoadTableElement:
-            case EmitterKind::StoreTableElement: {
-                auto const immediates = immediatesOf(index);
-                auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
-                                                      .row = static_cast<int64_t>(immediates[2]) };
-                if (emitter.kind == EmitterKind::LoadTableElement)
-                    define(index, loadRef(_writer, registerOf(operands[0]), offsets));
-                else
-                {
-                    auto const rows = dispatchRows();
-                    storeRef(_writer,
-                             RefStore { .pointer = registerOf(operands[0]),
-                                        .word = registerOf(operands[1]),
-                                        .rows = rows,
-                                        .capacity = dispatchCapacity(),
-                                        .offsets = offsets,
-                                        .spectre = _context.config.spectre,
-                                        .barrier = _context.config.speculationBarrier });
-                }
-            }
-                return;
-            case EmitterKind::LoadGlobal:
-            case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
                 // Its first operand is loadTableRow's or checkFunctionReference's row (GuardedUseTable),
                 // whose host-call path reads the function address from the row.

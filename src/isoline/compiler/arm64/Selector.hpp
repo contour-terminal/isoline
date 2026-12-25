@@ -283,25 +283,21 @@ enum class EmitterKind : uint8_t
     CountdownPastEntry, ///< The countdown less one, or 0: subs #1, then csel hs of it and the countdown.
     /// The interrupt flag's address, loaded from the execution state.
     InterruptFlagAddress,
-    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
-    PollCountdown,    ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
-    PollStored,       ///< Pseudo::PollStored.
-    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
-    EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.
-    EntryCharge,      ///< The frame's charge, run by the prologue: Pseudo::Entry's.
-    LeaveFrame,       ///< The depth and the stack values given back.
-    Call,             ///< A direct call (Pseudo::CallDirect).
-    CallImport,       ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
-    CallStub,         ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
-    Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
-    Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
-    LoadTableElement, ///< loadRef().
-    StoreTableElement, ///< storeRef().
-    LoadGlobal,        ///< A global's cell read.
-    StoreGlobal,       ///< A global's cell written.
-    CallIndirect,      ///< A call through loadTableRow's or checkFunctionReference's row
-                       ///< (Pseudo::CallDispatched).
+    Poll,          ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
+    PollCountdown, ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
+    PollStored,    ///< Pseudo::PollStored.
+    EntryPoll,     ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
+    EnterFrame,    ///< The call depth, then the stack values, each trapping CallStackExhausted.
+    EntryCharge,   ///< The frame's charge, run by the prologue: Pseudo::Entry's.
+    LeaveFrame,    ///< The depth and the stack values given back.
+    Call,          ///< A direct call (Pseudo::CallDirect).
+    CallImport,    ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
+    CallStub,      ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
+    TrapIf,        ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
+    Load,          ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
+    Store,         ///< A store of StoreFormTable's form, addressed as the parameter says.
+    CallIndirect,  ///< A call through loadTableRow's or checkFunctionReference's row
+                   ///< (Pseudo::CallDispatched).
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,

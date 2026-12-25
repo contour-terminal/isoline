@@ -31,6 +31,7 @@
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -388,6 +389,8 @@ enum class FormTable : uint8_t
     /// The operation's FEAT_LSE form at the width (AtomicOperationTable, immediates 2 and 1), the operand's
     /// transform its alternate (OperandTransformed).
     AtomicReadModifyWrite,
+    GlobalLoad,  ///< The value's load from word 0 of its cell (ValueFormTable, of the result's type).
+    GlobalStore, ///< The value's store into word 0 of its cell (ValueFormTable, of operand 0's type).
 };
 
 /// The value of @p value under @p transform, at @p bits (32 or 64).
@@ -502,7 +505,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::GuardedOffsetIsZero,
                                                        machine::Fact::GuardedOffsetEncodes,
                                                        machine::Fact::OperandTransformed,
-                                                       machine::Fact::OffsetFitsDisplacement };
+                                                       machine::Fact::OffsetFitsDisplacement,
+                                                       machine::Fact::ReferenceValue };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -685,6 +689,8 @@ namespace stepRows
     inline constexpr auto DispatchRowShift =
         static_cast<int64_t>(std::countr_zero(sizeof(runtime::FunctionDispatch)));
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
+    /// A function Ref's kind byte (runtime::RefKind::Func).
+    inline constexpr auto FunctionKind = static_cast<int64_t>(std::to_underlying(runtime::RefKind::Func));
     /// The mask of a Ref's kind byte, which is 0 for a null one (runtime::RefKind::Null).
     inline constexpr auto RefKindMask = int64_t { 0xFF };
     /// Every bit of a Ref's word but its heap kind byte (runtime::RefWordHeapKindShift): what tells two Refs
@@ -704,6 +710,10 @@ namespace stepRows
 
     /// Where a table view's data word lies, its size word right above it (TableViewField).
     inline constexpr auto TableViewData = static_cast<int32_t>(layoutOf(TableViewField::Data).offset);
+    /// Where a RawValue cell's second word lies: a Ref's address (runtime::RawValue's words).
+    inline constexpr auto CellHighWord = static_cast<int32_t>(sizeof(runtime::RawValue::words[0]));
+    /// A Ref's kinds, its kind and heap kind bytes, in the low 16 bits of its word: uxth's top bit.
+    inline constexpr auto RefKindsTopBit = int64_t { 15 };
     /// Where a table view's size word lies.
     inline constexpr auto TableViewSize = static_cast<int32_t>(layoutOf(TableViewField::Size).offset);
     /// Where a memory's view holds its base.

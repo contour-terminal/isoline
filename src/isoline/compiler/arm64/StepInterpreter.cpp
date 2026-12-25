@@ -349,8 +349,15 @@ namespace
     };
 } // namespace
 
-TableForms tableFormsOf(FormTable table, std::span<uint64_t const> immediates) noexcept
+TableForms tableFormsOf(FormTable table,
+                        std::span<uint64_t const> immediates,
+                        intermediate::Type value) noexcept
 {
+    // A global's value at its own width in word 0 of its cell (a Ref's row takes neither form).
+    if (table == FormTable::GlobalLoad)
+        return { .form = valueFormOf(value).load };
+    if (table == FormTable::GlobalStore)
+        return { .form = valueFormOf(value).store };
     ISOLINE_PRECONDITION(immediates.size() > 1);
     auto const& width = atomicWidthForms(immediates[1]);
     switch (table)
@@ -365,6 +372,8 @@ TableForms tableFormsOf(FormTable table, std::span<uint64_t const> immediates) n
             return { .form = row.lse[static_cast<std::size_t>(std::countr_zero(immediates[1]))],
                      .alternate = row.lseTransform ? (*row.lseTransform)[isDoubleword] : Mnemonic::Brk };
         }
+        case FormTable::GlobalLoad:
+        case FormTable::GlobalStore:
         case FormTable::None: break;
     }
     ISOLINE_INVARIANT(false); // a row of its own forms reads no table

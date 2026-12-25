@@ -1087,29 +1087,14 @@ inline constexpr auto StoreFormTable = std::to_array<StoreForm>({
                                                      machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
-/// Where a table slot's fields lie (runtime::RefSlot): the immediates of loadTableElement and
-/// storeTableElement.
-struct RefSlotOffsets
-{
-    int64_t word = 0; ///< The reference's word.
-    int64_t row = 0;  ///< Its function's dispatch row.
-};
-
-/// loadTableElement: a table slot's word at @p pointer in one load (ldur x): the Ref's word as it is.
-[[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
-                                               machine::VirtualRegister pointer,
-                                               RefSlotOffsets const& offsets);
-
-/// One storeTableElement's operands.
+/// The operands of a table slot's row (slotRowOf()).
 struct RefStore
 {
-    machine::VirtualRegister pointer {}; ///< The slot, checkTable's guarded address.
-    machine::VirtualRegister word {};    ///< The Ref's word.
-    machine::VirtualRegister rows {};    ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    machine::VirtualRegister word {}; ///< The Ref's word.
+    machine::VirtualRegister rows {}; ///< The store's dispatch rows (ExecutionState::dispatchRows).
     /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
     /// unread under SpectreGuard::Disabled.
     machine::VirtualRegister capacity {};
-    RefSlotOffsets offsets {};                             ///< Where the slot's fields lie.
     SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the row is clamped.
     SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
 };
@@ -1119,15 +1104,12 @@ struct RefStore
 /// csdb under SpeculationBarrier::AfterClamp), replaced by 0 (`uxtb`, `cmp #Func`, `csel …, xzr, eq`, then
 /// csdb under SpectreGuard::Enabled and AfterClamp, as every select of the zero register takes) unless the
 /// word's kind is a function's. The address comes from a register a guest chose, so the row, which a
-/// later call_indirect jumps through, is formed only within the rows. RefStore's pointer and offsets are
-/// unread.
+/// later call_indirect jumps through, is formed only within the rows (StepRows.def's StoreTableElement
+/// row makes it as this does).
 /// @param writer Where the instructions go.
 /// @param store The word, the rows, their capacity and the modes.
 /// @return The row, or 0.
 [[nodiscard]] machine::VirtualRegister slotRowOf(Writer const& writer, RefStore const& store);
-
-/// storeTableElement: the word written in one store (stur x), then the slot's row (slotRowOf()).
-void storeRef(Writer const& writer, RefStore const& store);
 
 // --- Garbage collection (P20b Task 24; LoweringAggregates.cpp)
 // ---------------------------------------------------------------------------------------------------

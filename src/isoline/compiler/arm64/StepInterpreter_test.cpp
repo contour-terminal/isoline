@@ -524,9 +524,26 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
         if (selection.emitter.kind != isoline::compiler::arm64::EmitterKind::Steps)
             continue;
         INFO(selection.name);
-        // A row of a form table (an atomic's) in each form its table gives: every width, every operation.
+        // A row of a form table in each form its table gives: an atomic's every width and operation, a
+        // global's every type of a value at its own width.
         auto emitters = std::vector { selection.emitter };
-        if (selection.emitter.forms != isoline::compiler::arm64::FormTable::None)
+        auto const forms = selection.emitter.forms;
+        if (forms == isoline::compiler::arm64::FormTable::GlobalLoad
+            || forms == isoline::compiler::arm64::FormTable::GlobalStore)
+        {
+            emitters.clear();
+            for (auto const type: { isoline::compiler::intermediate::Type::I32,
+                                    isoline::compiler::intermediate::Type::I64,
+                                    isoline::compiler::intermediate::Type::F32,
+                                    isoline::compiler::intermediate::Type::F64,
+                                    isoline::compiler::intermediate::Type::V128 })
+            {
+                auto const formsOfType = isoline::compiler::arm64::tableFormsOf(forms, {}, type);
+                emitters.push_back(isoline::compiler::arm64::Emission { .form = formsOfType.form,
+                                                                        .alternate = formsOfType.alternate });
+            }
+        }
+        else if (forms != isoline::compiler::arm64::FormTable::None)
         {
             emitters.clear();
             for (auto const bytes: { 1U, 2U, 4U, 8U })
@@ -535,10 +552,10 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
                          uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Exchange) } + 1))
                 {
                     auto const immediates = std::to_array<uint64_t>({ 0, bytes, operation });
-                    auto const forms =
-                        isoline::compiler::arm64::tableFormsOf(selection.emitter.forms, immediates);
-                    emitters.push_back(isoline::compiler::arm64::Emission { .form = forms.form,
-                                                                            .alternate = forms.alternate });
+                    auto const formsOfWidth = isoline::compiler::arm64::tableFormsOf(
+                        forms, immediates, isoline::compiler::intermediate::Type::I32);
+                    emitters.push_back(isoline::compiler::arm64::Emission {
+                        .form = formsOfWidth.form, .alternate = formsOfWidth.alternate });
                 }
         }
         for (auto const& emitter: emitters)
@@ -11334,6 +11351,385 @@ B ?3
 )" },
 });
 
+/// The Spectre guard off: a table slot's row unclamped.
+SelectionOptions withoutSpectreGuard()
+{
+    return SelectionOptions { .spectre = SpectreGuard::Disabled };
+}
+
+/// csdb after each clamp.
+SelectionOptions withBarrier()
+{
+    return SelectionOptions { .speculationBarrier = SpeculationBarrier::AfterClamp };
+}
+
+/// csdb asked for, the Spectre guard off: no clamp takes it.
+SelectionOptions withBarrierWithoutSpectreGuard()
+{
+    return SelectionOptions { .spectre = SpectreGuard::Disabled,
+                              .speculationBarrier = SpeculationBarrier::AfterClamp };
+}
+
+/// Tables and globals (#540): table.get and table.set, each guard and barrier; global.get and global.set of
+/// every value type, a Ref's in both words of its cell.
+constexpr auto TablesAndGlobals = std::to_array<OldCode>({
+    { "table.get of a funcref",
+      SelectionRowId::LoadTableElement,
+      R"((module (table 1 funcref) (func (param i32) (result funcref) (table.get 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+OrrW vg4:d pg32:u vg0:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #2 #5
+AddShiftedX vg5:d vg2:u vg4:u #0 #4
+CselX vg6:d vg5:u pg32:u #3
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "table.get of table 1",
+      SelectionRowId::LoadTableElement,
+      R"((module (table 1 funcref) (table 2 externref) (func (param i32) (result externref) (table.get 1 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,16]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,8]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIf #2 #5
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+CselX vg7:d vg6:u pg32:u #3
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "table.set of a funcref",
+      SelectionRowId::StoreTableElement,
+      R"((module (table 1 funcref) (func (param i32 funcref) (table.set 0 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIf #2 #5
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+CselX vg7:d vg6:u pg32:u #3
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg9:d [pg28,-,s1,x0,f0,c-,92]
+SturX vg1:u [vg7,-,s1,x0,f0,c-,0]
+UbfmX vg10:d vg1:u #32 #63
+AddShiftedX vg11:d vg8:u vg10:u #0 #5
+SubsX pg32:d vg10:u vg9:u
+CselX vg12:d vg11:u pg32:u #3
+UbfmX vg13:d vg1:u #0 #7
+SubsImmediateX pg32:d vg13:u #1 #0
+CselX vg14:d vg12:u pg32:u #0
+SturX vg14:u [vg7,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)" },
+    { "table.set without the Spectre guard",
+      SelectionRowId::StoreTableElement,
+      R"((module (table 1 funcref) (func (param i32 funcref) (table.set 0 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIf #2 #5
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+LdrX vg7:d [pg28,-,s1,x0,f0,c-,56]
+SturX vg1:u [vg6,-,s1,x0,f0,c-,0]
+UbfmX vg8:d vg1:u #32 #63
+AddShiftedX vg9:d vg7:u vg8:u #0 #5
+UbfmX vg10:d vg1:u #0 #7
+SubsImmediateX pg32:d vg10:u #1 #0
+CselX vg11:d vg9:u pg32:u #0
+SturX vg11:u [vg6,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "table.set with csdb",
+      SelectionRowId::StoreTableElement,
+      R"((module (table 1 funcref) (func (param i32 funcref) (table.set 0 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIf #2 #5
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+CselX vg7:d vg6:u pg32:u #3
+Csdb
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg9:d [pg28,-,s1,x0,f0,c-,92]
+SturX vg1:u [vg7,-,s1,x0,f0,c-,0]
+UbfmX vg10:d vg1:u #32 #63
+AddShiftedX vg11:d vg8:u vg10:u #0 #5
+SubsX pg32:d vg10:u vg9:u
+CselX vg12:d vg11:u pg32:u #3
+Csdb
+UbfmX vg13:d vg1:u #0 #7
+SubsImmediateX pg32:d vg13:u #1 #0
+CselX vg14:d vg12:u pg32:u #0
+Csdb
+SturX vg14:u [vg7,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)",
+      &withBarrier },
+    { "table.set with csdb without the Spectre guard",
+      SelectionRowId::StoreTableElement,
+      R"((module (table 1 funcref) (func (param i32 funcref) (table.set 0 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIf #2 #5
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+LdrX vg7:d [pg28,-,s1,x0,f0,c-,56]
+SturX vg1:u [vg6,-,s1,x0,f0,c-,0]
+UbfmX vg8:d vg1:u #32 #63
+AddShiftedX vg9:d vg7:u vg8:u #0 #5
+UbfmX vg10:d vg1:u #0 #7
+SubsImmediateX pg32:d vg10:u #1 #0
+CselX vg11:d vg9:u pg32:u #0
+SturX vg11:u [vg6,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)",
+      &withBarrierWithoutSpectreGuard },
+    { "table.set of an externref",
+      SelectionRowId::StoreTableElement,
+      R"((module (table 1 externref) (func (param i32 externref) (table.set 0 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,64]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg5:d pg32:u vg0:u
+SubsX pg32:d vg5:u vg4:u
+TrapIf #2 #5
+AddShiftedX vg6:d vg3:u vg5:u #0 #4
+CselX vg7:d vg6:u pg32:u #3
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg9:d [pg28,-,s1,x0,f0,c-,92]
+SturX vg1:u [vg7,-,s1,x0,f0,c-,0]
+UbfmX vg10:d vg1:u #32 #63
+AddShiftedX vg11:d vg8:u vg10:u #0 #5
+SubsX pg32:d vg10:u vg9:u
+CselX vg12:d vg11:u pg32:u #3
+UbfmX vg13:d vg1:u #0 #7
+SubsImmediateX pg32:d vg13:u #1 #0
+CselX vg14:d vg12:u pg32:u #0
+SturX vg14:u [vg7,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)" },
+    { "global.get of an i32",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut i32) (i32.const 0)) (func (result i32) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrW vg2:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.set of an i32",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut i32) (i32.const 0)) (func (param i32) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+StrW vg0:u [vg2,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.get of an i64",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut i64) (i64.const 0)) (func (result i64) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.set of an i64",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut i64) (i64.const 0)) (func (param i64) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+StrX vg0:u [vg2,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.get of a f32",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut f32) (f32.const 0)) (func (result f32) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrS vf2:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.set of a f32",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut f32) (f32.const 0)) (func (param f32) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+StrS vf0:u [vg2,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.get of a f64",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut f64) (f64.const 0)) (func (result f64) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrD vf2:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.set of a f64",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut f64) (f64.const 0)) (func (param f64) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+StrD vf0:u [vg2,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.get of a v128",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut v128) (v128.const i64x2 0 0)) (func (result v128) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrQ vf2:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.set of a v128",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut v128) (v128.const i64x2 0 0)) (func (param v128) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+StrQ vf0:u [vg2,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "global.get of an externref",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut externref) (ref.null extern)) (func (result externref) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrH vg3:d [vg1,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg1,-,s1,x0,f0,c-,8]
+OrrShiftedX vg2:d vg3:u vg4:u #0 #32
+B ?3
+B ?3
+)" },
+    { "global.set of an externref",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut externref) (ref.null extern)) (func (param externref) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+UbfmX vg3:d vg0:u #0 #15
+StrX vg3:u [vg2,-,s1,x0,f0,c-,0]
+UbfmX vg4:d vg0:u #32 #63
+StrX vg4:u [vg2,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)" },
+    { "global.get of a funcref",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut funcref) (ref.null func)) (func (result funcref) (global.get 0))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdrH vg3:d [vg1,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg1,-,s1,x0,f0,c-,8]
+OrrShiftedX vg2:d vg3:u vg4:u #0 #32
+B ?3
+B ?3
+)" },
+    { "global.set of a funcref",
+      SelectionRowId::StoreGlobal,
+      R"((module (global (mut funcref) (ref.null func)) (func (param funcref) (global.set 0 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+UbfmX vg3:d vg0:u #0 #15
+StrX vg3:u [vg2,-,s1,x0,f0,c-,0]
+UbfmX vg4:d vg0:u #32 #63
+StrX vg4:u [vg2,-,s1,x0,f0,c-,8]
+B ?3
+B ?3
+)" },
+    { "global.get of global 1",
+      SelectionRowId::LoadGlobal,
+      R"((module (global (mut i32) (i32.const 0)) (global (mut i64) (i64.const 0)) (func (result i64) (global.get 1))))",
+      R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,8]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -11687,6 +12083,46 @@ OrrShiftedX vg4:d vg3:u vg1:u #0 #32
 B ?3
 B ?3
 )" } });
+    checkOldCode(cases);
+}
+
+TEST_CASE("Arm64Steps.tablesAndGlobalsEmitTheOldCode")
+{
+    checkOldCode(TablesAndGlobals);
+}
+
+TEST_CASE("Arm64Steps.globalPastTheScaledReachEmitsTheOldCode")
+{
+    // Global 4097's cell pointer, at 32'776, is past ldr x's scaled reach (4095 doublewords).
+    auto globals = std::string {};
+    for (auto const global: std::views::iota(0, 4100))
+    {
+        std::ignore = global;
+        globals += " (global (mut i32) (i32.const 0))";
+    }
+    auto const load = "(module" + globals + " (func (result i32) (global.get 4097)))";
+    auto const store = "(module" + globals + " (func (param i32) (global.set 4097 (local.get 0))))";
+    auto const cases = std::to_array<OldCode>({
+        { "global.get of global 4097", SelectionRowId::LoadGlobal, load, R"(Entry #0 #0 #0
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,24]
+MoveConstant vg2:d #32776 #1
+LdrXRegister vg1:d [vg0,vg2,s1,x0,f0,c-,0]
+LdrW vg3:d [vg1,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+        { "global.set of global 4097", SelectionRowId::StoreGlobal, store, R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,24]
+MoveConstant vg3:d #32776 #1
+LdrXRegister vg2:d [vg1,vg3,s1,x0,f0,c-,0]
+StrW vg0:u [vg2,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    });
     checkOldCode(cases);
 }
 

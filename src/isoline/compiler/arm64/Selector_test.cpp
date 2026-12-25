@@ -535,11 +535,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                 std::ranges::for_each(isoline::compiler::arm64::StoreFormTable, add);
             return { forms };
         }
-        case EmitterKind::LoadGlobal:
-        case EmitterKind::StoreGlobal: return { { "LdrX" } };
-        case EmitterKind::LoadTableElement: return { { "LdurX" } };
-        // The word, then the row: the address's row, kept for a function's kind only.
-        case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
@@ -579,10 +574,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallImport:
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
-        case EmitterKind::LoadTableElement:
-        case EmitterKind::StoreTableElement:
-        case EmitterKind::LoadGlobal:
-        case EmitterKind::StoreGlobal:
         case EmitterKind::CallIndirect:
         case EmitterKind::Switch:
         case EmitterKind::Return:
