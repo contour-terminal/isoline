@@ -38,6 +38,7 @@
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/meta/Check.hpp>
@@ -2031,7 +2032,6 @@ namespace
                 case EmitterKind::Binary:
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
-                case EmitterKind::DivideByConstant:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
@@ -2831,6 +2831,20 @@ namespace
                     if (auto const encoded = encodeArithmeticImmediate(*constant);
                         encoded && encoded->sign == ImmediateSign::AsIs)
                         facts = facts.with(machine::Fact::ImmediateEncodes);
+            // The plan of a division by the constant second operand (RhsNonZeroConstant matched it nonzero).
+            if (named.intersects(machine::Facts { machine::Fact::DivisionByShift,
+                                                  machine::Fact::DivisionAddsBack,
+                                                  machine::Fact::DivisorIsOne }))
+                if (auto const constant = constantOf(operandsOf(index)[1]))
+                    if (auto const plan = machine::unsignedDivision32(static_cast<uint32_t>(*constant)))
+                    {
+                        if (plan->kind == machine::UnsignedDivisionKind::Shift)
+                            facts = facts.with(machine::Fact::DivisionByShift);
+                        if (plan->kind == machine::UnsignedDivisionKind::MultiplyAdd)
+                            facts = facts.with(machine::Fact::DivisionAddsBack);
+                        if (plan->divisor == 1)
+                            facts = facts.with(machine::Fact::DivisorIsOne);
+                    }
             if (named.contains(machine::Fact::SpectreGuard)
                 && _context.config.spectre == SpectreGuard::Enabled)
                 facts = facts.with(machine::Fact::SpectreGuard);
@@ -3821,18 +3835,6 @@ namespace
                              { _writer.def(resultOf(index)),
                                use(operands[0]),
                                immediate(static_cast<int64_t>(count)) });
-            }
-                return;
-            case EmitterKind::DivideByConstant: {
-                // RhsNonZeroConstant matched a nonzero divisor, and only I32 roots have the rows.
-                auto const plan =
-                    machine::unsignedDivision32(static_cast<uint32_t>(*constantOf(operands[1])));
-                Require(plan.has_value());
-                define(index,
-                       divideUnsignedByConstant(_writer,
-                                                *plan,
-                                                static_cast<DivisionResult>(emitter.parameter),
-                                                registerOf(operands[0])));
             }
                 return;
             case EmitterKind::TruncateChecked: {

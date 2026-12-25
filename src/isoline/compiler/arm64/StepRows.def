@@ -229,3 +229,34 @@ ISOLINE_ARM64_STEP_ROW(ClampAddress,
     derive(Derivation::GuardedIndex, { def(General0), valueOf(Operand2) }),
     bind({ def(Result), use(Operand1), use(General0), immediateOf(1) }))
 ISOLINE_ARM64_STEP_ROW(UnguardedAddress, bind({ def(Result), use(Operand1), use(Operand0), immediateOf(1) }))
+
+// div_u and rem_u of a 32-bit dividend by a constant (machine::unsignedDivision32()'s plan, whose numbers enter as
+// transforms of the constant): no udiv and no trap (the divisor is nonzero), the dividend's low word alone read. A
+// power of two (DivisionByShift) is lsr w #shift (ubfm #shift, #31), or for a remainder an and of the low bits (by
+// 1, the constant 0, a mask no logical immediate encodes); otherwise umull of the dividend by the multiplier and
+// the product's lsr, first adding the dividend back to the product's high half for a 33-bit multiplier
+// (DivisionAddsBack: a + (a · m) / 2^32 fits 33 bits); a remainder is then a − quotient · divisor (msub). Each
+// value is a temporary of its own, the result bound to the last.
+ISOLINE_ARM64_STEP_ROW(I32DivUConstant,
+    instruction(UbfmW, { def(General0), use(Operand0), constantOf(Operand1, ImmediateTransform::DivisionShift), imm(31) }).when(DivisionByShift),
+    pseudo(Pseudo::MoveConstant, { def(General1), constantOf(Operand1, ImmediateTransform::DivisionMultiplier), imm(W32) }).unless(DivisionByShift),
+    instruction(UmaddlX, { def(General2), use(Operand0), use(General1), use(Zero) }).unless(DivisionByShift),
+    instruction(UbfmX, { def(General3), use(General2), imm(32), imm(63) }).when(DivisionAddsBack).unless(DivisionByShift),
+    instruction(AddExtendedX, { def(General4), use(General3), use(Operand0), imm(UnsignedExtendWord) }).when(DivisionAddsBack).unless(DivisionByShift),
+    instruction(UbfmX, { def(General5), use(General2), constantOf(Operand1, ImmediateTransform::DivisionShift), imm(63) }).unless(DivisionByShift, DivisionAddsBack),
+    instruction(UbfmX, { def(General5), use(General4), constantOf(Operand1, ImmediateTransform::DivisionShift), imm(63) }).when(DivisionAddsBack).unless(DivisionByShift),
+    bind({ def(Result), use(General0) }).when(DivisionByShift),
+    bind({ def(Result), use(General5) }).unless(DivisionByShift))
+ISOLINE_ARM64_STEP_ROW(I32RemUConstant,
+    pseudo(Pseudo::MoveConstant, { def(General0), imm(0), imm(W32) }).when(DivisionByShift, DivisorIsOne),
+    instruction(AndImmediateW, { def(General0), use(Operand0), constantOf(Operand1, ImmediateTransform::DivisorMask) }).when(DivisionByShift).unless(DivisorIsOne),
+    pseudo(Pseudo::MoveConstant, { def(General1), constantOf(Operand1, ImmediateTransform::DivisionMultiplier), imm(W32) }).unless(DivisionByShift),
+    instruction(UmaddlX, { def(General2), use(Operand0), use(General1), use(Zero) }).unless(DivisionByShift),
+    instruction(UbfmX, { def(General3), use(General2), imm(32), imm(63) }).when(DivisionAddsBack).unless(DivisionByShift),
+    instruction(AddExtendedX, { def(General4), use(General3), use(Operand0), imm(UnsignedExtendWord) }).when(DivisionAddsBack).unless(DivisionByShift),
+    instruction(UbfmX, { def(General5), use(General2), constantOf(Operand1, ImmediateTransform::DivisionShift), imm(63) }).unless(DivisionByShift, DivisionAddsBack),
+    instruction(UbfmX, { def(General5), use(General4), constantOf(Operand1, ImmediateTransform::DivisionShift), imm(63) }).when(DivisionAddsBack).unless(DivisionByShift),
+    pseudo(Pseudo::MoveConstant, { def(General6), constantOf(Operand1, ImmediateTransform::Divisor), imm(W32) }).unless(DivisionByShift),
+    instruction(MsubW, { def(General7), use(General5), use(General6), use(Operand0) }).unless(DivisionByShift),
+    bind({ def(Result), use(General0) }).when(DivisionByShift),
+    bind({ def(Result), use(General7) }).unless(DivisionByShift))

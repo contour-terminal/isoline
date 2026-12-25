@@ -54,6 +54,7 @@ enum class Fact : uint8_t
     AccessIsByte,  ///< The access is one byte wide: always aligned.
     OffsetAligned, ///< The static offset is a multiple of the access's span: the index alone decides
                    ///< alignment.
+    DivisorIsOne = ShiftIsZero, ///< arm64's synonym, until the reconciliation (#536).
 };
 
 /// A set of Facts: one bit per Fact.

@@ -462,8 +462,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::FloatCompare:
             return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
         case EmitterKind::HighHalf: return { { form }, { alternate } };
-        case EmitterKind::DivideByConstant:
-            return { { "UmaddlX", "UbfmW", "AndImmediateW", "MoveConstant" } };
         case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
         case EmitterKind::CopySign:
             return { { "FmovWS", "FmovXD" },
@@ -738,9 +736,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);
         case EmitterKind::VectorShiftImmediate:
             return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
-        case EmitterKind::DivideByConstant:
-            return emitters::divideByConstant(
-                static_cast<isoline::compiler::arm64::DivisionResult>(emitter.parameter));
         default: return emitters::of(emitter.kind, emitter.form);
     }
 }
