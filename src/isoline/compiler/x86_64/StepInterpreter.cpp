@@ -55,7 +55,7 @@ namespace
             auto const operands = std::span(step.operands).first(step.count);
             switch (step.kind)
             {
-                case StepKind::Instruction: emitInstruction(formOf(step.form), operands); return;
+                case StepKind::Instruction: emitForm(formOf(step.form), operands); return;
                 case StepKind::Trap: emitTrap(step); return;
                 case StepKind::Constant: {
                     Require(operands.size() == 2);
@@ -68,7 +68,7 @@ namespace
                     return;
                 case StepKind::Derive: derive(static_cast<StepProvider>(step.derive), operands); return;
                 case StepKind::Bind: bindAddress(operands); return;
-                case StepKind::Pseudo: emitPseudo(static_cast<Pseudo>(step.form), operands); return;
+                case StepKind::Pseudo: emitForm(static_cast<Pseudo>(step.form), operands); return;
                 case StepKind::Copy:
                     // No row of x86-64's is spelled with them yet: Instruction steps copy.
                     Require(false); // uncovered(step-form-no-row-uses)
@@ -299,19 +299,10 @@ namespace
             return immediate(0); // uncovered(step-form-no-row-uses)
         }
 
-        /// Emits the instruction @p form of @p operands, its registers created at their definitions in
-        /// operand order.
-        void emitInstruction(Mnemonic form, std::span<StepOperand const> operands)
-        {
-            auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
-            for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
-                machineOperands[position] = operandOf(operands[position]);
-            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(operands.size()));
-        }
-
-        /// Emits the pseudo-instruction @p form of @p operands as an instruction (Writer::emit()), its
-        /// registers created at their definitions in operand order.
-        void emitPseudo(Pseudo form, std::span<StepOperand const> operands)
+        /// Emits the instruction or pseudo-instruction @p form of @p operands as an instruction
+        /// (Writer::emit()), its registers created at their definitions in operand order.
+        template <typename Form>
+        void emitForm(Form form, std::span<StepOperand const> operands)
         {
             auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
             for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
