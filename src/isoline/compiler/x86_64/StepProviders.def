@@ -49,3 +49,6 @@ ISOLINE_X86_64_STEP_PROVIDER(CheckedObject, EmitsNothing,
     "The registers of the block's check of the instruction's object (IStepSelection::checkedObjectOf(), the "
     "CheckedObject memo), where Fact::ObjectChecked holds: its two Def operands, in order, the object's offset and "
     "its half-relative offset, which an earlier row of the block made.")
+ISOLINE_X86_64_STEP_PROVIDER(Unused, EmitsNothing,
+    "Creates the register of its Def operand, which no step reads: a register the C++ it replaces made and did "
+    "not use, so that the registers after it are numbered as they were.")

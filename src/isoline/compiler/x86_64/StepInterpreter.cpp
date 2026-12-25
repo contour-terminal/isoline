@@ -458,6 +458,10 @@ namespace
                     _reserved[std::to_underlying(slot)] = created(slot);
                 }
                     return;
+                case StepProvider::Unused:
+                    Require(operands.size() == 1);
+                    bindTo(operands[0], created(operands[0].slot));
+                    return;
                 case StepProvider::AddressIndex: {
                     Require(operands.size() == 2 && operands[1].slot == Slot::Immediate);
                     auto const& address = addressAt(static_cast<std::size_t>(operands[1].value));

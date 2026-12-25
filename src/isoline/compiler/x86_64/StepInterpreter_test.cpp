@@ -2821,7 +2821,8 @@ TEST_CASE("X86_64Steps.instructionStepsTakeTheirFormsRoles")
     {
         INFO(row.name);
         for (auto const& step: row.steps)
-            if (step.kind == StepKind::Instruction && !isoline::compiler::machine::isRowForm(step.form))
+            if (step.kind == StepKind::Instruction && !isoline::compiler::machine::isRowForm(step.form)
+                && step.form < x64::ChosenFormFirst)
                 checkRoles(step, static_cast<Mnemonic>(step.form));
     }
     auto checkedForms = std::size_t { 0 };
@@ -2831,13 +2832,17 @@ TEST_CASE("X86_64Steps.instructionStepsTakeTheirFormsRoles")
             continue;
         INFO(selection.name);
         for (auto const& step: x64::stepsOf(static_cast<x64::StepRowId>(selection.emitter.parameter)))
-            if (step.kind == StepKind::Instruction && isoline::compiler::machine::isRowForm(step.form))
-            {
-                checkRoles(step,
-                           isoline::compiler::machine::resolveRowForm(
-                               step.form, selection.emitter.form, selection.emitter.alternate));
-                ++checkedForms;
-            }
+        {
+            if (step.kind != StepKind::Instruction || !isoline::compiler::machine::isRowForm(step.form))
+                continue;
+            auto const form = isoline::compiler::machine::resolveRowForm(
+                step.form, selection.emitter.form, selection.emitter.alternate);
+            // ud2 is the form of a row whose forms the instruction chooses (the selector's FormChoice).
+            if (form == Mnemonic::Ud2)
+                continue;
+            checkRoles(step, form);
+            ++checkedForms;
+        }
     }
     CHECK(checkedForms > 0);
 }
@@ -2992,6 +2997,7 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
             switch (provider.provider)
             {
                 case StepProvider::Reserve: return reserve(General0);
+                case StepProvider::Unused: return derive(provider.provider, { def(General0) });
                 case StepProvider::AddressIndex: return addressIndex(General0, 0);
                 case StepProvider::HeapOf:
                 case StepProvider::CheckedObject:

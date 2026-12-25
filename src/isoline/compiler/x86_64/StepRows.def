@@ -1289,14 +1289,14 @@ ISOLINE_X86_64_STEP_ROW(TableSize,
 // globals; a value at its own width in word 0 (the row's form, its type's load or store, valueFormOf()), a Ref
 // (ReferenceValue) in both words: its kind and view (word 0's low 16 bits) and its address (word 1), as
 // refWordFromCell() and refWordToCell() move them. A Ref's load makes a register the C++ it replaces made and
-// did not use (General3), so that the registers after it are numbered as they were.
+// did not use (General3, StepProvider::Unused), so that the registers after it are numbered as they were.
 ISOLINE_X86_64_STEP_ROW(LoadGlobal,
     instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextGlobals)) }),
     instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
     rowForm({ def(Result), memory(General1, None, 1, NoDisplacement) }, {}, Facts { ReferenceValue }),
     reserve(Result, Facts { ReferenceValue }),
     reserve(General2, Facts { ReferenceValue }),
-    reserve(General3, Facts { ReferenceValue }),
+    derive(StepProvider::Unused, { def(General3) }, Facts { ReferenceValue }),
     instruction(Mnemonic::Movzx32M16, { def(Result), memory(General1, None, 1, NoDisplacement) }, Facts { ReferenceValue }),
     instruction(Mnemonic::Mov32RM, { def(General2), memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)) },
                 Facts { ReferenceValue }),
