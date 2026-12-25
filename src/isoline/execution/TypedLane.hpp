@@ -47,6 +47,22 @@ class CompiledModuleCode;
 #endif
 }
 
+/// @p pointer, a code pointer the caller calls next, held in a register: a call through it is then `call
+/// reg`, never `call [mem]`, which Clang folds a pointer's load into where it can and which Zen 5 microcodes
+/// (six ops, about two cycles more than the load and a call through the register), on every typed call. On
+/// x86-64 alone, under GCC and Clang, as interpreter::opaqueOrigin() keeps its origin in a register; MSVC
+/// compiles no inline assembly for x86-64, and arm64 has no call through memory to fold into.
+/// @param pointer The pointer.
+/// @return The same pointer.
+template <typename Pointer>
+[[nodiscard]] ISOLINE_ALWAYS_INLINE inline Pointer inRegister(Pointer pointer) noexcept
+{
+#ifdef __x86_64__
+    __asm__("" : "+r"(pointer));
+#endif
+    return pointer;
+}
+
 /// The fast lane of typed calls into a store's compiled code (docs/design/typed-host-calls.md): what
 /// Store::call() does around a call, for the outermost call on the thread's own stack with nothing unusual,
 /// its lookups made ahead. One per store and executor. admits() says whether a call may take it; every other

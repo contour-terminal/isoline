@@ -41,6 +41,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/object/PayloadError.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -1551,4 +1552,12 @@ TEST_CASE("Engine.sharedMemoryFollowsTheEngineRow")
     // interpreter runs threads, no row the loops above load on refuses one.
     CHECK(isoline::api::isUnsupported(isoline::api::LoadError { isoline::validate::ValidationError {
         isoline::validate::ValidationErrorCode::UnsupportedProposal } }));
+}
+
+TEST_CASE("Engine.probesWhetherTheProcessRunsOnAShadowStack")
+{
+    // Once, at its construction: what its compiled stores' typed entries do with the shadow-stack pointer
+    // (execution::CompiledExecutorConfig::shadowStacks).
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    CHECK(engine.shadowStacks() == isoline::platform::makeSystemShadowStackStatus()->enforcement());
 }
