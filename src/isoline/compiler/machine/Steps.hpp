@@ -88,10 +88,13 @@ enum class Fact : uint8_t
     /// The shuffle's start, the operand the SSE2 fallback copies and inserts the other words into, is its
     /// second: it holds more of the result's words in place than the first does.
     ShuffleStartsSecond,
+    /// A vector shift's constant count, modulo its lane's bits, is 0: no shift (arm64's sshr and ushr encode
+    /// 1 … the lane's bits alone, so its row takes shl #0).
+    CountIsZero,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ShuffleStartsSecond;
+inline constexpr auto LastFact = Fact::CountIsZero;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;

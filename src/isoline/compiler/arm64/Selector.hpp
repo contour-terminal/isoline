@@ -336,10 +336,6 @@ enum class EmitterKind : uint8_t
     /// The folded shuffle's source's high half widened (form: ushll2, sshll2), then converted (alternate)
     /// (HighHalfOperand).
     HighHalf,
-    /// A vector shift by a constant count (RhsShiftImmediate): form (shl, sshr or ushr) by the count masked
-    /// to the lane's bits, the parameter; a count of 0 the alternate (shl #0, a copy), as sshr and ushr
-    /// encode 1 … lane bits alone.
-    VectorShiftImmediate,
     /// A vector sequence (VectorSequences.def), the parameter its VectorSequence.
     VectorSequence,
     /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
@@ -423,8 +419,8 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0;                          ///< An AccessAddress, an AtomicInstructions, a
-                                                    ///< lane's bits or a StepRowId.
+    uint8_t parameter = 0; ///< An AccessAddress, an AtomicInstructions or a StepRowId.
+    uint8_t lanes = 0;     ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -481,14 +477,6 @@ namespace emitters
         return Emission { .kind = EmitterKind::SwappedBinary, .form = form };
     }
 
-    /// A VectorShiftImmediate of @p form, or of @p zero for a count of 0, in lanes of @p laneBits.
-    constexpr Emission vectorShiftImmediate(Mnemonic form, Mnemonic zero, uint8_t laneBits) noexcept
-    {
-        return Emission {
-            .kind = EmitterKind::VectorShiftImmediate, .form = form, .alternate = zero, .parameter = laneBits
-        };
-    }
-
     /// The vector sequence @p sequence.
     constexpr Emission sequence(VectorSequence sequence) noexcept
     {
@@ -508,13 +496,18 @@ namespace emitters
     }
 
     /// The steps of the shared row @p row (StepRows.def, #528's E2), its row form @p form and its row
-    /// alternate @p alternate (machine::rowForm(), rowAlternate()).
-    constexpr Emission steps(StepRowId row, Mnemonic form, Mnemonic alternate = Mnemonic::Brk) noexcept
+    /// alternate @p alternate (machine::rowForm(), rowAlternate()), in lanes of @p lanes bits (a vector
+    /// shift's: ImmediateTransform::LaneAmount, Fact::CountIsZero).
+    constexpr Emission steps(StepRowId row,
+                             Mnemonic form,
+                             Mnemonic alternate = Mnemonic::Brk,
+                             uint8_t lanes = 0) noexcept
     {
         return Emission { .kind = EmitterKind::Steps,
                           .form = form,
                           .alternate = alternate,
-                          .parameter = std::to_underlying(row) };
+                          .parameter = std::to_underlying(row),
+                          .lanes = lanes };
     }
 
     /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
