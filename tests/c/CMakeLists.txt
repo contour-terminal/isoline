@@ -422,6 +422,12 @@ endif()
 if(isolinePicTwinPairs)
     add_test(NAME c-pic-twins-selftest COMMAND "${CMAKE_COMMAND}" -DSELFTEST=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckPicTwins.cmake")
     set_tests_properties(c-pic-twins-selftest PROPERTIES LABELS lint)
+    # A twin alone builds where its original's directory generates a header it includes.
+    add_test(NAME c-pic-twins-generated-header
+             COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/pic-twins-generated-header"
+                     "-DMODULE_DIR=${PROJECT_SOURCE_DIR}/cmake" "-DNINJA=${CMAKE_MAKE_PROGRAM}"
+                     "-DCOMPILER=${CMAKE_CXX_COMPILER}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/pic-twins_test.cmake")
+    set_tests_properties(c-pic-twins-generated-header PROPERTIES LABELS lint TIMEOUT 120)
 endif()
 
 # --- clang-tidy over the C headers ---------------------------------------------
