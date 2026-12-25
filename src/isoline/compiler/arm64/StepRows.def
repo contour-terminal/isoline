@@ -592,3 +592,9 @@ ISOLINE_ARM64_STEP_ROW(CheckArrayIndex,
     trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }),
     instruction(AddShiftedX, { def(General7), use(General0), use(General4), imm(0), immediateOf(0, ImmediateTransform::ElementShift) }),
     bind({ def(Result), use(General7) }))
+
+// CSSC's ctz and cnt: one instruction of the operand's register (the row requires FEAT_CSSC).
+ISOLINE_ARM64_STEP_ROW(I32CtzCssc, instruction(CtzW, { def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I32PopcntCssc, instruction(CntW, { def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I64CtzCssc, instruction(CtzX, { def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I64PopcntCssc, instruction(CntX, { def(Result), use(Operand0) }))
