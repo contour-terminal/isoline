@@ -804,6 +804,8 @@ if(ISOLINE_TESTING)
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
     # The SMT-LIB printer of meanings (compiler/machine/testing/SmtLib.hpp): tests and tools only.
     list(APPEND isolineTestSources compiler/machine/testing/SmtLib.cpp)
+    # One instruction run, for the instruction meanings' checks against the CPU (compiler/machine/testing/ExecuteOne.hpp).
+    list(APPEND isolineTestSources compiler/machine/testing/ExecuteOne.cpp)
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
                                    execution/testing/UnwindProbeCode.cpp
                                    execution/testing/ShadowStackCode.cpp)
@@ -938,6 +940,7 @@ if(ISOLINE_TESTING)
         "Arm64Immediates"
         "Arm64Instructions"
         "Arm64Lowering"
+        "Arm64Meanings"
         "Arm64Memory|300"
         "Arm64Registers"
         "Arm64Relaxed|300"

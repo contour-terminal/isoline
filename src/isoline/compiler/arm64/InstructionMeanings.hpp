@@ -166,6 +166,120 @@ template <std::size_t N>
     return meaning::ifThenElse(inverts, meaning::bitNot(holds), holds);
 }
 
+// The integer instructions' building blocks (#536): a form's sources at its width, its result written
+// into an X register, and Arm's AddWithCarry with the NZCV it gives.
+
+/// Operand @p position, a register's low @p width bits or an immediate's.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> sourceOf(machine::MeaningBuilder<N>& build,
+                                                         std::size_t position,
+                                                         uint8_t width)
+{
+    return build.variable(operandVariableOf(position), width);
+}
+
+/// The terms of a form that writes @p result, of its width, into its destination: a W form's zero-extended.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> widenedResult(machine::MeaningTerm<N> result)
+{
+    return result.width == 64 ? result : machine::meaning::zeroExtend(result, 64);
+}
+
+/// The result and the NZCV of an addition.
+template <std::size_t N>
+struct ArithmeticTerms
+{
+    machine::MeaningTerm<N> result; ///< The sum, at its operands' width.
+    machine::MeaningTerm<N> nzcv;   ///< Its flags, 4 bits, N highest.
+};
+
+/// Arm's AddWithCarry(@p lhs, @p rhs, @p carry): the sum and its NZCV, C the unsigned carry out, V the signed
+/// overflow. A subtraction is lhs + ~rhs + 1, and sbc's carry in is C.
+template <std::size_t N>
+[[nodiscard]] constexpr ArithmeticTerms<N> addWithCarry(machine::MeaningTerm<N> lhs,
+                                                        machine::MeaningTerm<N> rhs,
+                                                        machine::MeaningTerm<N> carry)
+{
+    namespace meaning = machine::meaning;
+    auto const width = lhs.width;
+    auto const wide = static_cast<uint8_t>(width + 1U);
+    auto const total =
+        meaning::add(meaning::add(meaning::zeroExtend(lhs, wide), meaning::zeroExtend(rhs, wide)),
+                     meaning::zeroExtend(carry, wide));
+    auto const result = meaning::extract(total, static_cast<uint8_t>(width - 1U), 0);
+    auto const top = static_cast<uint8_t>(width - 1U);
+    auto const negative = detail::bitOf(result, top);
+    auto const zero = meaning::equal(result, lhs.builder->constant(0, width));
+    auto const carryOut = detail::bitOf(total, static_cast<uint8_t>(width));
+    auto const lhsSign = detail::bitOf(lhs, top);
+    auto const overflow =
+        meaning::bitAnd(meaning::equal(lhsSign, detail::bitOf(rhs, top)), meaning::bitXor(lhsSign, negative));
+    return { .result = result,
+             .nzcv = meaning::concat(meaning::concat(negative, zero), meaning::concat(carryOut, overflow)) };
+}
+
+/// The NZCV of a logical result (ands, tst): N its sign, Z whether it is 0, C and V clear.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> logicalFlags(machine::MeaningTerm<N> result)
+{
+    namespace meaning = machine::meaning;
+    auto const top = static_cast<uint8_t>(result.width - 1U);
+    return meaning::concat(meaning::concat(detail::bitOf(result, top),
+                                           meaning::equal(result, result.builder->constant(0, result.width))),
+                           result.builder->constant(0, 2));
+}
+
+/// The C flag of the 4-bit @p nzcv.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> carryOf(machine::MeaningTerm<N> nzcv)
+{
+    return detail::bitOf(nzcv, 1);
+}
+
+/// @p value shifted as a shifted-register form says: by @p amount, @p type lsl, lsr, asr or ror.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> shiftedOperand(machine::MeaningTerm<N> value,
+                                                               machine::MeaningTerm<N> type,
+                                                               machine::MeaningTerm<N> amount)
+{
+    namespace meaning = machine::meaning;
+    auto const constant = [&](uint64_t bits) {
+        return value.builder->constant(bits, value.width);
+    };
+    return meaning::ifThenElse(meaning::equal(type, constant(0)),
+                               meaning::shl(value, amount),
+                               meaning::ifThenElse(meaning::equal(type, constant(1)),
+                                                   meaning::lshr(value, amount),
+                                                   meaning::ifThenElse(meaning::equal(type, constant(2)),
+                                                                       meaning::ashr(value, amount),
+                                                                       meaning::rotr(value, amount))));
+}
+
+/// A bitfield move (ubfm, sbfm) of @p source by @p rotation (immr) and @p topBit (imms): where imms >= immr,
+/// bits imms to immr moved to the bottom; else bits imms to 0 moved up to width - immr; the bits above the
+/// field the field's sign for sbfm (@p shiftRight an Ashr), zero for ubfm (an Lshr).
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> bitfieldMove(machine::MeaningTerm<N> source,
+                                                             machine::MeaningTerm<N> rotation,
+                                                             machine::MeaningTerm<N> topBit,
+                                                             machine::MeaningOp shiftRight)
+{
+    namespace meaning = machine::meaning;
+    auto const width = source.width;
+    auto const last = source.builder->constant(width - 1U, width);
+    // The field's top bit moved to the top, then back down: its bits at the bottom, sign- or zero-extended.
+    auto const up = meaning::sub(last, topBit);
+    auto const raised = meaning::shl(source, up);
+    auto const shiftDown = [&](machine::MeaningTerm<N> count) {
+        return source.builder->append(
+            { .op = shiftRight, .width = width, .lhs = raised.index, .rhs = count.index });
+    };
+    auto const extracted = shiftDown(meaning::add(up, rotation));
+    auto const inserted =
+        meaning::shl(shiftDown(up), meaning::sub(source.builder->constant(width, width), rotation));
+    return meaning::ifThenElse(meaning::unsignedLess(topBit, rotation), inserted, extracted);
+}
+
 /// A row's meaning, built at build time.
 /// @tparam N The builder's capacity.
 template <std::size_t N>
