@@ -549,7 +549,9 @@ std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(
     if (_state == nullptr)
         return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
     auto const now = _state->runtime.loopWaitEnvironment().clock().now();
-    return runUntil(call, isoline::runtime::waitDeadline(now, std::max(timeout.count(), int64_t { 0 })));
+    // Clamped as a duration: its count is a long long, which is not int64_t (a long) under libc++ on Linux.
+    auto const wait = std::max(timeout, std::chrono::nanoseconds::zero());
+    return runUntil(call, isoline::runtime::waitDeadline(now, wait.count()));
 }
 
 std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(
