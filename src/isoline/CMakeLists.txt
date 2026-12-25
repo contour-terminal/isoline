@@ -1210,6 +1210,7 @@ if(ISOLINE_TESTING)
         "X86_64Meanings"
         "X86_64Relaxed|300"
         "X86_64Selector"
+        "X86_64Sequences"
         "X86_64Simd|900"
         "X86_64Steps"
         "X86_64TailCall|300")

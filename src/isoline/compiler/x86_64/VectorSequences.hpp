@@ -1239,6 +1239,65 @@ static_assert(
     areWellFormedParts(std::make_index_sequence<VectorSequenceCheckParts> {}),
     "VectorSequenceTable must hold one well-formed row per VectorSequence, at the index of its enumerator");
 
+// --- Meaning composition (#537)
+// -----------------------------------------------------------------------------
+//
+// VectorSequences.def stays the step form's vector dialect (#537's ruling): three-address, each step its
+// legacy form. sequenceStepView() presents a step as machine::Step does a row's: the form its encoding emits,
+// its explicit operands in that form's order with what the form does with each, and the slot it defines, so
+// that composing the forms' meanings (x86_64/Meanings.hpp: variable i is explicit operand i's value) reads
+// this data, not the emitter.
+
+/// One explicit operand of a sequence step's form, as the form's meaning reads it.
+struct SequenceStepOperand
+{
+    SequenceOperand operand;                               ///< What the sequence names there.
+    machine::OperandRole role = machine::OperandRole::Use; ///< What the form does with it.
+};
+
+/// A sequence step as its form's meaning composes: what sequenceStepView() makes of an Instruction step.
+struct SequenceStepView
+{
+    Mnemonic form = Mnemonic::Ud2; ///< The form its encoding emits.
+    /// Its explicit operands in the form's order: a two-address form's first the source its destination
+    /// starts as (UseDef), a three-address one's its destination (Def), a store's its memory.
+    std::array<SequenceStepOperand, MaximumSequenceOperands> operands {};
+    uint8_t count = 0;                      ///< How many operands.
+    std::optional<SequenceOperand> written; ///< The slot it defines; none for a store's step.
+    Opmask mask = Opmask::K0;               ///< Its write mask (k1 for a masked() step), which merges.
+};
+
+/// The view of @p step as @p encoding emits it.
+/// @param step A step of a sequence.
+/// @param encoding The encoding its row emits it in, at least minimumEncodingOf() its row.
+/// @return Its view; none for a constant's step (Pool, ShiftMatrix, ShiftMask), which defines its one operand
+///         without a form, or a step @p encoding has no form of.
+[[nodiscard]] constexpr std::optional<SequenceStepView> sequenceStepView(SequenceStep const& step,
+                                                                         VectorEncoding encoding) noexcept
+{
+    if (step.kind != SequenceStepKind::Instruction)
+        return std::nullopt;
+    auto const form = stepFormOf(step, encoding);
+    if (!form)
+        return std::nullopt;
+    auto const& row = encodingRow(*form);
+    auto const store = isStoreStep(step);
+    auto const shift = isTwoAddress(row) && !store ? std::size_t { 1 } : std::size_t { 0 };
+    auto const explicitCount = explicitOperandsOf(row);
+    if (step.count != explicitCount + shift)
+        return std::nullopt;
+    auto view = SequenceStepView { .form = *form,
+                                   .count = static_cast<uint8_t>(explicitCount),
+                                   .written = std::nullopt,
+                                   .mask = step.mask };
+    for (auto const position: std::views::iota(std::size_t { 0 }, explicitCount))
+        view.operands[position] = SequenceStepOperand { .operand = step.operands[position + shift],
+                                                        .role = row.slots[position].role };
+    if (!store)
+        view.written = step.operands[0];
+    return view;
+}
+
 /// The row of @p sequence.
 [[nodiscard]] constexpr VectorSequenceRow const& vectorSequenceRow(VectorSequence sequence) noexcept
 {
