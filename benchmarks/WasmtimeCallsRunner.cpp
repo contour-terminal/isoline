@@ -8,7 +8,10 @@
 // deadline no run reaches, as every call of Isoline's can be interrupted. The unchecked calls of
 // ShapesModule's signatures are published beside them. And the other direction (guest-unchecked,
 // docs/design/typed-host-functions.md): GuestCallsModule's calls of its import, a host function made by
-// wasmtime_func_new_unchecked(), the fastest a C or C++ embedder can make. Prints `<kind> <ns> <checksum>`.
+// wasmtime_func_new_unchecked(), the fastest a C or C++ embedder can make. And nested calls (#416, milestone
+// 2): NestedCallsModule's hops at depth 1 and 32, its import such a host function calling down back, fetched
+// ahead, through wasmtime_func_call_unchecked() on its caller's context (nested-unchecked-1,
+// nested-unchecked-32). Prints `<kind> <ns> <checksum>`, a nested kind's per hop.
 //
 // Built beside wasmtime-threads-runner, under its conditions (cmake/IsolineWasmtimeThreadsRunner.cmake).
 #include <algorithm>
@@ -59,7 +62,8 @@ void requireNone(void const* failed, std::string_view step)
 /// wasmtime_func_call(): every argument and result a tagged value, checked against the function's type.
 isoline::benchmarks::CallTime timeChecked(wasmtime_context_t* context,
                                           wasmtime_func_t const& function,
-                                          uint32_t calls)
+                                          uint32_t calls,
+                                          uint32_t /*depth*/)
 {
     return isoline::benchmarks::timeCalls(calls, [&](uint32_t value) {
         auto argument = wasmtime_val_t {};
@@ -77,7 +81,8 @@ isoline::benchmarks::CallTime timeChecked(wasmtime_context_t* context,
 /// wasmtime_func_call_unchecked(): raw values in one array, the arguments in and the results out.
 isoline::benchmarks::CallTime timeUnchecked(wasmtime_context_t* context,
                                             wasmtime_func_t const& function,
-                                            uint32_t calls)
+                                            uint32_t calls,
+                                            uint32_t /*depth*/)
 {
     return isoline::benchmarks::timeCalls(calls, [&](uint32_t value) {
         auto raw = wasmtime_val_raw_t {};
@@ -111,7 +116,8 @@ isoline::benchmarks::CallTime timeRaw(wasmtime_context_t* context,
 
 isoline::benchmarks::CallTime timeNone(wasmtime_context_t* context,
                                        wasmtime_func_t const& function,
-                                       uint32_t calls)
+                                       uint32_t calls,
+                                       uint32_t /*depth*/)
 {
     return timeRaw<1>(
         context, function, calls, [](auto&, uint32_t) {}, [](auto const&, uint32_t value) { return value; });
@@ -119,7 +125,8 @@ isoline::benchmarks::CallTime timeNone(wasmtime_context_t* context,
 
 isoline::benchmarks::CallTime timeMixed(wasmtime_context_t* context,
                                         wasmtime_func_t const& function,
-                                        uint32_t calls)
+                                        uint32_t calls,
+                                        uint32_t /*depth*/)
 {
     return timeRaw<8>(
         context,
@@ -140,7 +147,8 @@ isoline::benchmarks::CallTime timeMixed(wasmtime_context_t* context,
 
 isoline::benchmarks::CallTime timeSwap(wasmtime_context_t* context,
                                        wasmtime_func_t const& function,
-                                       uint32_t calls)
+                                       uint32_t calls,
+                                       uint32_t /*depth*/)
 {
     return timeRaw<2>(
         context,
@@ -155,7 +163,8 @@ isoline::benchmarks::CallTime timeSwap(wasmtime_context_t* context,
 
 isoline::benchmarks::CallTime timeVector(wasmtime_context_t* context,
                                          wasmtime_func_t const& function,
-                                         uint32_t calls)
+                                         uint32_t calls,
+                                         uint32_t /*depth*/)
 {
     return timeRaw<1>(
         context,
@@ -181,9 +190,53 @@ wasm_trap_t* guestIdentity(void* /*environment*/,
 /// A guest's calls of its import: n per run of GuestCallsModule's export, timed by timeGuestCalls().
 isoline::benchmarks::CallTime timeGuest(wasmtime_context_t* context,
                                         wasmtime_func_t const& function,
-                                        uint32_t calls)
+                                        uint32_t calls,
+                                        uint32_t /*depth*/)
 {
     return isoline::benchmarks::timeGuestCalls(calls, [&](uint32_t count) {
+        auto raw = wasmtime_val_raw_t {};
+        raw.i32 = static_cast<int32_t>(count);
+        wasm_trap_t* trap = nullptr;
+        requireNone(wasmtime_func_call_unchecked(context, &function, &raw, 1, &trap), "a run of the guest");
+        requireNone(trap, "a run of the guest");
+        return static_cast<uint32_t>(raw.i32);
+    });
+}
+
+/// What NestedCallsModule's import, nestedH(), calls down back with: fetched ahead, as a C embedder would.
+struct NestedState
+{
+    isoline::benchmarks::NestedHops hops; ///< h's side.
+    wasmtime_func_t down {};              ///< The guest's export down, once it is instantiated.
+};
+
+/// NestedCallsModule's import, made by wasmtime_func_new_unchecked(): calls down back through
+/// wasmtime_func_call_unchecked() on its caller's context.
+wasm_trap_t* nestedH(void* environment, wasmtime_caller_t* caller, wasmtime_val_raw_t* values, size_t)
+{
+    auto& state = *static_cast<NestedState*>(environment);
+    auto* const context = wasmtime_caller_context(caller);
+    auto const result = state.hops(static_cast<uint32_t>(values[0].i32), [&](uint32_t k) {
+        auto raw = wasmtime_val_raw_t {};
+        raw.i32 = static_cast<int32_t>(k);
+        wasm_trap_t* trap = nullptr;
+        requireNone(wasmtime_func_call_unchecked(context, &state.down, &raw, 1, &trap), "a nested call");
+        requireNone(trap, "a nested call");
+        return static_cast<uint32_t>(raw.i32);
+    });
+    values[0].i32 = static_cast<int32_t>(result);
+    return nullptr;
+}
+
+/// NestedCallsModule's hops at @p depth: n calls of run's per run, timed by timeNestedCalls().
+isoline::benchmarks::CallTime timeNested(wasmtime_context_t* context,
+                                         wasmtime_func_t const& function,
+                                         uint32_t hops,
+                                         uint32_t depth)
+{
+    if (!isoline::benchmarks::isNestedHopCount(hops, depth))
+        requireNone(context, "taking a hop count that is a multiple of 10 times the depth");
+    return isoline::benchmarks::timeNestedCalls(hops, depth, [&](uint32_t count) {
         auto raw = wasmtime_val_raw_t {};
         raw.i32 = static_cast<int32_t>(count);
         wasm_trap_t* trap = nullptr;
@@ -253,8 +306,11 @@ struct KindRow
     /// The guest as text, which replaces guest where it is not empty: GuestShapesText, its imports
     /// ShapeImports.
     std::string_view text {};
-    /// Times it.
-    isoline::benchmarks::CallTime (*time)(wasmtime_context_t*, wasmtime_func_t const&, uint32_t);
+    /// Times it, given the calls to make and depth.
+    isoline::benchmarks::CallTime (*time)(wasmtime_context_t*, wasmtime_func_t const&, uint32_t, uint32_t);
+    /// NestedCallsModule's hops per call of run's, its import nestedH, which calls down back; 0 for every
+    /// other guest.
+    uint32_t depth = 0;
 };
 
 constexpr auto KindTable = std::to_array<KindRow>({
@@ -317,6 +373,18 @@ constexpr auto KindTable = std::to_array<KindRow>({
       .import = nullptr,
       .text = isoline::benchmarks::GuestShapesText,
       .time = &timeGuest },
+    { .name = "nested-unchecked-1",
+      .guest = isoline::benchmarks::NestedCallsModule,
+      .exportName = isoline::benchmarks::NestedCallsRunExport,
+      .import = &nestedH,
+      .time = &timeNested,
+      .depth = 1 },
+    { .name = "nested-unchecked-32",
+      .guest = isoline::benchmarks::NestedCallsModule,
+      .exportName = isoline::benchmarks::NestedCallsRunExport,
+      .import = &nestedH,
+      .time = &timeNested,
+      .depth = isoline::benchmarks::NestedCallsDeepDepth },
 });
 
 } // namespace
@@ -356,11 +424,13 @@ int main(int argc, char const* argv[])
     auto instance = wasmtime_instance_t {};
     wasm_trap_t* trap = nullptr;
     auto imported = wasmtime_extern_t {};
+    // A nested kind's import calls down back, which it finds here once the guest is instantiated.
+    auto nested = NestedState { .hops = isoline::benchmarks::NestedHops { kind->depth } };
     if (kind->import != nullptr)
     {
         auto* const type = wasm_functype_new_1_1(wasm_valtype_new_i32(), wasm_valtype_new_i32());
         imported.kind = WASMTIME_EXTERN_FUNC;
-        wasmtime_func_new_unchecked(context, type, kind->import, nullptr, nullptr, &imported.of.func);
+        wasmtime_func_new_unchecked(context, type, kind->import, &nested, nullptr, &imported.of.func);
         wasm_functype_delete(type);
     }
     // Each import's type is the module's own: the C API has no V128 value kind to build one with.
@@ -399,7 +469,19 @@ int main(int argc, char const* argv[])
         std::println(stderr, "wasmtime-calls-runner: the guest exports no function {}", kind->exportName);
         return EXIT_FAILURE;
     }
-    auto const measured = kind->time(context, item.of.func, arguments->calls);
+    if (kind->depth != 0)
+    {
+        auto down = wasmtime_extern_t {};
+        auto const name = isoline::benchmarks::NestedCallsDownExport;
+        if (!wasmtime_instance_export_get(context, &instance, name.data(), name.size(), &down)
+            || down.kind != WASMTIME_EXTERN_FUNC)
+        {
+            std::println(stderr, "wasmtime-calls-runner: the guest exports no function {}", name);
+            return EXIT_FAILURE;
+        }
+        nested.down = down.of.func;
+    }
+    auto const measured = kind->time(context, item.of.func, arguments->calls, kind->depth);
     std::println("{} {:.4f} {}", kind->name, measured.nanoseconds, measured.checksum);
     return EXIT_SUCCESS;
 }
