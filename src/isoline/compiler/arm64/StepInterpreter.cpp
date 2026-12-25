@@ -106,9 +106,11 @@ namespace
                     return;
                 }
                 case StepKind::Derive: derive(step); return;
-                case StepKind::Copy: break;
+                case StepKind::Copy:
+                case StepKind::ForEach:
+                case StepKind::EndForEach: break;
             }
-            Require(false); // no arm64 row has a Copy step yet
+            Require(false); // no arm64 row has a Copy or ForEach step yet
         }
 
         /// What the steps left.

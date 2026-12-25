@@ -76,10 +76,22 @@ enum class Fact : uint8_t
     SpanEncodes,  ///< A memory check's offset + size encodes as an add immediate as it is.
     IndexWidened, ///< A memory check's index is zero-extended already: a W write's, or its checks' shared
                   ///< one.
+    // Facts of one iteration of a ForEach (IterationFacts): of the word of a shuffle's lanes the iteration
+    // makes (x86-64's SSE2 fallback of i8x16.shuffle), its low byte the lane at twice its index.
+    /// The word is the start operand's word at its own position: the result keeps it, and nothing is made.
+    WordInPlace,
+    WordWhole,      ///< The word's two bytes are one word of an operand, in order: one pextrw makes it.
+    WordLowOdd,     ///< The word's low byte is an odd byte of its operand: the high byte of its word.
+    WordHighOdd,    ///< The word's high byte is an odd byte of its operand.
+    WordLowSecond,  ///< The word's low byte (and a whole word) is the second operand's.
+    WordHighSecond, ///< The word's high byte is the second operand's.
+    /// The shuffle's start, the operand the SSE2 fallback copies and inserts the other words into, is its
+    /// second: it holds more of the result's words in place than the first does.
+    ShuffleStartsSecond,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::IndexWidened;
+inline constexpr auto LastFact = Fact::ShuffleStartsSecond;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
@@ -162,7 +174,15 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
     { .fact = Fact::SpanIsOne, .implied = Fact::OffsetAlignedToSpan },
     /// 1 is a power of two: its division is a shift (machine::unsignedDivision32()).
     { .fact = Fact::DivisorIsOne, .implied = Fact::DivisionByShift },
+    /// A word in place is a whole word of its operand.
+    { .fact = Fact::WordInPlace, .implied = Fact::WordWhole },
 });
+
+/// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew
+/// for each iteration, from what the iteration's source gives it, and only a step of a ForEach's body may
+/// test them.
+inline constexpr auto IterationFacts = Facts { Fact::WordInPlace, Fact::WordWhole,     Fact::WordLowOdd,
+                                               Fact::WordHighOdd, Fact::WordLowSecond, Fact::WordHighSecond };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
 ///         holds without what it implies, where the row tests that too (FactImplications). A fact the row
@@ -212,7 +232,19 @@ enum class StepKind : uint8_t
     Constant,    ///< Materializes a constant into a register.
     Copy,        ///< Copies one register into another.
     Derive,      ///< Defines a register by a derived-operand provider: `derive` names it.
-    Bind,        ///< Binds the result to its operands (a guarded address of slots) and emits nothing.
+    /// Binds the result to its operands (a guarded address of slots), or a register slot to the register
+    /// another slot names, and emits nothing.
+    Bind,
+    /// Opens a bounded loop: the steps up to its EndForEach, its body, applied once per iteration of the
+    /// source `form` names (the target's), at most its first operand's Immediate times. Each iteration has
+    /// facts of its own (IterationFacts) and reads its index (Slot::Iteration) and immediates strided by it
+    /// (Slot::IterationImmediate). A register the body defines is the iteration's own: it is defined
+    /// anew by the next iteration and is undefined after the loop. Its optional second and third operands
+    /// carry a value through the iterations: the second, a register defined before the loop (UseDef), is
+    /// the register the third, a register of the body's (Value), holds at the end of an iteration that
+    /// defines it; one the body only rewrites in place (UseDef) needs no carry. It emits nothing itself.
+    ForEach,
+    EndForEach, ///< Closes the body its ForEach opened.
 };
 
 /// A value a step names: a register of the instruction (its operands and result), a temporary of each
@@ -259,9 +291,13 @@ enum class Slot : uint8_t
     /// The guarded address the instruction's operand `a` is, folded into its accesses (Fact::AddressFolded),
     /// moved on by the displacement `value` names as a Memory operand's does.
     OperandAddress,
-    Folded0, ///< The first operand of the instruction the row folds, a register defined on entry.
-    Folded1, ///< Its second operand.
-    None,    ///< No value: an unused operand, or a Memory operand without an index.
+    Folded0,   ///< The first operand of the instruction the row folds, a register defined on entry.
+    Folded1,   ///< Its second operand.
+    Iteration, ///< The index of the ForEach iteration that runs the step, from 0, as an immediate.
+    /// An immediate of the IR instruction strided by the ForEach iteration that runs the step: the immediate
+    /// `a` + `value` × the iteration's index, `b` its transform (an InstructionImmediate's).
+    IterationImmediate,
+    None, ///< No value: an unused operand, or a Memory operand without an index.
 };
 
 /// The number of Slot enumerators.
@@ -330,6 +366,8 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::OperandAddress, .kind = SlotKind::Value },
     { .slot = Slot::Folded0, .kind = SlotKind::Entry },
     { .slot = Slot::Folded1, .kind = SlotKind::Entry },
+    { .slot = Slot::Iteration, .kind = SlotKind::Value },
+    { .slot = Slot::IterationImmediate, .kind = SlotKind::Value },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 
@@ -376,8 +414,9 @@ struct StepOperand
     Role role = Role::Value; ///< How the step takes it.
     uint8_t a = 0;           ///< Memory: its base Slot; InstructionImmediate: which immediate.
     uint8_t b = 0; ///< Memory: its index Slot (Slot::None for none); InstructionImmediate: its transform.
-    int32_t value =
-        0; ///< Immediate: the constant; Condition: the code; Memory: scale and displacement source.
+    /// Immediate: the constant; Condition: the code; Memory: scale and displacement source;
+    /// IterationImmediate: its stride.
+    int32_t value = 0;
 };
 
 /// The most operands a step takes.
@@ -557,6 +596,13 @@ enum class WellFormedness : uint8_t
     TooManyOperands,   ///< A step's count is above MaxStepOperands.
     TooManySteps,      ///< The row has more than MaxSteps steps.
     ResultDefined,     ///< A row of no result (RowResult::None) defines the result under some combination.
+    /// A ForEach without its EndForEach or nested in another, an EndForEach without its ForEach, either under
+    /// facts, a bound of no iteration or above MaxForEachIterations, or a carry that is no register of the
+    /// row's (an operand, a Value) or the same register twice.
+    MalformedForEach,
+    /// A step outside a ForEach's body tests an iteration's fact (IterationFacts) or reads its index or a
+    /// strided immediate.
+    IterationOutsideForEach,
 };
 
 /// Whether a row's instruction has a result, which its steps must then define.
@@ -571,6 +617,47 @@ inline constexpr auto MaxSteps = std::size_t { 64 };
 
 /// The most facts one row's steps may name: isWellFormed() checks 2^k combinations, which bounds its work.
 inline constexpr auto MaxStepFacts = 8U;
+
+/// The most iterations a ForEach's bound may name.
+inline constexpr auto MaxForEachIterations = 64;
+
+/// The ForEach over @p source's iterations, at most @p bound of them, its body the steps up to the next
+/// endForEach(); carrying, where @p carry is not Slot::None, the register @p next holds at the end of an
+/// iteration that defines it into @p carry, a register defined before the loop.
+/// @param source The target's iteration source.
+/// @param bound The most iterations, 1 to MaxForEachIterations.
+/// @param carry The carried register, or Slot::None for none.
+/// @param next The body's register it takes at the end of an iteration that defines it.
+/// @return The step.
+[[nodiscard]] constexpr Step forEach(uint16_t source,
+                                     int32_t bound,
+                                     Slot carry = Slot::None,
+                                     Slot next = Slot::None) noexcept
+{
+    auto step = Step { .kind = StepKind::ForEach, .form = source };
+    step.operands[0] = { .slot = Slot::Immediate, .role = Role::Value, .value = bound };
+    step.count = 1;
+    if (carry == Slot::None)
+        return step;
+    step.operands[1] = { .slot = carry, .role = Role::UseDef };
+    step.operands[2] = { .slot = next, .role = Role::Value };
+    step.count = 3;
+    return step;
+}
+
+/// The end of the body of the ForEach before it.
+/// @return The step.
+[[nodiscard]] constexpr Step endForEach() noexcept
+{
+    return Step { .kind = StepKind::EndForEach };
+}
+
+/// The index of the iteration of the ForEach whose body the step is in, as an immediate operand.
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand iterationIndex() noexcept
+{
+    return { .slot = Slot::Iteration, .role = Role::Value };
+}
 
 namespace detail
 {
@@ -618,12 +705,36 @@ namespace detail
                                                       std::span<bool> applied) noexcept
     {
         auto defined = OperandSlots;
+        // The registers defined when the ForEach the steps are in, if any, began its body: each iteration
+        // begins with them, and its own are undefined at its end.
+        auto beforeBody = uint64_t { 0 };
         for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
         {
             auto const& step = steps[index];
             if (!appliesUnder(step, facts))
                 continue;
             applied[index] = true;
+            if (step.kind == StepKind::ForEach)
+            {
+                // The carry is read at the first iteration and is the next register's at the end of each:
+                // defined before the loop; the next register is the body's own, undefined before it.
+                if (step.count == 3)
+                {
+                    if ((defined & slotBit(step.operands[1].slot)) == 0)
+                        return WellFormedness::ReadBeforeDefined;
+                    if ((defined & slotBit(step.operands[2].slot)) != 0)
+                        return WellFormedness::DefinedTwice;
+                }
+                beforeBody = defined;
+                continue;
+            }
+            if (step.kind == StepKind::EndForEach)
+            {
+                // Every iteration begins as the first did, under the facts of its own, which the caller
+                // enumerates: one walk of the body under each combination checks every iteration.
+                defined = beforeBody;
+                continue;
+            }
             auto const operands = std::span(step.operands).first(step.count);
             auto reads = uint64_t { 0 };
             auto definitions = uint64_t { 0 };
@@ -645,10 +756,78 @@ namespace detail
     }
 } // namespace detail
 
+namespace detail
+{
+    /// @return Whether @p operand reads an iteration's value: its index, or an immediate strided by it.
+    [[nodiscard]] constexpr bool readsIteration(StepOperand const& operand) noexcept
+    {
+        return operand.slot == Slot::Iteration || operand.slot == Slot::IterationImmediate;
+    }
+
+    /// @return Whether @p slot may carry a ForEach's value: a register a step defines, not an operand's.
+    [[nodiscard]] constexpr bool isCarrySlot(Slot slot) noexcept
+    {
+        return std::to_underlying(slot) < SlotCount && isRegisterSlot(slot)
+               && slotKindOf(slot) != SlotKind::Operand;
+    }
+
+    /// @return Whether @p step is a ForEach of a bound and carry it may have (forEach()).
+    [[nodiscard]] constexpr bool isWellFormedForEach(Step const& step) noexcept
+    {
+        auto const& bound = step.operands[0];
+        if (step.count == 0 || bound.slot != Slot::Immediate || bound.value < 1
+            || bound.value > MaxForEachIterations)
+            return false;
+        if (step.count == 1)
+            return true;
+        auto const& carry = step.operands[1];
+        auto const& next = step.operands[2];
+        return step.count == 3 && carry.role == Role::UseDef && next.role == Role::Value
+               && isCarrySlot(carry.slot) && isCarrySlot(next.slot) && carry.slot != next.slot;
+    }
+
+    /// @return The fault of @p steps' ForEach loops, Ok if none: each ForEach closed by an EndForEach before
+    ///         the next one opens, neither under facts, each of a bound and carry it may have; and no step
+    ///         outside a body reading what only an iteration has (an iteration fact, its index, a stride).
+    [[nodiscard]] constexpr WellFormedness forEachFaultOf(std::span<Step const> steps) noexcept
+    {
+        auto inBody = false;
+        for (auto const& step: steps)
+        {
+            auto const isLoop = step.kind == StepKind::ForEach || step.kind == StepKind::EndForEach;
+            if (isLoop && (!step.when.empty() || !step.unless.empty()))
+                return WellFormedness::MalformedForEach;
+            if (step.kind == StepKind::ForEach)
+            {
+                if (inBody || !isWellFormedForEach(step))
+                    return WellFormedness::MalformedForEach;
+                inBody = true;
+                continue;
+            }
+            if (step.kind == StepKind::EndForEach)
+            {
+                if (!inBody || step.count != 0)
+                    return WellFormedness::MalformedForEach;
+                inBody = false;
+                continue;
+            }
+            if (inBody)
+                continue;
+            if (step.when.intersects(IterationFacts) || step.unless.intersects(IterationFacts)
+                || std::ranges::any_of(std::span(step.operands).first(step.count), readsIteration))
+                return WellFormedness::IterationOutsideForEach;
+        }
+        return inBody ? WellFormedness::MalformedForEach : WellFormedness::Ok;
+    }
+} // namespace detail
+
 /// Checks a row's steps under every combination of the facts they name that can hold (isPossible()): each
 /// register defined before it is read and at most once (the instruction's operands are defined on entry and
 /// never again), each step applying under some combination, and the result defined at the end under each
-/// (never, of a row of no result).
+/// (never, of a row of no result). A ForEach's body is checked under every combination of the iteration's
+/// facts and the instruction's: each iteration begins with the registers defined before the loop, defines
+/// its own (which no step after the loop reads), and defines none of those again but in place (UseDef) or
+/// through its carry.
 /// @param steps The row's steps, in order.
 /// @param result Whether the row's instruction has a result.
 /// @return Ok, or the first fault found.
@@ -662,6 +841,9 @@ namespace detail
             return WellFormedness::TooManyOperands;
         named = named.unitedWith(step.when).unitedWith(step.unless);
     }
+    if (steps.size() <= MaxSteps)
+        if (auto const fault = detail::forEachFaultOf(steps); fault != WellFormedness::Ok)
+            return fault;
     auto factBits = std::array<uint64_t, MaxStepFacts> {};
     auto factCount = 0U;
     for (auto const bit: std::views::iota(0U, FactCapacity))

@@ -1509,8 +1509,17 @@ target or instruction form is a matter of rows.
   `BoundLess`. Their providers are C++, so each target's `StepProviders.def` is a table of them, each marked
   `EmitsNothing` or `EmitsCode` (`machine::ProviderEffect`) with what it defines; the table, not an enumerator's
   place, classifies a provider (arm64's interpreter asks the selector for those that emit code).
+- **Bounded loops.** A `ForEach` step opens a body, closed by `EndForEach`, that runs once per iteration of a source
+  the target names (x86-64's SSE2 shuffle: the eight words of the lane immediate), at most its bound. Each iteration
+  has facts of its own (`IterationFacts`, which only a body may test), its index (`Slot::Iteration`) and immediates
+  strided by it (`Slot::IterationImmediate`). A register the body defines is the iteration's own; one value may be
+  carried through the iterations (the carry takes the body's `next` register at the end of an iteration that
+  defines it), and one defined before the loop may be rewritten in place (`UseDef`). A `ForEach` emits nothing and
+  is no provider.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
-  defined once before it is read, and each operand's role is its form's.
+  defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
+  combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one
+  walk per combination checks them all.
 - **Meanings** (`machine/Meaning.hpp`) are expressions over bit vectors: per IR operation in
   `intermediate/OperationMeanings.def` (a result, if it has one, and where it traps its condition and `TrapCode`, a
   guard's its `trap` immediate's; a guard's meaning is built from `intermediate/Guards.hpp`'s own functions, an

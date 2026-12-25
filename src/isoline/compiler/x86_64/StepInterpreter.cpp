@@ -70,6 +70,8 @@ namespace
                 case StepKind::Bind: bindAddress(operands); return;
                 case StepKind::Pseudo: emitForm(static_cast<Pseudo>(step.form), operands); return;
                 case StepKind::Copy:
+                case StepKind::ForEach:
+                case StepKind::EndForEach:
                     // No row of x86-64's is spelled with them yet: Instruction steps copy.
                     Require(false); // uncovered(step-form-no-row-uses)
                     return;         // uncovered(step-form-no-row-uses)
