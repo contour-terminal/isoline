@@ -528,7 +528,7 @@ TEST_CASE("Arm64Steps.i8x16NeSequenceHasItsMeaning")
 namespace
 {
 
-/// ConstantsAndSameRegisters
+/// The constants, and the rows whose result is their operand's register.
 constexpr auto ConstantsAndSameRegisters = std::to_array<OldCode>({
     { "i32.const",
       SelectionRowId::I32Const,
@@ -574,7 +574,7 @@ B ?3
 )" },
 });
 
-/// SingleInstructions
+/// The integer rows of one instruction of their operands' registers.
 constexpr auto SingleInstructions = std::to_array<OldCode>({
     { "i32.sub",
       SelectionRowId::I32Sub,
@@ -887,7 +887,7 @@ B ?3
 )" },
 });
 
-/// Pairs
+/// ctz, popcnt, rotl and the wide arithmetic: two or more instructions through temporaries.
 constexpr auto Pairs = std::to_array<OldCode>({
     { "i32.ctz",
       SelectionRowId::I32Ctz,
@@ -1041,7 +1041,7 @@ B ?3
 )" },
 });
 
-/// Divisions
+/// The divisions and remainders by a register, with their trap sites.
 constexpr auto Divisions = std::to_array<OldCode>({
     { "i32.div_s",
       SelectionRowId::I32DivS,
@@ -1185,7 +1185,7 @@ B ?3
 )" },
 });
 
-/// Immediates
+/// The logical, shift and rotate rows of a folded constant, at amounts the width masks.
 constexpr auto Immediates = std::to_array<OldCode>({
     { "i32.and of an immediate",
       SelectionRowId::I32AndImmediate,
@@ -1389,7 +1389,7 @@ B ?3
 )" },
 });
 
-/// ArithmeticImmediates
+/// add and sub of a folded constant, taken as it is and negated, unshifted and shifted.
 constexpr auto ArithmeticImmediates = std::to_array<OldCode>({
     { "i32.add of an immediate",
       SelectionRowId::I32AddImmediate,
@@ -1470,7 +1470,7 @@ SelectionOptions guardPageOptions()
     return options;
 }
 
-/// GuardPageAddresses
+/// The guard-page guards that emit nothing, clamped and not.
 constexpr auto GuardPageAddresses = std::to_array<OldCode>({
     { "clampAddress, clamped",
       SelectionRowId::ClampAddress,
@@ -1539,7 +1539,7 @@ Return #0 #0 #0 #0
       &guardPageOptions<uint64_t { 4 } << 30, SpectreGuard::Disabled> },
 });
 
-/// DivisionsByConstants
+/// div_u and rem_u by constants of each plan: 1, a power of two, an add-back, a multiply, 2^31.
 constexpr auto DivisionsByConstants = std::to_array<OldCode>({
     { "i32.div_u by constants",
       SelectionRowId::I32DivUConstant,
