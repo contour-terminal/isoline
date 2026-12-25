@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -19,6 +20,7 @@
 
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -77,6 +79,9 @@ struct InstructionTerms
 {
     std::optional<machine::MeaningTerm<N>> result; ///< The value written; none for a compare.
     std::optional<FlagTerms<N>> flags;             ///< The flags written; none where it sets none.
+    /// The flags it leaves undefined, as bits 1 << Flag: a meaning states nothing of them (imul's SF and ZF,
+    /// a shift's OF), though `flags` carries a term for each.
+    uint8_t undefinedFlags = 0;
 };
 
 /// The terms of an instruction that writes @p result and sets no flag.
@@ -237,6 +242,140 @@ template <std::size_t N>
     return result;
 }
 
+// The integer instructions' building blocks (#536): the registers a form reads without naming them, the flags
+// a logical result sets, an addition with a carry in, and the flags a form leaves undefined.
+
+/// How many flags a meaning's variables hold, after its operands'.
+inline constexpr auto FlagVariables = uint16_t { 5 };
+
+/// The variable of an instruction's meaning that holds the implicit register @p reg (a shift's cl), its 64
+/// bits, after the operands' and the flags'.
+/// @return Its index.
+[[nodiscard]] constexpr uint16_t implicitVariableOf(Gpr reg) noexcept
+{
+    return static_cast<uint16_t>(InstructionOperandVariables + FlagVariables + std::to_underlying(reg));
+}
+
+/// The terms of @p terms with @p flags left undefined.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> leavingUndefined(InstructionTerms<N> terms,
+                                                             std::initializer_list<Flag> flags) noexcept
+{
+    for (auto const flag: flags)
+        terms.undefinedFlags = static_cast<uint8_t>(terms.undefinedFlags | (1U << std::to_underlying(flag)));
+    return terms;
+}
+
+/// The flags a logical instruction (and, or, xor, test, andn) sets of @p result: CF and OF clear.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> logicalOf(machine::MeaningTerm<N> result)
+{
+    namespace meaning = machine::meaning;
+    auto const clear = result.builder->constant(0, 1);
+    return { .result = result,
+             .carry = clear,
+             .zero = meaning::equal(result, result.builder->constant(0, result.width)),
+             .sign = signOf(result),
+             .overflow = clear };
+}
+
+/// @p augend + @p addend + the 1-bit @p carry and the flags adc sets.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> additionWithCarryOf(machine::MeaningTerm<N> augend,
+                                                         machine::MeaningTerm<N> addend,
+                                                         machine::MeaningTerm<N> carry)
+{
+    namespace meaning = machine::meaning;
+    auto const width = augend.width;
+    auto const wide = static_cast<uint8_t>(width + 1U);
+    auto const total =
+        meaning::add(meaning::add(meaning::zeroExtend(augend, wide), meaning::zeroExtend(addend, wide)),
+                     meaning::zeroExtend(carry, wide));
+    auto const result = meaning::extract(total, static_cast<uint8_t>(width - 1U), 0);
+    return { .result = result,
+             .carry = meaning::extract(total, static_cast<uint8_t>(width), static_cast<uint8_t>(width)),
+             .zero = meaning::equal(result, augend.builder->constant(0, width)),
+             .sign = signOf(result),
+             .overflow =
+                 signOf(meaning::bitAnd(meaning::bitXor(augend, result), meaning::bitXor(addend, result))) };
+}
+
+/// @p minuend - @p subtrahend - the 1-bit @p borrow and the flags sbb sets: CF the borrow out.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> subtractionWithBorrowOf(machine::MeaningTerm<N> minuend,
+                                                             machine::MeaningTerm<N> subtrahend,
+                                                             machine::MeaningTerm<N> borrow)
+{
+    namespace meaning = machine::meaning;
+    auto const width = minuend.width;
+    auto const wide = static_cast<uint8_t>(width + 1U);
+    auto const taken = meaning::add(meaning::zeroExtend(subtrahend, wide), meaning::zeroExtend(borrow, wide));
+    auto const result = meaning::sub(minuend, meaning::extract(taken, static_cast<uint8_t>(width - 1U), 0));
+    return { .result = result,
+             .carry = meaning::unsignedLess(meaning::zeroExtend(minuend, wide), taken),
+             .zero = meaning::equal(result, minuend.builder->constant(0, width)),
+             .sign = signOf(result),
+             .overflow = signOf(
+                 meaning::bitAnd(meaning::bitXor(minuend, subtrahend), meaning::bitXor(minuend, result))) };
+}
+
+/// The flags of a shift or rotate by @p count, which leaves every flag as it was where @p count is 0: @p
+/// flags where it is not, each flag's variable where it is.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> unlessCountIsZero(machine::MeaningBuilder<N>& build,
+                                                       machine::MeaningTerm<N> count,
+                                                       FlagTerms<N> flags)
+{
+    namespace meaning = machine::meaning;
+    auto const isZero = meaning::equal(count, build.constant(0, count.width));
+    auto const kept = [&](Flag which, machine::MeaningTerm<N> written) {
+        return meaning::ifThenElse(isZero, flag(build, which), written);
+    };
+    return { .result = flags.result,
+             .carry = kept(Flag::Carry, flags.carry),
+             .zero = kept(Flag::Zero, flags.zero),
+             .sign = kept(Flag::Sign, flags.sign),
+             .overflow = kept(Flag::Overflow, flags.overflow) };
+}
+
+/// A shift or rotate of @p value by @p count (already masked) as @p op does, and its flags: CF the last bit
+/// shifted out (a rotate's: the result's low bit for rol, its top bit for ror); SF and ZF of the result for a
+/// shift, as they were for a rotate; OF undefined (a meaning states it for no count). All as they were where
+/// @p count is 0.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> shiftedBy(machine::MeaningBuilder<N>& build,
+                                                      machine::MeaningTerm<N> value,
+                                                      machine::MeaningTerm<N> count,
+                                                      machine::MeaningOp op)
+{
+    namespace meaning = machine::meaning;
+    auto const width = value.width;
+    auto const result = build.append({ .op = op, .width = width, .lhs = value.index, .rhs = count.index });
+    auto const one = build.constant(1, width);
+    auto const lowBit = [](machine::MeaningTerm<N> term) {
+        return meaning::extract(term, 0, 0);
+    };
+    auto const isRotate = op == machine::MeaningOp::Rotl || op == machine::MeaningOp::Rotr;
+    auto carry = build.constant(0, 1);
+    if (op == machine::MeaningOp::Shl)
+        carry = signOf(meaning::shl(value, meaning::sub(count, one)));
+    else if (op == machine::MeaningOp::Rotl)
+        carry = lowBit(result);
+    else if (op == machine::MeaningOp::Rotr)
+        carry = signOf(result);
+    else // shr, sar: the last bit shifted out at the bottom
+        carry = lowBit(build.append(
+            { .op = op, .width = width, .lhs = value.index, .rhs = meaning::sub(count, one).index }));
+    auto const flags = FlagTerms<N> {
+        .result = result,
+        .carry = carry,
+        .zero = isRotate ? flag(build, Flag::Zero) : meaning::equal(result, build.constant(0, width)),
+        .sign = isRotate ? flag(build, Flag::Sign) : signOf(result),
+        .overflow = flag(build, Flag::Overflow),
+    };
+    return leavingUndefined(writingWithFlags(unlessCountIsZero(build, count, flags)), { Flag::Overflow });
+}
+
 /// The meaning of one instruction form.
 struct InstructionMeaning
 {
@@ -275,6 +414,9 @@ template <std::size_t N, typename Build>
                         terms.flags->zero.index,
                         terms.flags->sign.index,
                         terms.flags->overflow.index };
+    for (auto const flag: std::views::iota(std::size_t { 0 }, built.flags.size()))
+        if ((terms.undefinedFlags & (1U << flag)) != 0)
+            built.flags[flag] = std::nullopt;
     return built;
 }
 

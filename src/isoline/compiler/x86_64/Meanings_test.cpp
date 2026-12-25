@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: Apache-2.0
+// The x86-64 instruction meanings (Meanings.def) held to the CPU (#536): each form encoded by the encoder,
+// run on 256 inputs from the edge set by machine/testing/ExecuteOne.hpp, and what it writes, CF, ZF, SF and
+// OF (each its meaning states) and the registers it does not write compared with what its meaning evaluates
+// to. Run where the host runs x86-64 code; elsewhere skipped.
+#include <core/Utils.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <isoline/HostArchitecture.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/ExecuteOne.hpp>
+#include <isoline/compiler/x86_64/Encoder.hpp>
+#include <isoline/compiler/x86_64/Meanings.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
+
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::BitVector;
+using isoline::compiler::machine::CodeBuffer;
+using isoline::compiler::machine::evaluate;
+using isoline::compiler::machine::Immediate;
+using isoline::compiler::machine::MachineOperand;
+using isoline::compiler::machine::RegisterName;
+using isoline::compiler::machine::RegisterOperand;
+using isoline::compiler::machine::testing::executeOne;
+using isoline::compiler::machine::testing::MachineState;
+using isoline::compiler::x86_64::EncodeLabels;
+using isoline::compiler::x86_64::Flag;
+using isoline::compiler::x86_64::flagVariableOf;
+using isoline::compiler::x86_64::Gpr;
+using isoline::compiler::x86_64::implicitVariableOf;
+using isoline::compiler::x86_64::meaningOf;
+using isoline::compiler::x86_64::Mnemonic;
+
+namespace
+{
+
+/// What an operand of a form is.
+enum class Slot : uint8_t
+{
+    Register,    ///< The next of rax, rdx and rbx (rcx is cl, a shift's count).
+    Immediate32, ///< A sign-extended 32-bit immediate.
+    Immediate8,  ///< A sign-extended 8-bit immediate.
+    Count,       ///< An 8-bit shift or rotate count, any value (the instruction masks it).
+    Condition,   ///< A condition code.
+};
+
+/// The explicit operands of a form's shape, in its encoding row's order.
+enum class Shape : uint8_t
+{
+    OneRegister,
+    TwoRegisters,
+    ThreeRegisters,
+    RegisterImmediate32,
+    RegisterImmediate8,
+    RegisterCount,
+    TwoRegistersImmediate32,
+    TwoRegistersCount,
+    ConditionRegister,
+    ConditionTwoRegisters,
+};
+
+/// The slots of @p shape.
+std::vector<Slot> slotsOf(Shape shape)
+{
+    using enum Slot;
+    switch (shape)
+    {
+        case Shape::OneRegister: return { Register };
+        case Shape::TwoRegisters: return { Register, Register };
+        case Shape::ThreeRegisters: return { Register, Register, Register };
+        case Shape::RegisterImmediate32: return { Register, Immediate32 };
+        case Shape::RegisterImmediate8: return { Register, Immediate8 };
+        case Shape::RegisterCount: return { Register, Count };
+        case Shape::TwoRegistersImmediate32: return { Register, Register, Immediate32 };
+        case Shape::TwoRegistersCount: return { Register, Register, Count };
+        case Shape::ConditionRegister: return { Condition, Register };
+        case Shape::ConditionTwoRegisters: return { Condition, Register, Register };
+    }
+    return {};
+}
+
+/// A form whose meaning is held to the CPU.
+struct ExecutedForm
+{
+    Mnemonic mnemonic;
+    Shape shape;
+    uint8_t width; ///< Its operand width.
+};
+
+// clang-format off
+constexpr auto ExecutedForms = std::to_array<ExecutedForm>({
+    { Mnemonic::Add32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Add32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::Add32RI8, Shape::RegisterImmediate8, 32 },
+    { Mnemonic::Sub32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Sub32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::Sub32RI8, Shape::RegisterImmediate8, 32 },
+    { Mnemonic::And32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::And32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::And32RI8, Shape::RegisterImmediate8, 32 },
+    { Mnemonic::Or32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Or32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::Or32RI8, Shape::RegisterImmediate8, 32 },
+    { Mnemonic::Xor32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Xor32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::Xor32RI8, Shape::RegisterImmediate8, 32 },
+    { Mnemonic::Cmp32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Cmp32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::Cmp32RI8, Shape::RegisterImmediate8, 32 },
+    { Mnemonic::Test32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Test32RI, Shape::RegisterImmediate32, 32 },
+    { Mnemonic::Imul32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Imul32RRI, Shape::TwoRegistersImmediate32, 32 },
+    { Mnemonic::Neg32R, Shape::OneRegister, 32 },
+    { Mnemonic::Not32R, Shape::OneRegister, 32 },
+    { Mnemonic::Shl32RI8, Shape::RegisterCount, 32 },
+    { Mnemonic::Shl32RCl, Shape::OneRegister, 32 },
+    { Mnemonic::Shr32RI8, Shape::RegisterCount, 32 },
+    { Mnemonic::Shr32RCl, Shape::OneRegister, 32 },
+    { Mnemonic::Sar32RI8, Shape::RegisterCount, 32 },
+    { Mnemonic::Sar32RCl, Shape::OneRegister, 32 },
+    { Mnemonic::Rol32RI8, Shape::RegisterCount, 32 },
+    { Mnemonic::Rol32RCl, Shape::OneRegister, 32 },
+    { Mnemonic::Ror32RI8, Shape::RegisterCount, 32 },
+    { Mnemonic::Ror32RCl, Shape::OneRegister, 32 },
+    { Mnemonic::Rorx32RRI, Shape::TwoRegistersCount, 32 },
+    { Mnemonic::Andn32RRR, Shape::ThreeRegisters, 32 },
+    { Mnemonic::Lzcnt32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Tzcnt32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Popcnt32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Mov32RR, Shape::TwoRegisters, 32 },
+    { Mnemonic::Add64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Add64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::Add64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Sub64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Sub64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::Sub64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::And64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::And64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::And64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Or64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Or64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::Or64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Xor64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Xor64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::Xor64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Cmp64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Cmp64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::Cmp64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Test64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Test64RI, Shape::RegisterImmediate32, 64 },
+    { Mnemonic::Imul64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Imul64RRI, Shape::TwoRegistersImmediate32, 64 },
+    { Mnemonic::Neg64R, Shape::OneRegister, 64 },
+    { Mnemonic::Not64R, Shape::OneRegister, 64 },
+    { Mnemonic::Shl64RI8, Shape::RegisterCount, 64 },
+    { Mnemonic::Shl64RCl, Shape::OneRegister, 64 },
+    { Mnemonic::Shr64RI8, Shape::RegisterCount, 64 },
+    { Mnemonic::Shr64RCl, Shape::OneRegister, 64 },
+    { Mnemonic::Sar64RI8, Shape::RegisterCount, 64 },
+    { Mnemonic::Sar64RCl, Shape::OneRegister, 64 },
+    { Mnemonic::Rol64RI8, Shape::RegisterCount, 64 },
+    { Mnemonic::Rol64RCl, Shape::OneRegister, 64 },
+    { Mnemonic::Ror64RI8, Shape::RegisterCount, 64 },
+    { Mnemonic::Ror64RCl, Shape::OneRegister, 64 },
+    { Mnemonic::Rorx64RRI, Shape::TwoRegistersCount, 64 },
+    { Mnemonic::Andn64RRR, Shape::ThreeRegisters, 64 },
+    { Mnemonic::Lzcnt64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Tzcnt64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Popcnt64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Mov64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Adc64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Sbb64RR, Shape::TwoRegisters, 64 },
+    { Mnemonic::Movzx32R8, Shape::TwoRegisters, 32 },
+    { Mnemonic::Movzx32R16, Shape::TwoRegisters, 32 },
+    { Mnemonic::Movsx32R8, Shape::TwoRegisters, 32 },
+    { Mnemonic::Movsx32R16, Shape::TwoRegisters, 32 },
+    { Mnemonic::Movsx64R8, Shape::TwoRegisters, 64 },
+    { Mnemonic::Movsx64R16, Shape::TwoRegisters, 64 },
+    { Mnemonic::Movsxd64R32, Shape::TwoRegisters, 32 },
+    { Mnemonic::Adc64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Sbb64RI8, Shape::RegisterImmediate8, 64 },
+    { Mnemonic::Setcc8R, Shape::ConditionRegister, 64 },
+    { Mnemonic::Cmovcc64RR, Shape::ConditionTwoRegisters, 64 },
+});
+// clang-format on
+
+/// The registers explicit operands take, in order, and their places in a MachineState.
+constexpr auto ExplicitRegisters = std::array { Gpr::Rax, Gpr::Rdx, Gpr::Rbx };
+constexpr auto ExplicitPlaces = std::array<std::size_t, 3> { 0, 2, 3 };
+
+/// The place of rcx, cl's register, in a MachineState.
+constexpr auto CountPlace = std::size_t { 1 };
+
+/// Each flag a meaning names, and its bit in RFLAGS.
+constexpr auto FlagBits = std::to_array<std::pair<Flag, unsigned>>({ { Flag::Carry, 0 },
+                                                                     { Flag::Zero, 6 },
+                                                                     { Flag::Sign, 7 },
+                                                                     { Flag::Overflow, 11 },
+                                                                     { Flag::Parity, 2 } });
+
+/// A deterministic sequence of 64-bit values (SplitMix64).
+uint64_t splitMix(uint64_t& state)
+{
+    state += 0x9E37'79B9'7F4A'7C15;
+    auto mixed = state;
+    mixed = (mixed ^ (mixed >> 30U)) * 0xBF58'476D'1CE4'E5B9;
+    mixed = (mixed ^ (mixed >> 27U)) * 0x94D0'49BB'1331'11EB;
+    return mixed ^ (mixed >> 31U);
+}
+
+/// The 64-bit edge set: 0, ±1, the extremes of both widths, and powers of two and their neighbours.
+std::vector<uint64_t> edgeSet()
+{
+    auto values = std::vector<uint64_t> { 0,
+                                          1,
+                                          ~uint64_t { 0 },
+                                          uint64_t { 1 } << 63U,
+                                          (uint64_t { 1 } << 63U) - 1U,
+                                          0xFFFF'FFFF,
+                                          0x8000'0000,
+                                          0x7FFF'FFFF,
+                                          0xFFFF'FFFF'8000'0000,
+                                          31,
+                                          32,
+                                          33,
+                                          63,
+                                          64,
+                                          65 };
+    for (auto const shift: std::views::iota(1U, 64U))
+        for (auto const value: { uint64_t { 1 } << shift, (uint64_t { 1 } << shift) - 1U })
+            if (values.size() < 64 && std::ranges::find(values, value) == values.end())
+                values.push_back(value);
+    return values;
+}
+
+/// A value for an immediate slot.
+int64_t immediateOf(Slot slot, uint64_t random)
+{
+    switch (slot)
+    {
+        case Slot::Immediate32: return static_cast<int32_t>(static_cast<uint32_t>(random));
+        case Slot::Immediate8: return static_cast<int8_t>(static_cast<uint8_t>(random));
+        case Slot::Count: return static_cast<int64_t>(random % 256U);
+        case Slot::Condition: return static_cast<int64_t>(random % 16U);
+        case Slot::Register: break;
+    }
+    return 0;
+}
+
+/// The bytes of @p mnemonic over @p operands.
+std::vector<uint8_t> bytesOf(Mnemonic mnemonic, std::span<MachineOperand const> operands)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    REQUIRE(isoline::compiler::x86_64::encode(mnemonic, operands, EncodeLabels {}, buffer).has_value());
+    return { buffer.bytes().begin(), buffer.bytes().end() };
+}
+
+} // namespace
+
+TEST_CASE("X86_64Meanings.agreeWithTheCpu")
+{
+    if (isoline::HostArchitecture != Architecture::X64)
+        SKIP("the code is x86-64's");
+    auto const edges = edgeSet();
+    REQUIRE(edges.size() == 64);
+    auto state = uint64_t { 536 };
+    for (auto const& form: ExecutedForms)
+    {
+        auto const meaning = meaningOf(form.mnemonic);
+        CAPTURE(isoline::compiler::x86_64::EncodingTable[static_cast<std::size_t>(form.mnemonic)].name);
+        REQUIRE(meaning.has_value());
+        auto const slots = slotsOf(form.shape);
+        auto const writesFlags =
+            std::ranges::any_of(meaning->flags, [](auto const& node) { return node.has_value(); });
+        auto failures = 0U;
+        for (auto const sample: std::views::iota(0U, 256U))
+        {
+            auto input = MachineState {};
+            input.registers = { edges[sample % 64],
+                                splitMix(state) % 256U,
+                                edges[((sample / 4) + (sample * 5)) % 64],
+                                edges[((sample * 11) + 7) % 64] };
+            input.flags = splitMix(state) & isoline::compiler::machine::testing::X64ArithmeticFlags;
+            auto variables = std::array<BitVector, 32> {};
+            for (auto const& [flag, bit]: FlagBits)
+                variables[flagVariableOf(flag)] = BitVector { .low = (input.flags >> bit) & 1U, .width = 1 };
+            variables[implicitVariableOf(Gpr::Rcx)] =
+                BitVector { .low = input.registers[CountPlace], .width = 64 };
+            auto operands = std::vector<MachineOperand> {};
+            auto registers = std::size_t { 0 };
+            auto destination = std::optional<std::size_t> {};
+            for (auto const [index, slot]: core::views::enumerate(slots))
+            {
+                auto const position = static_cast<std::size_t>(index);
+                if (slot == Slot::Register)
+                {
+                    auto const place = ExplicitPlaces[registers];
+                    destination = destination.value_or(place);
+                    variables[position] = BitVector { .low = input.registers[place], .width = 64 };
+                    operands.emplace_back(
+                        RegisterOperand { .name = RegisterName::of(physical(ExplicitRegisters[registers])) });
+                    ++registers;
+                    continue;
+                }
+                auto const value = immediateOf(slot, splitMix(state));
+                variables[position] = BitVector { .low = static_cast<uint64_t>(value), .width = 64 };
+                operands.emplace_back(Immediate { .value = value });
+            }
+            auto const output = executeOne(Architecture::X64, bytesOf(form.mnemonic, operands), input);
+            REQUIRE(output.has_value());
+            auto expected = input;
+            if (meaning->result)
+                expected.registers[*destination] = evaluate(meaning->nodes, *meaning->result, variables).low;
+            // The flags a meaning states, and every flag of a form that writes none; PF is stated by none.
+            auto comparedFlags =
+                writesFlags ? uint64_t { 0 } : isoline::compiler::machine::testing::X64ArithmeticFlags;
+            for (auto const [index, node]: core::views::enumerate(meaning->flags))
+            {
+                if (!node)
+                    continue;
+                auto const bit = FlagBits[static_cast<std::size_t>(index)].second;
+                comparedFlags |= uint64_t { 1 } << bit;
+                expected.flags = (expected.flags & ~(uint64_t { 1 } << bit))
+                                 | (evaluate(meaning->nodes, *node, variables).low << bit);
+            }
+            if ((output->registers != expected.registers
+                 || (output->flags & comparedFlags) != (expected.flags & comparedFlags))
+                && failures++ < 3)
+            {
+                CAPTURE(sample,
+                        input.registers,
+                        input.flags,
+                        output->registers,
+                        output->flags,
+                        expected.registers,
+                        expected.flags);
+                CHECK(false);
+            }
+        }
+        CHECK(failures == 0);
+    }
+}
+
+namespace
+{
+
+/// What @p mnemonic's meaning gives on explicit operands @p operands, cl @p count and the flags @p flags
+/// (bits of RFLAGS): its result, or nothing, and CF, ZF, SF and OF as RFLAGS bits, each it states.
+std::pair<std::optional<uint64_t>, uint64_t> evaluated(Mnemonic mnemonic,
+                                                       std::span<uint64_t const> operands,
+                                                       uint64_t flags,
+                                                       uint64_t count = 0)
+{
+    auto const meaning = meaningOf(mnemonic);
+    REQUIRE(meaning.has_value());
+    auto variables = std::array<BitVector, 32> {};
+    for (auto const [index, value]: core::views::enumerate(operands))
+        variables[static_cast<std::size_t>(index)] = BitVector { .low = value, .width = 64 };
+    for (auto const& [flag, bit]: FlagBits)
+        variables[flagVariableOf(flag)] = BitVector { .low = (flags >> bit) & 1U, .width = 1 };
+    variables[implicitVariableOf(Gpr::Rcx)] = BitVector { .low = count, .width = 64 };
+    auto result = std::optional<uint64_t> {};
+    if (meaning->result)
+        result = evaluate(meaning->nodes, *meaning->result, variables).low;
+    auto stated = uint64_t { 0 };
+    for (auto const [index, node]: core::views::enumerate(meaning->flags))
+        if (node)
+            stated |= evaluate(meaning->nodes, *node, variables).low
+                      << FlagBits[static_cast<std::size_t>(index)].second;
+    return { result, stated };
+}
+
+constexpr auto CF = uint64_t { 0x1 };
+constexpr auto ZF = uint64_t { 0x40 };
+constexpr auto SF = uint64_t { 0x80 };
+constexpr auto OF = uint64_t { 0x800 };
+
+} // namespace
+
+TEST_CASE("X86_64Meanings.spotValues")
+{
+    // Hand-checked against the SDM, so that a host without x86-64 still checks the subtle rows.
+    using Operands = std::vector<uint64_t>;
+    // shl by 63 moves bit 0 to the top: CF the bit shifted out last (bit 1), SF set; by 64 & 63 = 0: no flag
+    // changes.
+    CHECK(evaluated(Mnemonic::Shl64RI8, Operands { 3, 63 }, 0)
+          == std::pair { std::optional<uint64_t> { uint64_t { 1 } << 63U }, CF | SF });
+    CHECK(evaluated(Mnemonic::Shl64RI8, Operands { 3, 64 }, CF | ZF)
+          == std::pair { std::optional<uint64_t> { 3 }, CF | ZF });
+    // shr of 1 by 1: zero, CF the 1; sar of the least value by 31 (32-bit, from cl): all ones.
+    CHECK(evaluated(Mnemonic::Shr32RI8, Operands { 1, 1 }, 0)
+          == std::pair { std::optional<uint64_t> { 0 }, CF | ZF });
+    CHECK(evaluated(Mnemonic::Sar32RCl, Operands { 0x8000'0000 }, 0, 31).first == 0xFFFF'FFFF);
+    // ror by 1 of 1: the top bit, CF it; SF and ZF as they were.
+    CHECK(evaluated(Mnemonic::Ror64RCl, Operands { 1 }, ZF, 1)
+          == std::pair { std::optional<uint64_t> { uint64_t { 1 } << 63U }, CF | ZF });
+    // sbb 0 - 0 - CF: all ones and a borrow; adc all ones + 0 + CF: 0 and a carry.
+    CHECK(evaluated(Mnemonic::Sbb64RR, Operands { 0, 0 }, CF)
+          == std::pair { std::optional<uint64_t> { ~uint64_t { 0 } }, CF | SF });
+    CHECK(evaluated(Mnemonic::Adc64RR, Operands { ~uint64_t { 0 }, 0 }, CF)
+          == std::pair { std::optional<uint64_t> { 0 }, CF | ZF });
+    // imul 0x4000'0000 × 2 at 32 bits overflows (CF and OF; SF and ZF undefined, so not stated).
+    CHECK(evaluated(Mnemonic::Imul32RR, Operands { 0x4000'0000, 2 }, 0)
+          == std::pair { std::optional<uint64_t> { 0x8000'0000 }, CF | OF });
+    // lzcnt of 0: the width, CF set; popcnt of 0: ZF.
+    CHECK(evaluated(Mnemonic::Lzcnt32RR, Operands { 0, 0 }, 0)
+          == std::pair { std::optional<uint64_t> { 32 }, CF });
+    CHECK(evaluated(Mnemonic::Popcnt64RR, Operands { 0, 0 }, CF | SF)
+          == std::pair { std::optional<uint64_t> { 0 }, ZF });
+    // neg of 0 borrows nothing; of the least value overflows.
+    CHECK(evaluated(Mnemonic::Neg32R, Operands { 0 }, 0) == std::pair { std::optional<uint64_t> { 0 }, ZF });
+    CHECK(evaluated(Mnemonic::Neg32R, Operands { 0x8000'0000 }, 0)
+          == std::pair { std::optional<uint64_t> { 0x8000'0000 }, CF | SF | OF });
+    // setcc writes the low byte only.
+    CHECK(evaluated(Mnemonic::Setcc8R, Operands { 4, 0xFFFF'FF00 }, ZF).first == 0xFFFF'FF01);
+}

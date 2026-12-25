@@ -81,4 +81,393 @@ ISOLINE_X86_64_MEANING(VpternlogqRRRI, 72, ([](auto& build) {
                                 operand(build, 3)));
 }))
 
+// The integer forms (#536). A 32-bit form reads its operands' low halves and zero-extends what it writes; an
+// immediate is its operand's 64 bits, sign-extended by the encoder's reading; a shift's count, an immediate's or
+// cl's (implicitVariableOf()), is masked to the width.
+ISOLINE_X86_64_MEANING(Sub32RR, 40, ([](auto& build) {
+    auto const flags = subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(And32RR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Or32RR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitOr(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Xor32RR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitXor(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Add32RI, 40, ([](auto& build) {
+    auto const flags = additionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Sub32RI, 40, ([](auto& build) {
+    auto const flags = subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(And32RI, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Or32RI, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitOr(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Xor32RI, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitXor(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Cmp32RI, 40, ([](auto& build) {
+    return flagsOnly(subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+}))
+ISOLINE_X86_64_MEANING(Add32RI8, 40, ([](auto& build) {
+    auto const flags = additionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Sub32RI8, 40, ([](auto& build) {
+    auto const flags = subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(And32RI8, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Or32RI8, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitOr(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Xor32RI8, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitXor(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Cmp32RI8, 40, ([](auto& build) {
+    return flagsOnly(subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+}))
+ISOLINE_X86_64_MEANING(Test32RR, 16, ([](auto& build) {
+    return flagsOnly(logicalOf(meaning::bitAnd(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0))));
+}))
+ISOLINE_X86_64_MEANING(Test32RI, 16, ([](auto& build) {
+    return flagsOnly(logicalOf(meaning::bitAnd(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0))));
+}))
+ISOLINE_X86_64_MEANING(Imul32RR, 24, ([](auto& build) {
+    auto const product = meaning::mul(meaning::signExtend(meaning::extract(operand(build, 0), 31, 0), 64), meaning::signExtend(meaning::extract(operand(build, 1), 31, 0), 64));
+    auto const low = meaning::extract(product, 31, 0);
+    auto const overflows = meaning::bitNot(meaning::equal(meaning::signExtend(low, 64), product));
+    return leavingUndefined(writingWithFlags(FlagTerms { .result = meaning::zeroExtend(low, 64), .carry = overflows, .zero = overflows, .sign = overflows, .overflow = overflows }), { Flag::Zero, Flag::Sign });
+}))
+ISOLINE_X86_64_MEANING(Imul32RRI, 24, ([](auto& build) {
+    auto const product = meaning::mul(meaning::signExtend(meaning::extract(operand(build, 1), 31, 0), 64), meaning::signExtend(meaning::extract(operand(build, 2), 31, 0), 64));
+    auto const low = meaning::extract(product, 31, 0);
+    auto const overflows = meaning::bitNot(meaning::equal(meaning::signExtend(low, 64), product));
+    return leavingUndefined(writingWithFlags(FlagTerms { .result = meaning::zeroExtend(low, 64), .carry = overflows, .zero = overflows, .sign = overflows, .overflow = overflows }), { Flag::Zero, Flag::Sign });
+}))
+ISOLINE_X86_64_MEANING(Neg32R, 40, ([](auto& build) {
+    auto const value = meaning::extract(operand(build, 0), 31, 0);
+    auto const flags = subtractionOf(build.constant(0, 32), value);
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Not32R, 4, ([](auto& build) {
+    return writing(meaning::zeroExtend(meaning::bitNot(meaning::extract(operand(build, 0), 31, 0)), 64));
+}))
+ISOLINE_X86_64_MEANING(Shl32RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Shl);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Shl32RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Shl);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Shr32RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Lshr);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Shr32RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Lshr);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Sar32RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Ashr);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Sar32RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Ashr);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Rol32RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Rotl);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Rol32RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Rotl);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Ror32RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Rotr);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Ror32RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 31, 0), build.constant(31, 32));
+    auto const terms = shiftedBy(build, meaning::extract(operand(build, 0), 31, 0), count, machine::MeaningOp::Rotr);
+    auto widened = terms;
+    widened.result = meaning::zeroExtend(*terms.result, 64);
+    return widened;
+}))
+ISOLINE_X86_64_MEANING(Rorx32RRI, 8, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 2), 31, 0), build.constant(31, 32));
+    return writing(meaning::zeroExtend(meaning::rotr(meaning::extract(operand(build, 1), 31, 0), count), 64));
+}))
+ISOLINE_X86_64_MEANING(Andn32RRR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(meaning::bitNot(meaning::extract(operand(build, 1), 31, 0)), meaning::extract(operand(build, 2), 31, 0)));
+    return writingWithFlags(flags.withResult(meaning::zeroExtend(flags.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Lzcnt32RR, 112, ([](auto& build) {
+    auto const source = meaning::extract(operand(build, 1), 31, 0);
+    auto const count = meaning::leadingZeros(source);
+    auto const zero = build.constant(0, 32);
+    auto const flags = FlagTerms { .result = meaning::zeroExtend(count, 64), .carry = meaning::equal(source, zero), .zero = meaning::equal(count, zero), .sign = flag(build, Flag::Sign), .overflow = flag(build, Flag::Overflow) };
+    return leavingUndefined(writingWithFlags(flags), { Flag::Sign, Flag::Overflow });
+}))
+ISOLINE_X86_64_MEANING(Tzcnt32RR, 112, ([](auto& build) {
+    auto const source = meaning::extract(operand(build, 1), 31, 0);
+    auto const count = meaning::trailingZeros(source);
+    auto const zero = build.constant(0, 32);
+    auto const flags = FlagTerms { .result = meaning::zeroExtend(count, 64), .carry = meaning::equal(source, zero), .zero = meaning::equal(count, zero), .sign = flag(build, Flag::Sign), .overflow = flag(build, Flag::Overflow) };
+    return leavingUndefined(writingWithFlags(flags), { Flag::Sign, Flag::Overflow });
+}))
+ISOLINE_X86_64_MEANING(Popcnt32RR, 112, ([](auto& build) {
+    auto const source = meaning::extract(operand(build, 1), 31, 0);
+    auto const clear = build.constant(0, 1);
+    auto const flags = FlagTerms { .result = meaning::zeroExtend(meaning::setBits(source), 64), .carry = clear, .zero = meaning::equal(source, build.constant(0, 32)), .sign = clear, .overflow = clear };
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Sub64RR, 40, ([](auto& build) {
+    auto const flags = subtractionOf(operand(build, 0), operand(build, 1));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(And64RR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Or64RR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitOr(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Xor64RR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitXor(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Sub64RI, 40, ([](auto& build) {
+    auto const flags = subtractionOf(operand(build, 0), operand(build, 1));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(And64RI, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Or64RI, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitOr(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Xor64RI, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitXor(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Cmp64RI, 40, ([](auto& build) {
+    return flagsOnly(subtractionOf(operand(build, 0), operand(build, 1)));
+}))
+ISOLINE_X86_64_MEANING(Add64RI8, 40, ([](auto& build) {
+    auto const flags = additionOf(operand(build, 0), operand(build, 1));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Sub64RI8, 40, ([](auto& build) {
+    auto const flags = subtractionOf(operand(build, 0), operand(build, 1));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(And64RI8, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Or64RI8, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitOr(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Xor64RI8, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitXor(operand(build, 0), operand(build, 1)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Cmp64RI8, 40, ([](auto& build) {
+    return flagsOnly(subtractionOf(operand(build, 0), operand(build, 1)));
+}))
+ISOLINE_X86_64_MEANING(Test64RR, 16, ([](auto& build) {
+    return flagsOnly(logicalOf(meaning::bitAnd(operand(build, 0), operand(build, 1))));
+}))
+ISOLINE_X86_64_MEANING(Test64RI, 16, ([](auto& build) {
+    return flagsOnly(logicalOf(meaning::bitAnd(operand(build, 0), operand(build, 1))));
+}))
+ISOLINE_X86_64_MEANING(Imul64RR, 24, ([](auto& build) {
+    auto const product = meaning::mul(meaning::signExtend(operand(build, 0), 128), meaning::signExtend(operand(build, 1), 128));
+    auto const low = meaning::extract(product, 63, 0);
+    auto const overflows = meaning::bitNot(meaning::equal(meaning::signExtend(low, 128), product));
+    return leavingUndefined(writingWithFlags(FlagTerms { .result = low, .carry = overflows, .zero = overflows, .sign = overflows, .overflow = overflows }), { Flag::Zero, Flag::Sign });
+}))
+ISOLINE_X86_64_MEANING(Imul64RRI, 24, ([](auto& build) {
+    auto const product = meaning::mul(meaning::signExtend(operand(build, 1), 128), meaning::signExtend(operand(build, 2), 128));
+    auto const low = meaning::extract(product, 63, 0);
+    auto const overflows = meaning::bitNot(meaning::equal(meaning::signExtend(low, 128), product));
+    return leavingUndefined(writingWithFlags(FlagTerms { .result = low, .carry = overflows, .zero = overflows, .sign = overflows, .overflow = overflows }), { Flag::Zero, Flag::Sign });
+}))
+ISOLINE_X86_64_MEANING(Neg64R, 40, ([](auto& build) {
+    auto const value = operand(build, 0);
+    auto const flags = subtractionOf(build.constant(0, 64), value);
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Not64R, 4, ([](auto& build) {
+    return writing(meaning::bitNot(operand(build, 0)));
+}))
+ISOLINE_X86_64_MEANING(Shl64RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Shl);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Shl64RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Shl);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Shr64RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Lshr);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Shr64RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Lshr);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Sar64RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Ashr);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Sar64RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Ashr);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Rol64RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Rotl);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Rol64RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Rotl);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Ror64RI8, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 1), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Rotr);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Ror64RCl, 48, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(build.variable(implicitVariableOf(Gpr::Rcx), 64), 63, 0), build.constant(63, 64));
+    auto const terms = shiftedBy(build, operand(build, 0), count, machine::MeaningOp::Rotr);
+    return terms;
+}))
+ISOLINE_X86_64_MEANING(Rorx64RRI, 8, ([](auto& build) {
+    auto const count = meaning::bitAnd(meaning::extract(operand(build, 2), 63, 0), build.constant(63, 64));
+    return writing(meaning::rotr(operand(build, 1), count));
+}))
+ISOLINE_X86_64_MEANING(Andn64RRR, 16, ([](auto& build) {
+    auto const flags = logicalOf(meaning::bitAnd(meaning::bitNot(operand(build, 1)), operand(build, 2)));
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Lzcnt64RR, 208, ([](auto& build) {
+    auto const source = operand(build, 1);
+    auto const count = meaning::leadingZeros(source);
+    auto const zero = build.constant(0, 64);
+    auto const flags = FlagTerms { .result = count, .carry = meaning::equal(source, zero), .zero = meaning::equal(count, zero), .sign = flag(build, Flag::Sign), .overflow = flag(build, Flag::Overflow) };
+    return leavingUndefined(writingWithFlags(flags), { Flag::Sign, Flag::Overflow });
+}))
+ISOLINE_X86_64_MEANING(Tzcnt64RR, 208, ([](auto& build) {
+    auto const source = operand(build, 1);
+    auto const count = meaning::trailingZeros(source);
+    auto const zero = build.constant(0, 64);
+    auto const flags = FlagTerms { .result = count, .carry = meaning::equal(source, zero), .zero = meaning::equal(count, zero), .sign = flag(build, Flag::Sign), .overflow = flag(build, Flag::Overflow) };
+    return leavingUndefined(writingWithFlags(flags), { Flag::Sign, Flag::Overflow });
+}))
+ISOLINE_X86_64_MEANING(Popcnt64RR, 208, ([](auto& build) {
+    auto const source = operand(build, 1);
+    auto const clear = build.constant(0, 1);
+    auto const flags = FlagTerms { .result = meaning::setBits(source), .carry = clear, .zero = meaning::equal(source, build.constant(0, 64)), .sign = clear, .overflow = clear };
+    return writingWithFlags(flags);
+}))
+ISOLINE_X86_64_MEANING(Adc64RR, 40, ([](auto& build) {
+    return writingWithFlags(additionWithCarryOf(operand(build, 0), operand(build, 1), flag(build, Flag::Carry)));
+}))
+ISOLINE_X86_64_MEANING(Adc64RI8, 40, ([](auto& build) {
+    return writingWithFlags(additionWithCarryOf(operand(build, 0), operand(build, 1), flag(build, Flag::Carry)));
+}))
+ISOLINE_X86_64_MEANING(Sbb64RR, 40, ([](auto& build) {
+    return writingWithFlags(subtractionWithBorrowOf(operand(build, 0), operand(build, 1), flag(build, Flag::Carry)));
+}))
+ISOLINE_X86_64_MEANING(Sbb64RI8, 40, ([](auto& build) {
+    return writingWithFlags(subtractionWithBorrowOf(operand(build, 0), operand(build, 1), flag(build, Flag::Carry)));
+}))
+ISOLINE_X86_64_MEANING(Movzx32R8, 4, ([](auto& build) {
+    return writing(meaning::zeroExtend(meaning::extract(operand(build, 1), 7, 0), 64));
+}))
+ISOLINE_X86_64_MEANING(Movzx32R16, 4, ([](auto& build) {
+    return writing(meaning::zeroExtend(meaning::extract(operand(build, 1), 15, 0), 64));
+}))
+ISOLINE_X86_64_MEANING(Movsx32R8, 5, ([](auto& build) {
+    return writing(meaning::zeroExtend(meaning::signExtend(meaning::extract(operand(build, 1), 7, 0), 32), 64));
+}))
+ISOLINE_X86_64_MEANING(Movsx32R16, 5, ([](auto& build) {
+    return writing(meaning::zeroExtend(meaning::signExtend(meaning::extract(operand(build, 1), 15, 0), 32), 64));
+}))
+ISOLINE_X86_64_MEANING(Movsx64R8, 5, ([](auto& build) {
+    return writing(meaning::signExtend(meaning::extract(operand(build, 1), 7, 0), 64));
+}))
+ISOLINE_X86_64_MEANING(Movsx64R16, 5, ([](auto& build) {
+    return writing(meaning::signExtend(meaning::extract(operand(build, 1), 15, 0), 64));
+}))
+ISOLINE_X86_64_MEANING(Movsxd64R32, 5, ([](auto& build) {
+    return writing(meaning::signExtend(meaning::extract(operand(build, 1), 31, 0), 64));
+}))
+ISOLINE_X86_64_MEANING(Setcc8R, 120, ([](auto& build) {
+    auto const holds = meaning::zeroExtend(conditionHolds(build, operand(build, 0, 8)), 8);
+    return writing(meaning::concat(meaning::extract(operand(build, 1), 63, 8), holds));
+}))
+
 // clang-format on
