@@ -579,47 +579,6 @@ VirtualRegister reserveArray(Writer const& writer, VirtualRegister bytes, uint64
     return reserve(writer, ObjectReservation { .kindBits = kindBits }, bytes);
 }
 
-VirtualRegister referencesEqual(Writer const& writer, VirtualRegister lhs, VirtualRegister rhs)
-{
-    Require(encodeLogicalImmediate(ClearView, OperandWidth::X64).has_value());
-    auto const difference = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::EorX, { writer.def(difference), writer.use(lhs), writer.use(rhs) });
-    writer.emit(Mnemonic::AndsImmediateX,
-                { zeroRegister(machine::OperandRole::Def),
-                  writer.use(difference),
-                  immediate(static_cast<int64_t>(ClearView)) });
-    return flagOf(writer, ConditionCode::Equal);
-}
-
-VirtualRegister boxI31(Writer const& writer, VirtualRegister value)
-{
-    constexpr auto I31Bits = uint64_t { std::to_underlying(runtime::RefKind::I31) }
-                             | (uint64_t { std::to_underlying(binary::AbstractHeapType::Any) }
-                                << intermediate::RefWordHeapKindShift);
-    // ubfiz #32, #31, which is ubfm #32, #30: the low 31 bits moved into the address, every other bit 0.
-    auto const payload = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::UbfmX,
-                { writer.def(payload),
-                  writer.use(value),
-                  immediate(64 - intermediate::RefWordAddressShift),
-                  immediate(30) });
-    auto const word = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::OrrX,
-                { writer.def(word), writer.use(payload), writer.use(constantOf(writer, I31Bits)) });
-    return word;
-}
-
-VirtualRegister unboxI31(Writer const& writer, VirtualRegister reference, intermediate::Extension extension)
-{
-    auto const payload = objectOffsetOf(writer, reference);
-    if (extension != intermediate::Extension::Sign)
-        return payload;
-    // sbfx #0, #31 of the W register, which is sbfm #0, #30: bit 30 copied up, the upper word zeroed.
-    auto const extended = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::SbfmW, { writer.def(extended), writer.use(payload), immediate(0), immediate(30) });
-    return extended;
-}
-
 VirtualRegister convertView(Writer const& writer,
                             VirtualRegister reference,
                             binary::AbstractHeapType top,

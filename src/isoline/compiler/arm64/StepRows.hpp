@@ -19,6 +19,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
@@ -88,6 +89,9 @@ enum class ImmediateTransform : uint8_t
     /// fact (ImmediateEncodes) says it encodes.
     FloatImmediateSingle,
     FloatImmediateDouble, ///< fmov's 8-bit immediate for the f64 immediate `a`.
+    /// A null Ref's word of the heap kind immediate `a`: its kind runtime::RefKind::Null, the heap kind at
+    /// runtime::RefWordHeapKindShift.
+    NullReference,
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -132,6 +136,11 @@ enum class ImmediateTransform : uint8_t
         return encoded->immediate12;
     return encoded->shift == ImmediateShift::Lsl12 ? 1 : 0;
 }
+
+static_assert(layoutOf(FunctionDispatchField::TypeId).size == 4
+                  && layoutOf(FunctionDispatchField::TypeId).offset % 4 == 0
+                  && layoutOf(FunctionDispatchField::TypeId).offset / 4 <= 4095,
+              "a dispatch row's type id is a word one scaled ldr w reaches (stepRows::DispatchTypeIdOffset)");
 
 static_assert(garbagecollection::ArrayHeaderBytes + 16 <= 0xFFF,
               "ImmediateTransform::ElementEnd is an add immediate of 12 bits, unshifted");
@@ -394,6 +403,9 @@ enum class FormTable : uint8_t
                 .value_or(0);
         case ImmediateTransform::FloatImmediateDouble:
             return encodeFloatImmediate(std::bit_cast<double>(value)).value_or(0);
+        case ImmediateTransform::NullReference:
+            return static_cast<int64_t>(uint64_t { std::to_underlying(runtime::RefKind::Null) }
+                                        | (value << runtime::RefWordHeapKindShift));
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -629,6 +641,20 @@ namespace stepRows
         static_cast<int64_t>(std::countr_zero(sizeof(runtime::FunctionDispatch)));
     /// The mask of a Ref's kind byte, which is 0 for a null one (runtime::RefKind::Null).
     inline constexpr auto RefKindMask = int64_t { 0xFF };
+    /// Every bit of a Ref's word but its heap kind byte (runtime::RefWordHeapKindShift): what tells two Refs
+    /// equal, whatever view of the same value each is (a logical immediate, as its int64_t).
+    inline constexpr auto RefClearView =
+        static_cast<int64_t>(~(uint64_t { 0xFF } << runtime::RefWordHeapKindShift));
+    /// An i31's word but its payload: its kind runtime::RefKind::I31, its heap kind any's.
+    inline constexpr auto RefI31Bits = static_cast<int64_t>(
+        uint64_t { std::to_underlying(runtime::RefKind::I31) }
+        | (uint64_t { std::to_underlying(binary::AbstractHeapType::Any) } << runtime::RefWordHeapKindShift));
+    /// The top bit of an i31's 31-bit payload: ubfiz's and sbfx's field.
+    inline constexpr auto I31TopBit = int64_t { 30 };
+    /// Where a function's dispatch row holds its type's id (FunctionDispatchField::TypeId), a word ldr
+    /// reaches.
+    inline constexpr auto DispatchTypeIdOffset =
+        static_cast<int32_t>(layoutOf(FunctionDispatchField::TypeId).offset);
 
     /// Where a table view's data word lies, its size word right above it (TableViewField).
     inline constexpr auto TableViewData = static_cast<int32_t>(layoutOf(TableViewField::Data).offset);
@@ -895,7 +921,7 @@ namespace stepRows
 } // namespace stepRows
 
 /// A row of StepRows.def: one enumerator per row, in its order.
-enum class StepRowId : uint8_t
+enum class StepRowId : uint16_t
 {
 #define ISOLINE_ARM64_STEP_ROW(name, ...) name,
 #include <isoline/compiler/arm64/StepRows.def>

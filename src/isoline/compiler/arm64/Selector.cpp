@@ -1932,9 +1932,7 @@ namespace
                 case EmitterKind::LoadTableElement:
                 case EmitterKind::StoreTableElement:
                 case EmitterKind::TableSize:
-                case EmitterKind::LoadDispatchType:
                 case EmitterKind::TypeId:
-                case EmitterKind::RefNull:
                 case EmitterKind::RefFunc:
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
@@ -1961,9 +1959,6 @@ namespace
                 case EmitterKind::ReserveObject:
                 case EmitterKind::BulkArray:
                 case EmitterKind::CopyArrayInline:
-                case EmitterKind::RefEq:
-                case EmitterKind::RefI31:
-                case EmitterKind::I31Get:
                 case EmitterKind::ConvertView:
                 case EmitterKind::Unlowered:
                 case EmitterKind::StubCall:
@@ -4102,27 +4097,12 @@ namespace
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
                 return;
-            case EmitterKind::LoadDispatchType:
-                define(index,
-                       loadField(_writer,
-                                 registerOf(operands[0]),
-                                 layoutOf(FunctionDispatchField::TypeId).offset,
-                                 layoutOf(FunctionDispatchField::TypeId).size));
-                return;
             case EmitterKind::TypeId:
                 define(index,
                        loadField(_writer,
                                  contextPointer(InstanceContextField::TypeIds),
                                  immediatesOf(index)[0] * sizeof(runtime::TypeId),
                                  sizeof(runtime::TypeId)));
-                return;
-            case EmitterKind::RefNull:
-                _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(resultOf(index)),
-                               immediate(static_cast<int64_t>(
-                                   uint64_t { std::to_underlying(runtime::RefKind::Null) }
-                                   | (immediatesOf(index)[0] << intermediate::RefWordHeapKindShift))),
-                               immediate(std::to_underlying(OperandWidth::X64)) });
                 return;
             case EmitterKind::RefFunc: {
                 auto const address = loadField(_writer,
@@ -4250,9 +4230,6 @@ namespace
             case EmitterKind::ReserveObject:
             case EmitterKind::BulkArray:
             case EmitterKind::CopyArrayInline:
-            case EmitterKind::RefEq:
-            case EmitterKind::RefI31:
-            case EmitterKind::I31Get:
             case EmitterKind::ConvertView: emitAggregate(emitter, index); return;
             // uncovered-begin(unlowered-refused-before-emission)
             case EmitterKind::Unlowered:
@@ -4564,16 +4541,6 @@ namespace
                                          std::array { plan.destination, plan.source, plan.bytes });
                 define(index, plan.copied);
             }
-                return;
-            case EmitterKind::RefEq:
-                define(index, referencesEqual(_writer, registerOf(operands[0]), registerOf(operands[1])));
-                return;
-            case EmitterKind::RefI31: define(index, boxI31(_writer, registerOf(operands[0]))); return;
-            case EmitterKind::I31Get:
-                define(index,
-                       unboxI31(_writer,
-                                registerOf(operands[0]),
-                                static_cast<intermediate::Extension>(immediates[0])));
                 return;
             case EmitterKind::ConvertView: {
                 auto const top = static_cast<binary::AbstractHeapType>(immediates[0]);

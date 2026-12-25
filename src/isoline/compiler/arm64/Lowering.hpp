@@ -1331,21 +1331,6 @@ struct DefinedCast
                                                     machine::VirtualRegister bytes,
                                                     uint64_t kindBits);
 
-/// ref.eq: 1 where both words are equal but for their views' bytes (D2), else 0: eor, then tst of every
-/// other bit.
-[[nodiscard]] machine::VirtualRegister referencesEqual(Writer const& writer,
-                                                       machine::VirtualRegister lhs,
-                                                       machine::VirtualRegister rhs);
-
-/// ref.i31: the Ref word of an i31 whose payload is @p value's low 31 bits (ubfiz), viewed by any (D2).
-[[nodiscard]] machine::VirtualRegister boxI31(Writer const& writer, machine::VirtualRegister value);
-
-/// i31.get_s or i31.get_u (@p extension): the payload of the i31 @p reference, sign-extended from bit 30
-/// (sbfx of the W register) or not, an I32.
-[[nodiscard]] machine::VirtualRegister unboxI31(Writer const& writer,
-                                                machine::VirtualRegister reference,
-                                                intermediate::Extension extension);
-
 /// convertView: @p reference with its view's byte @p top, or @p bottom for a null (D2).
 [[nodiscard]] machine::VirtualRegister convertView(Writer const& writer,
                                                    machine::VirtualRegister reference,

@@ -1262,3 +1262,38 @@ ISOLINE_ARM64_STEP_ROW(AtomicCompareExchange,
 
 // atomic.fence: dmb ish.
 ISOLINE_ARM64_STEP_ROW(Fence, instruction(DmbIsh, {}), noResult())
+
+// References (#540). A Ref is one word: kind | heap kind << 8 | address << 32 (runtime::RefWord… shifts).
+// ref.null: the word of a null Ref of the heap kind immediate 0 (NullReference), a constant.
+ISOLINE_ARM64_STEP_ROW(RefNull,
+    pseudo(Pseudo::MoveConstant, { def(Result), immediateOf(0, ImmediateTransform::NullReference), imm(X64) }))
+
+// ref.eq: the words equal but for their heap kind byte, a view's (eor, then tst of every other bit), cset eq. The
+// flag is the row's own register, bound as its result: no comparison a branch folds.
+ISOLINE_ARM64_STEP_ROW(RefEq,
+    instruction(EorX, { def(General0), use(Operand0), use(Operand1) }),
+    instruction(AndsImmediateX, { def(Zero), use(General0), imm(RefClearView) }),
+    instruction(CsincW, { def(General1), use(Zero), use(Zero), cond(NotEqual) }),
+    bind({ def(Result), use(General1) }))
+
+// ref.i31: the value's low 31 bits moved into the address (ubfiz #32, #31: ubfm #32, #30), or'ed with an i31's
+// kinds (RefI31Bits), a constant made after the word's register.
+ISOLINE_ARM64_STEP_ROW(RefI31,
+    instruction(UbfmX, { def(General0), use(Operand0), imm(64 - RefAddressShift), imm(I31TopBit) }),
+    reserve(General2),
+    pseudo(Pseudo::MoveConstant, { def(General1), imm(RefI31Bits), imm(X64) }),
+    instruction(OrrX, { def(General2), use(General0), use(General1) }),
+    bind({ def(Result), use(General2) }))
+
+// i31.get: the word's address (lsr #32: ubfm #32, #63), the payload zero-extended; sign-extended from bit 30
+// (sbfx #0, #31 of the W register: sbfm #0, #30) where its Extension immediate is Sign.
+ISOLINE_ARM64_STEP_ROW(I31Get,
+    instruction(UbfmX, { def(General0), use(Operand0), imm(RefAddressShift), imm(63) }),
+    instruction(SbfmW, { def(General1), use(General0), imm(0), imm(I31TopBit) }).when(SignExtends),
+    bind({ def(Result), use(General1) }).when(SignExtends),
+    bind({ def(Result), use(General0) }).unless(SignExtends))
+
+// load_dispatch_type: the type id of the function a dispatch row (operand 0) holds, a word of the row.
+ISOLINE_ARM64_STEP_ROW(LoadDispatchType,
+    instruction(LdrW, { def(General0), memoryAtOffset(Operand0, DispatchTypeIdOffset) }),
+    bind({ def(Result), use(General0) }))

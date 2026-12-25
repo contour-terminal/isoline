@@ -11048,6 +11048,115 @@ Return vg4:u #0 #0 #0
       &atomicOptions<Lse::No, Layout::KnownMinimum> },
 });
 
+/// References (#540): ref.null of each heap type, ref.eq, ref.i31, i31.get.
+constexpr auto References = std::to_array<OldCode>({
+    { "ref.null func",
+      SelectionRowId::RefNull,
+      R"((module (func (result funcref) (ref.null func))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg0:d #768 #1
+B ?3
+B ?3
+)" },
+    { "ref.null extern",
+      SelectionRowId::RefNull,
+      R"((module (func (result externref) (ref.null extern))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg0:d #1024 #1
+B ?3
+B ?3
+)" },
+    { "ref.null any",
+      SelectionRowId::RefNull,
+      R"((module (func (result anyref) (ref.null any))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg0:d #3072 #1
+B ?3
+B ?3
+)" },
+    { "ref.null none",
+      SelectionRowId::RefNull,
+      R"((module (func (result nullref) (ref.null none))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg0:d #3072 #1
+B ?3
+B ?3
+)" },
+    { "ref.eq",
+      SelectionRowId::RefEq,
+      R"((module (func (param eqref eqref) (result i32) (ref.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+EorX vg2:d vg0:u vg1:u
+AndsImmediateX pg32:d vg2:u #-65281
+CsincW vg3:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "ref.eq into a branch",
+      SelectionRowId::RefEq,
+      R"((module (func (param eqref eqref) (result i32) (if (result i32) (ref.eq (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+EorX vg2:d vg0:u vg1:u
+AndsImmediateX pg32:d vg2:u #-65281
+CsincW vg3:d pg32:u pg32:u #1
+CbnzW vg3:u ?3
+B ?3
+MoveConstant vg5:d #1 #0
+B ?3
+MoveConstant vg4:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "ref.i31",
+      SelectionRowId::RefI31,
+      R"((module (func (param i32) (result i31ref) (ref.i31 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UbfmX vg1:d vg0:u #32 #30
+MoveConstant vg3:d #1798 #1
+OrrX vg2:d vg1:u vg3:u
+B ?3
+B ?3
+)" },
+    { "i31.get_s",
+      SelectionRowId::I31Get,
+      R"((module (func (param (ref i31)) (result i32) (i31.get_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #26
+UbfmX vg1:d vg0:u #32 #63
+SbfmW vg2:d vg1:u #0 #30
+B ?3
+B ?3
+)" },
+    { "i31.get_u",
+      SelectionRowId::I31Get,
+      R"((module (func (param (ref i31)) (result i32) (i31.get_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #26
+UbfmX vg1:d vg0:u #32 #63
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -11367,6 +11476,11 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
 TEST_CASE("Arm64Steps.atomicsEmitTheOldCode")
 {
     checkOldCode(Atomics);
+}
+
+TEST_CASE("Arm64Steps.referencesEmitTheOldCode")
+{
+    checkOldCode(References);
 }
 
 TEST_CASE("Arm64Steps.singleStepRowsEmitAsTheLoopDoes")

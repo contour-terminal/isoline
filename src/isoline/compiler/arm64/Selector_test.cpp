@@ -543,9 +543,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::LoadTableElement: return { { "LdurX" } };
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
-        case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
-        case EmitterKind::RefNull: return { { "MoveConstant" } };
         case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
         case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
@@ -593,9 +591,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadTableElement:
         case EmitterKind::StoreTableElement:
         case EmitterKind::TableSize:
-        case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId:
-        case EmitterKind::RefNull:
         case EmitterKind::RefFunc:
         case EmitterKind::RefIsNull:
         case EmitterKind::LoadGlobal:
@@ -622,9 +618,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::AllocateObject:
         case EmitterKind::ReserveObject:
         case EmitterKind::BulkArray:
-        case EmitterKind::RefEq:
-        case EmitterKind::RefI31:
-        case EmitterKind::I31Get:
         case EmitterKind::ConvertView: return emitters::special(emitter.kind);
         case EmitterKind::Steps:
             if (emitter.forms != isoline::compiler::arm64::FormTable::None)

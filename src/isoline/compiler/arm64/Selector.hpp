@@ -301,9 +301,7 @@ enum class EmitterKind : uint8_t
     LoadTableElement, ///< loadRef().
     StoreTableElement, ///< storeRef().
     TableSize,         ///< A table's size through its view.
-    LoadDispatchType,  ///< A dispatch row's TypeId.
     TypeId,            ///< A module type's TypeId.
-    RefNull,           ///< A null Ref's word.
     RefFunc,           ///< A function's Ref word, from its address.
     RefIsNull,         ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
     LoadGlobal,        ///< A global's cell read.
@@ -335,9 +333,6 @@ enum class EmitterKind : uint8_t
     BulkArray, ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
-    RefEq,       ///< ref.eq: both words compared but for their views' bytes.
-    RefI31,      ///< ref.i31: the low 31 bits moved into the address, the I31 kind beside them.
-    I31Get,      ///< i31.get: the address shifted down, sign-extended from bit 30 for i31.get_s.
     ConvertView, ///< convertView: the word's view byte rewritten, a null's to its hierarchy's bottom.
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
@@ -386,7 +381,7 @@ struct Emission
     EmitterKind kind = EmitterKind::Nothing; ///< The emitter.
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
-    uint8_t parameter = 0;                   ///< An AccessAddress or a StepRowId.
+    uint16_t parameter = 0;                  ///< An AccessAddress or a StepRowId (past 255 rows: #540).
     uint8_t lanes = 0; ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
     /// Where a Steps row's forms come from, by the instruction's immediates, if not `form` and `alternate`.
     FormTable forms = FormTable::None;

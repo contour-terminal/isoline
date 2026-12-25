@@ -26,13 +26,11 @@ arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
 arm64:HeapBase
-arm64:I31Get
 arm64:InterruptFlagAddress
 arm64:Jump
 arm64:LeaveFrame
 arm64:Load
 arm64:LoadContext
-arm64:LoadDispatchType
 arm64:LoadField
 arm64:LoadGlobal
 arm64:LoadGuardPage
@@ -46,11 +44,8 @@ arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
 arm64:PollStoredAtEntry
-arm64:RefEq
 arm64:RefFunc
-arm64:RefI31
 arm64:RefIsNull
-arm64:RefNull
 arm64:ReserveArray
 arm64:ReserveObject
 arm64:Return
