@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // wasi.h (plan P17b Task 10): grants, options and the WASI host, its stores driven on its own loop.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -43,12 +45,15 @@ namespace
 
 constexpr auto Second = uint64_t { 1'000'000'000 };
 
-/// The text of the test component @p name (tests/c/data/components/).
+/// The text of the test component @p name (tests/c/data/components/), read through the platform's file system
+/// rather than an iostream: GCC 14's release build reports a potential null dereference inside
+/// std::istreambuf_iterator (-Werror=null-dereference).
 auto componentText(std::string_view name) -> std::string
 {
-    auto file = std::ifstream { std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name };
-    REQUIRE(file.good());
-    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto text = core::platform::NativeFileSystem::instance().readFile(
+        std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name);
+    REQUIRE(text.has_value());
+    return std::move(*text);
 }
 
 /// The process's threads; 0 where the platform cannot tell.
