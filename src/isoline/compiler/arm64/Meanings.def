@@ -1822,3 +1822,312 @@ ISOLINE_ARM64_MEANING(FcvtnTwoSingles, 3, ([](auto& build) {
     return anyNan(writes(meaning::apply(numerics::NumericKernel::F32x4DemoteF64x2Zero, sourceOf(build, 1, 128))), 32);
 }))
 // clang-format on
+
+// The memory and atomic forms (#539, #540): a memory operand's variable is its effective address, 64 bits ([base,
+// #offset] or [base, index], as the encoding row's operand names it); a load reads it, a store writes it (#528's
+// E7), little-endian. A W load zero-extends to 64 bits; a float load fills its vector register's low bytes and
+// clears the rest. ldar and ldaxr give Acquire, stlr and stlxr Release, the LSE …al forms AcquireRelease, dmb ish
+// SequentiallyConsistent. An exclusive pair is meant per instruction: the store's monitor verdict is a variable
+// (ExclusiveMonitorVariable).
+// clang-format off
+ISOLINE_ARM64_MEANING(LdrB, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)); }))
+ISOLINE_ARM64_MEANING(LdrH, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)); }))
+ISOLINE_ARM64_MEANING(LdrW, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)); }))
+ISOLINE_ARM64_MEANING(LdrX, 4, ([](auto& build) { return writes(meaning::load(build.variable(operandVariableOf(1), 64), 8)); }))
+ISOLINE_ARM64_MEANING(LdrsbW, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 32), 64)); }))
+ISOLINE_ARM64_MEANING(LdrsbX, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)); }))
+ISOLINE_ARM64_MEANING(LdrshW, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 32), 64)); }))
+ISOLINE_ARM64_MEANING(LdrshX, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)); }))
+ISOLINE_ARM64_MEANING(Ldrsw, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)); }))
+ISOLINE_ARM64_MEANING(LdrS, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 128)); }))
+ISOLINE_ARM64_MEANING(LdrD, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 8), 128)); }))
+ISOLINE_ARM64_MEANING(LdrQ, 4, ([](auto& build) { return writes(meaning::load(build.variable(operandVariableOf(1), 64), 16)); }))
+ISOLINE_ARM64_MEANING(LdurB, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)); }))
+ISOLINE_ARM64_MEANING(LdurH, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)); }))
+ISOLINE_ARM64_MEANING(LdurW, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)); }))
+ISOLINE_ARM64_MEANING(LdurX, 4, ([](auto& build) { return writes(meaning::load(build.variable(operandVariableOf(1), 64), 8)); }))
+ISOLINE_ARM64_MEANING(LdursbW, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 32), 64)); }))
+ISOLINE_ARM64_MEANING(LdursbX, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)); }))
+ISOLINE_ARM64_MEANING(LdurshW, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 32), 64)); }))
+ISOLINE_ARM64_MEANING(LdurshX, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)); }))
+ISOLINE_ARM64_MEANING(Ldursw, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)); }))
+ISOLINE_ARM64_MEANING(LdurS, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 128)); }))
+ISOLINE_ARM64_MEANING(LdurD, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 8), 128)); }))
+ISOLINE_ARM64_MEANING(LdurQ, 4, ([](auto& build) { return writes(meaning::load(build.variable(operandVariableOf(1), 64), 16)); }))
+ISOLINE_ARM64_MEANING(LdrBRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)); }))
+ISOLINE_ARM64_MEANING(LdrHRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)); }))
+ISOLINE_ARM64_MEANING(LdrWRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)); }))
+ISOLINE_ARM64_MEANING(LdrXRegister, 4, ([](auto& build) { return writes(meaning::load(build.variable(operandVariableOf(1), 64), 8)); }))
+ISOLINE_ARM64_MEANING(LdrsbWRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 32), 64)); }))
+ISOLINE_ARM64_MEANING(LdrsbXRegister, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)); }))
+ISOLINE_ARM64_MEANING(LdrshWRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 32), 64)); }))
+ISOLINE_ARM64_MEANING(LdrshXRegister, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)); }))
+ISOLINE_ARM64_MEANING(LdrswRegister, 4, ([](auto& build) { return writes(meaning::signExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)); }))
+ISOLINE_ARM64_MEANING(LdrSRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 128)); }))
+ISOLINE_ARM64_MEANING(LdrDRegister, 4, ([](auto& build) { return writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 8), 128)); }))
+ISOLINE_ARM64_MEANING(LdrQRegister, 4, ([](auto& build) { return writes(meaning::load(build.variable(operandVariableOf(1), 64), 16)); }))
+ISOLINE_ARM64_MEANING(StrB, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrH, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrW, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrX, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrS, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrD, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrQ, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 127, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturB, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturH, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturW, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturX, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturS, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturD, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(SturQ, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 127, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrBRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrHRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrWRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrXRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrSRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrDRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(StrQRegister, 4, ([](auto& build) {
+    return stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 128), 127, 0)));
+}))
+ISOLINE_ARM64_MEANING(LdarB, 4, ([](auto& build) { return ordered(writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(LdaxrB, 4, ([](auto& build) { return ordered(writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 1), 64)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(StlrB, 4, ([](auto& build) {
+    return ordered(stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0))),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(StlxrB, 10, ([](auto& build) {
+    auto const holds = build.variable(ExclusiveMonitorVariable, 1);
+    auto const status = meaning::zeroExtend(meaning::bitNot(holds), 64);
+    auto const value = meaning::extract(build.variable(operandVariableOf(1), 64), 7, 0);
+    return ordered(withStore(writes(status), meaning::storeWhen(holds, build.variable(operandVariableOf(2), 64), value)),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(LdarH, 4, ([](auto& build) { return ordered(writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(LdaxrH, 4, ([](auto& build) { return ordered(writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 2), 64)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(StlrH, 4, ([](auto& build) {
+    return ordered(stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0))),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(StlxrH, 10, ([](auto& build) {
+    auto const holds = build.variable(ExclusiveMonitorVariable, 1);
+    auto const status = meaning::zeroExtend(meaning::bitNot(holds), 64);
+    auto const value = meaning::extract(build.variable(operandVariableOf(1), 64), 15, 0);
+    return ordered(withStore(writes(status), meaning::storeWhen(holds, build.variable(operandVariableOf(2), 64), value)),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(LdarW, 4, ([](auto& build) { return ordered(writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(LdaxrW, 4, ([](auto& build) { return ordered(writes(meaning::zeroExtend(meaning::load(build.variable(operandVariableOf(1), 64), 4), 64)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(StlrW, 4, ([](auto& build) {
+    return ordered(stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0))),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(StlxrW, 10, ([](auto& build) {
+    auto const holds = build.variable(ExclusiveMonitorVariable, 1);
+    auto const status = meaning::zeroExtend(meaning::bitNot(holds), 64);
+    auto const value = meaning::extract(build.variable(operandVariableOf(1), 64), 31, 0);
+    return ordered(withStore(writes(status), meaning::storeWhen(holds, build.variable(operandVariableOf(2), 64), value)),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(LdarX, 4, ([](auto& build) { return ordered(writes(meaning::load(build.variable(operandVariableOf(1), 64), 8)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(LdaxrX, 4, ([](auto& build) { return ordered(writes(meaning::load(build.variable(operandVariableOf(1), 64), 8)), machine::MemoryOrder::Acquire); }))
+ISOLINE_ARM64_MEANING(StlrX, 4, ([](auto& build) {
+    return ordered(stores(meaning::store(build.variable(operandVariableOf(1), 64), meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0))),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(StlxrX, 10, ([](auto& build) {
+    auto const holds = build.variable(ExclusiveMonitorVariable, 1);
+    auto const status = meaning::zeroExtend(meaning::bitNot(holds), 64);
+    auto const value = meaning::extract(build.variable(operandVariableOf(1), 64), 63, 0);
+    return ordered(withStore(writes(status), meaning::storeWhen(holds, build.variable(operandVariableOf(2), 64), value)),
+                   machine::MemoryOrder::Release);
+}))
+ISOLINE_ARM64_MEANING(LdaddalB, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 1);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::add(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdaddalH, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 2);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::add(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdaddalW, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 4);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::add(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdaddalX, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 8);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0);
+    return ordered(withStore(writes(old), meaning::store(address, meaning::add(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdclralB, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 1);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitAnd(old, meaning::bitNot(operand)))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdclralH, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 2);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitAnd(old, meaning::bitNot(operand)))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdclralW, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 4);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitAnd(old, meaning::bitNot(operand)))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdclralX, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 8);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0);
+    return ordered(withStore(writes(old), meaning::store(address, meaning::bitAnd(old, meaning::bitNot(operand)))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdeoralB, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 1);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitXor(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdeoralH, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 2);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitXor(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdeoralW, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 4);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitXor(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdeoralX, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 8);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0);
+    return ordered(withStore(writes(old), meaning::store(address, meaning::bitXor(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdsetalB, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 1);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitOr(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdsetalH, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 2);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitOr(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdsetalW, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 4);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, meaning::bitOr(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(LdsetalX, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 8);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0);
+    return ordered(withStore(writes(old), meaning::store(address, meaning::bitOr(old, operand))), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(SwpalB, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 1);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, operand)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(SwpalH, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 2);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, operand)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(SwpalW, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 4);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::store(address, operand)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(SwpalX, 8, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 8);
+    auto const operand = meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0);
+    return ordered(withStore(writes(old), meaning::store(address, operand)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(CasalB, 10, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 1);
+    auto const exchanges = meaning::equal(old, meaning::extract(build.variable(operandVariableOf(0), 64), 7, 0));
+    auto const replacement = meaning::extract(build.variable(operandVariableOf(1), 64), 7, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::storeWhen(exchanges, address, replacement)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(CasalH, 10, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 2);
+    auto const exchanges = meaning::equal(old, meaning::extract(build.variable(operandVariableOf(0), 64), 15, 0));
+    auto const replacement = meaning::extract(build.variable(operandVariableOf(1), 64), 15, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::storeWhen(exchanges, address, replacement)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(CasalW, 10, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 4);
+    auto const exchanges = meaning::equal(old, meaning::extract(build.variable(operandVariableOf(0), 64), 31, 0));
+    auto const replacement = meaning::extract(build.variable(operandVariableOf(1), 64), 31, 0);
+    return ordered(withStore(writes(meaning::zeroExtend(old, 64)), meaning::storeWhen(exchanges, address, replacement)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(CasalX, 10, ([](auto& build) {
+    auto const address = build.variable(operandVariableOf(2), 64);
+    auto const old = meaning::load(address, 8);
+    auto const exchanges = meaning::equal(old, meaning::extract(build.variable(operandVariableOf(0), 64), 63, 0));
+    auto const replacement = meaning::extract(build.variable(operandVariableOf(1), 64), 63, 0);
+    return ordered(withStore(writes(old), meaning::storeWhen(exchanges, address, replacement)), machine::MemoryOrder::AcquireRelease);
+}))
+ISOLINE_ARM64_MEANING(DmbIsh, 1, ([](auto& build) { return ordered(writesNothing(build), machine::MemoryOrder::SequentiallyConsistent); }))
+// clang-format on

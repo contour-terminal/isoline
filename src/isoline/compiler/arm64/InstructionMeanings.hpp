@@ -37,6 +37,8 @@ struct InstructionMeaning
     /// How its NaN results bind the CPU (#538): AnyNan where a float form's NaN may be any NaN.
     machine::NanRule nanRule = machine::NanRule::Exact;
     uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    std::span<machine::MemoryEffect const> effects {}; ///< What it writes to memory, in order (#528's E7).
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
 
 /// The variable of an instruction's meaning that holds its operand at position @p position of its encoding
@@ -54,6 +56,12 @@ inline constexpr auto FlagsVariable = static_cast<uint16_t>(machine::MaxStepOper
 /// How many variables an instruction's meaning reads: its operands, then NZCV.
 inline constexpr auto InstructionVariables = std::size_t { FlagsVariable + 1U };
 
+/// The variable of a store-exclusive's meaning (stlxr) that holds the exclusive monitor's verdict, 1 bit: 1
+/// where the monitor still holds the reservation its load-exclusive made, so that the store is made and its
+/// status is 0. What the monitor decides is no function of the instruction's operands; the variable states
+/// it, after NZCV.
+inline constexpr auto ExclusiveMonitorVariable = static_cast<uint16_t>(InstructionVariables);
+
 /// What a row of Meanings.def builds: its destination's value and its flags, each if it writes them.
 /// @tparam N The builder's capacity.
 template <std::size_t N>
@@ -64,8 +72,38 @@ struct InstructionTerms
     machine::MeaningTerm<N> root;                  ///< A node of the meaning: the result, or any.
     /// How its NaN results bind the CPU: Exact but for a float form whose NaN may be any NaN (anyNan()).
     machine::NanRule nanRule = machine::NanRule::Exact;
-    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    uint8_t nanLaneBits = 0;            ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    machine::EffectTerms<N> effects {}; ///< What it writes to memory, in order (#528's E7).
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
+
+/// The terms of a form that writes @p effect to memory and no register (a store).
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> stores(machine::EffectTerm<N> effect)
+{
+    auto terms = InstructionTerms<N> { .result = std::nullopt, .flags = std::nullopt, .root = effect.value };
+    terms.effects.add(effect);
+    return terms;
+}
+
+/// The terms @p terms with the write @p effect appended.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> withStore(InstructionTerms<N> terms,
+                                                      machine::EffectTerm<N> effect)
+{
+    terms.effects.add(effect);
+    return terms;
+}
+
+/// The terms @p terms, their access giving @p order (ldar's Acquire, stlr's Release, an LSE …al form's
+/// AcquireRelease, dmb ish's SequentiallyConsistent).
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> ordered(InstructionTerms<N> terms,
+                                                    machine::MemoryOrder order) noexcept
+{
+    terms.order = order;
+    return terms;
+}
 
 /// The terms of a form that writes @p result and no flags.
 template <std::size_t N>
@@ -389,11 +427,13 @@ template <std::size_t N>
 template <std::size_t N>
 struct BuiltInstructionMeaning
 {
-    machine::Meaning<N> meaning;                        ///< Its nodes.
-    std::optional<uint16_t> result;                     ///< The node of its result, if any.
-    std::optional<uint16_t> flags;                      ///< The node of its flags, if any.
-    machine::NanRule nanRule = machine::NanRule::Exact; ///< How its NaN results bind the CPU.
-    uint8_t nanLaneBits = 0;                            ///< Under AnyNan, its float lanes.
+    machine::Meaning<N> meaning;                              ///< Its nodes.
+    std::optional<uint16_t> result;                           ///< The node of its result, if any.
+    std::optional<uint16_t> flags;                            ///< The node of its flags, if any.
+    machine::NanRule nanRule = machine::NanRule::Exact;       ///< How its NaN results bind the CPU.
+    uint8_t nanLaneBits = 0;                                  ///< Under AnyNan, its float lanes.
+    machine::BuiltEffects effects {};                         ///< What it writes to memory, in order.
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
 
 /// Builds a row's meaning with @p build.
@@ -414,7 +454,9 @@ template <std::size_t N, typename Build>
              .result = terms.result.transform(indexOf),
              .flags = terms.flags.transform(indexOf),
              .nanRule = terms.nanRule,
-             .nanLaneBits = terms.nanLaneBits };
+             .nanLaneBits = terms.nanLaneBits,
+             .effects = machine::builtEffectsOf(terms.effects),
+             .order = terms.order };
 }
 
 namespace detail
@@ -427,13 +469,15 @@ namespace detail
 
 /// Every instruction form's meaning, one row per row of Meanings.def.
 inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning>({
-#define ISOLINE_ARM64_MEANING(Name, Nodes, Build)   \
-    { .mnemonic = Mnemonic::Name,                   \
-      .nodes = detail::Name##Meaning.meaning.nodes, \
-      .result = detail::Name##Meaning.result,       \
-      .flags = detail::Name##Meaning.flags,         \
-      .nanRule = detail::Name##Meaning.nanRule,     \
-      .nanLaneBits = detail::Name##Meaning.nanLaneBits },
+#define ISOLINE_ARM64_MEANING(Name, Nodes, Build)       \
+    { .mnemonic = Mnemonic::Name,                       \
+      .nodes = detail::Name##Meaning.meaning.nodes,     \
+      .result = detail::Name##Meaning.result,           \
+      .flags = detail::Name##Meaning.flags,             \
+      .nanRule = detail::Name##Meaning.nanRule,         \
+      .nanLaneBits = detail::Name##Meaning.nanLaneBits, \
+      .effects = detail::Name##Meaning.effects.view(),  \
+      .order = detail::Name##Meaning.order },
 #include <isoline/compiler/arm64/Meanings.def>
 #undef ISOLINE_ARM64_MEANING
 });
