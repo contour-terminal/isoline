@@ -4,11 +4,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory_resource>
@@ -366,8 +368,18 @@ std::vector<GuardCase> guardCases()
     };
 }
 
-/// One function, written as WebAssembly text, whose guard rows a case selects: the tables', the function
-/// references', the arrays' and the atomics' alignment check.
+/// The guard layout a text case's accesses rely on.
+enum class GuardLayout : uint8_t
+{
+    None,   ///< None: every access is checked explicitly.
+    Parity, ///< runtime::LayoutRow::WasmtimeParity's: 4 GiB and a guard.
+    Capped, ///< runtime::LayoutRow::Capped's, under a 32 MiB cap: the index checked, the offset left to the
+            ///< guard.
+};
+
+/// One function, written as WebAssembly text, whose rows a case selects: the guards (the tables', the
+/// function references', the arrays' and the atomics' alignment check), and the accesses of memories, tables,
+/// globals and the GC heap, the atomics and the references (#539, #540).
 struct TextCase
 {
     std::string_view family; ///< The test that checks it.
@@ -375,7 +387,32 @@ struct TextCase
     SelectionRowId row;      ///< A guard row it selects.
     SpectreGuard spectre;    ///< The guard.
     std::string_view wat;    ///< The module; its function 0 is selected.
+    /// The guard layout its accesses rely on: none (every access checked), or a golden's (GoldenMatrix.hpp's
+    /// WasmtimeParity and Capped, under its 32 MiB cap and 4 KiB pages).
+    GuardLayout layout = GuardLayout::None;
+    std::string_view tier = {}; ///< The SimdTierTable row whose features it selects for; SSE2's if empty.
+    /// The host ABI it selects for: a stub's call follows its convention.
+    isoline::compiler::machine::OperatingSystemAbi abi =
+        isoline::compiler::machine::OperatingSystemAbi::SystemV;
 };
+
+/// The memory layout of @p layout, as the x64-zen5-guard-* goldens configure it.
+std::optional<isoline::runtime::MemoryLayout> memoryLayoutOf(GuardLayout layout)
+{
+    constexpr auto CappedMemoryBytes = uint64_t { 32 } << 20;
+    constexpr auto GoldenPageSize = uint64_t { 4096 };
+    switch (layout)
+    {
+        case GuardLayout::None: return std::nullopt;
+        case GuardLayout::Parity:
+            return isoline::runtime::layoutOf(
+                isoline::runtime::LayoutRow::WasmtimeParity, CappedMemoryBytes, GoldenPageSize);
+        case GuardLayout::Capped:
+            return isoline::runtime::layoutOf(
+                isoline::runtime::LayoutRow::Capped, CappedMemoryBytes, GoldenPageSize);
+    }
+    return std::nullopt;
+}
 
 /// The function @p text's case selects, selected.
 std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(TextCase const& text)
@@ -383,11 +420,333 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(TextCas
     auto const bytes = isoline::text::compileText(text.wat, isoline::text::TextLimits {});
     REQUIRE(bytes.has_value());
     auto options = SelectionOptions { .spectre = text.spectre };
+    options.translation.guardLayout = memoryLayoutOf(text.layout);
+    options.abi = text.abi;
+    if (!text.tier.empty())
+    {
+        auto const tier = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                            text.tier,
+                                            &isoline::compiler::x86_64::SimdTierRow::name);
+        REQUIRE(tier != isoline::compiler::x86_64::SimdTierTable.end());
+        options.features = tier->features;
+    }
     options.translation.features =
         isoline::compiler::translatedFeatures().with(isoline::Feature::GarbageCollection);
     options.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)
                           .with(isoline::Feature::GarbageCollection);
     return selectOf(*bytes, options);
+}
+
+/// Every text case of the accesses and atomics (#539, #540): memories, tables, globals, references and the GC
+/// heap, each under the layouts and guards its rows read.
+std::vector<TextCase> accessTextCases()
+{
+    using enum SelectionRowId;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    auto const parity = GuardLayout::Parity;
+    auto const capped = GuardLayout::Capped;
+    // clang-format off
+    constexpr auto LoadsText = std::string_view { R"((module (memory 1)
+        (func (param i32)
+            (drop (i32.load (local.get 0))) (drop (i32.load offset=16 (local.get 0)))
+            (drop (i64.load offset=8 (local.get 0))) (drop (f32.load (local.get 0))) (drop (f64.load (local.get 0)))
+            (drop (i32.load8_s (local.get 0))) (drop (i32.load8_u (local.get 0)))
+            (drop (i32.load16_s (local.get 0))) (drop (i32.load16_u (local.get 0)))
+            (drop (i64.load8_s (local.get 0))) (drop (i64.load8_u (local.get 0)))
+            (drop (i64.load16_s (local.get 0))) (drop (i64.load16_u (local.get 0)))
+            (drop (i64.load32_s (local.get 0))) (drop (i64.load32_u (local.get 0)))
+            (drop (v128.load offset=4096 (local.get 0))))))" };
+    constexpr auto Loads64Text = std::string_view { R"((module (memory i64 1)
+        (func (param i64)
+            (drop (i32.load (local.get 0))) (drop (i64.load8_s offset=3 (local.get 0)))
+            (drop (f64.load (local.get 0))) (drop (v128.load (local.get 0))))))" };
+    constexpr auto StoresText = std::string_view { R"((module (memory 1)
+        (func (param i32 i64 f32 f64 v128)
+            (i32.store (local.get 0) (local.get 0)) (i32.store offset=8 (local.get 0) (local.get 0))
+            (i64.store (local.get 0) (local.get 1)) (f32.store (local.get 0) (local.get 2))
+            (f64.store (local.get 0) (local.get 3)) (v128.store offset=32 (local.get 0) (local.get 4))
+            (i32.store8 (local.get 0) (local.get 0)) (i32.store16 (local.get 0) (local.get 0))
+            (i64.store8 (local.get 0) (local.get 1)) (i64.store16 (local.get 0) (local.get 1))
+            (i64.store32 (local.get 0) (local.get 1)))))" };
+    constexpr auto StoreImmediatesText = std::string_view { R"((module (memory 1)
+        (func (param i32)
+            (i32.store (local.get 0) (i32.const 7)) (i32.store offset=4 (local.get 0) (i32.const -1))
+            (i64.store (local.get 0) (i64.const 5)) (i64.store (local.get 0) (i64.const -9))
+            (i64.store (local.get 0) (i64.const 0x100000000))
+            (i32.store8 (local.get 0) (i32.const 300)) (i32.store16 (local.get 0) (i32.const 70000))
+            (i64.store8 (local.get 0) (i64.const -1)) (i64.store32 (local.get 0) (i64.const 0x123456789))
+            (f32.store (local.get 0) (f32.const 1.5)) (f64.store (local.get 0) (f64.const -2.5)))))" };
+    constexpr auto SecondMemoryText = std::string_view { R"((module (memory 1) (memory 2)
+        (func (param i32) (result i32)
+            (i32.store 1 (local.get 0) (local.get 0))
+            (i32.add (i32.load 1 offset=4 (local.get 0)) (memory.size 1)))))" };
+    constexpr auto SharedSizeText = std::string_view { R"((module (memory 1 2 shared)
+        (func (result i32) (i32.add (memory.size) (memory.size)))))" };
+    constexpr auto AtomicAccessesText = std::string_view { R"((module (memory 1 1 shared)
+        (func (param i32 i64)
+            (drop (i32.atomic.load (local.get 0))) (drop (i64.atomic.load offset=8 (local.get 0)))
+            (drop (i32.atomic.load8_u (local.get 0))) (drop (i64.atomic.load16_u (local.get 0)))
+            (drop (i64.atomic.load32_u (local.get 0)))
+            (i32.atomic.store (local.get 0) (local.get 0)) (i64.atomic.store offset=16 (local.get 0) (local.get 1))
+            (i32.atomic.store8 (local.get 0) (local.get 0)) (i32.atomic.store16 (local.get 0) (local.get 0))
+            (i64.atomic.store32 (local.get 0) (local.get 1))
+            (atomic.fence))))" };
+    constexpr auto AtomicReadModifyWrite32Text = std::string_view { R"((module (memory 1 1 shared)
+        (func (param i32 i32) (result i32)
+            (i32.atomic.rmw.add (local.get 0) (local.get 1))
+            (i32.xor (i32.atomic.rmw.sub (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw.and (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw.or (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw.xor (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw.xchg (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw8.add_u (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw16.sub_u (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw8.and_u (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw16.or_u (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw8.xor_u (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw16.xchg_u (local.get 0) (local.get 1)))
+            (i32.xor (i32.atomic.rmw8.xchg_u (local.get 0) (local.get 1))))))" };
+    constexpr auto AtomicReadModifyWrite64Text = std::string_view { R"((module (memory 1 1 shared)
+        (func (param i32 i64) (result i64)
+            (i64.atomic.rmw.add (local.get 0) (local.get 1))
+            (i64.xor (i64.atomic.rmw.sub offset=8 (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw.and (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw.or (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw.xor (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw.xchg (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw32.add_u (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw32.sub_u (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw32.and_u (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw8.or_u (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw16.xor_u (local.get 0) (local.get 1)))
+            (i64.xor (i64.atomic.rmw32.xchg_u (local.get 0) (local.get 1))))))" };
+    constexpr auto AtomicCompareExchangeText = std::string_view { R"((module (memory 1 1 shared)
+        (func (param i32 i64) (result i64)
+            (i64.extend_i32_u (i32.atomic.rmw.cmpxchg (local.get 0) (local.get 0) (i32.wrap_i64 (local.get 1))))
+            (i64.xor (i64.extend_i32_u (i32.atomic.rmw8.cmpxchg_u (local.get 0) (local.get 0) (local.get 0))))
+            (i64.xor (i64.extend_i32_u (i32.atomic.rmw16.cmpxchg_u offset=2 (local.get 0) (local.get 0) (local.get 0))))
+            (i64.xor (i64.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 1)))
+            (i64.xor (i64.atomic.rmw32.cmpxchg_u (local.get 0) (local.get 1) (local.get 1)))
+            (i64.xor (i64.atomic.rmw8.cmpxchg_u (local.get 0) (local.get 1) (local.get 1))))))" };
+    constexpr auto AtomicUnusedText = std::string_view { R"((module (memory 1 1 shared)
+        (func (param i32 i64)
+            (drop (i32.atomic.rmw.add (local.get 0) (local.get 0)))
+            (drop (i32.atomic.rmw.sub (local.get 0) (local.get 0)))
+            (drop (i32.atomic.rmw.and (local.get 0) (local.get 0)))
+            (drop (i32.atomic.rmw.or offset=4 (local.get 0) (local.get 0)))
+            (drop (i32.atomic.rmw.xor (local.get 0) (local.get 0)))
+            (drop (i32.atomic.rmw.xchg (local.get 0) (local.get 0)))
+            (drop (i64.atomic.rmw.add (local.get 0) (local.get 1)))
+            (drop (i64.atomic.rmw8.sub_u (local.get 0) (local.get 1)))
+            (drop (i32.atomic.rmw16.and_u (local.get 0) (local.get 0)))
+            (drop (i64.atomic.rmw32.xor_u (local.get 0) (local.get 1)))
+            (drop (i32.atomic.rmw.cmpxchg (local.get 0) (local.get 0) (local.get 0))))))" };
+    constexpr auto AtomicUnusedImmediateText = std::string_view { R"((module (memory 1 1 shared)
+        (func (param i32)
+            (drop (i32.atomic.rmw.add (local.get 0) (i32.const 5)))
+            (drop (i32.atomic.rmw.sub (local.get 0) (i32.const -128)))
+            (drop (i32.atomic.rmw8.or_u (local.get 0) (i32.const 200)))
+            (drop (i32.atomic.rmw16.xor_u (local.get 0) (i32.const 0xFFFF)))
+            (drop (i64.atomic.rmw.and offset=8 (local.get 0) (i64.const -2)))
+            (drop (i64.atomic.rmw32.add_u (local.get 0) (i64.const 0xFFFFFFFF)))
+            (drop (i32.atomic.rmw.add (local.get 0) (i32.const 1000)))
+            (drop (i32.atomic.rmw.xchg (local.get 0) (i32.const 1))))))" };
+    constexpr auto StoredReadModifyWriteText = std::string_view { R"((module (memory 1)
+        (func (param i32 i32 i64)
+            (drop (i32.atomic.rmw.add (local.get 0) (local.get 1)))
+            (drop (i64.atomic.rmw.and offset=8 (local.get 0) (local.get 2)))
+            (drop (i32.atomic.rmw.sub (local.get 0) (local.get 1)))
+            (drop (i32.atomic.rmw.or (local.get 0) (local.get 1)))
+            (drop (i64.atomic.rmw.xor (local.get 0) (local.get 2)))
+            (drop (i32.atomic.rmw8.add_u (local.get 0) (local.get 1)))
+            (drop (i64.atomic.rmw16.and_u (local.get 0) (local.get 2)))
+            (drop (i64.atomic.rmw32.sub_u (local.get 0) (local.get 2))))))" };
+    constexpr auto StoredReadModifyWriteImmediateText = std::string_view { R"((module (memory 1)
+        (func (param i32)
+            (drop (i32.atomic.rmw.add (local.get 0) (i32.const 3)))
+            (drop (i32.atomic.rmw.sub offset=4 (local.get 0) (i32.const 100)))
+            (drop (i64.atomic.rmw.or (local.get 0) (i64.const -16)))
+            (drop (i32.atomic.rmw8.xor_u (local.get 0) (i32.const 255)))
+            (drop (i32.atomic.rmw16.and_u (local.get 0) (i32.const 0xFF80)))
+            (drop (i32.atomic.rmw.add (local.get 0) (i32.const 1000))))))" };
+    constexpr auto ReferencesText = std::string_view { R"((module (type $f (func)) (type $s (struct))
+        (elem declare func $g)
+        (global $fr (mut funcref) (ref.null func)) (global $xr (mut externref) (ref.null extern))
+        (global $ar (mut anyref) (ref.null any)) (global $fs (mut (ref null $f)) (ref.null $f))
+        (global $ss (mut (ref null $s)) (ref.null $s))
+        (func (param anyref eqref i31ref externref funcref i32) (result i32)
+            (global.set $fr (ref.null func)) (global.set $xr (ref.null extern)) (global.set $ar (ref.null any))
+            (global.set $fs (ref.null $f)) (global.set $ar (ref.null none)) (global.set $ss (ref.null $s))
+            (global.set $fr (ref.func $g))
+            (global.set $ar (ref.i31 (local.get 5)))
+            (global.set $ar (any.convert_extern (local.get 3))) (global.set $xr (extern.convert_any (local.get 0)))
+            (i32.add (ref.is_null (local.get 0)) (ref.is_null (local.get 4)))
+            (i32.add (ref.eq (local.get 1) (local.get 1)))
+            (i32.add (i31.get_s (local.get 2)))
+            (i32.add (i31.get_u (local.get 2))))
+        (func $g)))" };
+    constexpr auto DispatchText = std::string_view { R"((module (type $t (func (param i32) (result i32)))
+        (type $u (func (param i64) (result i32)))
+        (table 2 funcref)
+        (func (type $t) (i32.add (call_indirect (type $t) (local.get 0) (local.get 0))
+                                 (call_indirect (type $u) (i64.const 1) (local.get 0))))))" };
+    constexpr auto TablesText = std::string_view { R"((module (table $t 2 funcref) (table $e 3 externref)
+        (table $w i64 4 funcref)
+        (func (param i32 funcref externref i64) (result i64)
+            (table.set $t (local.get 0) (local.get 1)) (table.set $e (local.get 0) (local.get 2))
+            (table.set $w (local.get 3) (local.get 1))
+            (drop (table.get $e (local.get 0))) (drop (table.get $w (local.get 3)))
+            (i64.add (i64.extend_i32_u (i32.add (table.size $t) (table.size $e))) (table.size $w)))))" };
+    constexpr auto GlobalsText = std::string_view { R"((module
+        (global $a (mut i32) (i32.const 0)) (global $b (mut i64) (i64.const 0))
+        (global $c (mut f32) (f32.const 0)) (global $d (mut f64) (f64.const 0))
+        (global $v (mut v128) (v128.const i64x2 0 0)) (global $r (mut funcref) (ref.null func))
+        (global $x (mut externref) (ref.null extern))
+        (func (param i32 i64 f32 f64 v128 funcref externref)
+            (global.set $a (local.get 0)) (global.set $b (local.get 1)) (global.set $c (local.get 2))
+            (global.set $d (local.get 3)) (global.set $v (local.get 4)) (global.set $r (local.get 5))
+            (global.set $x (local.get 6))
+            (drop (global.get $a)) (drop (global.get $b)) (drop (global.get $c)) (drop (global.get $d))
+            (drop (global.get $v)) (drop (global.get $r)) (drop (global.get $x)))))" };
+    constexpr auto FieldsText = std::string_view { R"((module
+        (type $s (struct (field (mut i32)) (field (mut i64)) (field (mut i8)) (field (mut i16)) (field (mut f64))
+                         (field (mut anyref)) (field (mut v128)) (field (mut f32))))
+        (func (param (ref $s) i32 i64 anyref f64 v128 f32) (result i32)
+            (struct.set $s 0 (local.get 0) (local.get 1)) (struct.set $s 1 (local.get 0) (local.get 2))
+            (struct.set $s 2 (local.get 0) (local.get 1)) (struct.set $s 3 (local.get 0) (local.get 1))
+            (struct.set $s 4 (local.get 0) (local.get 4)) (struct.set $s 5 (local.get 0) (local.get 3))
+            (struct.set $s 6 (local.get 0) (local.get 5)) (struct.set $s 7 (local.get 0) (local.get 6))
+            (drop (struct.get $s 1 (local.get 0))) (drop (struct.get_s $s 2 (local.get 0)))
+            (drop (struct.get_u $s 3 (local.get 0))) (drop (struct.get_s $s 3 (local.get 0)))
+            (drop (struct.get_u $s 2 (local.get 0))) (drop (struct.get $s 4 (local.get 0)))
+            (drop (struct.get $s 5 (local.get 0))) (drop (struct.get $s 6 (local.get 0)))
+            (drop (struct.get $s 7 (local.get 0)))
+            (struct.get $s 0 (local.get 0)))))" };
+    constexpr auto TwoFieldsText = std::string_view { R"((module
+        (type $s (struct (field i32) (field i64)))
+        (func (param (ref $s)) (result i64)
+            (i64.add (i64.extend_i32_u (struct.get $s 0 (local.get 0))) (struct.get $s 1 (local.get 0))))))" };
+    constexpr auto NullableFieldText = std::string_view { R"((module
+        (type $s (struct (field (mut i32))))
+        (func (param (ref null $s) (ref null $s)) (result i32)
+            (struct.set $s 0 (local.get 1) (struct.get $s 0 (local.get 0)))
+            (struct.get $s 0 (local.get 1)))))" };
+    constexpr auto ArraysText = std::string_view { R"((module (type $a (array (mut i32))) (type $b (array (mut i8)))
+        (type $q (array (mut i64)))
+        (func (param (ref $a) i32 (ref $b) (ref $q) i64) (result i32)
+            (array.set $a (local.get 0) (local.get 1) (local.get 1))
+            (array.set $b (local.get 2) (local.get 1) (local.get 1))
+            (array.set $q (local.get 3) (local.get 1) (local.get 4))
+            (drop (array.len (local.get 0))) (drop (array.len (local.get 2)))
+            (drop (array.get_s $b (local.get 2) (local.get 1)))
+            (drop (array.get $q (local.get 3) (local.get 1)))
+            (array.get_u $b (local.get 2) (local.get 1)))))" };
+    constexpr auto ArrayCopyText = std::string_view { R"((module (type $a (array (mut i32))) (type $b (array (mut i8)))
+        (func (param (ref $a) (ref $a) i32 (ref $b)) (result i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 2) (local.get 2))
+            (array.copy $b $b (local.get 3) (local.get 2) (local.get 3) (i32.const 1) (local.get 2))
+            (array.len (local.get 0)))))" };
+    constexpr auto BulkArrayText = std::string_view { R"((module (type $a (array (mut i32))) (type $f (array (mut funcref)))
+        (data $d "\01\02\03\04\05\06\07\08")
+        (elem $e func 0)
+        (func (param (ref $a) i32 (ref $f))
+            (array.fill $a (local.get 0) (local.get 1) (local.get 1) (local.get 1))
+            (array.init_data $a $d (local.get 0) (local.get 1) (local.get 1) (local.get 1))
+            (array.init_elem $f $e (local.get 2) (local.get 1) (local.get 1) (local.get 1)))))" };
+    constexpr auto AllocationsText = std::string_view { R"((module
+        (type $s (struct (field (mut i32)) (field (mut i64))))
+        (type $e (struct))
+        (type $a (array (mut i32)))
+        (data $d "\01\02\03\04\05\06\07\08")
+        (func (param i32 i64) (result anyref)
+            (drop (struct.new $s (local.get 0) (local.get 1)))
+            (drop (struct.new_default $s))
+            (drop (struct.new $e))
+            (drop (array.new $a (local.get 0) (local.get 0)))
+            (drop (array.new_default $a (local.get 0)))
+            (drop (array.new_fixed $a 3 (local.get 0) (local.get 0) (local.get 0)))
+            (drop (array.new_data $a $d (local.get 0) (local.get 0)))
+            (struct.new_default $s))))" };
+    constexpr auto CastsText = std::string_view { R"((module
+        (type $s (sub (struct (field i32)))) (type $t (sub $s (struct (field i32) (field i64)))) (type $f (func))
+        (type $a (array i8))
+        (func (param anyref funcref eqref) (result i32)
+            (drop (ref.test (ref $s) (local.get 0))) (drop (ref.test (ref null $t) (local.get 0)))
+            (drop (ref.test i31ref (local.get 0))) (drop (ref.test (ref eq) (local.get 0)))
+            (drop (ref.test (ref null struct) (local.get 0))) (drop (ref.test (ref array) (local.get 2)))
+            (drop (ref.test (ref $a) (local.get 2))) (drop (ref.test (ref $f) (local.get 1)))
+            (drop (ref.test (ref null $f) (local.get 1))) (drop (ref.test (ref none) (local.get 0)))
+            (drop (ref.cast (ref null $s) (local.get 0)))
+            (ref.test (ref any) (local.get 0)))))" };
+    return {
+        { "memory", "loads on", Load, on, LoadsText },
+        { "memory", "loads off", Load, off, LoadsText },
+        { "memory", "loads parity on", Load, on, LoadsText, parity },
+        { "memory", "loads parity off", Load, off, LoadsText, parity },
+        { "memory", "loads capped on", Load, on, LoadsText, capped },
+        { "memory", "loads avx2", Load, on, LoadsText, GuardLayout::None, "AVX2" },
+        { "memory", "loads64 on", Load, on, Loads64Text },
+        { "memory", "loads64 parity", Load, on, Loads64Text, parity },
+        { "memory", "stores on", Store, on, StoresText },
+        { "memory", "stores off", Store, off, StoresText },
+        { "memory", "stores parity", Store, on, StoresText, parity },
+        { "memory", "stores capped", Store, on, StoresText, capped },
+        { "memory", "stores avx2", Store, on, StoresText, GuardLayout::None, "AVX2" },
+        { "memory", "store immediates on", StoreImmediate, on, StoreImmediatesText },
+        { "memory", "store immediates parity", StoreImmediate, on, StoreImmediatesText, parity },
+        { "memory", "second memory on", MemoryBase, on, SecondMemoryText },
+        { "memory", "second memory bound", MemoryBound, off, SecondMemoryText },
+        { "memory", "second memory parity", MemoryBase, on, SecondMemoryText, parity },
+        { "memory", "shared memory size", SharedMemorySize, on, SharedSizeText },
+        { "atomic", "atomic accesses", AtomicStore, on, AtomicAccessesText },
+        { "atomic", "atomic accesses off", AtomicLoad, off, AtomicAccessesText },
+        { "atomic", "atomic fence", Fence, on, AtomicAccessesText },
+        { "atomic", "atomic rmw 32", AtomicReadModifyWrite, on, AtomicReadModifyWrite32Text },
+        { "atomic", "atomic rmw 64", AtomicReadModifyWrite, on, AtomicReadModifyWrite64Text },
+        { "atomic", "atomic rmw 64 off", AtomicReadModifyWrite, off, AtomicReadModifyWrite64Text },
+        { "atomic", "atomic cmpxchg", AtomicCompareExchange, on, AtomicCompareExchangeText },
+        { "atomic", "atomic unused", AtomicUnusedReadModifyWrite, on, AtomicUnusedText },
+        { "atomic", "atomic unused immediate", AtomicUnusedReadModifyWriteImmediate, on, AtomicUnusedImmediateText },
+        { "atomic", "stored rmw", StoreReadModifyWrite, on, StoredReadModifyWriteText },
+        { "atomic", "stored rmw parity", StoreReadModifyWrite, on, StoredReadModifyWriteText, parity },
+        { "atomic", "stored rmw immediate", StoreReadModifyWriteImmediate, on, StoredReadModifyWriteImmediateText },
+        { "atomic", "stored rmw immediate capped", StoreReadModifyWriteImmediate, on, StoredReadModifyWriteImmediateText, capped },
+        { "reference", "references", RefNull, on, ReferencesText },
+        { "reference", "references func", RefFunc, off, ReferencesText },
+        { "reference", "references is null", RefIsNull, on, ReferencesText },
+        { "reference", "references eq", RefEq, on, ReferencesText },
+        { "reference", "references i31", RefI31, on, ReferencesText },
+        { "reference", "references i31 get", I31Get, on, ReferencesText },
+        { "reference", "references convert", ConvertView, on, ReferencesText },
+        { "reference", "dispatch type", TypeId, on, DispatchText },
+        { "reference", "dispatch type id", TypeId, off, DispatchText },
+        { "table access", "tables on", StoreTableElement, on, TablesText },
+        { "table access", "tables off", StoreTableElement, off, TablesText },
+        { "table access", "tables load", LoadTableElement, on, TablesText },
+        { "table access", "tables size", TableSize, on, TablesText },
+        { "global", "globals", LoadGlobal, on, GlobalsText },
+        { "global", "globals stored", StoreGlobal, on, GlobalsText },
+        { "gc", "fields on", LoadField, on, FieldsText },
+        { "gc", "fields off", StoreField, off, FieldsText },
+        { "gc", "fields heap", HeapBase, on, FieldsText },
+        { "gc", "two fields", LoadField, on, TwoFieldsText },
+        { "gc", "nullable field", StoreField, on, NullableFieldText },
+        { "gc", "arrays on", ArrayLength, on, ArraysText },
+        { "gc", "arrays off", ArrayLength, off, ArraysText },
+        { "gc", "array copy on", CopyArrayInline, on, ArrayCopyText },
+        { "gc", "array copy off", CopyArrayInline, off, ArrayCopyText },
+        { "gc", "bulk arrays", BulkArray, on, BulkArrayText },
+        { "gc", "allocations", ReserveObject, on, AllocationsText },
+        { "gc", "allocations array", ReserveArray, on, AllocationsText },
+        { "gc", "allocations stub", AllocateStruct, on, AllocationsText },
+        { "gc", "allocations stub array", AllocateArray, on, AllocationsText },
+        { "gc", "allocations windows", AllocateStruct, on, AllocationsText, GuardLayout::None, {}, OperatingSystemAbi::Windows },
+        { "gc", "casts on", TestCast, on, CastsText },
+        { "gc", "casts off", TestCast, off, CastsText },
+    };
+    // clang-format on
 }
 
 /// Every text case.
@@ -434,7 +793,7 @@ std::vector<TextCase> textCases()
         (func (param i32) (result i32) (i32.wrap_i64 (i64.atomic.load offset=13 (local.get 0))))))" };
     constexpr auto Atomic8Text = std::string_view { R"((module (memory 1)
         (func (param i32) (result i32) (i32.atomic.load8_u offset=3 (local.get 0)))))" };
-    return {
+    auto cases = std::vector<TextCase> {
         { "table", "table get on", CheckTable, on, TableGetText },
         { "table", "table get off", CheckTable, off, TableGetText },
         { "table", "table get i64 on", CheckTable, on, TableGet64Text },
@@ -458,6 +817,8 @@ std::vector<TextCase> textCases()
         { "alignment", "atomic byte offset 3", CheckAlignment, on, Atomic8Text },
     };
     // clang-format on
+    std::ranges::copy(accessTextCases(), std::back_inserter(cases));
+    return cases;
 }
 
 /// Checks every text case of @p family against the old emitters' function.
@@ -1172,11 +1533,19 @@ auto const OldGuardEmissions = std::to_array<OldEmission>({
 #include "testing/OldGuardEmissions.inc"
 });
 
-/// The old emission of the case @p name, if OldEmissions or OldGuardEmissions has it.
+/// What the old emitters of the accesses, the atomics and the references selected for their text cases
+/// (accessTextCases()), captured from the tree before any of their rows was converted
+/// (X86_64Steps.captureOldAccessEmissions).
+constexpr auto OldAccessEmissions = std::to_array<OldEmission>({
+#include "testing/OldAccessEmissions.inc"
+});
+
+/// The old emission of the case @p name, if OldEmissions, OldGuardEmissions or OldAccessEmissions has it.
 std::optional<std::string_view> findOldEmission(std::string_view name)
 {
-    for (auto const& table:
-         { std::span<OldEmission const>(OldEmissions), std::span<OldEmission const>(OldGuardEmissions) })
+    for (auto const& table: { std::span<OldEmission const>(OldEmissions),
+                              std::span<OldEmission const>(OldGuardEmissions),
+                              std::span<OldEmission const>(OldAccessEmissions) })
         if (auto const row = std::ranges::find(table, name, &OldEmission::name); row != table.end())
             return row->text;
     return std::nullopt;
@@ -2940,6 +3309,27 @@ TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
     }
 }
 
+TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldAccessEmissions for every access text case
+    // the tables lack: run on the tree before an access row is converted, and appended to
+    // testing/OldAccessEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& text: accessTextCases())
+    {
+        if (findOldEmission(text.name))
+            continue;
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of OldVectorEmissions for every vector case it
@@ -3271,6 +3661,80 @@ TEST_CASE("X86_64Steps.alignmentGuardsEmitTheOldCode")
     // checkAlignment of atomic loads at offsets whose low bits are 0 (the index tested alone) and not (a lea
     // first), and of a byte, which needs none: each function as the C++ emitters selected it.
     checkTextFamily("alignment");
+}
+
+TEST_CASE("X86_64Steps.memoryAccessesEmitTheOldCode")
+{
+    // Every load and store form (each type, width and extension, a V128's under SSE2 and AVX2, a 64-bit
+    // memory's), the stores of a constant, a second memory's base and bound and a shared memory's size,
+    // Spectre on and off, every access checked and under the x64-zen5-guard-parity and -capped goldens'
+    // layouts: each function as the C++ emitters selected it.
+    checkTextFamily("memory");
+}
+
+TEST_CASE("X86_64Steps.atomicFamiliesEmitTheOldCode")
+{
+    // A shared memory's atomic loads, stores and fence, every read-modify-write at every width with its
+    // result used (lock xadd, xchg, the compare-exchange loop) and unused (lock add, sub, and, or, xor; of a
+    // register and of an imm8), the compare-exchanges, and an unshared memory's read-modify-writes folded
+    // into one instruction in memory (StoredReadModifyWrite, of a register and of an imm8): each function as
+    // the C++ emitters selected it.
+    checkTextFamily("atomic");
+}
+
+TEST_CASE("X86_64Steps.referencesEmitTheOldCode")
+{
+    // ref.null of each heap type, ref.func, ref.is_null, ref.eq, ref.i31, i31.get_s and i31.get_u,
+    // any.convert_extern and extern.convert_any, and call_indirect's type identifiers: each function as the
+    // C++ emitters selected it.
+    checkTextFamily("reference");
+}
+
+TEST_CASE("X86_64Steps.tableAccessesEmitTheOldCode")
+{
+    // table.set, table.get and table.size of a funcref, an externref and a 64-bit table, Spectre on and off:
+    // each function as the C++ emitters selected it.
+    checkTextFamily("table access");
+}
+
+TEST_CASE("X86_64Steps.globalsEmitTheOldCode")
+{
+    // global.get and global.set of every value type, a reference's two words included: each function as the
+    // C++ emitters selected it.
+    checkTextFamily("global");
+}
+
+TEST_CASE("X86_64Steps.garbageCollectionEmitsTheOldCode")
+{
+    // struct.get and struct.set of every field type (packed ones sign- and zero-extended), array.len,
+    // array.get and array.set, array.copy, array.fill and the array inits, struct and array allocations
+    // (under System V and the Microsoft x64 convention) and the casts, abstract and concrete, Spectre on and
+    // off: each function as the C++ emitters selected it.
+    checkTextFamily("gc");
+}
+
+TEST_CASE("X86_64Steps.secondFieldAccessReusesTheCheck")
+{
+    // Review Focus 2 of #528's stages 3 to 7: two struct.gets of one object in one block check the object
+    // once. The second takes the first's half-relative offset from the block's memo (CheckedObject) and only
+    // extends its reach: one shr of the reference's address, one sub of the half's start, two reach checks.
+    auto const cases = textCases();
+    auto const twoFields = std::ranges::find(cases, std::string_view { "two fields" }, &TextCase::name);
+    REQUIRE(twoFields != cases.end());
+    auto const selected = selectedOf(*twoFields);
+    auto const text = textOf(*selected->function);
+    CHECK(text == oldEmissionOf("two fields"));
+    auto const count = [&text](std::string_view needle) {
+        auto found = 0;
+        for (auto position = text.find(needle); position != std::string::npos;
+             position = text.find(needle, position + 1))
+            ++found;
+        return found;
+    };
+    CHECK(count("Shr64RI8") == 1);
+    CHECK(count("Sub32RR") == 1);
+    CHECK(count("trap-if #7 #28") == 2);
+    CHECK(selected->statistics.hitsOf(SelectionRowId::LoadField) == 2);
 }
 
 TEST_CASE("X86_64Steps.checkTableClampIsTheTrapCondition")
