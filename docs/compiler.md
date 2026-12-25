@@ -1519,6 +1519,14 @@ target or instruction form is a matter of rows.
   carried through the iterations (the carry takes the body's `next` register at the end of an iteration that
   defines it), and one defined before the loop may be rewritten in place (`UseDef`). A `ForEach` emits nothing and
   is no provider.
+- **Shuffles** (#537). Each target's `ShufflePatterns.def` matches a shuffle's sixteen lane indices against its rows;
+  the match's shape picks, by the target's `ShuffleShapeTable`, the `StepRows.def` row that emits it (arm64's `tbl`
+  rows also name the table indices they load), so a shuffle is a row of data, and
+  `shufflePatternGuaranteesHold` checks each row's shape predicate.
+- **Stub calls** (#528's E6). `stubCall(Name)` names a row of the target's `StubRows.def`: the runtime stub, the
+  words it passes (the operation's code, operands, immediates, constants; a v128 operand by halves, a float by its
+  bits) and what it gives (a value, a v128 joined from two halves, a float's bits): x86-64's rounding without
+  SSE4.1, its fused multiply-add without FMA and its swizzle without SSSE3.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one
@@ -1532,6 +1540,14 @@ target or instruction form is a matter of rows.
   trap condition, and what it gives there (`clampedResult`; `clampWhen` for a clamp on a condition of its own), which each target's `guardsClampExactlyWhereTheirMeaningsTrap` holds its rows to), and per
   instruction in each target's `Meanings.def` (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
   an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
+  SIMD meanings are per lane (`OperationMeaningsSimd.def`); a float's (`OperationMeaningsFloat.def`) is exact on
+  bits where Wasm is (abs, neg, copysign, constants, `canonicalizeNan`, the checked truncations' traps, from
+  `intermediate/TruncationBounds.hpp`) and an `Apply` of a `numerics` kernel elsewhere. Each float row has a
+  `NanRule`: `Exact`, or `AnyNan`, whose row states the predicate a result must meet (a NaN lane any NaN). A relaxed
+  operation has a row per `numerics/RelaxedResults.hpp` choice (`ISOLINE_RELAXED_OPERATION_MEANING`,
+  `ISOLINE_RELAXED_FLOAT_OPERATION_MEANING`): its deterministic operation at the text's deterministic profile, its
+  production operation at each choice a target's `RelaxedChoices.hpp` names, which is what that target's row is
+  checked against (the truncations' choice 1, say, x86-64's indefinite 0x80000000 for a NaN or out of range).
 - **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
   rows that still name a C++ emitter, those without a meaning, and (`[provider]`) the providers that emit code:
   the file names exactly what the tables compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
