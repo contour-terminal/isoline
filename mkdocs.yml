@@ -121,6 +121,7 @@ nav:
       - The C API: reference/c-api.md
       - Conformance: reference/conformance.md
       - Cross-compiling: reference/cross-compiling.md
+      - Stability and versions: reference/stability.md
   - Internals:
       - The component model: internals/component-model.md
   # Each announcement, docs/announcements/<slug>.md, is a page here that includes it: news/<slug>.md, a row right

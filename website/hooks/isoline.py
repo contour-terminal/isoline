@@ -56,6 +56,7 @@ DOCUMENTS = {
     "internals/component-model.md": "docs/design/component-model.md",
     "reference/conformance.md": "docs/conformance.md",
     "reference/cross-compiling.md": "docs/cross-compiling.md",
+    "reference/stability.md": "docs/stability.md",
 }
 
 ## The repository's documents (docs/*.md) the site does not show, each with why; a page's link to one leads to it on
