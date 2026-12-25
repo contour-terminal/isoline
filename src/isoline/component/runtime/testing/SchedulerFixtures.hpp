@@ -100,6 +100,8 @@ class FakeCompletions final: public IHostCompletions
         return onWait ? onWait() : std::expected<void, CallError> {};
     }
 
+    [[nodiscard]] isoline::runtime::MonotonicTime now() const noexcept override { return clock; }
+
     void wake() noexcept override
     {
         wakes.fetch_add(1, std::memory_order_acq_rel);
@@ -122,6 +124,7 @@ class FakeCompletions final: public IHostCompletions
     SuspendedWaits lastSuspended {};   ///< What the last wait was told of the suspended waits.
     std::atomic<uint32_t> wakes { 0 }; ///< How often wake() was called, from any thread.
     std::function<std::expected<void, CallError>()> onWait {}; ///< What a wait does; null: nothing.
+    isoline::runtime::MonotonicTime clock {};                  ///< What now() reads; a test advances it.
 };
 
 /// The usable stack of the test fibers.

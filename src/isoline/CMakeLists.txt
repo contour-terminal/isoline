@@ -730,11 +730,6 @@ isoline_add_module(
                    ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD
                    ISOLINE_RUNTIME_COLD)
 
-# The C API, a library of its own over isoline_core, with its own C++ tests (src/isoline/c/).
-if(ISOLINE_C_API)
-    add_subdirectory(c)
-endif()
-
 if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,
     # except in the directories whose tests link a target of their own and build their own binary, their
@@ -1572,6 +1567,11 @@ endif()
 add_subdirectory(component)
 # The WASI 0.3 host (isoline::wasi, P14a), on the component model.
 add_subdirectory(wasi)
+# The C API, a library of its own over isoline_core and the component model, with its own C++ tests
+# (src/isoline/c/): after them, since it links them.
+if(ISOLINE_C_API)
+    add_subdirectory(c)
+endif()
 
 # The exhaustive enum-table checks, only where reflection is native: one translation unit per scope, each
 # over its libraries' headers, installed or private, but the test helpers' and the checks' own, against

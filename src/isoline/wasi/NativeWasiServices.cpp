@@ -107,6 +107,21 @@ WasiServices NativeWasiServices::services(ICallRecorder* recorder) noexcept
 std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWasiServices(
     core::net::EventLoop& loop, core::async::IExecutor& blocking, NativeNetworkOptions network)
 {
+    auto const handles = core::net::processStandardHandles();
+    return makeNativeWasiServices(loop,
+                                  blocking,
+                                  core::net::openStandardStreams(loop, blocking, handles),
+                                  terminalsOf(handles),
+                                  std::move(network));
+}
+
+std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWasiServices(
+    core::net::EventLoop& loop,
+    core::async::IExecutor& blocking,
+    core::net::StandardStreams streams,
+    TerminalPresence terminals,
+    NativeNetworkOptions network)
+{
     auto fileSystem =
         core::fs::makeNativeDescriptorFileSystem(loop, blocking, systemWallClock(), core::systemRandom());
     if (!fileSystem)
@@ -115,13 +130,8 @@ std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWas
                                                   .subject = fileSystem.error().toString(),
                                                   .cause = fileSystem.error() } };
     // uncovered-end(no-native-file-system)
-    auto const handles = core::net::processStandardHandles();
-    return std::make_unique<NativeWasiServices>(loop,
-                                                blocking,
-                                                std::move(*fileSystem),
-                                                core::net::openStandardStreams(loop, blocking, handles),
-                                                terminalsOf(handles),
-                                                std::move(network));
+    return std::make_unique<NativeWasiServices>(
+        loop, blocking, std::move(*fileSystem), std::move(streams), terminals, std::move(network));
 }
 
 std::unique_ptr<NativeWasiServices> makeNativeWasiServices(core::net::EventLoop& loop,

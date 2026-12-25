@@ -11,6 +11,8 @@
 # The network (P14b D3) is one row more, with the sources it exempts: only the policed seams open sockets, and
 # only the composition point builds a resolver over the operating system's; every other source reaches the network
 # through WasiServices::sockets and WasiServices::resolver. A row of seamRows is "exempt sources@pattern@what".
+# wasi:http's ComponentNetwork is the http network's composition point (moved out of the CLI for the C API): the
+# system connector it puts behind the policed one dials the literal addresses that one resolved, and nothing else.
 
 set(bannedRows
     "std::chrono::system_clock::now|the wall clock"
@@ -28,8 +30,9 @@ set(bannedRows
 
 set(seamRows
     "/policy/PolicedSocketFactory\\.cpp$@openTcpSocket|openAsyncDatagramSocket|openUdpSocket|openSharedPortUdpSocket|net::listen\\(|net::connect\\(@a socket past the policed factory"
-    "/NativeWasiServices\\.cpp$@ExecutorAddressResolver|ThreadedAddressResolver|InlineAddressResolver|SystemAddressResolver|defaultAddressResolver@a resolver past the policed one"
-    "/policy/PolicedConnector\\.cpp$@makeConnector@a connection past the policed connector")
+    "/NativeWasiServices\\.cpp$@ExecutorAddressResolver|ThreadedAddressResolver|SystemAddressResolver|defaultAddressResolver@a resolver past the policed one"
+    "/NativeWasiServices\\.cpp$|/http/ComponentNetwork\\.hpp$@InlineAddressResolver@a resolver past the policed one"
+    "/policy/PolicedConnector\\.cpp$|/http/ComponentNetwork\\.cpp$@makeConnector@a connection past the policed connector")
 
 file(GLOB_RECURSE sources "${ROOT}/*.cpp" "${ROOT}/*.hpp")
 set(findings "")

@@ -2,7 +2,6 @@
 #include <isoline/cli/ComponentRun.hpp>
 
 #include <core/async/Task.hpp>
-#include <core/async/ThreadPoolExecutor.hpp>
 #include <core/net/EventLoop.hpp>
 
 #include <algorithm>
@@ -32,13 +31,15 @@
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/wasi/BlockingExecutor.hpp>
 #include <isoline/wasi/CallRecorder.hpp>
+#include <isoline/wasi/CommandRun.hpp>
 #include <isoline/wasi/NativeWasiServices.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
-#include <isoline/wasi/generated/BoundFunctions.hpp>
+#include <isoline/wasi/http/ComponentNetwork.hpp>
 #include <isoline/wasi/http/WasiHttp.hpp>
 #include <isoline/wasi/policy/KeyDirectoryGuard.hpp>
 
@@ -49,137 +50,49 @@ namespace
 {
     namespace componentApi = component::api;
 
-    /// The export a wasi:cli/command component runs by (D10).
-    constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.2#run" };
-
-    /// The start of the name of the interface a wasi:cli/command component exports.
-    constexpr auto CommandInterface = std::string_view { "wasi:cli/run@" };
-
     /// The start of the name of the interface a wasi:http service exports, which `serve` runs (P14b D9).
     constexpr auto ServiceInterface = std::string_view { "wasi:http/handler@" };
 
-    /// The run export as the bound-function table spells it, which the call log records.
-    constexpr auto RunExportPath = std::string_view { "wasi:cli/run#run" };
-
-    /// The threads the WASI services' blocking calls run on: a blocking read of standard input holds one for
-    /// as long as nobody types (core::net::openStandardStreams() asks for two at least).
-    constexpr auto WasiBlockingThreads = std::size_t { 2 };
-
-    /// What `run`'s result case exits with (D10): one row per case of `result`.
-    struct RunResultRow
-    {
-        uint32_t caseIndex; ///< The case of `result` the guest returned.
-        ExitCode status;    ///< The process's exit status.
-    };
-
-    /// `ok` is 0, `err` is 1.
-    constexpr auto RunResultRows = std::to_array<RunResultRow>({
-        { .caseIndex = 0, .status = ExitCode::Success },
-        { .caseIndex = 1, .status = ExitCode { 1 } },
-    });
-
-    /// The longest the drive waits on the loop between two turns of a store that awaits the host.
-    constexpr auto MaxHostWait = std::chrono::microseconds { 1000 };
-
-    /// The first wait after a store found nothing ready; each further one doubles, up to MaxHostWait.
-    constexpr auto FirstHostWait = std::chrono::microseconds { 16 };
-
-    /// How many threads the store resumes in a row before the loop gets a turn.
-    constexpr auto RunsPerLoopTurn = 64;
-
-    /// How driving a call ended.
-    enum class DriveState : uint8_t
-    {
-        Resolved, ///< The call resolved: returned, cancelled, or failed with its store.
-        Failed,   ///< A turn of the store failed (DriveEnd::failure).
-        Stuck,    ///< The call runs, and nothing can move it on: the guest waits for nothing.
-    };
-
-    /// How driving a call ended, and the failure of a Failed one.
-    struct DriveEnd
-    {
-        DriveState state = DriveState::Resolved;                    ///< How.
-        std::optional<componentApi::ComponentCallError> failure {}; ///< What a turn of the store failed with.
-    };
+    /// The longest the run waits between two looks at the pumps it spawned, after its store is gone.
+    constexpr auto PumpDrainPoll = std::chrono::microseconds { 1000 };
 
     /// How long the run waits, after its store is gone, for the pumps it spawned on the loop to end.
     constexpr auto PumpDrainDeadline = std::chrono::seconds { 5 };
 
-    /// Turns the store's loop until @p call resolves, giving the event loop a turn whenever the store awaits
-    /// the host (its completions arrive there) and every RunsPerLoopTurn threads it resumed. P12 has no wake
-    /// of the event loop on a host completion yet, so a store that awaits the host is polled, at most every
-    /// MaxHostWait. Runs on the loop's thread: the WASI host's resumptions are the store's there
-    /// (requireStoreOnLoopThread()).
-    [[nodiscard]] core::async::Task<DriveEnd> driveCall(core::net::EventLoop* loop,
-                                                        componentApi::ComponentStore* store,
-                                                        componentApi::PendingCall const* call)
+    /// The failure a command's outcome is, or nothing where the guest decided its exit status (set in
+    /// @p status).
+    /// @param outcome What the run ended in.
+    /// @param input The component's path, for diagnostics.
+    /// @param status Where the guest's exit status goes.
+    /// @return Nothing; or the failure.
+    [[nodiscard]] std::expected<void, Failure> outcomeFailure(wasi::CommandOutcome const& outcome,
+                                                              std::string_view input,
+                                                              std::optional<ExitCode>* status)
     {
-        auto wait = std::chrono::microseconds { 0 };
-        auto runs = 0;
-        while (call->state() == componentApi::PendingState::Running)
+        auto const message = [&] {
+            return outcome.failure.value_or(componentApi::ComponentCallError {}).message();
+        };
+        switch (outcome.end)
         {
-            auto const ticked = store->tick();
-            if (!ticked)
-                co_return DriveEnd { .state = DriveState::Failed, .failure = ticked.error() };
-            switch (*ticked)
-            {
-                case componentApi::TickResult::Ran:
-                    wait = std::chrono::microseconds { 0 };
-                    if (++runs < RunsPerLoopTurn)
-                        continue;
-                    runs = 0;
-                    co_await loop->delay(std::chrono::microseconds { 0 });
-                    continue;
-                case componentApi::TickResult::AwaitingHost:
-                    co_await loop->delay(wait);
-                    wait = std::min(std::max(wait * 2, FirstHostWait), MaxHostWait);
-                    continue;
-                case componentApi::TickResult::Idle: co_return DriveEnd { .state = DriveState::Stuck };
-            }
+            case wasi::CommandEnd::Returned:
+            case wasi::CommandEnd::ExitRequested: *status = ExitCode { outcome.exitCode }; return {};
+            case wasi::CommandEnd::Trapped:
+                return fail(Refusal::Trapped, std::format("{}: trap: {}", input, message()));
+            case wasi::CommandEnd::HostFailure:
+                return fail(Refusal::HostFailure, std::format("isoline: host failure: {}", message()));
+            case wasi::CommandEnd::NoResult:
+                return fail(
+                    Refusal::HostFailure,
+                    std::format("isoline: host failure: {} returned no result", wasi::CommandRunExport));
+            case wasi::CommandEnd::Stuck:
+                return fail(Refusal::HostFailure,
+                            std::format("isoline: host failure: {} waits for nothing that can happen",
+                                        wasi::CommandRunExport));
         }
-        co_return DriveEnd {};
-    }
-
-    /// Records the run export as reached, as the generated export binder would (D11).
-    void recordRunExport(wasi::ICallRecorder* recorder)
-    {
-        if (recorder == nullptr)
-            return;
-        auto const functions = wasi::generated::boundFunctions();
-        auto const found =
-            std::ranges::find_if(functions, [](componentApi::typed::BoundFunction const& function) {
-                return function.path == RunExportPath
-                       && function.direction == componentApi::typed::BindingDirection::Export;
-            });
-        if (found != functions.end())
-            recorder->reached(*found);
-    }
-
-    /// The outcome of a call that ended where the guest asked to exit: its exit status.
-    /// @param status Where the exit status goes.
-    /// @param code The status the guest asked for.
-    /// @return Nothing: the run did what it was asked.
-    [[nodiscard]] std::expected<void, Failure> exitAsked(std::optional<ExitCode>* status, ExitCode code)
-    {
-        *status = code;
-        return {};
-    }
-
-    /// The outcome of a call that failed: the guest's exit status where it asked for one, else the failure.
-    [[nodiscard]] std::expected<void, Failure> failedOutcome(componentApi::ComponentCallError const& error,
-                                                             wasi::WasiContext const& wasi,
-                                                             std::string_view input,
-                                                             std::optional<ExitCode>* status)
-    {
-        if (auto const request = wasi.exitRequest())
-            return exitAsked(status, ExitCode { request->code });
-        using enum componentApi::ComponentCallFailure;
-        if (error.failure == Trap || error.failure == Interrupted)
-            return fail(Refusal::Trapped, std::format("{}: trap: {}", input, error.message()));
-        // A host function's failure, or a refusal of the call itself.
-        // uncovered-begin(call-failed-untrapped)
-        return fail(Refusal::HostFailure, std::format("isoline: host failure: {}", error.message()));
-        // uncovered-end(call-failed-untrapped)
+        // uncovered-begin(command-end-unknown)
+        return fail(Refusal::InternalError,
+                    std::format("{}: error: internal error: unknown command end", input));
+        // uncovered-end(command-end-unknown)
     }
 
     /// What runInStore() runs with; every pointer borrowed, outliving the task.
@@ -196,27 +109,6 @@ namespace
         core::net::EventLoop* loop;                  ///< Where the store is driven.
         std::optional<ExitCode>* status;             ///< Where the guest's exit status goes.
     };
-
-    /// The outcome of a `run` that returned: its result's exit status, or the exit the guest asked for.
-    [[nodiscard]] std::expected<void, Failure> returnedOutcome(componentApi::PendingCall& call,
-                                                               wasi::WasiContext const& wasi,
-                                                               std::optional<ExitCode>* status)
-    {
-        if (auto results = call.takeResults(); results && results->rootCount() == 1)
-        {
-            auto const caseIndex = results->root(0).caseIndex();
-            auto const row = std::ranges::find(RunResultRows, caseIndex, &RunResultRow::caseIndex);
-            *status = row == RunResultRows.end() ? ExitCode { 1 } : row->status;
-            return {};
-        }
-        // wasi:cli/exit ends the call (RunComponent.noResult): a `run` that asked to exit does not return.
-        if (auto const request = wasi.exitRequest())
-            // uncovered-begin(exit-then-returned)
-            return exitAsked(status, ExitCode { request->code });
-        // uncovered-end(exit-then-returned)
-        return fail(Refusal::HostFailure,
-                    std::format("isoline: host failure: {} returned no result", RunExport));
-    }
 
     /// Instantiates the component in a store holding @p wasiContext over the WASI host's linker, and calls
     /// its `run` to its end, on the loop's thread. The store, and everything of it, ends with the task.
@@ -246,12 +138,12 @@ namespace
         auto instance = store.instantiate(*run.component, linker);
         if (!instance)
             co_return std::unexpected { instantiateRefusal(instance.error(), input) };
-        auto const function = instance->function(RunExport);
+        auto const function = instance->function(wasi::CommandRunExport);
         if (!function || !*function)
             co_return fail(Refusal::NotACommand,
                            std::format("{}: error: not a wasi:cli/command component: it exports no {}",
                                        input,
-                                       RunExport));
+                                       wasi::CommandRunExport));
         auto callArguments = instance->argumentsFor(**function);
         if (!callArguments)
             // uncovered-begin(arguments-of-its-own-function)
@@ -264,28 +156,15 @@ namespace
             co_return fail(Refusal::NotACommand,
                            std::format("{}: error: not a wasi:cli/command component: {} takes arguments",
                                        input,
-                                       RunExport));
-        recordRunExport(run.recorder);
+                                       wasi::CommandRunExport));
+        wasi::recordRunExport(run.recorder);
         auto pending = store.callAsync(**function, *built);
         if (!pending)
-            co_return failedOutcome(pending.error(), *wasi, input, run.status);
-        auto const end = co_await driveCall(run.loop, &store, &*pending);
-        switch (end.state)
-        {
-            case DriveState::Failed:
-                co_return failedOutcome(
-                    end.failure.value_or(componentApi::ComponentCallError {}), *wasi, input, run.status);
-            case DriveState::Stuck:
-                co_return fail(
-                    Refusal::HostFailure,
-                    std::format("isoline: host failure: {} waits for nothing that can happen", RunExport));
-            case DriveState::Resolved: break;
-        }
-        if (pending->state() != componentApi::PendingState::Returned)
-            // uncovered-begin(resolved-unreturned)
-            co_return failedOutcome(componentApi::ComponentCallError {}, *wasi, input, run.status);
-        // uncovered-end(resolved-unreturned)
-        co_return returnedOutcome(*pending, *wasi, run.status);
+            co_return outcomeFailure(
+                wasi::failedCommandOutcome(pending.error(), wasi->exitRequest()), input, run.status);
+        auto const end = co_await wasi::driveCall(run.loop, &store, &*pending);
+        co_return outcomeFailure(
+            wasi::commandOutcomeOf(end, *pending, wasi->exitRequest()), input, run.status);
     }
 } // namespace
 
@@ -328,7 +207,8 @@ Work runComponent(VerbContext context,
         co_return std::unexpected { componentLoadFailure(component.error(), input) };
     if (arguments.isGiven(VerbOption::PrepareOnly))
         co_return std::expected<void, Failure> {};
-    if (!exportsInterface(*component, CommandInterface) && exportsInterface(*component, ServiceInterface))
+    if (!exportsInterface(*component, wasi::CommandInterface)
+        && exportsInterface(*component, ServiceInterface))
         co_return fail(
             Refusal::NotACommand,
             std::format("{}: error: not a wasi:cli/command component: it serves wasi:http/handler; use "
@@ -343,18 +223,21 @@ Work runComponent(VerbContext context,
 
     // The store's thread is the loop's (Task 17 ruling): the verb runs on it, and drives the store there.
     wasi::requireStoreOnLoopThread(*loop);
-    auto blocking = core::async::ThreadPoolExecutor { WasiBlockingThreads };
-    auto tls = co_await clientTlsFor(context, arguments, &blocking);
+    auto const blocking = wasi::BlockingExecutor::defaultPool();
+    auto tls = co_await clientTlsFor(context, arguments, &blocking->executor());
     if (!tls)
         co_return std::unexpected { std::move(tls.error()) };
-    auto native = wasi::makeNativeWasiServices(
-        *loop, blocking, context.environment.fileSystem, wasi::NativeNetworkOptions { .policy = *policy });
+    auto native = wasi::makeNativeWasiServices(*loop,
+                                               blocking->executor(),
+                                               context.environment.fileSystem,
+                                               wasi::NativeNetworkOptions { .policy = *policy });
     auto log = wasi::CallLog {};
     auto const& logPath = arguments.option(VerbOption::WasiCallLog);
     auto* const recorder = logPath ? &log : nullptr;
     auto const services = native->services(recorder);
     auto const limits = wasi::WasiLimits {};
-    auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
+    auto network =
+        wasi::http::ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
     auto const http = network.services();
     auto const guard =
         wasi::policy::KeyDirectoryGuard { context.environment.fileSystem, *keyDirectory->handle };
@@ -377,7 +260,7 @@ Work runComponent(VerbContext context,
     // must before the services they read and write go.
     auto const deadline = loop->clock().now() + PumpDrainDeadline;
     while (loop->spawnedCount() > spawnedBefore && loop->clock().now() < deadline)
-        co_await loop->delay(MaxHostWait);
+        co_await loop->delay(PumpDrainPoll);
     if (logPath)
         if (auto written = writeCallLog(context, *logPath, log); !written && outcome)
             outcome = std::unexpected { std::move(written.error()) };

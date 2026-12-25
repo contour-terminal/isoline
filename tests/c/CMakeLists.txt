@@ -63,7 +63,7 @@ endforeach()
 #
 # The programs that ask the host for memory no vector or buffer can have, so that a lost bound asks for
 # exabytes, run under the build's memory cap and carry the label memory (cmake/IsolineCappedTest.cmake).
-set(isolineCappedCTestPrograms hostile module serialize types values vectors)
+set(isolineCappedCTestPrograms component hostile interface module serialize types values vectors)
 # The programs whose host-input bounds a hardened libc++ holds to as well (the hardened-stdlib label, which the
 # clang-libcxx-hardened preset runs): a size check that is lost reads past an array there even where it asks
 # for no memory.
@@ -103,7 +103,27 @@ endfunction()
 file(GLOB isolineCTestPrograms CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.c")
 # The threading tests (label threading) start threads through ThreadShim.h, over POSIX threads or Windows' own;
 # the signal test needs SIGALRM, which Windows has not.
-set(isolineThreadingCTestPrograms threads signal)
+set(isolineThreadingCTestPrograms async component threads signal)
+# The components the component programs load: tests/c/data/components/<name>.wat, compiled at build time by the
+# isoline tool into one directory, which each program is given as ISOLINE_C_COMPONENT_DIR. Compiled rather than
+# checked in, so a fixture's binary can never drift from its text.
+set(isolineComponentCTestPrograms async component component_call streams wasi wasi_command)
+set(isolineCTestComponentDir "${CMAKE_CURRENT_BINARY_DIR}/components")
+file(GLOB isolineCTestComponentSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/components/*.wat")
+set(isolineCTestComponents "")
+foreach(source IN LISTS isolineCTestComponentSources)
+    get_filename_component(name "${source}" NAME_WE)
+    set(output "${isolineCTestComponentDir}/${name}.wasm")
+    add_custom_command(
+        OUTPUT "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${isolineCTestComponentDir}"
+        COMMAND isoline compile output "${output}" "${source}"
+        DEPENDS isoline "${source}"
+        COMMENT "Compiling the C API's test component ${name}"
+        VERBATIM)
+    list(APPEND isolineCTestComponents "${output}")
+endforeach()
+add_custom_target(isoline_c_test_components DEPENDS ${isolineCTestComponents})
 find_package(Threads REQUIRED)
 if(WIN32)
     list(FILTER isolineCTestPrograms EXCLUDE REGEX "/signal_test[.]c$")
@@ -124,6 +144,10 @@ foreach(program IN LISTS isolineCTestPrograms)
     set(labels c-api)
     if(name STREQUAL "hostile")
         _isoline_c_null_calls(c_api_${name})
+    endif()
+    if(name IN_LIST isolineComponentCTestPrograms)
+        add_dependencies(c_api_${name} isoline_c_test_components)
+        target_compile_definitions(c_api_${name} PRIVATE "ISOLINE_C_COMPONENT_DIR=\"${isolineCTestComponentDir}\"")
     endif()
     if(name IN_LIST isolineThreadingCTestPrograms)
         target_sources(c_api_${name} PRIVATE "${isolineThreadShim}")
@@ -146,6 +170,8 @@ endforeach()
 # The upstream wasm-c-api examples, run against goldens derived from their source (label c-api), and the bindings
 # of the C API in other languages (label bindings).
 add_subdirectory(examples)
+# Isoline's own examples of components, async and WASI, likewise against hand-written goldens (label c-api).
+add_subdirectory(examples-isoline)
 add_subdirectory(bindings)
 
 # --- the vendored wasm.h -------------------------------------------------------
@@ -239,7 +265,7 @@ if(NOT isolineRequireReachClang AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
     endif()
 endif()
 if(isolineRequireReachClang AND CMAKE_EXPORT_COMPILE_COMMANDS)
-    _isoline_c_static_closure(isoline_c_static isolineRequireReachTargets)
+    _isoline_c_static_closure(isolineRequireReachTargets isoline_c_static)
     add_test(NAME c-api-require-reach
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-require-reach.py" check
                      --build-dir "${PROJECT_BINARY_DIR}" --clang "${isolineRequireReachClang}"

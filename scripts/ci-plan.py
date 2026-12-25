@@ -166,12 +166,15 @@ MATRICES = {
         "full": shardRows(4, lane="full", **MACOS_CLANG),
         "quick": shardRows(3, lane="quick", **MACOS_CLANG),
     },
-    # The coverage group's: x86-64 and arm64, four shards each, in either lane. Its ratchet holds the whole suite,
-    # so a quick run that enables the group (ci:coverage) runs the same shards, every entry (the shard job passes
-    # --lane full whatever its row's lane).
+    # The coverage group's: six shards per architecture, in either lane. Its ratchet holds the whole suite, so a
+    # quick run that enables the group (ci:coverage) runs the same shards, every entry (the shard job passes
+    # --lane full whatever its row's lane). At four shards arm64's ran 1 h 40 to over 2 h against the jobs' 2-hour cap
+    # (master's nightly of 2026-12-23 and #469's runs timed out in shards 2 and 4), and x86-64's 56 minutes to 1 h 41
+    # (master's run of 2026-12-24 at c5d2cba43), past 2 h in shard 4 once the C API's components came (#469, run
+    # 51598143248); six bring arm64's to about 75 minutes and x86-64's under 70.
     "coverage": {
-        "full": shardRows(4, lane="full", **COVERAGE_X64) + shardRows(4, lane="full", **COVERAGE_ARM64),
-        "quick": shardRows(4, lane="quick", **COVERAGE_X64) + shardRows(4, lane="quick", **COVERAGE_ARM64),
+        "full": shardRows(6, lane="full", **COVERAGE_X64) + shardRows(6, lane="full", **COVERAGE_ARM64),
+        "quick": shardRows(6, lane="quick", **COVERAGE_X64) + shardRows(6, lane="quick", **COVERAGE_ARM64),
     },
 }
 
@@ -389,7 +392,7 @@ GROUPS = (
     # Built once per architecture and tested in shards (BUILD_JOBS["coverage"]).
     Group("coverage", "full", "ci:coverage",
           ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
-          "Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet", "56–86 min",
+          "Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet", "56–86 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",

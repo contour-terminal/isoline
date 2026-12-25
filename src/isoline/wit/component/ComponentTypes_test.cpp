@@ -17,6 +17,8 @@
 
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
@@ -34,6 +36,7 @@ using isoline::component::ComponentLimits;
 using isoline::wit::Resolve;
 using isoline::wit::TypeKind;
 using isoline::wit::component::ComponentTypeBuilder;
+using isoline::wit::component::LinkerResourceBinding;
 using isoline::wit::testing::HostWorld;
 using isoline::wit::testing::vendoredWasi;
 
@@ -340,4 +343,113 @@ TEST_CASE("ComponentTypes.futureWithoutPayloadHasNoChild")
     REQUIRE(bare->result.has_value());
     CHECK(arena[*bare->result].kind == types::ValueKind::Future);
     CHECK(arena[*bare->result].children.empty());
+}
+
+namespace
+{
+
+/// A host's package: a resource the host binds, one it does not, and functions over both.
+constexpr auto HostPackage = std::string_view { R"(package local:host;
+
+interface api {
+    resource counter {
+        constructor();
+        get: func() -> u32;
+    }
+    resource loose;
+    make: func() -> counter;
+    peek: func(c: borrow<counter>) -> u32;
+    spare: func() -> loose;
+}
+)" };
+
+/// HostPackage, resolved.
+Resolve resolveHost()
+{
+    auto const sources = std::to_array<isoline::wit::PackageSource>(
+        { isoline::wit::PackageSource { .files = { isoline::wit::SourceFile {
+                                            .path = "host.wit", .text = std::string { HostPackage } } } } });
+    auto resolved = isoline::wit::resolve(sources, {}, isoline::wit::WitLimits {});
+    if (!resolved)
+        FAIL(isoline::wit::describe(resolved.error()));
+    return std::move(*resolved);
+}
+
+/// The named type @p name of @p interface.
+isoline::wit::TypeId typeNamed(Resolve const& graph,
+                               isoline::wit::Interface const& interface,
+                               std::string_view name)
+{
+    auto const found =
+        std::ranges::find_if(interface.types, [&](auto id) { return graph.typeAt(id).name == name; });
+    REQUIRE(found != interface.types.end());
+    return *found;
+}
+
+/// The freestanding function @p name of @p interface, or the method @p name of @p resource.
+isoline::wit::FunctionId functionNamed(Resolve const& graph,
+                                       std::span<isoline::wit::FunctionId const> functions,
+                                       std::string_view name)
+{
+    auto const found =
+        std::ranges::find_if(functions, [&](auto id) { return graph.functionAt(id).name == name; });
+    REQUIRE(found != functions.end());
+    return *found;
+}
+
+} // namespace
+
+TEST_CASE("ComponentTypes.boundResourceIsTheLinkersHostType")
+{
+    auto const graph = resolveHost();
+    auto const& api = graph.interfaceAt(*graph.findInterface("local:host/api"));
+    auto const counterId = typeNamed(graph, api, "counter");
+    auto linker = isoline::component::api::Linker { isoline::component::api::ComponentConfig {} };
+    auto const counter = isoline::component::api::HostResourceType { "counter", nullptr };
+    auto binding = LinkerResourceBinding { linker, { { counterId, counter } } };
+    auto builder = ComponentTypeBuilder { graph, linker.types(), &binding };
+    auto const own = linker.ownType(counter);
+    auto const borrow = linker.borrowType(counter);
+    REQUIRE(own.has_value());
+    REQUIRE(borrow.has_value());
+
+    // The resource named as a value, and `own` of it, are the linker's own type of the host's resource.
+    auto const made = builder.function(functionNamed(graph, api.functions, "make"));
+    REQUIRE(made.has_value());
+    CHECK(made->result == *own);
+    // `borrow` of it is the linker's borrow type.
+    auto const peeked = builder.function(functionNamed(graph, api.functions, "peek"));
+    REQUIRE(peeked.has_value());
+    REQUIRE(peeked->params.size() == 1);
+    CHECK(peeked->params.front().second == *borrow);
+    // A method's `self` borrows it, and a constructor returns an own of it.
+    auto const& methods = graph.typeAt(counterId).functions;
+    auto const got = builder.function(functionNamed(graph, methods, "get"));
+    REQUIRE(got.has_value());
+    REQUIRE_FALSE(got->params.empty());
+    CHECK(got->params.front().second == *borrow);
+    auto const constructed = builder.function(functionNamed(graph, methods, "constructor"));
+    REQUIRE(constructed.has_value());
+    CHECK(constructed->result == *own);
+    // The resource type is the linker's too.
+    auto const resource = builder.resource(counterId);
+    REQUIRE(resource.has_value());
+    CHECK(linker.types()[*own].resource == *resource);
+}
+
+TEST_CASE("ComponentTypes.unboundResourceIsMinted")
+{
+    auto const graph = resolveHost();
+    auto const& api = graph.interfaceAt(*graph.findInterface("local:host/api"));
+    auto linker = isoline::component::api::Linker { isoline::component::api::ComponentConfig {} };
+    auto const counter = isoline::component::api::HostResourceType { "counter", nullptr };
+    auto binding = LinkerResourceBinding { linker, { { typeNamed(graph, api, "counter"), counter } } };
+    auto builder = ComponentTypeBuilder { graph, linker.types(), &binding };
+    auto const spare = builder.function(functionNamed(graph, api.functions, "spare"));
+    REQUIRE(spare.has_value());
+    REQUIRE(spare->result.has_value());
+    auto const own = linker.ownType(counter);
+    REQUIRE(own.has_value());
+    CHECK(*spare->result != *own);
+    CHECK(linker.types()[*spare->result].kind == types::ValueKind::Own);
 }

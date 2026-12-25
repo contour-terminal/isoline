@@ -162,6 +162,14 @@ ISOLINE_LAYOUT_SCALAR(isoline_maximum_kind_t, 1)
 // store.h: how a store's nestings meet the creating thread's stack.
 ISOLINE_LAYOUT_SCALAR(isoline_stack_fit_t, 1)
 
+// component_value.h: a component value's kind, and its position in its values (8 bytes, plan P17b Task 2).
+ISOLINE_LAYOUT_SCALAR(isoline_component_value_kind_t, 1)
+ISOLINE_LAYOUT_STRUCT(isoline_component_value_t, 8, 4)
+ISOLINE_LAYOUT_FIELD(isoline_component_value_t, node, 0, 4)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_component_value_t, node, uint32_t)
+ISOLINE_LAYOUT_FIELD(isoline_component_value_t, element, 4, 4)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_component_value_t, element, uint32_t)
+
 // val.h: the 64-bit limits of a memory or table, size first; reserved pads it to its alignment.
 ISOLINE_LAYOUT_STRUCT(isoline_limits64_t, 32, 8)
 ISOLINE_LAYOUT_FIELD(isoline_limits64_t, struct_size, 0, 8)
@@ -174,6 +182,17 @@ ISOLINE_LAYOUT_FIELD(isoline_limits64_t, maximum_kind, 24, 1)
 ISOLINE_LAYOUT_FIELD_TYPE(isoline_limits64_t, maximum_kind, isoline_maximum_kind_t)
 ISOLINE_LAYOUT_FIELD(isoline_limits64_t, reserved, 25, 7)
 ISOLINE_LAYOUT_FIELD_TYPE(isoline_limits64_t, reserved, uint8_t[7])
+
+// wasi.h: how a command's run ended, size first; reserved pads it to its alignment.
+ISOLINE_LAYOUT_STRUCT(isoline_command_outcome_t, 16, 8)
+ISOLINE_LAYOUT_FIELD(isoline_command_outcome_t, struct_size, 0, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_command_outcome_t, struct_size, size_t)
+ISOLINE_LAYOUT_FIELD(isoline_command_outcome_t, end, 8, 1)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_command_outcome_t, end, isoline_command_end_t)
+ISOLINE_LAYOUT_FIELD(isoline_command_outcome_t, exit_code, 9, 1)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_command_outcome_t, exit_code, uint8_t)
+ISOLINE_LAYOUT_FIELD(isoline_command_outcome_t, reserved, 10, 6)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_command_outcome_t, reserved, uint8_t[6])
 
 // cache.h: what a cache has done, size first; every field 8 bytes, so no padding.
 ISOLINE_LAYOUT_STRUCT(isoline_cache_statistics_t, 48, 8)

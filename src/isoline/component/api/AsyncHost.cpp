@@ -3,6 +3,8 @@
 
 #include <core/Utils.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -538,6 +540,21 @@ std::expected<TickResult, ComponentCallError> ComponentStore::tick() noexcept
 
 std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(PendingCall const& call) noexcept
 {
+    return runUntil(call, isoline::runtime::MonotonicForever);
+}
+
+std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(
+    PendingCall const& call, std::chrono::nanoseconds timeout) noexcept
+{
+    if (_state == nullptr)
+        return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
+    auto const now = _state->runtime.loopWaitEnvironment().clock().now();
+    return runUntil(call, isoline::runtime::waitDeadline(now, std::max(timeout.count(), int64_t { 0 })));
+}
+
+std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(
+    PendingCall const& call, isoline::runtime::MonotonicTime deadline) noexcept
+{
     if (_state == nullptr)
         return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
     auto& state = *_state;
@@ -559,7 +576,7 @@ std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(PendingCa
         return RunOutcome::Done;
     if (store.state() == runtime::StoreState::LockedDown)
         return std::unexpected { callError(ComponentCallFailure::LockedDown) };
-    return enter(state, [&] { return store.scheduler().runUntil(record->resolved()); });
+    return enter(state, [&] { return store.scheduler().runUntil(record->resolved(), deadline); });
 }
 
 std::shared_ptr<runtime::IAsyncHostCallee> ComponentStore::asyncHostCallee(

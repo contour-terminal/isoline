@@ -128,6 +128,16 @@ def declarations(preprocessed):
 NULL_ACCEPTED = {"wasm_engine_new_with_config": "wasm_engine_delete"}
 
 
+# The structs a function takes by value: a zero one is passed where an argument is not a pointer.
+BY_VALUE_STRUCTS = ("isoline_component_value_t",)
+
+
+def zeroArgument(parameter):
+    """The zero argument of a parameter that is no pointer: a zero struct for a struct by value, else 0."""
+    kind = parameter.replace("const", "").split()[0]
+    return f"({kind}){{0, 0}}" if kind in BY_VALUE_STRUCTS else "0"
+
+
 def nullCalls(found, listed):
     """The C statements of hostile.nullEverywhere: each listed function that takes a pointer, called with NULL for
     every pointer and 0 for every other argument, its result checked by its type."""
@@ -136,7 +146,7 @@ def nullCalls(found, listed):
         isPointer = [("*" in parameter or parameter.split()[0].endswith("_callback_t")) for parameter in parameters]
         if name not in listed or not any(isPointer):
             continue
-        call = f"{name}({', '.join('NULL' if pointer else '0' for pointer in isPointer)})"
+        call = f"{name}({', '.join('NULL' if pointer else zeroArgument(parameter) for pointer, parameter in zip(isPointer, parameters))})"
         if name in NULL_ACCEPTED:
             lines.append(f"    {NULL_ACCEPTED[name]}({call});")
         elif result.split() == ["isoline_error_t*"]:
