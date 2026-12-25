@@ -16,8 +16,9 @@
 //            operand(k) (the instruction's operand k, its register), immediate(k) (its immediate k) and
 //            constant(value).
 //
-// No row yet: stages 4, 6 and 7 move the stub calls written in C++ here (roundingStub, fusedMultiplyAddStub,
-// SwizzleStub, AllocateObject, BulkArray).
+// No row yet: stage 6 (#540) moves the stub calls still written in C++ here (AllocateObject, BulkArray). arm64
+// calls no rounding, fused multiply-add or swizzle stub, as x86-64's rows do: frint*, fmla and tbl are
+// instructions (stage 4's float rows).
 //
 // The file has no include guard; each includer defines ISOLINE_ARM64_STUB_ROW.
 //
