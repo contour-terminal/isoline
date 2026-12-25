@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The meaning of each IR operation (#528): what it computes, as a bit-vector expression (machine/Meaning.hpp),
+// and where it traps, the condition under which it does. One row per operation with a meaning; the rows grow
+// stage by stage until every operation of Operations.def has one.
+//
+//     ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
+//     ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build)
+//
+// Name   the Operation enumerator.
+// Nodes  the most nodes its meaning builds.
+// Trap   the TrapCode it traps with where its condition holds.
+// Build  a lambda, in parentheses, from a MeaningBuilder<Nodes>& to its OperationTerms: operationTerms(result),
+//        or for a trapping row trappingTerms(result, condition), the 1-bit condition under which it traps. Its
+//        variables are operationVariableOf() an operand's index or an ImmediateField, each a register's or an
+//        immediate's whole bits: an I32 operand's meaning reads the low 32 bits of a 32-bit variable.
+//
+// The file has no include guard; each includer defines both macros.
+
+// i32.add: the sum modulo 2^32.
+ISOLINE_OPERATION_MEANING(I32Add, 3, ([](auto& build) {
+    return operationTerms(
+        meaning::add(build.variable(operationVariableOf(0), 32), build.variable(operationVariableOf(1), 32)));
+}))
+
+// i8x16.ne: per byte, all ones where the operands' bytes differ, else zero.
+ISOLINE_OPERATION_MEANING(I8x16Ne, 97, ([](auto& build) {
+    auto const lhs = build.variable(operationVariableOf(0), 128);
+    auto const rhs = build.variable(operationVariableOf(1), 128);
+    auto const laneOf = [&](unsigned lane) {
+        auto const high = static_cast<uint8_t>((lane * 8) + 7);
+        auto const low = static_cast<uint8_t>(lane * 8);
+        auto const differs =
+            meaning::bitNot(meaning::equal(meaning::extract(lhs, high, low), meaning::extract(rhs, high, low)));
+        return meaning::signExtend(differs, 8);
+    };
+    auto result = laneOf(15);
+    for (auto const lane: std::views::iota(0U, 15U) | std::views::reverse)
+        result = meaning::concat(result, laneOf(lane));
+    return operationTerms(result);
+}))
+
+// check_memory_index(index, base, bound) [memory, offset, span]: guardMemoryIndex()'s body, built term by term.
+// The index is guardedIndexOf(I32, …), the index register's low 32 bits zero-extended; it traps where that is
+// at or past the bound, and gives base + index + offset otherwise (guardMemoryIndex()'s index + offset, past
+// the memory's base).
+ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemoryIndex, 10, OutOfBoundsMemoryAccess, ([](auto& build) {
+    auto const index = meaning::zeroExtend(meaning::extract(build.variable(operationVariableOf(0), 64), 31, 0), 64);
+    auto const base = build.variable(operationVariableOf(1), 64);
+    auto const bound = build.variable(operationVariableOf(2), 64);
+    auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
+    return trappingTerms(meaning::add(base, meaning::add(index, offset)),
+                         meaning::bitNot(meaning::unsignedLess(index, bound)));
+}))

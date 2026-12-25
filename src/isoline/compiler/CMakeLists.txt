@@ -98,6 +98,8 @@ target_sources(isoline_core
             intermediate/KnownBits.hpp
             intermediate/MemoryStretches.hpp
             intermediate/Operation.hpp
+            intermediate/OperationMeanings.def
+            intermediate/OperationMeanings.hpp
             intermediate/Operations.def
             intermediate/PolledGrowth.hpp
             intermediate/Printer.hpp
