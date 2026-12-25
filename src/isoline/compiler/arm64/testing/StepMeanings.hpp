@@ -66,7 +66,9 @@ inline void run(Mnemonic form, std::span<RunOperand const> operands, Machine& st
         else if (operand.slot == ZeroSlot)
             variable = machine::BitVector { .width = 64 };
         else
+            // A destination it only writes reads as 0; a source (fcmp's first) or a tied one as its value.
             variable = position == 0 && registerRoleOf(encoding, 0) != machine::OperandRole::UseDef
+                               && registerRoleOf(encoding, 0) != machine::OperandRole::Use
                            ? machine::BitVector { .width = 128 }
                            : state.slots[std::to_underlying(operand.slot)];
     }

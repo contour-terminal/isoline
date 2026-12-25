@@ -5,7 +5,7 @@
 // pattern, requires, cost, emitter}, grouped by root operation in Operation order and tried in table order
 // (P5 Decision "Instruction selection: table-driven maximal munch", P6 Decision "Instruction selection"). A
 // row applies when the target has every CPU feature it requires and its pattern matches the instruction's
-// operands; its emitter is data: an EmitterKind and the forms, condition and parameter it is given,
+// operands; its emitter is data: an EmitterKind and the forms and parameter it is given,
 // interpreted by the selector, so that rows of one shape (every three-register operation, every comparison)
 // share one emitter. Every operation with rows has a baseline row (no feature, pattern Any) last among them,
 // which every other row falls back to.
@@ -278,7 +278,6 @@ enum class EmitterKind : uint8_t
 {
     Nothing,            ///< Emits nothing: a removed instruction.
     FloatConstant,      ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
-    FloatCompare,       ///< fcmp (form), then cset of condition.
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
@@ -407,9 +406,8 @@ struct Emission
     EmitterKind kind = EmitterKind::Nothing; ///< The emitter.
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
-    ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0; ///< An AccessAddress, an AtomicInstructions or a StepRowId.
-    uint8_t lanes = 0;     ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
+    uint8_t parameter = 0;                   ///< An AccessAddress, an AtomicInstructions or a StepRowId.
+    uint8_t lanes = 0; ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -448,16 +446,6 @@ namespace emitters
     constexpr Emission pair(EmitterKind kind, Mnemonic form, Mnemonic alternate) noexcept
     {
         return Emission { .kind = kind, .form = form, .alternate = alternate };
-    }
-
-    /// An emitter of comparison @p kind of @p form (and @p alternate for a negated immediate) whose result is
-    /// 1 on @p condition.
-    constexpr Emission compare(EmitterKind kind,
-                               Mnemonic form,
-                               Mnemonic alternate,
-                               ConditionCode condition) noexcept
-    {
-        return Emission { .kind = kind, .form = form, .alternate = alternate, .condition = condition };
     }
 
     /// The stub call of StubRows.def's row @p row.
@@ -527,7 +515,7 @@ enum class Comparison : uint8_t
 {
     None,      ///< No comparison: nothing folds.
     Integer,   ///< An integer comparison: a row of steps ending in its cset (comparisonConditionOf()).
-    Float,     ///< A float comparison: fcmp (FloatCompare).
+    Float,     ///< A float comparison: such a row whose flags are fcmp's (comparesFloats()).
     RefIsNull, ///< ref.is_null: tst of the kind byte.
 };
 
@@ -536,25 +524,26 @@ enum class Comparison : uint8_t
 {
     switch (emitter.kind)
     {
-        case EmitterKind::FloatCompare: return Comparison::Float;
         case EmitterKind::RefIsNull: return Comparison::RefIsNull;
-        case EmitterKind::Steps:
-            if (comparisonConditionOf(static_cast<StepRowId>(emitter.parameter)))
-                return Comparison::Integer;
-            return Comparison::None;
+        case EmitterKind::Steps: {
+            auto const row = static_cast<StepRowId>(emitter.parameter);
+            if (!comparisonConditionOf(row))
+                return Comparison::None;
+            return comparesFloats(row) ? Comparison::Float : Comparison::Integer;
+        }
         default: return Comparison::None;
     }
 }
 
 /// @return The condition under which the comparison @p emitter emits is 1: its steps'
-/// (comparisonConditionOf()) or a float comparison's; none for any other emitter.
+/// (comparisonConditionOf()), or ref.is_null's eq (its kind byte 0); none for any other emitter.
 [[nodiscard]] constexpr std::optional<ConditionCode> conditionOf(Emission const& emitter) noexcept
 {
     switch (comparisonOf(emitter))
     {
-        case Comparison::Integer: return comparisonConditionOf(static_cast<StepRowId>(emitter.parameter));
-        case Comparison::Float:
-        case Comparison::RefIsNull: return emitter.condition;
+        case Comparison::Integer:
+        case Comparison::Float: return comparisonConditionOf(static_cast<StepRowId>(emitter.parameter));
+        case Comparison::RefIsNull: return ConditionCode::Equal;
         case Comparison::None: break;
     }
     return std::nullopt;
