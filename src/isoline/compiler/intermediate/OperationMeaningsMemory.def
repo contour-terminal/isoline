@@ -6,3 +6,224 @@
 // that the build's constexpr budget holds per row, not per file.
 //
 // The file has no include guard; it is included only by OperationMeanings.def.
+
+// A load gives what it reads in its register at 128 bits: its `size` immediate's bytes, extended as its
+// `extension` and `type` immediates say to its type's width, zero above (loadedValue()). A store writes its value's
+// low bytes, one write per width its `size` may name (withSizedStore()). The records the runtime keeps are read
+// through the instance context's tables of them (contextRecordOf()), each field at its layout's offset; a Ref is
+// one word, kind | heap.kind << 8 | address << 32 (Guards.hpp's RefWord… shifts).
+
+// load(address) [memory, size, extension, type]: the bytes at the address.
+ISOLINE_OPERATION_MEANING(Load, 160, ([](auto& build) {
+    return operationTerms(loadedValue(build.variable(operationVariableOf(0), 64), AccessSizes));
+}))
+
+// store(address, value) [memory, size]: the value's low bytes at the address; a V128's sixteen.
+ISOLINE_OPERATION_MEANING(Store, 48, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const value = build.variable(operationVariableOf(1), 128);
+    return withSizedStore(noTerms(build), sizeImmediate(build), address, value, AccessSizes);
+}))
+
+// memory_base [memory] and memory_bound [memory]: the memory's view's base and its length in bytes
+// (MemoryViewField::Base, ::Bytes).
+ISOLINE_OPERATION_MEANING(MemoryBase, 16, ([](auto& build) {
+    auto const view = contextRecordOf(build, InstanceContextField::Memories, indexImmediate(build, ImmediateField::Memory));
+    return operationTerms(wordAt(view, layoutOf(MemoryViewField::Base).offset));
+}))
+ISOLINE_OPERATION_MEANING(MemoryBound, 16, ([](auto& build) {
+    auto const view = contextRecordOf(build, InstanceContextField::Memories, indexImmediate(build, ImmediateField::Memory));
+    return operationTerms(wordAt(view, layoutOf(MemoryViewField::Bytes).offset));
+}))
+
+// load_table_element(slot) [table, word_offset, row_offset]: the slot's Ref word, at its word offset.
+ISOLINE_OPERATION_MEANING(LoadTableElement, 6, ([](auto& build) {
+    auto const slot = build.variable(operationVariableOf(0), 64);
+    return operationTerms(
+        meaning::load(meaning::add(slot, build.variable(operationVariableOf(ImmediateField::WordOffset), 64)), 8));
+}))
+
+// store_table_element(slot, word) [table, word_offset, row_offset]: the word at the slot's word offset, then the
+// slot's dispatch row at its row offset as the store computes it (Store::slotOf()): a function's row, the store's
+// rows (ExecutionStateField::DispatchRows) + its address rows of sizeof(FunctionDispatch), and 0 for any other
+// kind. The row's Spectre clamp (an address at or past the rows' capacity, which a store-issued address never is)
+// is checkFunctionReference's OwnCondition clamp, not stated here.
+ISOLINE_OPERATION_MEANING(StoreTableElement, 40, ([](auto& build) {
+    auto const slot = build.variable(operationVariableOf(0), 64);
+    auto const word = build.variable(operationVariableOf(1), 64);
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const rows = wordAt(state, layoutOf(ExecutionStateField::DispatchRows).offset);
+    auto const isFunction = meaning::equal(meaning::extract(word, 7, 0),
+                                           build.constant(std::to_underlying(runtime::RefKind::Func), 8));
+    auto const row = meaning::ifThenElse(
+        isFunction,
+        meaning::add(rows, meaning::mul(refAddressOf(word), build.constant(sizeof(runtime::FunctionDispatch), 64))),
+        build.constant(0, 64));
+    return writingTerms(
+        meaning::store(meaning::add(slot, build.variable(operationVariableOf(ImmediateField::WordOffset), 64)), word),
+        meaning::store(meaning::add(slot, build.variable(operationVariableOf(ImmediateField::RowOffset), 64)), row));
+}))
+
+// table_size [table]: the table's view's size (TableViewField::Size).
+ISOLINE_OPERATION_MEANING(TableSize, 32, ([](auto& build) {
+    return operationTerms(wordAt(tableViewOf(build), layoutOf(TableViewField::Size).offset));
+}))
+
+// load_dispatch_type(row): the dispatch row's TypeId (FunctionDispatchField::TypeId), an i32.
+ISOLINE_OPERATION_MEANING(LoadDispatchType, 8, ([](auto& build) {
+    return operationTerms(fieldAt(build.variable(operationVariableOf(0), 64), layoutOf(FunctionDispatchField::TypeId).offset,
+                                  sizeof(runtime::TypeId)));
+}))
+
+// type_id [type_index]: the module's type's TypeId, the entry of the instance context's TypeIds.
+ISOLINE_OPERATION_MEANING(TypeId, 16, ([](auto& build) {
+    return operationTerms(contextEntryOf(build, InstanceContextField::TypeIds, indexImmediate(build, ImmediateField::TypeIndex),
+                                         sizeof(runtime::TypeId)));
+}))
+
+// ref.null [heap]: a null of the heap: kind RefKind::Null, the heap its view.
+ISOLINE_OPERATION_MEANING(RefNull, 8, ([](auto& build) {
+    auto const heap = build.variable(operationVariableOf(ImmediateField::Heap), 64);
+    return operationTerms(meaning::bitOr(meaning::shl(heap, build.constant(RefWordHeapKindShift, 64)),
+                                         build.constant(std::to_underlying(runtime::RefKind::Null), 64)));
+}))
+
+// ref.func [function]: the function's store address (the entry of the instance context's Functions) above kind
+// RefKind::Func and view func.
+ISOLINE_OPERATION_MEANING(RefFunc, 24, ([](auto& build) {
+    auto const address =
+        contextEntryOf(build, InstanceContextField::Functions, indexImmediate(build, ImmediateField::Function), sizeof(runtime::FuncAddr));
+    auto const kind = uint64_t { std::to_underlying(runtime::RefKind::Func) }
+                      | (uint64_t { std::to_underlying(binary::AbstractHeapType::Func) } << RefWordHeapKindShift);
+    return operationTerms(meaning::bitOr(meaning::shl(meaning::zeroExtend(address, 64), build.constant(RefWordAddressShift, 64)),
+                                         build.constant(kind, 64)));
+}))
+
+// ref.is_null(reference): 1 where its kind byte is RefKind::Null, else 0.
+ISOLINE_OPERATION_MEANING(RefIsNull, 8, ([](auto& build) {
+    return operationTerms(truthOf(refIsNull(build.variable(operationVariableOf(0), 64))));
+}))
+
+// load_global [global, type]: the global's RawValue cell (the entry of the instance context's Globals): a value at
+// its type's width in word 0, zero-extended, a Ref split in both words, its kind and view (16 bits) in word 0 and
+// its address (32 bits) in word 1 (refWordFromCell()).
+ISOLINE_OPERATION_MEANING(LoadGlobal, 96, ([](auto& build) {
+    auto const cell = contextRecordOf(build, InstanceContextField::Globals, indexImmediate(build, ImmediateField::Global));
+    auto const type = build.variable(operationVariableOf(ImmediateField::Type), 8);
+    auto const refWord = meaning::bitOr(
+        meaning::zeroExtend(meaning::load(cell, 2), 64),
+        meaning::shl(meaning::zeroExtend(fieldAt(cell, 8, 4), 64), build.constant(RefWordAddressShift, 64)));
+    auto value = meaning::zeroExtend(refWord, 128);
+    for (auto const& row: TypeTable)
+        if (row.type != intermediate::Type::Ref)
+            value = meaning::ifThenElse(meaning::equal(type, build.constant(std::to_underlying(row.type), 8)),
+                                        meaning::zeroExtend(meaning::load(cell, row.bytes), 128), value);
+    return operationTerms(value);
+}))
+
+// store_global(value) [global]: the value into the global's cell as load_global reads it, by its operand's type: a
+// value's bytes in word 0, a Ref's kind and view zero-extended in word 0 and its address in word 1
+// (refWordToCell()).
+ISOLINE_OPERATION_MEANING(StoreGlobal, 96, ([](auto& build) {
+    auto const cell = contextRecordOf(build, InstanceContextField::Globals, indexImmediate(build, ImmediateField::Global));
+    auto const type = build.variable(operationTypeVariableOf(0), 8);
+    auto const value = build.variable(operationVariableOf(0), 128);
+    auto const isType = [&](intermediate::Type candidate) {
+        return meaning::equal(type, build.constant(std::to_underlying(candidate), 8));
+    };
+    auto terms = noTerms(build);
+    for (auto const& row: TypeTable)
+    {
+        if (row.type == intermediate::Type::Pointer)
+            continue; // no global holds a host address
+        if (row.type != intermediate::Type::Ref)
+        {
+            terms = withEffect(terms, meaning::storeWhen(isType(row.type), cell,
+                                                         meaning::extract(value, static_cast<uint8_t>((row.bytes * 8U) - 1U), 0)));
+            continue;
+        }
+        auto const word = meaning::extract(value, 63, 0);
+        terms = withEffect(terms, meaning::storeWhen(isType(intermediate::Type::Ref), cell, meaning::zeroExtend(meaning::extract(word, 15, 0), 64)));
+        terms = withEffect(terms, meaning::storeWhen(isType(intermediate::Type::Ref), meaning::add(cell, build.constant(8, 64)),
+                                                     refAddressOf(word)));
+    }
+    return terms;
+}))
+
+// heap_base: the GC heap's base (ExecutionStateField::GcHeap's view, GcHeapViewField::Base).
+ISOLINE_OPERATION_MEANING(HeapBase, 12, ([](auto& build) {
+    return operationTerms(heapViewField(build, GcHeapViewField::Base));
+}))
+
+// load_field(address, object) [offset, size, extension, type]: the field at address + the object's heap offset +
+// offset, as a load reads it. It traps HeapCorrupted where the object's reach, offset + size past its offset,
+// passes the heap's bound (D12, passesHeapBound()), which valid code never meets; a null was trapped on before.
+ISOLINE_TRAPPING_OPERATION_MEANING(LoadField, 192, HeapCorrupted, ([](auto& build) {
+    auto const object = refAddressOf(build.variable(operationVariableOf(1), 64));
+    auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
+    auto const address = meaning::add(meaning::add(build.variable(operationVariableOf(0), 64), object), offset);
+    return trappingTerms(loadedValue(address, AccessSizes),
+                         passesHeapBound(object, meaning::add(offset, sizeImmediate(build))));
+}))
+
+// store_field(address, object, value) [offset, size]: the value's low bytes at the field load_field reads; it traps
+// as load_field does, writing nothing there.
+ISOLINE_TRAPPING_OPERATION_MEANING(StoreField, 96, HeapCorrupted, ([](auto& build) {
+    auto const object = refAddressOf(build.variable(operationVariableOf(1), 64));
+    auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
+    auto const address = meaning::add(meaning::add(build.variable(operationVariableOf(0), 64), object), offset);
+    auto const size = sizeImmediate(build);
+    return withSizedStore(resultlessTerms(passesHeapBound(object, meaning::add(offset, size))), size, address,
+                          build.variable(operationVariableOf(2), 128), AccessSizes);
+}))
+
+// write_barrier(object): the write-barrier hook (D4), BarrierKind::None's: it computes, writes and orders nothing.
+ISOLINE_OPERATION_MEANING(WriteBarrier, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// array_length(base, array): the 32-bit length in the array's header (garbagecollection::ArrayLengthOffset past
+// its heap offset). It traps HeapCorrupted where the header passes the heap's bound (D12).
+ISOLINE_TRAPPING_OPERATION_MEANING(ArrayLength, 48, HeapCorrupted, ([](auto& build) {
+    auto const object = refAddressOf(build.variable(operationVariableOf(1), 64));
+    auto const header = meaning::add(build.variable(operationVariableOf(0), 64), object);
+    return trappingTerms(fieldAt(header, garbagecollection::ArrayLengthOffset, 4),
+                         passesHeapBound(object, build.constant(garbagecollection::ArrayHeaderBytes, 64)));
+}))
+
+// ref.eq(a, b): 1 where the two words are equal but for their views (D2), else 0.
+ISOLINE_OPERATION_MEANING(RefEq, 12, ([](auto& build) {
+    return operationTerms(truthOf(meaning::equal(withoutView(build.variable(operationVariableOf(0), 64)),
+                                                 withoutView(build.variable(operationVariableOf(1), 64)))));
+}))
+
+// ref.i31(value): the i32's low 31 bits as the address above kind RefKind::I31 and view any.
+ISOLINE_OPERATION_MEANING(RefI31, 12, ([](auto& build) {
+    auto const payload = meaning::zeroExtend(meaning::extract(build.variable(operationVariableOf(0), 64), 30, 0), 64);
+    auto const kind = uint64_t { std::to_underlying(runtime::RefKind::I31) }
+                      | (uint64_t { std::to_underlying(binary::AbstractHeapType::Any) } << RefWordHeapKindShift);
+    return operationTerms(meaning::bitOr(meaning::shl(payload, build.constant(RefWordAddressShift, 64)), build.constant(kind, 64)));
+}))
+
+// i31.get(reference) [extension]: the 31-bit payload, its address, as an i32: zero-extended, or sign-extended from its
+// bit 30 under Extension::Sign.
+ISOLINE_OPERATION_MEANING(I31Get, 16, ([](auto& build) {
+    auto const reference = build.variable(operationVariableOf(0), 64);
+    auto const isSigned = meaning::equal(build.variable(operationVariableOf(ImmediateField::Extension), 8),
+                                         build.constant(std::to_underlying(Extension::Sign), 8));
+    return operationTerms(meaning::ifThenElse(isSigned, meaning::signExtend(meaning::extract(reference, 62, 32), 32),
+                                              meaning::extract(reference, 63, 32)));
+}))
+
+// convert_view(reference) [heap]: the word with its view rewritten to the hierarchy top the heap names, a null's to
+// that hierarchy's bottom (validate::HeapTable's), D2.
+ISOLINE_OPERATION_MEANING(ConvertView, 128, ([](auto& build) {
+    auto const reference = build.variable(operationVariableOf(0), 64);
+    auto const top = build.variable(operationVariableOf(ImmediateField::Heap), 64);
+    auto bottom = top;
+    for (auto const& row: validate::HeapTable)
+        bottom = meaning::ifThenElse(meaning::equal(top, build.constant(std::to_underlying(row.kind), 64)),
+                                     build.constant(std::to_underlying(row.bottom), 64), bottom);
+    auto const view = meaning::ifThenElse(refIsNull(reference), bottom, top);
+    return operationTerms(meaning::bitOr(withoutView(reference), meaning::shl(view, build.constant(RefWordHeapKindShift, 64))));
+}))

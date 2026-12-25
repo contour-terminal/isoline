@@ -29,7 +29,9 @@
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/TypeId.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -296,14 +298,13 @@ template <std::size_t N, typename Build>
         Require(terms.trapsWhen->width == 1);
     if (terms.secondTrapsWhen.has_value())
         Require(terms.trapsWhen.has_value() && terms.secondTrapsWhen->width == 1);
-    Require(terms.result.has_value() || terms.trapsWhen.has_value() || terms.effects.count > 0
-            || terms.order != machine::MemoryOrder::Plain);
     if (terms.accepts.has_value())
         Require(terms.result.has_value() && terms.accepts->width == 1);
     auto const indexOf = [](auto const& term) {
         return term.index;
     };
-    // The root: its result, else its trap condition, else its first write's value, else (a fence) a 1-bit 0.
+    // The root: its result, else its trap condition, else its first write's value, else (a fence, or a
+    // meaning that computes and writes nothing: a write barrier's) a 1-bit 0.
     auto const root = [&] {
         if (terms.result.has_value())
             return *terms.result;
@@ -778,6 +779,43 @@ template <std::size_t N>
                                                                ImmediateField field)
 {
     return build.variable(operationVariableOf(field), 64);
+}
+
+/// The view of the table the `table` immediate names: table 0's straight from the instance context
+/// (InstanceContextField::Table0), any other's through the context's tables, as checkTable reads it.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> tableViewOf(machine::MeaningBuilder<N>& build)
+{
+    namespace meaning = machine::meaning;
+    auto const table = indexImmediate(build, ImmediateField::Table);
+    auto const context = build.variable(operationVariableOf(OperationContext::InstanceContext), 64);
+    return meaning::ifThenElse(isZero(table),
+                               wordAt(context, layoutOf(InstanceContextField::Table0).offset),
+                               contextRecordOf(build, InstanceContextField::Tables, table));
+}
+
+/// The field at @p offset, @p bytes wide, of the record @p record points at.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> fieldAt(machine::MeaningTerm<N> record,
+                                                        std::size_t offset,
+                                                        std::size_t bytes)
+{
+    return machine::meaning::load(machine::meaning::add(record, record.builder->constant(offset, 64)),
+                                  static_cast<uint8_t>(bytes));
+}
+
+/// The entry @p index of the array of @p bytes-wide entries the instance context's @p field points at.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> contextEntryOf(machine::MeaningBuilder<N>& build,
+                                                               InstanceContextField field,
+                                                               machine::MeaningTerm<N> index,
+                                                               std::size_t bytes)
+{
+    namespace meaning = machine::meaning;
+    auto const context = build.variable(operationVariableOf(OperationContext::InstanceContext), 64);
+    auto const entries = wordAt(context, layoutOf(field).offset);
+    return meaning::load(meaning::add(entries, meaning::mul(index, build.constant(bytes, 64))),
+                         static_cast<uint8_t>(bytes));
 }
 
 /// A Ref word's address: its bits from RefWordAddressShift, 64 bits.
