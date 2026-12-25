@@ -46,7 +46,9 @@ namespace
     {
       public:
         StepEmission(Writer const& writer, StepInputs const& inputs) noexcept:
-            _writer { writer }, _inputs { inputs }
+            _writer { writer },
+            _inputs { inputs },
+            _bits { inputs.resultType == intermediate::Type::I64 ? 64U : 32U }
         {
             for (auto const position: std::views::iota(std::size_t { 0 }, inputs.operands.size()))
             {
@@ -54,7 +56,11 @@ namespace
                 _bindings.registers[std::to_underlying(Slot::Operand0) + position] =
                     inputs.operands[position];
             }
-            _bits = inputs.resultType == intermediate::Type::I64 ? 64U : 32U;
+            for (auto const position: std::views::iota(std::size_t { 0 }, inputs.folded.size()))
+            {
+                Require(position < 2);
+                _bindings.registers[std::to_underlying(Slot::Folded0) + position] = inputs.folded[position];
+            }
         }
 
         /// Emits @p step.
@@ -145,6 +151,14 @@ namespace
                     auto const values =
                         readsOperandConstant(transform) ? _inputs.constants : _inputs.immediates;
                     Require(operand.a < values.size());
+                    if (readsFoldedShift(transform))
+                    {
+                        Require(_inputs.foldedOperation.has_value()); // the row folds a shift
+                        return machine::Immediate { .value = foldedShiftImmediate(transform,
+                                                                                  *_inputs.foldedOperation,
+                                                                                  values[operand.a],
+                                                                                  _bits) };
+                    }
                     return machine::Immediate { .value = transformedImmediate(
                                                     transform, values[operand.a], _bits) };
                 }

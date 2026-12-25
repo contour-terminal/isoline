@@ -369,74 +369,6 @@ namespace
         }(),
         "SelectFormTable must hold one row per Type, at the index of its enumerator");
 
-    /// Which roots a shift folds into as a shifted-register operand.
-    enum class ShiftRoots : uint8_t
-    {
-        Every,   ///< add, sub and the logical instructions.
-        Logical, ///< and, orr and eor only: ror is reserved in add's and sub's shift field.
-    };
-
-    /// How a folded shift's amount becomes the field's.
-    enum class ShiftAmount : uint8_t
-    {
-        AsGiven, ///< The amount, masked to the width.
-        Negated, ///< Its negation modulo the width: rotl by k is ror by (width - k) mod width.
-    };
-
-    /// A shift a shifted-register operand folds: its operation, the shift its field encodes (the same
-    /// numbers in add's and sub's ArithmeticShiftType as in a logical instruction's ShiftType), the roots it
-    /// folds into, and how its amount is encoded.
-    struct FoldableShift
-    {
-        Operation operation; ///< The shift.
-        uint8_t shiftType;   ///< lsl 0, lsr 1, asr 2, ror 3.
-        ShiftRoots roots;    ///< The roots it folds into.
-        ShiftAmount amount;  ///< How its amount is encoded.
-    };
-
-    constexpr auto FoldableShiftTable = std::to_array<FoldableShift>({
-        { .operation = Operation::I32Shl,
-          .shiftType = 0,
-          .roots = ShiftRoots::Every,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I32ShrS,
-          .shiftType = 2,
-          .roots = ShiftRoots::Every,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I32ShrU,
-          .shiftType = 1,
-          .roots = ShiftRoots::Every,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I32Rotr,
-          .shiftType = 3,
-          .roots = ShiftRoots::Logical,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I32Rotl,
-          .shiftType = 3,
-          .roots = ShiftRoots::Logical,
-          .amount = ShiftAmount::Negated },
-        { .operation = Operation::I64Shl,
-          .shiftType = 0,
-          .roots = ShiftRoots::Every,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I64ShrS,
-          .shiftType = 2,
-          .roots = ShiftRoots::Every,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I64ShrU,
-          .shiftType = 1,
-          .roots = ShiftRoots::Every,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I64Rotr,
-          .shiftType = 3,
-          .roots = ShiftRoots::Logical,
-          .amount = ShiftAmount::AsGiven },
-        { .operation = Operation::I64Rotl,
-          .shiftType = 3,
-          .roots = ShiftRoots::Logical,
-          .amount = ShiftAmount::Negated },
-    });
-
     /// Which operands of a shifted-register root the shift may be.
     enum class ShiftedSide : uint8_t
     {
@@ -474,15 +406,6 @@ namespace
                                                         != ShiftedRegisterRootTable.end();
                                       }),
                   "every RhsShiftedRegister row's root must have a ShiftedRegisterRootTable row");
-
-    /// The shift @p operation is, when a shifted-register operand folds it.
-    [[nodiscard]] constexpr std::optional<FoldableShift> foldableShiftOf(Operation operation) noexcept
-    {
-        for (auto const& row: FoldableShiftTable)
-            if (row.operation == operation)
-                return row;
-        return std::nullopt;
-    }
 
     /// Which operands of a MultiplyAccumulate root its mul may be.
     enum class MultiplySide : uint8_t
@@ -2025,8 +1948,6 @@ namespace
                 case EmitterKind::FloatConstant:
                 case EmitterKind::Unary:
                 case EmitterKind::Binary:
-                case EmitterKind::ShiftedRegister:
-                case EmitterKind::MultiplyAccumulate:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
@@ -2124,48 +2045,6 @@ namespace
             return emitter.condition;
         }
 
-        /// Emits a multiply-accumulate row at @p index: the folded mul is the second operand where it may be
-        /// (matches() tries it first), else the first; the other operand is the addend.
-        void emitMultiplyAccumulate(uint32_t index,
-                                    Emission const& emitter,
-                                    std::span<ValueId const> operands)
-        {
-            auto const second = definitionOf(operands[1]);
-            auto const isSecond = second && _coverage[*second] == Coverage::Folded;
-            auto const multiply = foldedAt(index, isSecond ? 1 : 0);
-            auto const factors = operandsOf(multiply);
-            _writer.emit(emitter.form,
-                         { _writer.def(resultOf(index)),
-                           use(factors[0]),
-                           use(factors[1]),
-                           use(operands[isSecond ? 0 : 1]) });
-        }
-
-        /// @p emitter's form of the instruction at @p index, of @p operands at @p width, with its folded
-        /// shift as the shifted-register operand: the second operand where it is the shift, else the first
-        /// (RhsShiftedRegister matched one of them).
-        void emitShiftedRegister(uint32_t index,
-                                 Emission const& emitter,
-                                 std::span<ValueId const> operands,
-                                 OperandWidth width)
-        {
-            // The shift is the second operand where it may be (matches() tries it first), else the first.
-            auto const second = definitionOf(operands[1]);
-            auto const isSecond = second && _coverage[*second] == Coverage::Folded;
-            auto const shift = foldedAt(index, isSecond ? 1 : 0);
-            auto const shiftOperands = operandsOf(shift);
-            auto const folded = *foldableShiftOf(_function.instruction(shift).operation);
-            auto const bits = bitsOf(width);
-            auto const amount = *constantOf(shiftOperands[1]) & (bits - 1);
-            auto const encoded = folded.amount == ShiftAmount::Negated ? (bits - amount) % bits : amount;
-            _writer.emit(emitter.form,
-                         { _writer.def(resultOf(index)),
-                           use(operands[isSecond ? 0 : 1]),
-                           use(shiftOperands[0]),
-                           immediate(folded.shiftType),
-                           immediate(static_cast<int64_t>(encoded)) });
-        }
-
         /// The flags of @p value compared with zero: @p form (a subs immediate) into the zero register.
         void emitCompareWithZero(Mnemonic form, ValueId value)
         {
@@ -2202,6 +2081,14 @@ namespace
                            use(operands[0]),
                            use(operands[1]),
                            conditionOperand(condition) });
+        }
+
+        /// @return Whether @p value's instruction is folded into the row of the instruction using it, which
+        ///         emits it.
+        [[nodiscard]] bool isFoldedValue(ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            return definition && _coverage[*definition] == Coverage::Folded;
         }
 
         /// The folded instruction of @p index's operand @p position, emitted by @p index's row.
@@ -2823,6 +2710,10 @@ namespace
                         if (plan->divisor == 1)
                             facts = facts.with(machine::Fact::DivisorIsOne);
                     }
+            // The row's folded instruction is its first operand: the second's is not folded (matches() tries
+            // it first).
+            if (named.contains(machine::Fact::FirstOperandFolded) && !isFoldedValue(operandsOf(index)[1]))
+                facts = facts.with(machine::Fact::FirstOperandFolded);
             if (named.contains(machine::Fact::SpectreGuard)
                 && _context.config.spectre == SpectreGuard::Enabled)
                 facts = facts.with(machine::Fact::SpectreGuard);
@@ -2842,24 +2733,44 @@ namespace
             auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
-            auto constants = std::array<uint64_t, 4> {};
+            auto constants = std::array<uint64_t, FoldedConstantBase + 2> {};
             auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
             Require(operands.size() <= registers.size());
             for (auto const [position, operand]: core::views::enumerate(operands))
             {
                 auto const at = static_cast<std::size_t>(position);
-                // Only the operands a step reads as registers: a folded constant has none.
-                if ((named.operandRegisters & (1U << at)) != 0)
+                // Only the operands a step reads as registers: a folded constant has none, nor an operand
+                // whose instruction the row folds.
+                if ((named.operandRegisters & (1U << at)) != 0 && !isFoldedValue(operand))
                     registers[at] = registerOf(operand);
                 constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 guarded[at] = _indexed[std::to_underlying(operand)];
+            }
+            // The instruction the row folds (a shift or a mul): its second operand's where that is folded,
+            // else its first's (factsOf()'s FirstOperandFolded).
+            auto folded = std::array<std::optional<VirtualRegister>, 2> {};
+            auto foldedOperation = std::optional<Operation> {};
+            if ((named.operandRegisters >> FoldedConstantBase) != 0)
+            {
+                auto const instruction = foldedAt(index, isFoldedValue(operands[1]) ? 1 : 0);
+                foldedOperation = _function.instruction(instruction).operation;
+                for (auto const [position, operand]: core::views::enumerate(operandsOf(instruction).first(2)))
+                {
+                    auto const at = static_cast<std::size_t>(position);
+                    if ((named.operandRegisters & (1U << (FoldedConstantBase + at))) != 0)
+                        folded[at] = registerOf(operand);
+                    constants[FoldedConstantBase + at] =
+                        static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
+                }
             }
             return emitSteps(_writer,
                              steps,
                              factsOf(named.named, index),
                              StepInputs { .operands = std::span { registers }.first(operands.size()),
                                           .immediates = immediatesOf(index),
-                                          .constants = std::span { constants }.first(operands.size()),
+                                          .constants = constants,
+                                          .folded = folded,
+                                          .foldedOperation = foldedOperation,
                                           .guarded = std::span { guarded }.first(operands.size()),
                                           .resultType = _function.instruction(index).type });
         }
@@ -3780,7 +3691,6 @@ namespace
         auto const& instruction = _function.instruction(index);
         auto const& emitter = row.emitter;
         auto const operands = operandsOf(index);
-        auto const width = widthOf(instruction.type);
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
@@ -3807,8 +3717,6 @@ namespace
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)), use(operands[0]), use(operands[1]) });
                 return;
-            case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
-            case EmitterKind::MultiplyAccumulate: emitMultiplyAccumulate(index, emitter, operands); return;
             case EmitterKind::VectorShiftImmediate: {
                 // Wasm takes the count modulo the lane's bits; sshr and ushr encode 1 … bits, so a count of 0
                 // is the alternate, shl #0.

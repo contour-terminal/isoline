@@ -29,8 +29,14 @@ struct StepInputs
     std::span<std::optional<machine::VirtualRegister> const> operands;
     std::span<uint64_t const> immediates; ///< Its immediates.
     /// Each operand's constant, sign-extended from its type's width, where an integer constant defines it,
-    /// else 0.
+    /// else 0; from FoldedConstantBase on, the folded instruction's operands' alike.
     std::span<uint64_t const> constants;
+    /// The registers of the operands of the instruction the row folds (Slot::Folded0, Folded1): none where no
+    /// step reads one, or the row folds nothing.
+    std::span<std::optional<machine::VirtualRegister> const> folded;
+    /// The operation of the instruction the row folds, which a folded shift's fields read; none where it
+    /// folds nothing.
+    std::optional<intermediate::Operation> foldedOperation;
     /// Each operand's guarded address, where an earlier guard's steps bound it to one, else none.
     std::span<std::optional<IndexedAddress> const> guarded;
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.

@@ -19,6 +19,7 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -52,7 +53,122 @@ enum class ImmediateTransform : uint8_t
     DivisionMultiplier, ///< Its multiplier.
     Divisor,            ///< The divisor.
     DivisorMask,        ///< The divisor less 1: a power of two's remainder mask.
+    // The shift a row folds (Slot::Folded0 shifted by the constant of Slot::Folded1), as a shifted-register
+    // operand's fields (foldedShiftImmediate()).
+    FoldedShiftType,   ///< Its shift field: lsl 0, lsr 1, asr 2, ror 3.
+    FoldedShiftAmount, ///< Its amount field: the constant modulo the width, negated for a rotl.
 };
+
+/// Which roots a shift folds into as a shifted-register operand.
+enum class ShiftRoots : uint8_t
+{
+    Every,   ///< add, sub and the logical instructions.
+    Logical, ///< and, orr and eor only: ror is reserved in add's and sub's shift field.
+};
+
+/// How a folded shift's amount becomes the field's.
+enum class ShiftAmount : uint8_t
+{
+    AsGiven, ///< The amount, masked to the width.
+    Negated, ///< Its negation modulo the width: rotl by k is ror by (width - k) mod width.
+};
+
+/// A shift a shifted-register operand folds: its operation, the shift its field encodes (the same numbers in
+/// add's and sub's ArithmeticShiftType as in a logical instruction's ShiftType), the roots it folds into, and
+/// how its amount is encoded.
+struct FoldableShift
+{
+    intermediate::Operation operation; ///< The shift.
+    uint8_t shiftType;                 ///< lsl 0, lsr 1, asr 2, ror 3.
+    ShiftRoots roots;                  ///< The roots it folds into.
+    ShiftAmount amount;                ///< How its amount is encoded.
+};
+
+/// Every shift a shifted-register operand folds.
+inline constexpr auto FoldableShiftTable = std::to_array<FoldableShift>({
+    { .operation = intermediate::Operation::I32Shl,
+      .shiftType = 0,
+      .roots = ShiftRoots::Every,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I32ShrS,
+      .shiftType = 2,
+      .roots = ShiftRoots::Every,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I32ShrU,
+      .shiftType = 1,
+      .roots = ShiftRoots::Every,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I32Rotr,
+      .shiftType = 3,
+      .roots = ShiftRoots::Logical,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I32Rotl,
+      .shiftType = 3,
+      .roots = ShiftRoots::Logical,
+      .amount = ShiftAmount::Negated },
+    { .operation = intermediate::Operation::I64Shl,
+      .shiftType = 0,
+      .roots = ShiftRoots::Every,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I64ShrS,
+      .shiftType = 2,
+      .roots = ShiftRoots::Every,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I64ShrU,
+      .shiftType = 1,
+      .roots = ShiftRoots::Every,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I64Rotr,
+      .shiftType = 3,
+      .roots = ShiftRoots::Logical,
+      .amount = ShiftAmount::AsGiven },
+    { .operation = intermediate::Operation::I64Rotl,
+      .shiftType = 3,
+      .roots = ShiftRoots::Logical,
+      .amount = ShiftAmount::Negated },
+});
+
+/// The shift @p operation is, when a shifted-register operand folds it.
+[[nodiscard]] constexpr std::optional<FoldableShift> foldableShiftOf(
+    intermediate::Operation operation) noexcept
+{
+    for (auto const& row: FoldableShiftTable)
+        if (row.operation == operation)
+            return row;
+    return std::nullopt;
+}
+
+/// The field @p transform (FoldedShiftType or FoldedShiftAmount) of the folded shift @p operation by the
+/// constant @p amount, at @p bits (32 or 64).
+/// @param transform Which field.
+/// @param operation The folded shift (FoldableShiftTable).
+/// @param amount Its amount operand's constant.
+/// @param bits The instruction's width.
+/// @return The field's value; 0 for an operation that is no foldable shift.
+[[nodiscard]] constexpr int64_t foldedShiftImmediate(ImmediateTransform transform,
+                                                     intermediate::Operation operation,
+                                                     uint64_t amount,
+                                                     uint64_t bits) noexcept
+{
+    auto const shift = foldableShiftOf(operation);
+    if (!shift)
+        return 0;
+    if (transform == ImmediateTransform::FoldedShiftType)
+        return shift->shiftType;
+    auto const masked = amount & (bits - 1);
+    return static_cast<int64_t>(shift->amount == ShiftAmount::Negated ? (bits - masked) % bits : masked);
+}
+
+/// @return Whether @p transform reads the shift a row folds (foldedShiftImmediate()).
+[[nodiscard]] constexpr bool readsFoldedShift(ImmediateTransform transform) noexcept
+{
+    return transform == ImmediateTransform::FoldedShiftType
+           || transform == ImmediateTransform::FoldedShiftAmount;
+}
+
+/// Where the constants of the folded instruction's operands (Slot::Folded0 and Folded1) follow the
+/// instruction's own operands' among an InstructionImmediate's constants.
+inline constexpr auto FoldedConstantBase = uint8_t { 4 };
 
 /// What a Derive step's provider derives: a register that is already the value it names, so that the step
 /// emits nothing and creates nothing.
@@ -104,6 +220,8 @@ enum class Derivation : uint8_t
                 default: return plan->divisor - 1;
             }
         }
+        case ImmediateTransform::FoldedShiftType:
+        case ImmediateTransform::FoldedShiftAmount: return 0; // foldedShiftImmediate(), of the folded shift
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -120,9 +238,10 @@ enum class Derivation : uint8_t
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
 inline constexpr auto ComputedFacts =
-    machine::Facts { machine::Fact::SpectreGuard,     machine::Fact::SpeculationBarrier,
-                     machine::Fact::ImmediateEncodes, machine::Fact::DivisionByShift,
-                     machine::Fact::DivisionAddsBack, machine::Fact::DivisorIsOne };
+    machine::Facts { machine::Fact::SpectreGuard,      machine::Fact::SpeculationBarrier,
+                     machine::Fact::ImmediateEncodes,  machine::Fact::DivisionByShift,
+                     machine::Fact::DivisionAddsBack,  machine::Fact::DivisorIsOne,
+                     machine::Fact::FirstOperandFolded };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -180,6 +299,8 @@ namespace stepRows
     inline constexpr auto Vector0 = machine::Slot::Vector0;   ///< A vector temporary.
     inline constexpr auto Vector1 = machine::Slot::Vector1;   ///< A second vector temporary.
     inline constexpr auto Zero = ZeroSlot;                    ///< arm64's zero register.
+    inline constexpr auto Folded0 = machine::Slot::Folded0;   ///< The folded instruction's first operand.
+    inline constexpr auto Folded1 = machine::Slot::Folded1;   ///< Its second operand.
 
     // The trap codes a row traps with.
     inline constexpr auto OutOfBoundsMemoryAccess = runtime::TrapCode::OutOfBoundsMemoryAccess; ///< Its code.
@@ -240,14 +361,26 @@ namespace stepRows
                  .b = std::to_underlying(transform) };
     }
 
-    /// The constant the IR instruction's operand @p which holds (a folded constant), under @p transform.
+    /// The constant the IR instruction's operand @p which holds (a folded constant), or the folded
+    /// instruction's (Folded0, Folded1), under @p transform.
     constexpr machine::StepOperand constantOf(machine::Slot which, ImmediateTransform transform) noexcept
     {
+        auto const isFolded = which == machine::Slot::Folded0 || which == machine::Slot::Folded1;
+        auto const position =
+            isFolded
+                ? FoldedConstantBase + std::to_underlying(which) - std::to_underlying(machine::Slot::Folded0)
+                : std::to_underlying(which) - std::to_underlying(machine::Slot::Operand0);
         return { .slot = machine::Slot::InstructionImmediate,
                  .role = machine::Role::Value,
-                 .a = static_cast<uint8_t>(std::to_underlying(which)
-                                           - std::to_underlying(machine::Slot::Operand0)),
+                 .a = static_cast<uint8_t>(position),
                  .b = std::to_underlying(transform) };
+    }
+
+    /// The field @p transform (FoldedShiftType or FoldedShiftAmount) of the shift the row folds: Folded0
+    /// shifted by Folded1's constant.
+    constexpr machine::StepOperand foldedShift(ImmediateTransform transform) noexcept
+    {
+        return constantOf(machine::Slot::Folded1, transform);
     }
 
     /// A step of @p kind and @p form of @p operands.
@@ -343,7 +476,9 @@ struct StepRow
     std::array<machine::Step, MaxRowSteps> steps {}; ///< Its steps; the first count used.
     uint8_t count = 0;                               ///< How many steps.
     machine::Facts named {};                         ///< Every fact a step of it names.
-    uint8_t operandRegisters = 0; ///< Bit k for each instruction operand k a step reads as a register.
+    /// Bit k for each instruction operand k a step reads as a register, bit FoldedConstantBase + j for the
+    /// folded instruction's operand j.
+    uint8_t operandRegisters = 0;
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -372,10 +507,16 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
                              operand.slot == machine::Slot::Memory ? static_cast<machine::Slot>(operand.b)
                                                                    : machine::Slot::None };
             for (auto const slot: slots)
+            {
                 if (std::to_underlying(slot) >= std::to_underlying(machine::Slot::Operand0)
                     && std::to_underlying(slot) <= std::to_underlying(machine::Slot::Operand3))
                     row.operandRegisters |= static_cast<uint8_t>(
                         1U << (std::to_underlying(slot) - std::to_underlying(machine::Slot::Operand0)));
+                if (slot == machine::Slot::Folded0 || slot == machine::Slot::Folded1)
+                    row.operandRegisters |=
+                        static_cast<uint8_t>(1U << (FoldedConstantBase + std::to_underlying(slot)
+                                                    - std::to_underlying(machine::Slot::Folded0)));
+            }
         }
     }
     return row;
