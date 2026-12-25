@@ -248,9 +248,9 @@ TEST_CASE("OperationMeanings.relaxedIntegerChoicesAgreeWithRelaxedResults")
     for (auto const& row: RelaxedOperationMeaningTable)
     {
         // A relaxed float operator's rows are OperationMeanings.everyRelaxedFloatChoiceAgreesWithNumerics'
-        // (#538).
+        // (#538), a relaxed truncation's ...everyRelaxedTruncationChoiceAgreesWithNumerics'.
         auto const name = isoline::compiler::intermediate::nameOf(row.meaning.operation);
-        if (name.starts_with("f32") || name.starts_with("f64"))
+        if (name.starts_with("f32") || name.starts_with("f64") || name.contains("relaxed_trunc"))
             continue;
         auto const opcode = relaxedOpcodeOfProduction(row.meaning.operation);
         CAPTURE(name, row.choice);

@@ -540,4 +540,44 @@ ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMaxProduction, 2, 96, Exact,
 ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMaxProduction, 3, 96, Exact, ([](auto& build) {
     return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Max, 64, 0, 3, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
 }))
+
+// The relaxed truncations (relaxedTruncationOf()): a deterministic row at the text's deterministic profile's choice
+// 0 (trunc_sat), a production row at both choices, 0 (arm64's fcvtzs and fcvtzu, x86-64's unsigned rows below
+// AVX-512) and 1 (x86-64's cvttps2dq and cvttpd2dq, AVX-512's vcvttps2udq and vcvttpd2udq). Integer lanes: exact.
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF32x4S, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF32x4S, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF32x4SProduction, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF32x4S, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF32x4SProduction, 1, 49, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF32x4S, 1, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF32x4U, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF32x4U, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF32x4UProduction, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF32x4U, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF32x4UProduction, 1, 49, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF32x4U, 1, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF64x2SZero, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF64x2SZero, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF64x2SZeroProduction, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF64x2SZero, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF64x2SZeroProduction, 1, 29, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF64x2SZero, 1, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF64x2UZero, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF64x2UZero, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF64x2UZeroProduction, 0, 2, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF64x2UZero, 0, floatOperand(build, 0, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(I32x4RelaxedTruncF64x2UZeroProduction, 1, 29, Exact, ([](auto& build) {
+    return operationTerms(relaxedTruncationOf(RelaxedTruncationF64x2UZero, 1, floatOperand(build, 0, 128)));
+}))
 // clang-format on

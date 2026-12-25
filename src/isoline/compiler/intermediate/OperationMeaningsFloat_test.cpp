@@ -671,13 +671,6 @@ bool isFloatOperation(isoline::compiler::intermediate::OperationRow const& row)
            || text.contains("_f64") || text.starts_with("canonicalize_nan");
 }
 
-/// The float operations whose meanings are another stage's: a relaxed truncation's choices are the SIMD rows'
-/// (#537), not those of the float operations here.
-bool isAnotherStages(std::string_view text)
-{
-    return text.contains("relaxed_trunc");
-}
-
 /// The relaxed instruction whose choices @p operation computes: its deterministic or its production
 /// operation.
 std::optional<Opcode> relaxedOpcodeOf(Operation operation)
@@ -767,6 +760,54 @@ TEST_CASE("OperationMeanings.everyRelaxedFloatChoiceAgreesWithNumerics")
     CHECK(checked == 2 * ((2 * (1 + 2)) + (2 * (1 + 4))));
 }
 
+TEST_CASE("OperationMeanings.everyRelaxedTruncationChoiceAgreesWithNumerics")
+{
+    // A relaxed truncation's rows, bit for bit: its deterministic row at choice 0 (trunc_sat), its production
+    // row at choices 0 and 1 (NaN and out of range the indefinite), as numerics::evaluateRelaxed() computes
+    // them.
+    using isoline::compiler::intermediate::RelaxedOperationMeaningTable;
+    auto checked = 0U;
+    for (auto const& relaxed: RelaxedOperationMeaningTable)
+    {
+        auto const& meaning = relaxed.meaning;
+        auto const text = isoline::compiler::intermediate::nameOf(meaning.operation);
+        if (!text.contains("relaxed_trunc"))
+            continue;
+        ++checked;
+        CAPTURE(text, relaxed.choice);
+        auto const opcode = relaxedOpcodeOf(meaning.operation);
+        REQUIRE(opcode.has_value());
+        CHECK(meaning.nanRule == NanRule::Exact);
+        auto const lanes = text.contains("_f64x2") ? Kind::V64 : Kind::V32;
+        auto const row = FloatRow { meaning.operation, { lanes, lanes, lanes }, 1, 32, nullptr };
+        auto failures = 0U;
+        for (auto const& value: valuesOf(lanes))
+        {
+            auto const operands = std::array { value };
+            auto const expected = numerics::evaluateRelaxed(*opcode, relaxed.choice, operands);
+            auto const actual = outcomeOf(meaning, variablesOf(row, operands));
+            if (bitsOf(actual.result, 128) != bitsOf(expected, 128) && failures++ < 4)
+            {
+                CAPTURE(value.lanes[0], value.lanes[1], actual.result.lanes[0], actual.result.lanes[1]);
+                FAIL_CHECK("disagrees with numerics::evaluateRelaxed()");
+            }
+        }
+        CHECK(failures == 0);
+    }
+    // Four operators: a deterministic row and two production rows each.
+    CHECK(checked == 4 * (1 + 2));
+
+    // Every choice either target's production rows take (x86_64/RelaxedChoices.hpp,
+    // arm64/RelaxedChoices.hpp).
+    using isoline::compiler::intermediate::relaxedMeaningOf;
+    for (auto const operation: { Operation::I32x4RelaxedTruncF32x4SProduction,
+                                 Operation::I32x4RelaxedTruncF32x4UProduction,
+                                 Operation::I32x4RelaxedTruncF64x2SZeroProduction,
+                                 Operation::I32x4RelaxedTruncF64x2UZeroProduction })
+        for (auto const choice: { uint8_t { 0 }, uint8_t { 1 } })
+            CHECK(relaxedMeaningOf(operation, choice).has_value());
+}
+
 TEST_CASE("OperationMeanings.truncationTrapIsTheBounds")
 {
     // A checked truncation's trap conditions read only its operand's bits: evaluate() (no kernels) decides
@@ -839,7 +880,7 @@ TEST_CASE("OperationMeanings.everyFloatOperationHasAMeaning")
     auto floatOperations = 0U;
     for (auto const& row: isoline::compiler::intermediate::OperationTable)
     {
-        if (!isFloatOperation(row) || isAnotherStages(row.text))
+        if (!isFloatOperation(row))
             continue;
         CAPTURE(row.text);
         if (auto const opcode = relaxedOpcodeOf(row.operation))
