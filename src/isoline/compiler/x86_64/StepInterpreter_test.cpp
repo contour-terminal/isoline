@@ -1897,3 +1897,12 @@ TEST_CASE("X86_64Steps.remainderByAConstantOfAZeroExtendedDividend")
                         "  Mov64RR v7:def v3:use\n"
                         "  Sub32RR v7:usedef v6:use\n"));
 }
+
+TEST_CASE("X86_64Steps.foldedFormsEmitTheOldCode")
+{
+    // The rows whose pattern folds an operand's definition: lea [a + b + constant] of an add of an add, lea
+    // [other + index × scale] of an add of a shl (either operand), and andn of an and of a not (either
+    // operand).
+    for (auto const family: { "leaForms", "andNot" })
+        checkIntegerFamily(family);
+}

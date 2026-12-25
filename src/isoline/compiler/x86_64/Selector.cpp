@@ -145,12 +145,6 @@ namespace
         return type == Type::I32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64;
     }
 
-    /// The lea that adds two values of integer @p type: an I32's 32-bit form, which zero-extends its sum.
-    [[nodiscard]] constexpr Mnemonic leaOf(Type type) noexcept
-    {
-        return type == Type::I32 ? Mnemonic::Lea32RM : Mnemonic::Lea64RM;
-    }
-
     /// The width of a float type.
     [[nodiscard]] constexpr FloatWidth floatWidthOf(Type type) noexcept
     {
@@ -2563,7 +2557,51 @@ namespace
             auto const constant = constantOperandOf(row.pattern).transform([&](std::size_t position) {
                 return immediateOperand(operands[position], _function.typeOf(operands[0]));
             });
-            emitStepRow(static_cast<StepRowId>(row.emitter.parameter), index, row.emitter, constant);
+            emitStepRow(static_cast<StepRowId>(row.emitter.parameter),
+                        index,
+                        row.emitter,
+                        constant,
+                        patternOperandsOf(row.pattern, index));
+        }
+
+        /// The operands a row's steps read in place of the instruction's, where its pattern folds an
+        /// operand's definition: the lea's base and index, and its scale.
+        struct PatternOperands
+        {
+            std::array<ValueId, StepOperandSlots> values {}; ///< Operand0 on.
+            std::size_t count = 0;                           ///< How many.
+            uint8_t scale = 1;                               ///< A Memory operand's PatternScale.
+        };
+
+        /// The operands the steps of a row of @p pattern read for the instruction at @p index, if its pattern
+        /// folds a definition: AddOfAddConst's inner add's two (and the constant), ScaledIndexAdd's other
+        /// operand and the shl's index (and its scale), AndOfNot's complemented operand and the other.
+        [[nodiscard]] std::optional<PatternOperands> patternOperandsOf(Pattern pattern, uint32_t index) const
+        {
+            auto const operands = operandsOf(index);
+            switch (pattern)
+            {
+                case Pattern::AddOfAddConst: {
+                    auto const folded = addOfAddOf(index);
+                    Require(folded.has_value()); // AddOfAddConst matched it
+                    return PatternOperands { .values = { folded->base, folded->index, operands[1] },
+                                             .count = 3 };
+                }
+                case Pattern::ScaledIndexAdd: {
+                    auto const scaled = scaledIndexOf(index);
+                    Require(scaled.has_value()); // ScaledIndexAdd matched it
+                    return PatternOperands { .values = { operands[1 - scaled->position], scaled->index },
+                                             .count = 2,
+                                             .scale = scaled->scale };
+                }
+                case Pattern::AndOfNot: {
+                    auto const folded = foldedNotOf(index);
+                    Require(folded.has_value()); // AndOfNot matched it
+                    return PatternOperands { .values = { folded->operand, operands[1 - folded->position] },
+                                             .count = 2 };
+                }
+                default: return std::nullopt;
+            }
         }
 
         /// Emits StepRows.def's @p row for the instruction at @p index, its selection row's forms and
@@ -2572,9 +2610,11 @@ namespace
         void emitStepRow(StepRowId row,
                          uint32_t index,
                          Emission const& emitter = {},
-                         std::optional<int64_t> constant = std::nullopt)
+                         std::optional<int64_t> constant = std::nullopt,
+                         std::optional<PatternOperands> const& pattern = std::nullopt)
         {
-            auto const operands = operandsOf(index);
+            auto const operands =
+                pattern ? std::span<ValueId const>(pattern->values).first(pattern->count) : operandsOf(index);
             Require(operands.size() <= StepOperandSlots);
             // A register of each operand the steps read, in operand order; none of an operand read as an
             // immediate, which is then not materialized.
@@ -2604,7 +2644,8 @@ namespace
                              .alternate = emitter.alternate,
                              .condition = emitter.condition,
                              .constant = constant,
-                             .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64 };
+                             .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
+                             .scale = pattern ? pattern->scale : uint8_t { 1 } };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
             if (bindings.address)
                 defineAddress(index, *bindings.address);
@@ -3238,46 +3279,6 @@ namespace
             case EmitterKind::BinaryMemory: {
                 auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), foldedLoadAt(index, 1) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::AddOfAddImmediate: {
-                // lea dst, [a + b + c]: the folded add's two registers and the constant, one hop.
-                auto const folded = addOfAddOf(index);
-                Require(folded.has_value()); // AddOfAddConst matched it
-                auto const result = _writer.general();
-                _writer.emit(leaOf(type),
-                             { _writer.def(result),
-                               _writer.indexed(registerOf(folded->base),
-                                               registerOf(folded->index),
-                                               1,
-                                               immediateOperand(operands[1], type)) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::ScaledAdd: {
-                // lea dst, [a + b × scale]: the folded shl's index scaled in the address, with no shl and no
-                // copy.
-                auto const scaled = scaledIndexOf(index);
-                Require(scaled.has_value()); // ScaledIndexAdd matched it
-                auto const other = operands[1 - scaled->position];
-                auto const result = _writer.general();
-                _writer.emit(
-                    leaOf(type),
-                    { _writer.def(result),
-                      _writer.indexed(registerOf(other), registerOf(scaled->index), scaled->scale) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::AndNot: {
-                // andn dst, x, y = ~x & y: the folded not's operand complemented, with no not and no copy.
-                auto const folded = foldedNotOf(index);
-                Require(folded.has_value()); // AndOfNot matched it
-                auto const result = _writer.general();
-                _writer.emit(emitter.form,
-                             { _writer.def(result),
-                               _writer.use(registerOf(folded->operand)),
-                               _writer.use(registerOf(operands[1 - folded->position])) });
                 define(index, result);
             }
                 return;
