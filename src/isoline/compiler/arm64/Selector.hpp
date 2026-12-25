@@ -201,9 +201,6 @@ enum class EmitterKind : uint8_t
 {
     Nothing,            ///< Emits nothing: a removed instruction.
     FloatConstant,      ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
-    CompareZero,        ///< subs of the operand and #0 (form), then cset of condition: eqz.
-    CompareImmediate,   ///< subs of an immediate (form), or adds of its negation (alternate); cset.
-    Compare,            ///< subs of two registers (form), then cset of condition.
     FloatCompare,       ///< fcmp (form), then cset of condition.
     Unary,              ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
     Binary,             ///< Three registers: form.
@@ -454,6 +451,44 @@ namespace emitters
 [[nodiscard]] constexpr bool leavesGuardPageAddress(Emission const& emitter) noexcept
 {
     return emitter.kind == EmitterKind::Steps && bindsAddress(static_cast<StepRowId>(emitter.parameter));
+}
+
+/// What a branch, a trap or a select may fold of a comparison row: the flags it sets.
+enum class Comparison : uint8_t
+{
+    None,      ///< No comparison: nothing folds.
+    Integer,   ///< An integer comparison: a row of steps ending in its cset (comparisonConditionOf()).
+    Float,     ///< A float comparison: fcmp (FloatCompare).
+    RefIsNull, ///< ref.is_null: tst of the kind byte.
+};
+
+/// @return Which comparison @p emitter emits, if any.
+[[nodiscard]] constexpr Comparison comparisonOf(Emission const& emitter) noexcept
+{
+    switch (emitter.kind)
+    {
+        case EmitterKind::FloatCompare: return Comparison::Float;
+        case EmitterKind::RefIsNull: return Comparison::RefIsNull;
+        case EmitterKind::Steps:
+            if (comparisonConditionOf(static_cast<StepRowId>(emitter.parameter)))
+                return Comparison::Integer;
+            return Comparison::None;
+        default: return Comparison::None;
+    }
+}
+
+/// @return The condition under which the comparison @p emitter emits is 1: its steps'
+/// (comparisonConditionOf()) or a float comparison's; none for any other emitter.
+[[nodiscard]] constexpr std::optional<ConditionCode> conditionOf(Emission const& emitter) noexcept
+{
+    switch (comparisonOf(emitter))
+    {
+        case Comparison::Integer: return comparisonConditionOf(static_cast<StepRowId>(emitter.parameter));
+        case Comparison::Float:
+        case Comparison::RefIsNull: return emitter.condition;
+        case Comparison::None: break;
+    }
+    return std::nullopt;
 }
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.

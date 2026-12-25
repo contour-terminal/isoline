@@ -456,9 +456,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Nothing: return {};
         case EmitterKind::FloatConstant:
             return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
-        case EmitterKind::CompareImmediate: return { { form, alternate } };
-        case EmitterKind::CompareZero:
-        case EmitterKind::Compare:
         case EmitterKind::FloatCompare:
             return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
         case EmitterKind::HighHalf: return { { form }, { alternate } };
@@ -477,7 +474,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
         case EmitterKind::Steps: {
             // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
-            // site's or a pseudo's name; a Bind leaves nothing.
+            // site's or a pseudo's name; a Bind leaves nothing. A comparison's cset is the branch, trap or
+            // select that folds it, where one does.
             auto names = std::vector<std::vector<std::string_view>> {};
             for (auto const& step:
                  isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
@@ -485,6 +483,11 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                 if (!step.when.empty() || !step.unless.empty()
                     || step.kind == isoline::compiler::machine::StepKind::Bind)
                     continue;
+                if (isoline::compiler::arm64::isComparisonResult(step))
+                {
+                    names.push_back({ "CsincW", "BCond", "TrapIf", "CselW", "CselX", "FcselS", "FcselD" });
+                    continue;
+                }
                 names.push_back(
                     { step.kind == isoline::compiler::machine::StepKind::Instruction
                           ? encodingRow(static_cast<Mnemonic>(step.form)).name
@@ -729,9 +732,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::HighHalf:
         case EmitterKind::Select:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
-        case EmitterKind::CompareZero:
-        case EmitterKind::CompareImmediate:
-        case EmitterKind::Compare:
         case EmitterKind::FloatCompare:
             return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);
         case EmitterKind::VectorShiftImmediate:
@@ -2721,8 +2721,10 @@ TEST_CASE("Arm64Selector.integerConditionsMatchWasm")
             auto const& immediateRow = SelectionTable[range.begin];
             auto const& registerRow = SelectionTable[range.end - 1];
             INFO(registerRow.name);
-            REQUIRE(immediateRow.emitter.kind == EmitterKind::CompareImmediate);
-            CHECK(immediateRow.emitter.condition == registerRow.emitter.condition);
+            auto const condition = isoline::compiler::arm64::conditionOf(registerRow.emitter);
+            REQUIRE(condition.has_value());
+            REQUIRE(immediateRow.pattern == isoline::compiler::arm64::Pattern::RhsArithmeticImmediate);
+            CHECK(isoline::compiler::arm64::conditionOf(immediateRow.emitter) == condition);
             auto const mask = bits == 64 ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF };
             auto const signedOf = [bits](uint64_t value) {
                 return bits == 64 ? static_cast<int64_t>(value)
@@ -2736,11 +2738,10 @@ TEST_CASE("Arm64Selector.integerConditionsMatchWasm")
                     auto const right = static_cast<uint64_t>(b) & mask;
                     auto const expected = comparison.wasm(signedOf(left), signedOf(right), left, right);
                     INFO(a << " against " << b << " at " << bits << " bits");
-                    CHECK(holds(registerRow.emitter.condition,
-                                subtractionFlags(left, right, bits, FlagSource::Subtraction))
+                    CHECK(holds(*condition, subtractionFlags(left, right, bits, FlagSource::Subtraction))
                           == expected);
                     if (signedOf(right) < 0 && signedOf(right) != minimum)
-                        CHECK(holds(registerRow.emitter.condition,
+                        CHECK(holds(*condition,
                                     subtractionFlags(left, right, bits, FlagSource::NegatedAddition))
                               == expected);
                 }

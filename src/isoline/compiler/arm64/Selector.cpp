@@ -990,14 +990,14 @@ namespace
         /// The instruction defining @p value, when it may fold into @p user as a comparison of @p kind: an
         /// integer comparison, or a float one.
         [[nodiscard]] std::optional<uint32_t> foldableCompare(
-            uint32_t user, ValueId value, std::span<EmitterKind const> kinds) const noexcept
+            uint32_t user, ValueId value, std::span<Comparison const> kinds) const noexcept
         {
             auto const definition = definitionOf(value);
             if (!definition)
                 return std::nullopt;
             auto const operation = _function.instruction(*definition).operation;
             auto const& range = _ranges[static_cast<std::size_t>(operation)];
-            if (std::ranges::find(kinds, _table[range.end - 1].emitter.kind) == kinds.end())
+            if (std::ranges::find(kinds, comparisonOf(_table[range.end - 1].emitter)) == kinds.end())
                 return std::nullopt;
             return foldable(user, value, std::array { operation });
         }
@@ -1284,21 +1284,16 @@ namespace
             return *load;
         }
 
-        /// The comparison kinds an integer comparison's rows emit, and ref.is_null's, whose flags are its
-        /// kind byte's test (emitFlags()): what a branch or a trap folds.
-        static constexpr auto IntegerComparisons = std::to_array({ EmitterKind::CompareZero,
-                                                                   EmitterKind::CompareImmediate,
-                                                                   EmitterKind::Compare,
-                                                                   EmitterKind::RefIsNull });
+        /// The integer comparisons, and ref.is_null, whose flags are its kind byte's test (emitFlags()): what
+        /// a branch or a trap folds.
+        static constexpr auto IntegerComparisons =
+            std::to_array({ Comparison::Integer, Comparison::RefIsNull });
 
-        /// The comparison kind a float comparison's rows emit.
-        static constexpr auto FloatComparisons = std::to_array({ EmitterKind::FloatCompare });
+        /// The float comparisons.
+        static constexpr auto FloatComparisons = std::to_array({ Comparison::Float });
 
-        /// Every comparison kind.
-        static constexpr auto EveryComparison = std::to_array({ EmitterKind::CompareZero,
-                                                                EmitterKind::CompareImmediate,
-                                                                EmitterKind::Compare,
-                                                                EmitterKind::FloatCompare });
+        /// Every comparison a select folds.
+        static constexpr auto EveryComparison = std::to_array({ Comparison::Integer, Comparison::Float });
 
         /// The match of a MultiplyAccumulate row at @p index, of @p operands: the single-use mul it folds,
         /// the second operand where it may be (madd or msub), else the first of a commuting root (madd).
@@ -1324,7 +1319,7 @@ namespace
         /// own row, and the constant that row reads as an immediate.
         [[nodiscard]] std::optional<Match> compareMatch(uint32_t user,
                                                         ValueId condition,
-                                                        std::span<EmitterKind const> kinds) const
+                                                        std::span<Comparison const> kinds) const
         {
             auto const compare = foldableCompare(user, condition, kinds);
             if (!compare)
@@ -2008,16 +2003,16 @@ namespace
         {
             auto const& emitter = _table[_rows[compare]].emitter;
             auto const operands = operandsOf(compare);
-            auto const discarded = zeroRegister(machine::OperandRole::Def);
             switch (emitter.kind)
             {
-                case EmitterKind::CompareZero: emitCompareWithZero(emitter.form, operands[0]); break;
-                case EmitterKind::CompareImmediate:
-                    emitArithmeticImmediate(emitter, discarded, operands[0], operands[1]);
-                    break;
-                case EmitterKind::Compare:
-                    _writer.emit(emitter.form, { discarded, use(operands[0]), use(operands[1]) });
-                    break;
+                case EmitterKind::Steps: {
+                    // An integer comparison: its steps but the cset (comparisonFlagSteps()).
+                    auto const row = static_cast<StepRowId>(emitter.parameter);
+                    auto const condition = comparisonConditionOf(row);
+                    Require(condition.has_value()); // compareMatch() folds comparisons only
+                    std::ignore = emitStepsOf(row, comparisonFlagSteps(row), compare);
+                    return *condition;
+                }
                 case EmitterKind::FloatCompare:
                     _writer.emit(emitter.form, { use(operands[0]), use(operands[1]) });
                     break;
@@ -2061,7 +2056,6 @@ namespace
                 case EmitterKind::CheckMemory:
                 case EmitterKind::GuardAddress:
                 case EmitterKind::InBoundsAddress:
-                case EmitterKind::Steps:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
                 case EmitterKind::MemoryBase:
@@ -2170,22 +2164,6 @@ namespace
                            use(shiftOperands[0]),
                            immediate(folded.shiftType),
                            immediate(static_cast<int64_t>(encoded)) });
-        }
-
-        /// @p emitter's form, or for a negated immediate its alternate, of @p destination, @p left and @p
-        /// constant as an add/sub immediate (RhsArithmeticImmediate matched it).
-        void emitArithmeticImmediate(Emission const& emitter,
-                                     MachineOperand const& destination,
-                                     ValueId left,
-                                     ValueId constant)
-        {
-            auto const encoded = encodeArithmeticImmediate(*signedConstantOf(constant));
-            Require(encoded.has_value()); // RhsArithmeticImmediate matched it
-            _writer.emit(encoded->sign == ImmediateSign::Negated ? emitter.alternate : emitter.form,
-                         { destination,
-                           use(left),
-                           immediate(encoded->immediate12),
-                           immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
         }
 
         /// The flags of @p value compared with zero: @p form (a subs immediate) into the zero register.
@@ -2854,12 +2832,14 @@ namespace
             return facts;
         }
 
-        /// The row @p row's steps for the instruction at @p index (StepInterpreter.hpp): its operands'
-        /// registers, in operand order, before the first step, then its result, a register or a guarded
-        /// address.
-        void emitStepRow(StepRowId row, uint32_t index)
+        /// @p steps, of the row @p row, for the instruction at @p index (StepInterpreter.hpp): its operands'
+        /// registers, in operand order, before the first step.
+        /// @return What the steps defined.
+        [[nodiscard]] StepBindings emitStepsOf(StepRowId row,
+                                               std::span<machine::Step const> steps,
+                                               uint32_t index)
         {
-            auto const& steps = stepRow(row);
+            auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, 4> {};
@@ -2869,20 +2849,26 @@ namespace
             {
                 auto const at = static_cast<std::size_t>(position);
                 // Only the operands a step reads as registers: a folded constant has none.
-                if ((steps.operandRegisters & (1U << at)) != 0)
+                if ((named.operandRegisters & (1U << at)) != 0)
                     registers[at] = registerOf(operand);
                 constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 guarded[at] = _indexed[std::to_underlying(operand)];
             }
-            auto const bindings =
-                emitSteps(_writer,
-                          steps.used(),
-                          factsOf(steps.named, index),
-                          StepInputs { .operands = std::span { registers }.first(operands.size()),
-                                       .immediates = immediatesOf(index),
-                                       .constants = std::span { constants }.first(operands.size()),
-                                       .guarded = std::span { guarded }.first(operands.size()),
-                                       .resultType = _function.instruction(index).type });
+            return emitSteps(_writer,
+                             steps,
+                             factsOf(named.named, index),
+                             StepInputs { .operands = std::span { registers }.first(operands.size()),
+                                          .immediates = immediatesOf(index),
+                                          .constants = std::span { constants }.first(operands.size()),
+                                          .guarded = std::span { guarded }.first(operands.size()),
+                                          .resultType = _function.instruction(index).type });
+        }
+
+        /// The row @p row's steps for the instruction at @p index (emitStepsOf()), then its result, a
+        /// register or a guarded address.
+        void emitStepRow(StepRowId row, uint32_t index)
+        {
+            auto const bindings = emitStepsOf(row, stepRow(row).used(), index);
             if (bindings.address.has_value())
             {
                 indexedResult(index, *bindings.address);
@@ -3802,9 +3788,6 @@ namespace
                 floatConstant(
                     _writer, floatWidthOf(instruction.type), immediatesOf(index)[0], resultOf(index));
                 return;
-            case EmitterKind::CompareZero:
-            case EmitterKind::CompareImmediate:
-            case EmitterKind::Compare:
             case EmitterKind::FloatCompare: {
                 auto const condition = emitFlags(index);
                 // cset is csinc of the zero register on the inverse condition.

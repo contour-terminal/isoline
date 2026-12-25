@@ -1625,6 +1625,604 @@ B ?3
 )" },
 });
 
+/// The integer comparisons: each row on its own (cset), and folded into a branch and a select, whose flags
+/// they set; an immediate taken as it is and negated (cmn), unshifted and shifted.
+constexpr auto Comparisons = std::to_array<OldCode>({
+    { "i32.eqz",
+      SelectionRowId::I32Eqz,
+      R"((module (func (param i32) (result i32) (i32.eqz (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #0 #0
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i32.eq",
+      SelectionRowId::I32Eq,
+      R"((module (func (param i32 i32) (result i32) (i32.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i32.eq 5",
+      SelectionRowId::I32EqImmediate,
+      R"((module (func (param i32) (result i32) (i32.eq (local.get 0) (i32.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i32.ne",
+      SelectionRowId::I32Ne,
+      R"((module (func (param i32 i32) (result i32) (i32.ne (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "i32.ne -5",
+      SelectionRowId::I32NeImmediate,
+      R"((module (func (param i32) (result i32) (i32.ne (local.get 0) (i32.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "i32.lt_s",
+      SelectionRowId::I32LtS,
+      R"((module (func (param i32 i32) (result i32) (i32.lt_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #10
+B ?3
+B ?3
+)" },
+    { "i32.lt_s 5",
+      SelectionRowId::I32LtSImmediate,
+      R"((module (func (param i32) (result i32) (i32.lt_s (local.get 0) (i32.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #10
+B ?3
+B ?3
+)" },
+    { "i32.lt_u",
+      SelectionRowId::I32LtU,
+      R"((module (func (param i32 i32) (result i32) (i32.lt_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #2
+B ?3
+B ?3
+)" },
+    { "i32.lt_u -5",
+      SelectionRowId::I32LtUImmediate,
+      R"((module (func (param i32) (result i32) (i32.lt_u (local.get 0) (i32.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #2
+B ?3
+B ?3
+)" },
+    { "i32.gt_s",
+      SelectionRowId::I32GtS,
+      R"((module (func (param i32 i32) (result i32) (i32.gt_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #13
+B ?3
+B ?3
+)" },
+    { "i32.gt_s 5",
+      SelectionRowId::I32GtSImmediate,
+      R"((module (func (param i32) (result i32) (i32.gt_s (local.get 0) (i32.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #13
+B ?3
+B ?3
+)" },
+    { "i32.gt_u",
+      SelectionRowId::I32GtU,
+      R"((module (func (param i32 i32) (result i32) (i32.gt_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #9
+B ?3
+B ?3
+)" },
+    { "i32.gt_u -5",
+      SelectionRowId::I32GtUImmediate,
+      R"((module (func (param i32) (result i32) (i32.gt_u (local.get 0) (i32.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #9
+B ?3
+B ?3
+)" },
+    { "i32.le_s",
+      SelectionRowId::I32LeS,
+      R"((module (func (param i32 i32) (result i32) (i32.le_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #12
+B ?3
+B ?3
+)" },
+    { "i32.le_s 5",
+      SelectionRowId::I32LeSImmediate,
+      R"((module (func (param i32) (result i32) (i32.le_s (local.get 0) (i32.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #12
+B ?3
+B ?3
+)" },
+    { "i32.le_u",
+      SelectionRowId::I32LeU,
+      R"((module (func (param i32 i32) (result i32) (i32.le_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #8
+B ?3
+B ?3
+)" },
+    { "i32.le_u -5",
+      SelectionRowId::I32LeUImmediate,
+      R"((module (func (param i32) (result i32) (i32.le_u (local.get 0) (i32.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #8
+B ?3
+B ?3
+)" },
+    { "i32.ge_s",
+      SelectionRowId::I32GeS,
+      R"((module (func (param i32 i32) (result i32) (i32.ge_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #11
+B ?3
+B ?3
+)" },
+    { "i32.ge_s 5",
+      SelectionRowId::I32GeSImmediate,
+      R"((module (func (param i32) (result i32) (i32.ge_s (local.get 0) (i32.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #11
+B ?3
+B ?3
+)" },
+    { "i32.ge_u",
+      SelectionRowId::I32GeU,
+      R"((module (func (param i32 i32) (result i32) (i32.ge_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #3
+B ?3
+B ?3
+)" },
+    { "i32.ge_u -5",
+      SelectionRowId::I32GeUImmediate,
+      R"((module (func (param i32) (result i32) (i32.ge_u (local.get 0) (i32.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateW pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #3
+B ?3
+B ?3
+)" },
+    { "i64.eqz",
+      SelectionRowId::I64Eqz,
+      R"((module (func (param i64) (result i32) (i64.eqz (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateX pg32:d vg0:u #0 #0
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i64.eq",
+      SelectionRowId::I64Eq,
+      R"((module (func (param i64 i64) (result i32) (i64.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i64.eq -5",
+      SelectionRowId::I64EqImmediate,
+      R"((module (func (param i64) (result i32) (i64.eq (local.get 0) (i64.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i64.ne",
+      SelectionRowId::I64Ne,
+      R"((module (func (param i64 i64) (result i32) (i64.ne (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "i64.ne 5",
+      SelectionRowId::I64NeImmediate,
+      R"((module (func (param i64) (result i32) (i64.ne (local.get 0) (i64.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "i64.lt_s",
+      SelectionRowId::I64LtS,
+      R"((module (func (param i64 i64) (result i32) (i64.lt_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #10
+B ?3
+B ?3
+)" },
+    { "i64.lt_s -5",
+      SelectionRowId::I64LtSImmediate,
+      R"((module (func (param i64) (result i32) (i64.lt_s (local.get 0) (i64.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #10
+B ?3
+B ?3
+)" },
+    { "i64.lt_u",
+      SelectionRowId::I64LtU,
+      R"((module (func (param i64 i64) (result i32) (i64.lt_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #2
+B ?3
+B ?3
+)" },
+    { "i64.lt_u 5",
+      SelectionRowId::I64LtUImmediate,
+      R"((module (func (param i64) (result i32) (i64.lt_u (local.get 0) (i64.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #2
+B ?3
+B ?3
+)" },
+    { "i64.gt_s",
+      SelectionRowId::I64GtS,
+      R"((module (func (param i64 i64) (result i32) (i64.gt_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #13
+B ?3
+B ?3
+)" },
+    { "i64.gt_s -5",
+      SelectionRowId::I64GtSImmediate,
+      R"((module (func (param i64) (result i32) (i64.gt_s (local.get 0) (i64.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #13
+B ?3
+B ?3
+)" },
+    { "i64.gt_u",
+      SelectionRowId::I64GtU,
+      R"((module (func (param i64 i64) (result i32) (i64.gt_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #9
+B ?3
+B ?3
+)" },
+    { "i64.gt_u 5",
+      SelectionRowId::I64GtUImmediate,
+      R"((module (func (param i64) (result i32) (i64.gt_u (local.get 0) (i64.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #9
+B ?3
+B ?3
+)" },
+    { "i64.le_s",
+      SelectionRowId::I64LeS,
+      R"((module (func (param i64 i64) (result i32) (i64.le_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #12
+B ?3
+B ?3
+)" },
+    { "i64.le_s -5",
+      SelectionRowId::I64LeSImmediate,
+      R"((module (func (param i64) (result i32) (i64.le_s (local.get 0) (i64.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #12
+B ?3
+B ?3
+)" },
+    { "i64.le_u",
+      SelectionRowId::I64LeU,
+      R"((module (func (param i64 i64) (result i32) (i64.le_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #8
+B ?3
+B ?3
+)" },
+    { "i64.le_u 5",
+      SelectionRowId::I64LeUImmediate,
+      R"((module (func (param i64) (result i32) (i64.le_u (local.get 0) (i64.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #8
+B ?3
+B ?3
+)" },
+    { "i64.ge_s",
+      SelectionRowId::I64GeS,
+      R"((module (func (param i64 i64) (result i32) (i64.ge_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #11
+B ?3
+B ?3
+)" },
+    { "i64.ge_s -5",
+      SelectionRowId::I64GeSImmediate,
+      R"((module (func (param i64) (result i32) (i64.ge_s (local.get 0) (i64.const -5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #11
+B ?3
+B ?3
+)" },
+    { "i64.ge_u",
+      SelectionRowId::I64GeU,
+      R"((module (func (param i64 i64) (result i32) (i64.ge_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CsincW vg2:d pg32:u pg32:u #3
+B ?3
+B ?3
+)" },
+    { "i64.ge_u 5",
+      SelectionRowId::I64GeUImmediate,
+      R"((module (func (param i64) (result i32) (i64.ge_u (local.get 0) (i64.const 5)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateX pg32:d vg0:u #5 #0
+CsincW vg1:d pg32:u pg32:u #3
+B ?3
+B ?3
+)" },
+    { "i32.eq 0x5000, shifted",
+      SelectionRowId::I32EqImmediate,
+      R"((module (func (param i32) (result i32) (i32.eq (local.get 0) (i32.const 0x5000)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #5 #1
+CsincW vg1:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "i64.ne -0x5000, shifted and negated",
+      SelectionRowId::I64NeImmediate,
+      R"((module (func (param i64) (result i32) (i64.ne (local.get 0) (i64.const -0x5000)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #5 #1
+CsincW vg1:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "i32.lt_s into a branch",
+      SelectionRowId::BranchCompare,
+      R"((module (func (param i32 i32) (result i32) (if (result i32) (i32.lt_s (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsW pg32:d vg0:u vg1:u
+BCond #11 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "i64.gt_u -7 into a branch",
+      SelectionRowId::BranchCompare,
+      R"((module (func (param i64) (result i32) (if (result i32) (i64.gt_u (local.get 0) (i64.const -7)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddsImmediateX pg32:d vg0:u #7 #0
+BCond #8 ?3
+B ?3
+MoveConstant vg2:d #1 #0
+B ?3
+MoveConstant vg1:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "i32.le_u 9 into a branch",
+      SelectionRowId::BranchCompare,
+      R"((module (func (param i32) (result i32) (if (result i32) (i32.le_u (local.get 0) (i32.const 9)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsImmediateW pg32:d vg0:u #9 #0
+BCond #9 ?3
+B ?3
+MoveConstant vg2:d #1 #0
+B ?3
+MoveConstant vg1:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "i64.ge_s into a select",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param i64 i64 i32 i32) (result i32) (select (local.get 2) (local.get 3) (i64.ge_s (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+SubsX pg32:d vg0:u vg1:u
+CselW vg4:d vg2:u vg3:u #10
+B ?3
+B ?3
+)" },
+    { "i32.ne -3 into a select of i64",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param i32 i64 i64) (result i64) (select (local.get 1) (local.get 2) (i32.ne (local.get 0) (i32.const -3))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+AddsImmediateW pg32:d vg0:u #3 #0
+CselX vg3:d vg1:u vg2:u #1
+B ?3
+B ?3
+)" },
+    { "i32.eqz into a select",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param i32 i32 i32) (result i32) (select (local.get 1) (local.get 2) (i32.eqz (local.get 0))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+SubsImmediateW pg32:d vg0:u #0 #0
+CselW vg3:d vg1:u vg2:u #0
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -1665,4 +2263,9 @@ TEST_CASE("Arm64Steps.guardPageAddressesEmitTheOldCode")
 TEST_CASE("Arm64Steps.divisionsByConstantsEmitTheOldCode")
 {
     checkOldCode(DivisionsByConstants);
+}
+
+TEST_CASE("Arm64Steps.comparisonsEmitTheOldCode")
+{
+    checkOldCode(Comparisons);
 }

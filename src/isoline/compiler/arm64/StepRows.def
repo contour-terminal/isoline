@@ -7,8 +7,8 @@
 //   ISOLINE_ARM64_STEP_ROW(Name, step, …)
 //
 // A step is instruction(form, {operands}), pseudo(form, {operands}), trap(form, code, {operands}) (a trap site,
-// its condition first, its code after it) or bind({operands}) (the result as a guarded address: def(Result),
-// its base, its index, its offset), any of them followed by .when(facts…) and .unless(facts…). The operands are
+// its condition first, its code after it), cset(condition) (a comparison's result, its last step) or
+// bind({operands}) (the result as a guarded address: def(Result), its base, its index, its offset), any of them followed by .when(facts…) and .unless(facts…). The operands are
 // def(slot), use(slot), useDef(slot) and early(slot) of a register slot (Result, Operand0 … Operand3,
 // General0 …, Vector0 …) or of Zero (wzr or xzr, read as 0 or written to discard), imm(n), cond(c) and
 // immediateOf(k) (the IR instruction's immediate k). A register is created at the step that defines it.
@@ -260,3 +260,111 @@ ISOLINE_ARM64_STEP_ROW(I32RemUConstant,
     instruction(MsubW, { def(General7), use(General5), use(General6), use(Operand0) }).unless(DivisionByShift),
     bind({ def(Result), use(General0) }).when(DivisionByShift),
     bind({ def(Result), use(General7) }).unless(DivisionByShift))
+
+// An integer comparison: its flag-setting instruction into the zero register, then cset of the condition under
+// which its result is 1 (csinc of the zero register on the inverse condition). A branch, a trap or a select that
+// folds the comparison emits its steps but the cset, and reads that condition (comparisonConditionOf()). eqz is
+// subs of #0; a comparison with a folded constant is subs of its add/sub immediate as it is (ImmediateEncodes),
+// else adds of its negation (cmn); of two registers, subs.
+ISOLINE_ARM64_STEP_ROW(I32Eqz, instruction(SubsImmediateW, { def(Zero), use(Operand0), imm(0), imm(0) }), cset(Equal))
+ISOLINE_ARM64_STEP_ROW(I32EqImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Equal))
+ISOLINE_ARM64_STEP_ROW(I32Eq, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(Equal))
+ISOLINE_ARM64_STEP_ROW(I32NeImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(NotEqual))
+ISOLINE_ARM64_STEP_ROW(I32Ne, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(NotEqual))
+ISOLINE_ARM64_STEP_ROW(I32LtSImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Less))
+ISOLINE_ARM64_STEP_ROW(I32LtS, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(Less))
+ISOLINE_ARM64_STEP_ROW(I32LtUImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(CarryClear))
+ISOLINE_ARM64_STEP_ROW(I32LtU, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(CarryClear))
+ISOLINE_ARM64_STEP_ROW(I32GtSImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Greater))
+ISOLINE_ARM64_STEP_ROW(I32GtS, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(Greater))
+ISOLINE_ARM64_STEP_ROW(I32GtUImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Higher))
+ISOLINE_ARM64_STEP_ROW(I32GtU, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(Higher))
+ISOLINE_ARM64_STEP_ROW(I32LeSImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(LessOrEqual))
+ISOLINE_ARM64_STEP_ROW(I32LeS, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(LessOrEqual))
+ISOLINE_ARM64_STEP_ROW(I32LeUImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(LowerOrSame))
+ISOLINE_ARM64_STEP_ROW(I32LeU, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(LowerOrSame))
+ISOLINE_ARM64_STEP_ROW(I32GeSImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(GreaterOrEqual))
+ISOLINE_ARM64_STEP_ROW(I32GeS, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(GreaterOrEqual))
+ISOLINE_ARM64_STEP_ROW(I32GeUImmediate,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateW, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(CarrySet))
+ISOLINE_ARM64_STEP_ROW(I32GeU, instruction(SubsW, { def(Zero), use(Operand0), use(Operand1) }), cset(CarrySet))
+ISOLINE_ARM64_STEP_ROW(I64Eqz, instruction(SubsImmediateX, { def(Zero), use(Operand0), imm(0), imm(0) }), cset(Equal))
+ISOLINE_ARM64_STEP_ROW(I64EqImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Equal))
+ISOLINE_ARM64_STEP_ROW(I64Eq, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(Equal))
+ISOLINE_ARM64_STEP_ROW(I64NeImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(NotEqual))
+ISOLINE_ARM64_STEP_ROW(I64Ne, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(NotEqual))
+ISOLINE_ARM64_STEP_ROW(I64LtSImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Less))
+ISOLINE_ARM64_STEP_ROW(I64LtS, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(Less))
+ISOLINE_ARM64_STEP_ROW(I64LtUImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(CarryClear))
+ISOLINE_ARM64_STEP_ROW(I64LtU, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(CarryClear))
+ISOLINE_ARM64_STEP_ROW(I64GtSImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Greater))
+ISOLINE_ARM64_STEP_ROW(I64GtS, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(Greater))
+ISOLINE_ARM64_STEP_ROW(I64GtUImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(Higher))
+ISOLINE_ARM64_STEP_ROW(I64GtU, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(Higher))
+ISOLINE_ARM64_STEP_ROW(I64LeSImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(LessOrEqual))
+ISOLINE_ARM64_STEP_ROW(I64LeS, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(LessOrEqual))
+ISOLINE_ARM64_STEP_ROW(I64LeUImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(LowerOrSame))
+ISOLINE_ARM64_STEP_ROW(I64LeU, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(LowerOrSame))
+ISOLINE_ARM64_STEP_ROW(I64GeSImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(GreaterOrEqual))
+ISOLINE_ARM64_STEP_ROW(I64GeS, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(GreaterOrEqual))
+ISOLINE_ARM64_STEP_ROW(I64GeUImmediate,
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddsImmediateX, { def(Zero), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes),
+    cset(CarrySet))
+ISOLINE_ARM64_STEP_ROW(I64GeU, instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }), cset(CarrySet))
