@@ -6,11 +6,12 @@
 // Two kinds, by when they run:
 //  - Selection-time sequences append machine instructions over virtual registers to a block (a Writer): the
 //    exact float lowerings (min, max, the truncations and unsigned conversions, canonicalization), the bit
-//    counts' baselines, division, and every guard (checkMemory32/64, guardAddress, checkTable, loadTableRow,
-//    checkFunctionReference). A trap is a TrapIf pseudo-instruction: a branch to a trap site the encoder
-//    places out of line, so no sequence adds a block. Where a sequence's flags must reach a later instruction
-//    (a compare and its cmov), only moves may come between, and every move the register allocator inserts
-//    (mov, movsd, push and pop) leaves the flags as they are.
+//    counts' baselines, division, and every guard (checkMemory64, guardAddress, checkTable, loadTableRow,
+//    checkFunctionReference; the 32-bit memory checks are StepRows.def's steps). A trap is a TrapIf
+//    pseudo-instruction: a branch to a trap site the encoder places out of line, so no sequence adds a block.
+//    Where a sequence's flags must reach a later instruction (a compare and its cmov), only moves may come
+//    between, and every move the register allocator inserts (mov, movsd, push and pop) leaves the flags as
+//    they are.
 //  - Encode-time sequences expand a pseudo-instruction once its registers and the frame are known (an
 //    Assembler): the prologue (enterFrame) and epilogue (leaveFrame), the poll fast path and its slow path,
 //    trap sites, calls with their host-call path, and the jump table.
@@ -614,6 +615,12 @@ struct CallConventions
 
 // --- Selection-time sequences -----------------------------------------------------------------------------
 
+/// @p a with its high half zero, to be read only: @p a itself when the block last wrote it with a 32-bit
+/// form, or the row of the value it holds did in any block (Writer::highHalfOf()), else the block's
+/// zero-extending copy of it (Writer::zeroExtensionOf()), made here the first time.
+/// @return The register that holds it so.
+[[nodiscard]] machine::VirtualRegister zeroExtended(Writer const& writer, machine::VirtualRegister a);
+
 /// @p value in a new General register: mov r32, imm32 or a 64-bit form, the shortest that holds it, noted as
 /// the register's constant (MachineFunction::noteRegisterConstant()).
 /// @param width The register's width; a 32-bit value is zero-extended.
@@ -859,33 +866,14 @@ struct GuardedAddress
 /// @param delta At most the dominating access's width (guardCovers()).
 [[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept;
 
-/// checkMemory of a 32-bit memory, the index zero-extended (unless its high half is known Zero).
-/// MemoryClamp::Pointer: end = index + offset + size (no overflow in 64 bits), `cmp end, bound; ja trap`,
-/// then under SpectreGuard::Enabled `cmova` replacing the effective pointer base + index + offset by 0; an
-/// offset past INT32_MAX takes mov imm64 + add instead of lea. MemoryClamp::Index: reach = index + offset,
-/// `cmp reach, bound - size; ja trap` (Writer::boundLess()), then under SpectreGuard::Enabled `cmova`
-/// replacing reach by 0, and the address [base + reach].
-/// @return The guarded address.
-[[nodiscard]] GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check);
-
 /// checkMemory of a 64-bit memory: the end (MemoryClamp::Pointer: index + offset + size; MemoryClamp::Index:
 /// index + offset, against bound - size) with the carry folded in (cmovb to all ones), so one `cmp; ja
 /// trap` and one `cmova` cover both the overflow and the bound.
 /// @return The guarded address.
 [[nodiscard]] GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check);
 
-/// checkMemoryIndex of a 32-bit memory (BoundsStrategy::IndexOnly): the index zero-extended, `cmp index,
-/// bound; jae trap`, and the access reads [base + index + offset]. Under SpectreGuard::Enabled the index is a
-/// copy of its own, which `cmovae` replaces by 0 (a constant's) after the compare: a misspeculated access
-/// reads base + offset, which the guard holds (StrategyRule::BeyondTheGuard), so it never leaves the
-/// reservation and its guard, as explicit mode's MemoryClamp::Index never leaves the minimum. The offset and
-/// size are not compared: they lie within the guard. Precondition (checked): the offset fits a signed 32-bit
-/// displacement (runtime::MaximumGuardBytes).
-/// @return The guarded address.
-[[nodiscard]] GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check);
-
 /// clampAddress of a 32-bit memory: [@p base + the dominating guard's index + @p offset], the index that
-/// guard's select left (checkMemoryIndex32() or clampAddress32()), so no instruction of its own.
+/// guard's select left (StepRows.def's CheckMemoryIndex or clampAddress32()), so no instruction of its own.
 /// Precondition (checked): @p dominating folds an index, and @p offset fits a signed 32-bit displacement.
 /// @return The guarded address.
 [[nodiscard]] GuardedAddress clampAddress32(GuardedAddress const& dominating,

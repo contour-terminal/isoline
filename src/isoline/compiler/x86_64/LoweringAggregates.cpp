@@ -232,7 +232,7 @@ namespace
     }
 
     /// The I32 in @p value zero-extended into a register of its own.
-    [[nodiscard]] VirtualRegister zeroExtended(Writer const& writer, VirtualRegister value)
+    [[nodiscard]] VirtualRegister zeroExtendedCopy(Writer const& writer, VirtualRegister value)
     {
         auto const extended = writer.general();
         writer.emit(Mnemonic::Mov32RR, { writer.def(extended), writer.use(value) });
@@ -275,9 +275,9 @@ ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check)
     checkArrayExtent(writer, heap, destination, check.elementBytes);
     checkArrayExtent(writer, heap, source, check.elementBytes);
     // Offsets and count zero-extended: each end below 2^33, so no sum wraps.
-    auto const destinationOffset = zeroExtended(writer, check.destinationOffset);
-    auto const sourceOffset = zeroExtended(writer, check.sourceOffset);
-    auto const count = zeroExtended(writer, check.count);
+    auto const destinationOffset = zeroExtendedCopy(writer, check.destinationOffset);
+    auto const sourceOffset = zeroExtendedCopy(writer, check.sourceOffset);
+    auto const count = zeroExtendedCopy(writer, check.count);
     // Both ranges within their lengths.
     auto const within = [&](VirtualRegister offset, CheckedObject const& array) {
         auto const end = writer.general();

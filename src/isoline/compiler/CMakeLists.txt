@@ -63,6 +63,7 @@ target_sources(isoline_core
         x86_64/LoweringAtomics.cpp
         x86_64/LoweringVector.cpp
         x86_64/Selector.cpp
+        x86_64/StepInterpreter.cpp
         x86_64/Target.cpp
         x86_64/Trampoline.cpp
     PUBLIC FILE_SET HEADERS
@@ -162,6 +163,8 @@ target_sources(isoline_core
             x86_64/ShufflePatterns.def
             x86_64/ShufflePatterns.hpp
             x86_64/SlotCopies.hpp
+            x86_64/StepInterpreter.hpp
+            x86_64/StepRows.def
             WindowsUnwind.hpp
             x86_64/Target.hpp
             x86_64/VectorChoices.def

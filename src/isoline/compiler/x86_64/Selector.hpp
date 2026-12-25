@@ -37,6 +37,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/VectorChoices.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 
@@ -154,7 +155,6 @@ enum class EmitterKind : uint8_t
     BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
     AddImmediate,      ///< lea of a register plus a constant.
     AddOfAddImmediate, ///< lea of two registers plus a constant: the folded add's (AddOfAddConst).
-    AddRegisters,      ///< lea of a register plus a register: three-address, no copy of a live operand.
     ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
     AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
     MultiplyImmediate, ///< imul r, r, imm32.
@@ -207,10 +207,9 @@ enum class EmitterKind : uint8_t
     FusedMultiplyAddStub,
     Select,                      ///< test, cmovne.
     CompareSelect,               ///< The folded comparison's cmp, cmovcc.
-    CheckMemory,                 ///< checkMemory32() or checkMemory64(), by the index's type.
+    CheckMemory,                 ///< StepRows.def's CheckMemory32 or checkMemory64(), by the index's type.
     GuardAddress,                ///< guardAddress().
     InBoundsAddress,             ///< inBoundsAddress().
-    CheckMemoryIndex,            ///< checkMemoryIndex32(): a 32-bit memory's index check under guard pages.
     ClampAddress,                ///< clampAddress32().
     UnguardedAddress,            ///< unguardedAddress32().
     Load,                        ///< A load by LoadFormTable.
@@ -304,6 +303,8 @@ enum class EmitterKind : uint8_t
     /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a
     /// selection that skipped it would meet one.
     Unlowered,
+    /// A row written as steps (StepRows.def): its parameter is the StepRowId, emitSteps() interprets it.
+    Steps,
 };
 
 /// The lowering sequences a Sequence row emits.
@@ -463,6 +464,12 @@ namespace emitters
     constexpr Emission unlowered(Feature feature) noexcept
     {
         return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
+    }
+
+    /// The steps of StepRows.def's row @p row.
+    constexpr Emission steps(StepRowId row) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row) };
     }
 
     /// The lowering sequence @p sequence.

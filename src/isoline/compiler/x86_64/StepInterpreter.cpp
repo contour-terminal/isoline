@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/x86_64/StepInterpreter.hpp>
+
+#include <core/Assert.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <ranges>
+#include <utility>
+
+#include <isoline/compiler/x86_64/Instructions.hpp>
+
+namespace isoline::compiler::x86_64
+{
+
+using machine::MachineOperand;
+using machine::Role;
+using machine::Slot;
+using machine::Step;
+using machine::StepKind;
+using machine::StepOperand;
+using machine::VirtualRegister;
+
+namespace
+{
+    /// The largest displacement x86-64 encodes.
+    constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
+
+    /// The most explicit operands an instruction step passes to the Writer.
+    constexpr auto MaxInstructionOperands = machine::MaxStepOperands;
+
+    /// Interprets one row's steps: its slots' registers as the steps bind them.
+    class StepRun
+    {
+      public:
+        StepRun(Writer const& writer, StepInputs const& inputs) noexcept:
+            _writer { writer }, _inputs { inputs }
+        {
+            for (auto const position: std::views::iota(std::size_t { 0 }, inputs.operands.size()))
+                _bindings.registers[std::to_underlying(Slot::Operand0) + position] =
+                    inputs.operands[position];
+        }
+
+        /// Emits @p step.
+        void run(Step const& step)
+        {
+            auto const operands = std::span(step.operands).first(step.count);
+            switch (step.kind)
+            {
+                case StepKind::Instruction:
+                    emitInstruction(static_cast<Mnemonic>(step.form), operands);
+                    return;
+                case StepKind::Trap: emitTrap(step); return;
+                case StepKind::Constant: {
+                    Require(operands.size() == 2);
+                    auto const width = static_cast<IntegerWidth>(step.form);
+                    bindTo(operands[0], materializeInteger(_writer, width, immediateValueOf(operands[1])));
+                }
+                    return;
+                case StepKind::Derive: derive(static_cast<StepProvider>(step.derive), operands); return;
+                case StepKind::Bind: bindAddress(operands); return;
+                case StepKind::Pseudo:
+                case StepKind::Copy:
+                    // No row of x86-64's is spelled with them yet: Instruction steps copy.
+                    Require(false); // uncovered(step-form-no-row-uses)
+                    return;         // uncovered(step-form-no-row-uses)
+            }
+        }
+
+        /// What the steps bound.
+        [[nodiscard]] StepBindings const& bindings() const noexcept { return _bindings; }
+
+      private:
+        /// The register @p slot is bound to; Require: bound.
+        [[nodiscard]] VirtualRegister registerOf(Slot slot) const
+        {
+            auto const& reg = _bindings.registers[std::to_underlying(slot)];
+            Require(reg.has_value());
+            return *reg;
+        }
+
+        /// A new register for @p slot: a General one, the result's or a General temporary's, the only
+        /// classes x86-64's rows define so far.
+        [[nodiscard]] VirtualRegister created(Slot slot) const
+        {
+            auto const at = std::to_underlying(slot);
+            Require(
+                slot == Slot::Result
+                || (at >= std::to_underlying(Slot::General0) && at <= std::to_underlying(Slot::General7)));
+            return _writer.general();
+        }
+
+        /// Binds @p operand's slot, a definition, to @p reg.
+        void bindTo(StepOperand const& operand, VirtualRegister reg)
+        {
+            Require(operand.role == Role::Def && machine::isRegisterSlot(operand.slot));
+            _bindings.registers[std::to_underlying(operand.slot)] = reg;
+        }
+
+        /// The value of the InstructionImmediate @p operand.
+        [[nodiscard]] uint64_t immediateValueOf(StepOperand const& operand) const
+        {
+            Require(operand.slot == Slot::InstructionImmediate);
+            return immediateValueOf(operand.a, static_cast<ImmediateTransform>(operand.b));
+        }
+
+        /// The instruction's immediate @p which through @p transform.
+        [[nodiscard]] uint64_t immediateValueOf(uint8_t which, ImmediateTransform transform) const
+        {
+            auto const value = _inputs.immediates[which];
+            switch (transform)
+            {
+                case ImmediateTransform::Itself: return value;
+                case ImmediateTransform::PlusNext: return value + _inputs.immediates[which + 1U];
+            }
+            Require(false); // uncovered(exhaustive-switch)
+            return value;   // uncovered(exhaustive-switch)
+        }
+
+        /// The displacement of a Memory operand's @p value, at most a signed 32-bit one.
+        [[nodiscard]] int64_t displacementOf(int32_t value) const
+        {
+            auto const displacement = rowSteps::displacementOfValue(value);
+            if (displacement.source == 0)
+                return 0;
+            auto const bits =
+                immediateValueOf(static_cast<uint8_t>(displacement.source - 1U), displacement.transform);
+            Require(bits <= Int32Maximum);
+            return static_cast<int64_t>(bits);
+        }
+
+        /// The machine operand of @p operand, creating the register of a definition.
+        [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
+        {
+            switch (operand.role)
+            {
+                case Role::Def:
+                case Role::Early: {
+                    auto const reg = created(operand.slot);
+                    _bindings.registers[std::to_underlying(operand.slot)] = reg;
+                    return operand.role == Role::Def ? _writer.def(reg) : _writer.early(reg);
+                }
+                case Role::Use: return _writer.use(registerOf(operand.slot));
+                case Role::UseDef: return _writer.useDef(registerOf(operand.slot));
+                case Role::Value: break;
+            }
+            switch (operand.slot)
+            {
+                case Slot::Condition: return conditionOperand(static_cast<ConditionCode>(operand.value));
+                case Slot::InstructionImmediate:
+                    return immediate(static_cast<int64_t>(immediateValueOf(operand)));
+                case Slot::ClampZero: return MachineOperand { _writer.clampZero() };
+                case Slot::Memory: {
+                    auto const base = registerOf(static_cast<Slot>(operand.a));
+                    auto const displacement = displacementOf(operand.value);
+                    if (static_cast<Slot>(operand.b) == Slot::None)
+                        return _writer.at(base, displacement);
+                    return _writer.indexed(base,
+                                           registerOf(static_cast<Slot>(operand.b)),
+                                           rowSteps::scaleOf(operand.value),
+                                           displacement);
+                }
+                default: break;
+            }
+            Require(false);      // uncovered(step-form-no-row-uses)
+            return immediate(0); // uncovered(step-form-no-row-uses)
+        }
+
+        /// Emits the instruction @p form of @p operands, its registers created at their definitions in
+        /// operand order.
+        void emitInstruction(Mnemonic form, std::span<StepOperand const> operands)
+        {
+            auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+                machineOperands[position] = operandOf(operands[position]);
+            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(operands.size()));
+        }
+
+        /// Emits the trap site of @p step: TrapIf on its condition, of its code.
+        void emitTrap(Step const& step) const
+        {
+            Require(step.count == 1 && step.operands[0].slot == Slot::Condition);
+            _writer.emitTrap(Pseudo::TrapIf,
+                             { conditionOperand(static_cast<ConditionCode>(step.operands[0].value)),
+                               immediate(static_cast<int64_t>(std::to_underlying(step.trap))) });
+        }
+
+        /// Defines @p operands' first by @p provider from the rest.
+        void derive(StepProvider provider, std::span<StepOperand const> operands)
+        {
+            switch (provider)
+            {
+                case StepProvider::ZeroExtended:
+                    Require(operands.size() == 2);
+                    bindTo(operands[0], zeroExtended(_writer, registerOf(operands[1].slot)));
+                    return;
+                case StepProvider::BoundLess: {
+                    Require(operands.size() == 3);
+                    auto const limit = _inputs.sharedLimit ? *_inputs.sharedLimit
+                                                           : _writer.boundLess(registerOf(operands[1].slot),
+                                                                               immediateValueOf(operands[2]));
+                    bindTo(operands[0], limit);
+                }
+                    return;
+            }
+            Require(false); // uncovered(exhaustive-switch)
+        }
+
+        /// Binds the result to the guarded address @p operands' second, a Memory operand of slots.
+        void bindAddress(std::span<StepOperand const> operands)
+        {
+            Require(operands.size() == 2 && operands[0].slot == Slot::Result
+                    && operands[1].slot == Slot::Memory);
+            auto const& address = operands[1];
+            auto const index = static_cast<Slot>(address.b);
+            _bindings.address =
+                GuardedAddress { .base = registerOf(static_cast<Slot>(address.a)),
+                                 .index =
+                                     index == Slot::None ? std::nullopt : std::optional { registerOf(index) },
+                                 .displacement = displacementOf(address.value) };
+        }
+
+        Writer const& _writer;
+        StepInputs const& _inputs;
+        StepBindings _bindings {};
+    };
+} // namespace
+
+StepBindings emitSteps(Writer const& writer, std::span<Step const> steps, StepInputs const& inputs)
+{
+    auto run = StepRun { writer, inputs };
+    for (auto const& step: steps)
+        if (machine::appliesUnder(step, inputs.facts))
+            run.run(step);
+    return run.bindings();
+}
+
+} // namespace isoline::compiler::x86_64

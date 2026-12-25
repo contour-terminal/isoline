@@ -36,6 +36,8 @@ enum class Fact : uint8_t
     HighHalfZero,           ///< The index register's high half is known to be zero.
     AddressFolded,          ///< The guarded address folds into its access: the guard emits nothing.
     SharedLimit,            ///< The memory's bound is read from its shared limit.
+    /// The offset plus the access's span fits the target's address displacement (x86-64's checkMemory end).
+    EndFitsDisplacement,
 };
 
 /// A set of Facts: one bit per Fact.
