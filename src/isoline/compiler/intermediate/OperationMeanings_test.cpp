@@ -941,3 +941,21 @@ TEST_CASE("OperationMeanings.guardsStateTheirClamp")
             CHECK(row.clamp == ClampRule::None);
     }
 }
+
+TEST_CASE("OperationMeanings.everyClampStatesWhatItGives")
+{
+    // A clamp is part of its guard's meaning (#536): every guard that clamps states its clamped result, at
+    // its result's width, and one that clamps on a condition of its own states that condition, 1 bit; no
+    // other operation states either.
+    using isoline::compiler::intermediate::ClampRule;
+    for (auto const& meaning: isoline::compiler::intermediate::OperationMeaningTable)
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(meaning.operation));
+        CHECK(meaning.clampedResult.has_value() == (meaning.clamp != ClampRule::None));
+        CHECK(meaning.clampWhen.has_value() == (meaning.clamp == ClampRule::OwnCondition));
+        if (meaning.clampedResult)
+            CHECK(meaning.nodes[*meaning.clampedResult].width == meaning.nodes[*meaning.result].width);
+        if (meaning.clampWhen)
+            CHECK(meaning.nodes[*meaning.clampWhen].width == 1);
+    }
+}

@@ -2013,6 +2013,15 @@ void checkMemoryIndexClampsWhereItsMeaningTraps()
             memoryGuardTraps(Operation::CheckMemoryIndex, Type::I32, edge.index, edge.bound, edge.offset, 1);
         CHECK((evaluation.valueOf(bindings.address->index) & 0xFFFF'FFFFU)
               == (traps ? 0 : edge.index & 0xFFFF'FFFFU));
+        // The address it gives, base + index + offset, is the meaning's: base + offset where it clamps.
+        auto const expected = isoline::compiler::intermediate::testing::guardOutcomeOf(
+            Operation::CheckMemoryIndex,
+            isoline::compiler::intermediate::testing::memoryGuardVariables(
+                Type::I32, edge.index, 0x10'0000, edge.bound, edge.offset, 1, 0));
+        CHECK(expected.clamps == traps);
+        CHECK(0x10'0000 + (evaluation.valueOf(bindings.address->index) & 0xFFFF'FFFFU)
+                  + bindings.address->offset
+              == expected.value);
     }
 }
 
@@ -2047,6 +2056,14 @@ void checkMemoryClampsWhereItsMeaningTraps()
         CHECK((evaluation.valueOf(*pointer) == 0)
               == memoryGuardTraps(
                   Operation::CheckMemory, edge.indexType, edge.index, edge.bound, edge.offset, edge.size));
+        // Where it clamps, the pointer is the meaning's clamped result: of a memory whose minimum is unknown
+        // (0), a pointer clamp's 0.
+        auto const expected = isoline::compiler::intermediate::testing::guardOutcomeOf(
+            Operation::CheckMemory,
+            isoline::compiler::intermediate::testing::memoryGuardVariables(
+                edge.indexType, edge.index, 0x10'0000, edge.bound, edge.offset, edge.size, 0));
+        if (expected.clamps)
+            CHECK(evaluation.valueOf(*pointer) == expected.value);
     }
 }
 
@@ -2137,7 +2154,14 @@ void checkArrayIndexClampsWhereItsMeaningTraps()
                                                { std::to_underlying(indexRegister), index } });
             CHECK(evaluation.misunderstood == 0);
             auto const traps = isoline::compiler::intermediate::testing::arrayGuardTraps(index, length);
-            CHECK(evaluation.valueOf(address) == (traps ? Base : Base + ((index & 0xFFFF'FFFFU) * 8)));
+            // Where it clamps, the meaning's clamped result: the heap base.
+            auto const meaning = isoline::compiler::intermediate::meaningOf(Operation::CheckArrayIndex);
+            REQUIRE(meaning.has_value());
+            auto const variables = isoline::compiler::intermediate::testing::memoryGuardVariables(
+                Type::I32, Base, 0, 0, 0, 0, 0);
+            auto const clamped =
+                isoline::compiler::machine::evaluate(meaning->nodes, *meaning->clampedResult, variables).low;
+            CHECK(evaluation.valueOf(address) == (traps ? clamped : Base + ((index & 0xFFFF'FFFFU) * 8)));
         }
 }
 

@@ -1517,7 +1517,7 @@ target or instruction form is a matter of rows.
   operand of more than one type, an I32 or I64 index, read through its type's variable, and what it reads of the
   runtime's records as a `Load` from the instance context or the execution state; a guard's `ClampRule` too: where
   its Spectre clamp selects, for `checkMemory`, `checkMemoryIndex`, `checkTable` and `checkArrayIndex` exactly its
-  trap condition, which each target's `guardsClampExactlyWhereTheirMeaningsTrap` holds its rows to), and per
+  trap condition, and what it gives there (`clampedResult`; `clampWhen` for a clamp on a condition of its own), which each target's `guardsClampExactlyWhereTheirMeaningsTrap` holds its rows to), and per
   instruction in each target's `Meanings.def` (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
   an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
 - **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
