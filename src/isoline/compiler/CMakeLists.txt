@@ -156,6 +156,8 @@ target_sources(isoline_core
             x86_64/InstructionText.hpp
             x86_64/Lowering.hpp
             x86_64/LoweringVector.hpp
+            x86_64/Meanings.def
+            x86_64/Meanings.hpp
             x86_64/Registers.hpp
             x86_64/RelaxedChoices.hpp
             x86_64/Selection.def

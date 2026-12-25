@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// What x86-64's instructions compute (#528): one row per Mnemonic with a meaning (machine/Meaning.hpp), what
+// it writes to its first explicit operand and to the flags it sets. A row's variables are its explicit
+// operands' values before it runs, by position (instructionVariableOf(): a General register's 64 bits, an
+// XMM register's 128, an immediate's 64 sign-extended, a condition's code, a memory operand's address) and
+// the flags (flagVariableOf()). The rows grow stage by stage with the rows of StepRows.def.
+//
+//     ISOLINE_X86_64_MEANING(Mnemonic, Nodes, Build)
+//
+// Mnemonic  the Mnemonic enumerator.
+// Nodes     the most nodes its meaning builds.
+// Build     a lambda, in parentheses, from a MeaningBuilder<Nodes>& to its InstructionTerms: writing(result),
+//           flagsOnly(flags), or writingWithFlags(result, flags).
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_MEANING.
+//
+// clang-format off
+
+// The general-purpose ones StepRows.def's rows emit.
+ISOLINE_X86_64_MEANING(Lea32RM, 4, ([](auto& build) {
+    return writing(low32(operand(build, 1)));
+}))
+ISOLINE_X86_64_MEANING(Lea64RM, 2, ([](auto& build) { return writing(operand(build, 1)); }))
+ISOLINE_X86_64_MEANING(Mov32RR, 4, ([](auto& build) { return writing(low32(operand(build, 1))); }))
+ISOLINE_X86_64_MEANING(Mov64RR, 2, ([](auto& build) { return writing(operand(build, 1)); }))
+ISOLINE_X86_64_MEANING(Mov32RI, 4, ([](auto& build) { return writing(low32(operand(build, 1))); }))
+ISOLINE_X86_64_MEANING(Mov64RI, 2, ([](auto& build) { return writing(operand(build, 1)); }))
+ISOLINE_X86_64_MEANING(Mov64RI32, 4, ([](auto& build) {
+    return writing(meaning::signExtend(meaning::extract(operand(build, 1), 31, 0), 64));
+}))
+ISOLINE_X86_64_MEANING(Add64RR, 24, ([](auto& build) {
+    return writingWithFlags(additionOf(operand(build, 0), operand(build, 1)));
+}))
+ISOLINE_X86_64_MEANING(Add32RR, 32, ([](auto& build) {
+    auto const sum = additionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0));
+    return writingWithFlags(sum.withResult(meaning::zeroExtend(sum.result, 64)));
+}))
+ISOLINE_X86_64_MEANING(Add64RI, 26, ([](auto& build) {
+    return writingWithFlags(
+        additionOf(operand(build, 0), meaning::signExtend(meaning::extract(operand(build, 1), 31, 0), 64)));
+}))
+ISOLINE_X86_64_MEANING(Cmp64RR, 24, ([](auto& build) {
+    return flagsOnly(subtractionOf(operand(build, 0), operand(build, 1)));
+}))
+ISOLINE_X86_64_MEANING(Cmp32RR, 30, ([](auto& build) {
+    return flagsOnly(
+        subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
+}))
+// cmovcc's condition is its operand 0, the destination its operand 1 (read and written), the source its 2.
+ISOLINE_X86_64_MEANING(Cmovcc64RR, 112, ([](auto& build) {
+    return writing(meaning::ifThenElse(conditionHolds(build, operand(build, 0, 8)), operand(build, 2), operand(build, 1)));
+}))
+ISOLINE_X86_64_MEANING(Cmovcc64RM, 113, ([](auto& build) {
+    return writing(meaning::ifThenElse(
+        conditionHolds(build, operand(build, 0, 8)), meaning::load(operand(build, 2), 8), operand(build, 1)));
+}))
+
+// The vector ones i8x16.ne's sequences emit: legacy SSE's two-address forms, the destination its first source;
+// VEX's three-address ones; AVX-512's vpternlogq, each result bit the immediate's bit at A·4 + B·2 + C.
+ISOLINE_X86_64_MEANING(PcmpeqbRR, 100, ([](auto& build) {
+    return writing(lanesEqual(operand(build, 0, 128), operand(build, 1, 128), 8));
+}))
+ISOLINE_X86_64_MEANING(PcmpeqdRR, 24, ([](auto& build) {
+    return writing(lanesEqual(operand(build, 0, 128), operand(build, 1, 128), 32));
+}))
+ISOLINE_X86_64_MEANING(PxorRR, 3, ([](auto& build) {
+    return writing(meaning::bitXor(operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(VpcmpeqbRRR, 100, ([](auto& build) {
+    return writing(lanesEqual(operand(build, 1, 128), operand(build, 2, 128), 8));
+}))
+ISOLINE_X86_64_MEANING(VpcmpeqdRRR, 24, ([](auto& build) {
+    return writing(lanesEqual(operand(build, 1, 128), operand(build, 2, 128), 32));
+}))
+ISOLINE_X86_64_MEANING(VpxorRRR, 3, ([](auto& build) {
+    return writing(meaning::bitXor(operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(VpternlogqRRRI, 72, ([](auto& build) {
+    return writing(ternaryLogic(build, operand(build, 0, 128), operand(build, 1, 128), operand(build, 2, 128),
+                                operand(build, 3)));
+}))
+
+// clang-format on
