@@ -1849,49 +1849,6 @@ namespace
             return copy;
         }
 
-        /// select(a, b, c) of two V128s, at the Select or CompareSelect row @p kind: no cmov moves 16 bytes,
-        /// so the condition's mask (setcc, then neg: every bit of it) in every lane takes a's bits where it
-        /// is set and b's where not (pand, pandn, por).
-        [[nodiscard]] VirtualRegister vectorSelect(EmitterKind kind, std::span<ValueId const> operands)
-        {
-            auto condition = ConditionCode::NotEqual;
-            if (kind == EmitterKind::CompareSelect)
-            {
-                auto const compare = definitionOf(operands[2]);
-                Require(compare.has_value());
-                condition = compareFolded(*compare);
-            }
-            else
-            {
-                auto const reg = registerOf(operands[2]);
-                _writer.emit(Mnemonic::Test32RR, { _writer.use(reg), _writer.use(reg) });
-            }
-            auto const flag = flagOf(condition);
-            _writer.emit(Mnemonic::Neg32R, { _writer.useDef(flag) });
-            auto const word = _writer.wide();
-            _writer.emit(Mnemonic::MovdXR, { _writer.def(word), _writer.use(flag) });
-            auto const mask = _writer.wide();
-            _writer.emit(Mnemonic::PshufdRRI, { _writer.def(mask), _writer.use(word), immediate(0) });
-            // Each a three-address step: a copy and the legacy two-address form, or its VEX form (D10).
-            auto const encoding = vectorEncodingFor(_features);
-            auto const step = [&](Mnemonic legacy, VirtualRegister left, VirtualRegister right) {
-                auto const result = _writer.wide();
-                if (encoding != VectorEncoding::Legacy)
-                {
-                    auto const vex = vexFormOf(legacy);
-                    Require(vex.has_value()); // VexFormTable has every form below
-                    _writer.emit(*vex, { _writer.def(result), _writer.use(left), _writer.use(right) });
-                    return result;
-                }
-                _writer.emit(Mnemonic::MovapsRR, { _writer.def(result), _writer.use(left) });
-                _writer.emit(legacy, { _writer.useDef(result), _writer.use(right) });
-                return result;
-            };
-            auto const chosen = step(Mnemonic::PandRR, mask, registerOf(operands[0]));
-            auto const kept = step(Mnemonic::PandnRR, mask, registerOf(operands[1]));
-            return step(Mnemonic::PorRR, chosen, kept);
-        }
-
         /// The float constant of bits @p bits and type @p type in a register of its own: zero by a register's
         /// xor with itself, any other loaded from the function's pool.
         [[nodiscard]] VirtualRegister floatConstant(intermediate::Type type, uint64_t bits)
@@ -2501,6 +2458,12 @@ namespace
                 && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
                 && _writer.highHalfOf(registers[0]) == HighHalf::Zero)
                 facts = facts.with(Fact::HighHalfZero);
+            if (instruction.type == Type::F32 || instruction.type == Type::F64)
+                facts = facts.with(Fact::FloatType);
+            if (instruction.type == Type::V128)
+                facts = facts.with(Fact::VectorType);
+            if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
+                facts = facts.with(Fact::VexEncoding);
             if (!std::ranges::contains(MemoryCheckOperations, instruction.operation))
                 return facts;
             auto const immediates = immediatesOf(index);
@@ -2546,6 +2509,7 @@ namespace
                 case Pattern::RhsNonZeroConst:
                 case Pattern::AddressAddConst:
                 case Pattern::AddOfAddConst: return 1;
+                case Pattern::HighRhsConst8: return 3;
                 default: return std::nullopt;
             }
         }
@@ -2604,6 +2568,42 @@ namespace
             }
         }
 
+        /// The loads and comparisons folded into the instruction at an index, as its row's steps reach them.
+        class FoldedOperands final: public IStepSelection
+        {
+          public:
+            FoldedOperands(FunctionSelection& selection, uint32_t index) noexcept:
+                _selection { selection }, _index { index }
+            {
+            }
+
+            [[nodiscard]] MachineOperand foldedLoadAt(std::size_t position) override
+            {
+                return _selection.foldedLoadAt(_index, position);
+            }
+
+            [[nodiscard]] ConditionCode emitFoldedComparison(std::size_t position) override
+            {
+                auto const compare = _selection.definitionOf(_selection.operandsOf(_index)[position]);
+                Require(compare.has_value()); // the row's pattern folded it
+                return _selection.compareFolded(*compare);
+            }
+
+          private:
+            FunctionSelection& _selection;
+            uint32_t _index;
+        };
+
+        /// The class of the register of a result of @p type.
+        [[nodiscard]] static constexpr ResultClass resultClassOf(Type type) noexcept
+        {
+            if (type == Type::V128)
+                return ResultClass::Wide;
+            if (type == Type::F32 || type == Type::F64)
+                return ResultClass::Float;
+            return ResultClass::General;
+        }
+
         /// Emits StepRows.def's @p row for the instruction at @p index, its selection row's forms and
         /// condition those of @p emitter and its constant operand @p constant, and defines its result: the
         /// register the steps bound to it, or the guarded address a Bind step made it.
@@ -2634,6 +2634,7 @@ namespace
             if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))
                 facts = facts.unitedWith(divisionFactsOf(static_cast<uint32_t>(*constant)));
             auto const isI32 = !operands.empty() && _function.typeOf(operands[0]) == Type::I32;
+            auto folded = FoldedOperands { *this, index };
             auto const inputs =
                 StepInputs { .facts = facts,
                              .operands = used,
@@ -2645,10 +2646,17 @@ namespace
                              .condition = emitter.condition,
                              .constant = constant,
                              .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
-                             .scale = pattern ? pattern->scale : uint8_t { 1 } };
+                             .scale = pattern ? pattern->scale : uint8_t { 1 },
+                             .result = resultClassOf(_function.instruction(index).type),
+                             .selection = &folded };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
+            auto const& second = bindings.registers[std::to_underlying(machine::Slot::Result1)];
             if (bindings.address)
                 defineAddress(index, *bindings.address);
+            else if (second)
+                defineAll(
+                    index,
+                    std::array { *bindings.registers[std::to_underlying(machine::Slot::Result)], *second });
             else
                 define(index, *bindings.registers[std::to_underlying(machine::Slot::Result)]);
         }
@@ -3276,12 +3284,6 @@ namespace
         {
             case EmitterKind::Nothing: return;
             case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
-            case EmitterKind::BinaryMemory: {
-                auto const result = twoAddressCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), foldedLoadAt(index, 1) });
-                define(index, result);
-            }
-                return;
             case EmitterKind::FloatCompare: {
                 auto const swapped = static_cast<OperandOrder>(emitter.parameter) == OperandOrder::Swapped;
                 auto const first = registerOf(operands[swapped ? 1 : 0]);
@@ -3340,30 +3342,6 @@ namespace
                                        static_cast<FloatRoundOperation>(emitter.parameter),
                                        registerOf(operands[0])));
                 return;
-            case EmitterKind::CarryChain:
-            case EmitterKind::CarryChainImmediate: {
-                auto const lhs =
-                    RegisterPair { .low = registerOf(operands[0]), .high = registerOf(operands[1]) };
-                auto const rhsLow = registerOf(operands[2]);
-                // HighRhsConst8 matched the right high half a constant of an imm8: read as one, in no
-                // register.
-                auto const rhsHigh = emitter.kind == EmitterKind::CarryChainImmediate
-                                         ? immediate(immediateOperand(operands[3], Type::I64))
-                                         : _writer.use(registerOf(operands[3]));
-                auto const halves =
-                    carryChain(_writer, emitter.form, emitter.alternate, lhs, rhsLow, rhsHigh);
-                defineAll(index, std::array { halves.low, halves.high });
-            }
-                return;
-            case EmitterKind::WideProduct:
-            case EmitterKind::WideProductInRegisters: {
-                auto const lower =
-                    emitter.kind == EmitterKind::WideProduct ? &wideProduct : &wideProductInRegisters;
-                auto const halves =
-                    lower(_writer, emitter.form, registerOf(operands[0]), registerOf(operands[1]));
-                defineAll(index, std::array { halves.low, halves.high });
-            }
-                return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
             case EmitterKind::VectorSequence: {
                 // A fusion row's sequence reads its pattern's operands and immediate (D23).
@@ -3396,52 +3374,9 @@ namespace
         auto const& emitter = row.emitter;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
-        auto const type = instruction.type;
         auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::Select:
-            case EmitterKind::CompareSelect: {
-                if (type == Type::V128)
-                {
-                    define(index, vectorSelect(emitter.kind, operands));
-                    return;
-                }
-                // select(a, b, c) is c ? a : b: b's bits, replaced by a's on the condition.
-                auto const isFloat = machine::registerClassOf(type) == RegisterClass::Float;
-                auto const bitsOf = [&](ValueId value) {
-                    if (!isFloat)
-                        return copyOf(value, Type::I64);
-                    auto const bits = _writer.general();
-                    _writer.emit(Mnemonic::MovqRX, { _writer.def(bits), _writer.use(registerOf(value)) });
-                    return bits;
-                };
-                auto const result = bitsOf(operands[1]);
-                auto const chosen = bitsOf(operands[0]);
-                auto condition = ConditionCode::NotEqual;
-                if (emitter.kind == EmitterKind::CompareSelect)
-                {
-                    auto const compare = definitionOf(operands[2]);
-                    Require(compare.has_value());
-                    condition = compareFolded(*compare);
-                }
-                else
-                {
-                    auto const reg = registerOf(operands[2]);
-                    _writer.emit(Mnemonic::Test32RR, { _writer.use(reg), _writer.use(reg) });
-                }
-                _writer.emit(Mnemonic::Cmovcc64RR,
-                             { conditionOperand(condition), _writer.useDef(result), _writer.use(chosen) });
-                if (isFloat)
-                {
-                    auto const value = _writer.vector();
-                    _writer.emit(Mnemonic::MovqXR, { _writer.def(value), _writer.use(result) });
-                    define(index, value);
-                }
-                else
-                    define(index, result);
-                return;
-            }
             case EmitterKind::VectorConstant: {
                 // Zero, all ones or a pool entry, by the pseudo-instruction's expansion (P5b Decision D11).
                 auto const result = _writer.wide();
@@ -4067,7 +4002,6 @@ namespace
                 case Sequence::ConvertU32: return convertU32(_writer, floatWidthOf(type), a);
                 case Sequence::ConvertU64:
                     return type == Type::F32 ? convertU64ToF32(_writer, a) : convertU64ToF64(_writer, a);
-                case Sequence::PopcntBaseline: return popcntBaseline(_writer, integerWidthOf(type), a);
                 case Sequence::CanonicalizeNan: return canonicalizeNan(_writer, floatWidthOf(type), a);
             }
             Require(false);

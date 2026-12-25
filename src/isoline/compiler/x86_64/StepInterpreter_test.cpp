@@ -1398,15 +1398,94 @@ std::vector<IntegerCase> integerCases()
           Baseline,
           false,
           true });
+    // Selects of two V128s: the condition's mask, pand, pandn and por, in the legacy encoding and in VEX's.
+    constexpr auto v128 = uint8_t { 0x7B };
+    for (auto const tier: { Baseline, Every })
+    {
+        auto const tierName = tier == Baseline ? "legacy" : "vex";
+        add({ "select",
+              std::format("select v128 {}", tierName),
+              Select,
+              v128,
+              v128,
+              code({ localGet(0), p1, localGet(2), { 0x1B } }),
+              tier,
+              false,
+              true });
+        add({ "select",
+              std::format("select v128 by lt_u 5 {}", tierName),
+              SelectCompare,
+              v128,
+              v128,
+              code({ localGet(0), p1, localGet(2), i32Const(5), { 0x49 }, { 0x1B } }),
+              tier,
+              false,
+              true });
+    }
+    add({ "binaryMemory",
+          std::string { "i64 a and load b" },
+          I64AndMemory,
+          i64,
+          i64,
+          code({ localGet(0), p1, { 0xA7 }, memoryAccess(0x29, 3, 8), { 0x83 } }),
+          Baseline,
+          true });
+    // Wide arithmetic: two results each, xor'd into the function's one.
+    add({ "wide",
+          std::string { "i64.add128" },
+          I64Add128,
+          i64,
+          i64,
+          code({ localGet(0), p1, p1, localGet(0), { 0xFC, 19 }, { 0x85 } }) });
+    add({ "wide",
+          std::string { "i64.sub128" },
+          I64Sub128,
+          i64,
+          i64,
+          code({ localGet(0), p1, p1, localGet(0), { 0xFC, 20 }, { 0x85 } }) });
+    add({ "wide",
+          std::string { "i64.add128 high 5" },
+          I64Add128Immediate,
+          i64,
+          i64,
+          code({ localGet(0), p1, p1, i64Const(5), { 0xFC, 19 }, { 0x85 } }) });
+    add({ "wide",
+          std::string { "i64.sub128 high -128" },
+          I64Sub128Immediate,
+          i64,
+          i64,
+          code({ localGet(0), p1, p1, i64Const(-128), { 0xFC, 20 }, { 0x85 } }) });
+    add({ "wide",
+          std::string { "i64.mul_wide_s" },
+          I64MulWideS,
+          i64,
+          i64,
+          code({ localGet(0), p1, { 0xFC, 21 }, { 0x85 } }) });
+    add({ "wide",
+          std::string { "i64.mul_wide_u" },
+          I64MulWideU,
+          i64,
+          i64,
+          code({ localGet(0), p1, { 0xFC, 22 }, { 0x85 } }) });
+    add({ "wide",
+          std::string { "i64.mul_wide_u mulx" },
+          I64MulWideUMulx,
+          i64,
+          i64,
+          code({ localGet(0), p1, { 0xFC, 22 }, { 0x85 } }),
+          Every });
     return cases;
 }
 
-/// The value type of the binary encoding @p code: 0x7F i32, 0x7E i64, 0x7D f32, 0x7C f64.
+/// The value type of the binary encoding @p code: 0x7F i32, 0x7E i64, 0x7D f32, 0x7C f64, 0x7B v128.
 isoline::binary::ValueType valueTypeOf(uint8_t code)
 {
-    static constexpr auto Types = std::to_array(
-        { isoline::binary::F64, isoline::binary::F32, isoline::binary::I64, isoline::binary::I32 });
-    return Types[code - 0x7CU];
+    static constexpr auto Types = std::to_array({ isoline::binary::V128,
+                                                  isoline::binary::F64,
+                                                  isoline::binary::F32,
+                                                  isoline::binary::I64,
+                                                  isoline::binary::I32 });
+    return Types[code - 0x7BU];
 }
 
 /// The module of @p integer: one function of its parameters, returning its body's value.
@@ -1862,9 +1941,9 @@ TEST_CASE("X86_64Steps.unaryEmitsTheOldCode")
 
 TEST_CASE("X86_64Steps.divisionAndBitCountsEmitTheOldCode")
 {
-    // div_s, div_u, rem_s and rem_u of two registers at both widths, with their trap sites; and clz and ctz
-    // without LZCNT or BMI1. (popcnt's baseline is still popcntBaseline(): i64's needs a temporary more than
-    // a row has. Its cases hold it all the same.)
+    // div_s, div_u, rem_s and rem_u of two registers at both widths, with their trap sites; and clz, ctz and
+    // popcnt without LZCNT, BMI1 or POPCNT (i64's popcnt the row that reserves its result's register before
+    // its multiplier's constant).
     for (auto const family: { "divide", "bitCount" })
         checkIntegerFamily(family);
 }
@@ -1905,4 +1984,26 @@ TEST_CASE("X86_64Steps.foldedFormsEmitTheOldCode")
     // operand).
     for (auto const family: { "leaForms", "andNot" })
         checkIntegerFamily(family);
+}
+
+TEST_CASE("X86_64Steps.selectEmitsTheOldCode")
+{
+    // select of integers (whole copies, test, cmovne), of floats (movq out and back), of V128s (the
+    // condition's mask, pand, pandn, por: legacy and VEX), and with a comparison folded into it (its cmp or
+    // test and its condition).
+    checkIntegerFamily("select");
+}
+
+TEST_CASE("X86_64Steps.foldedLoadEmitsTheOldCode")
+{
+    // A two-address operation of a register and the load folded into it, at both widths: the load's memory
+    // operand, its fault site's, as the old emitter made it.
+    checkIntegerFamily("binaryMemory");
+}
+
+TEST_CASE("X86_64Steps.wideArithmeticEmitsTheOldCode")
+{
+    // i64.add128 and i64.sub128 of registers and of a constant high half (an imm8), and the wide products
+    // (imul, mul, and mulx, whose low half's register is made first): each instruction's two results.
+    checkIntegerFamily("wide");
 }

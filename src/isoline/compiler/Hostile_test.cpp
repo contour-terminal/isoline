@@ -1253,7 +1253,6 @@ constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
     { isoline::compiler::x86_64::Sequence::TruncateSaturating, "remainders and saturating conversions" },
     { isoline::compiler::x86_64::Sequence::ConvertU32, "unsigned conversions to floats" },
     { isoline::compiler::x86_64::Sequence::ConvertU64, "unsigned conversions to floats" },
-    { isoline::compiler::x86_64::Sequence::PopcntBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
     { isoline::compiler::x86_64::Sequence::CanonicalizeNan, "float minima, maxima and signs" },
 });
 
@@ -1268,6 +1267,7 @@ struct StepRowProbe
 /// The step rows of the sequences that became steps, each with its sequence's probe; a probe's piece reaches
 /// the width it computes (all of them at least one).
 constexpr auto StepRowProbes = std::to_array<StepRowProbe>({
+    { isoline::compiler::x86_64::StepRowId::PopcntBaseline32, "bit counts without POPCNT, LZCNT and BMI1" },
     { isoline::compiler::x86_64::StepRowId::ClzBaseline32, "bit counts without POPCNT, LZCNT and BMI1" },
     { isoline::compiler::x86_64::StepRowId::CtzBaseline64, "bit counts without POPCNT, LZCNT and BMI1" },
     { isoline::compiler::x86_64::StepRowId::DivSigned64, "trapping conversions and divisions" },

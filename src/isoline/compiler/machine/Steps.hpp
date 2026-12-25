@@ -42,6 +42,9 @@ enum class Fact : uint8_t
     DivisionAddsBack,        ///< A division by a constant multiplies, then adds the dividend back.
     ShiftIsZero,             ///< A division by a constant's final shift is 0: the divisor is 1.
     MultiplierFitsImmediate, ///< A division by a constant's multiplier fits a signed 32-bit immediate.
+    FloatType,               ///< The instruction's type is a scalar float's (f32, f64).
+    VectorType,              ///< The instruction's type is v128.
+    VexEncoding,             ///< The function's vector forms are VEX's, not the legacy SSE ones.
 };
 
 /// A set of Facts: one bit per Fact.
@@ -147,10 +150,16 @@ enum class Slot : uint8_t
     Immediate,            ///< The constant `value`.
     InstructionImmediate, ///< An immediate of the IR instruction: `a` which, `b` its transform.
     Condition,            ///< The condition code `value`.
-    Memory,    ///< An address: `a` its base slot, `b` its index slot (None for none), `value` the rest.
-    ClampZero, ///< The function's zero constant, which a clamp selects.
-    Pool,      ///< The constant pool's entry `value`.
-    None,      ///< No value: an unused operand, or a Memory operand without an index.
+    Memory,     ///< An address: `a` its base slot, `b` its index slot (None for none), `value` the rest.
+    ClampZero,  ///< The function's zero constant, which a clamp selects.
+    Pool,       ///< The constant pool's entry `value`.
+    General8,   ///< A general-purpose temporary.
+    General9,   ///< A general-purpose temporary.
+    General10,  ///< A general-purpose temporary.
+    General11,  ///< A general-purpose temporary.
+    Result1,    ///< The instruction's second result, of an instruction of two.
+    FoldedLoad, ///< The memory operand of the load folded into the instruction's operand `a`.
+    None,       ///< No value: an unused operand, or a Memory operand without an index.
 };
 
 /// The number of Slot enumerators.
@@ -159,8 +168,12 @@ inline constexpr auto SlotCount = std::size_t { std::to_underlying(Slot::None) +
 /// @return Whether @p slot names a register, whose definition isWellFormed() tracks.
 [[nodiscard]] constexpr bool isRegisterSlot(Slot slot) noexcept
 {
-    return std::to_underlying(slot) <= std::to_underlying(Slot::Vector7);
+    auto const at = std::to_underlying(slot);
+    return at <= std::to_underlying(Slot::Vector7)
+           || (at >= std::to_underlying(Slot::General8) && at <= std::to_underlying(Slot::Result1));
 }
+
+static_assert(std::to_underlying(Slot::None) < 64, "a set of slots is one bit per Slot of a 64-bit word");
 
 /// How a step's operand takes its slot: the Writer's operand kinds, and a value that is no register.
 enum class Role : uint8_t

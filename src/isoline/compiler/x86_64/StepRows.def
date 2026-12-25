@@ -321,4 +321,137 @@ ISOLINE_X86_64_STEP_ROW(ScaledAdd,
 ISOLINE_X86_64_STEP_ROW(ThreeAddress,
     rowForm({ def(Result), use(Operand0), use(Operand1) }))
 
+// select(a, b, c), c ? a : b: b's bits, replaced by a's where c is non-zero (test, cmovne). An integer's are
+// whole copies (mov r64), the result b's; a float's are moved to General registers (movq) and the result
+// moved back. No cmov moves 16 bytes, so a V128's take the condition's mask (setcc, movzx and neg: every bit
+// of it) in every lane (movd, pshufd), a's bits where it is set and b's where not (pand, pandn, por), each a
+// copy and the legacy two-address form, or its VEX form of three operands.
+ISOLINE_X86_64_STEP_ROW(Select,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand1) }, {}, Facts { FloatType, VectorType }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, {}, Facts { FloatType, VectorType }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand1) }, Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Operand0) }, Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::Test32RR, { use(Operand2), use(Operand2) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(NotEqual), useDef(Result), use(General1) },
+                {}, Facts { FloatType, VectorType }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(NotEqual), useDef(General0), use(General1) },
+                Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::Setcc8R, { condition(NotEqual), def(General2) }, Facts { VectorType }),
+    instruction(Mnemonic::Movzx32R8, { def(General3), use(General2) }, Facts { VectorType }),
+    instruction(Mnemonic::Neg32R, { useDef(General3) }, Facts { VectorType }),
+    instruction(Mnemonic::MovdXR, { def(Vector0), use(General3) }, Facts { VectorType }),
+    instruction(Mnemonic::PshufdRRI, { def(Vector1), use(Vector0), immediateValue(0) }, Facts { VectorType }),
+    instruction(Mnemonic::VpandRRR, { def(Vector2), use(Vector1), use(Operand0) }, Facts { VectorType, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector2), use(Vector1) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandRR, { useDef(Vector2), use(Operand0) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::VpandnRRR, { def(Vector3), use(Vector1), use(Operand1) }, Facts { VectorType, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector3), use(Vector1) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandnRR, { useDef(Vector3), use(Operand1) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::VporRRR, { def(Result), use(Vector2), use(Vector3) }, Facts { VectorType, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Vector2) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::PorRR, { useDef(Result), use(Vector3) }, Facts { VectorType }, Facts { VexEncoding }))
+
+// select(a, b, compare) of a comparison folded into it (CompareIntoSelect): Select's steps, the comparison's
+// cmp or test in place of the test, and its condition in place of not-equal.
+ISOLINE_X86_64_STEP_ROW(CompareSelect,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand1) }, {}, Facts { FloatType, VectorType }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, {}, Facts { FloatType, VectorType }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand1) }, Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Operand0) }, Facts { FloatType }, Facts { VectorType }),
+    foldedComparison(2),
+    instruction(Mnemonic::Cmovcc64RR, { foldedCondition(), useDef(Result), use(General1) },
+                {}, Facts { FloatType, VectorType }),
+    instruction(Mnemonic::Cmovcc64RR, { foldedCondition(), useDef(General0), use(General1) },
+                Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { FloatType }, Facts { VectorType }),
+    instruction(Mnemonic::Setcc8R, { foldedCondition(), def(General2) }, Facts { VectorType }),
+    instruction(Mnemonic::Movzx32R8, { def(General3), use(General2) }, Facts { VectorType }),
+    instruction(Mnemonic::Neg32R, { useDef(General3) }, Facts { VectorType }),
+    instruction(Mnemonic::MovdXR, { def(Vector0), use(General3) }, Facts { VectorType }),
+    instruction(Mnemonic::PshufdRRI, { def(Vector1), use(Vector0), immediateValue(0) }, Facts { VectorType }),
+    instruction(Mnemonic::VpandRRR, { def(Vector2), use(Vector1), use(Operand0) }, Facts { VectorType, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector2), use(Vector1) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandRR, { useDef(Vector2), use(Operand0) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::VpandnRRR, { def(Vector3), use(Vector1), use(Operand1) }, Facts { VectorType, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector3), use(Vector1) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandnRR, { useDef(Vector3), use(Operand1) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::VporRRR, { def(Result), use(Vector2), use(Vector3) }, Facts { VectorType, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Vector2) }, Facts { VectorType }, Facts { VexEncoding }),
+    instruction(Mnemonic::PorRR, { useDef(Result), use(Vector3) }, Facts { VectorType }, Facts { VexEncoding }))
+
+// A two-address operation of a register and the load folded into it (RhsSingleUseLoad): a whole copy of
+// operand 0, then the row's form rewriting it with the load's memory operand.
+ISOLINE_X86_64_STEP_ROW(TwoAddressMemory,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ useDef(Result), foldedLoad(1) }))
+
+// i64.add128 and i64.sub128: whole copies of the left low and high halves first, so that the row's form (add,
+// sub) on the low halves and its alternate (adc, sbb) on the high ones are adjacent, the carry between them;
+// the right high half a register, or under HighRhsConst8 an imm8.
+ISOLINE_X86_64_STEP_ROW(CarryChain,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Mov64RR, { def(Result1), use(Operand1) }),
+    rowForm({ useDef(Result), use(Operand2) }),
+    rowAlternate({ useDef(Result1), use(Operand3) }))
+ISOLINE_X86_64_STEP_ROW(CarryChainImmediate,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Mov64RR, { def(Result1), use(Operand1) }),
+    rowForm({ useDef(Result), use(Operand2) }),
+    rowAlternate({ useDef(Result1), constantOperand() }))
+
+// i64.mul_wide_s and i64.mul_wide_u: the row's one-operand form (imul, mul) of a copy of a in rax, the full
+// product in rdx:rax. Under BMI2, mulx high, low, b, a, into two registers of its own: low created first.
+ISOLINE_X86_64_STEP_ROW(WideProduct,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ use(Operand1), useDef(Result), def(Result1) }))
+ISOLINE_X86_64_STEP_ROW(WideProductInRegisters,
+    reserve(Result),
+    rowForm({ def(Result1), def(Result), use(Operand1), use(Operand0) }))
+
+// popcnt without POPCNT: x - ((x >> 1) & 0x55..), then the pairs summed into nibbles (& 0x33..), the nibbles
+// into bytes (& 0x0F..), and the bytes summed by a multiply by 0x01.., its top byte the count. i32's masks are
+// imm32s; i64's are register constants, and its result's register is made before the multiplier's.
+ISOLINE_X86_64_STEP_ROW(PopcntBaseline32,
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::And32RI, { useDef(General0), immediateValue(0x5555'5555) }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::Sub32RR, { useDef(General1), use(General0) }),
+    instruction(Mnemonic::Mov32RR, { def(General2), use(General1) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General2), immediateValue(2) }),
+    instruction(Mnemonic::And32RI, { useDef(General2), immediateValue(0x3333'3333) }),
+    instruction(Mnemonic::And32RI, { useDef(General1), immediateValue(0x3333'3333) }),
+    instruction(Mnemonic::Add32RR, { useDef(General1), use(General2) }),
+    instruction(Mnemonic::Mov32RR, { def(General3), use(General1) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General3), immediateValue(4) }),
+    instruction(Mnemonic::Add32RR, { useDef(General1), use(General3) }),
+    instruction(Mnemonic::And32RI, { useDef(General1), immediateValue(0x0F0F'0F0F) }),
+    instruction(Mnemonic::Imul32RRI, { def(Result), use(General1), immediateValue(0x0101'0101) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(Result), immediateValue(24) }))
+ISOLINE_X86_64_STEP_ROW(PopcntBaseline64,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    constantValue(Bits64, General1, wideConstant(Pairs)),
+    instruction(Mnemonic::And64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand0) }),
+    instruction(Mnemonic::Sub64RR, { useDef(General2), use(General0) }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(General2) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General3), immediateValue(2) }),
+    constantValue(Bits64, General4, wideConstant(Nibbles)),
+    instruction(Mnemonic::And64RR, { useDef(General3), use(General4) }),
+    constantValue(Bits64, General5, wideConstant(Nibbles)),
+    instruction(Mnemonic::And64RR, { useDef(General2), use(General5) }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(General3) }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(General2) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General6), immediateValue(4) }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(General6) }),
+    constantValue(Bits64, General7, wideConstant(Bytes)),
+    instruction(Mnemonic::And64RR, { useDef(General2), use(General7) }),
+    reserve(Result),
+    constantValue(Bits64, General8, wideConstant(Ones)),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(General2) }),
+    instruction(Mnemonic::Imul64RR, { useDef(Result), use(General8) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(56) }))
+
 // clang-format on

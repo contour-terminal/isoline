@@ -486,7 +486,6 @@ compiler/x86_64/Selector.cpp | FunctionSelection::appendExceptionEdges | 1 | all
 compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
-compiler/x86_64/Selector.cpp | FunctionSelection::vectorSelect | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::floatArithmetic | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 6 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a function that may throw
@@ -512,9 +511,10 @@ compiler/x86_64/StepInterpreter.cpp | StepRun::immediateValueOf | 2 | allocates 
 compiler/x86_64/StepInterpreter.cpp | StepRun::sourceOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::divisionValueOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::displacementOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/StepInterpreter.cpp | StepRun::operandOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::operandOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::conditionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::bindAddress | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface

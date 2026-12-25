@@ -1258,7 +1258,10 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc32RR",
             "MovdXR" } },
         { "popcntBaseline (32)",
-          [&](Writer const& w) { std::ignore = x64::popcntBaseline(w, IntegerWidth::Bits32, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::PopcntBaseline32, std::array { general(w) });
+          },
           { "Mov32RR",
             "Shr32RI8",
             "And32RI",
