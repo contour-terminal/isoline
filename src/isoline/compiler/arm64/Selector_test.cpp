@@ -505,7 +505,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         }
         case EmitterKind::CanonicalizeNanVector:
             return { { "FcmeqFourSingles", "FcmeqTwoDoubles" }, { "MoveConstant" }, { "BslSixteenBytes" } };
-        case EmitterKind::VectorConstant: return { { "VectorModifiedImmediate", "LoadVectorConstant" } };
         case EmitterKind::VectorLoad:
             return { { "LdurQ",
                        "LdurS",
@@ -669,7 +668,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
         case EmitterKind::CanonicalizeNanVector:
-        case EmitterKind::VectorConstant:
         case EmitterKind::VectorLoad:
         case EmitterKind::LaneLoad:
         case EmitterKind::LaneStore:

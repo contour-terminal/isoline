@@ -218,7 +218,6 @@ arm64:TrapCountdown
 arm64:TrapIf
 arm64:TrapIfCompare
 arm64:TypeId
-arm64:V128Const
 x86_64:AllocateArray
 x86_64:AllocateStruct
 x86_64:ArrayLength

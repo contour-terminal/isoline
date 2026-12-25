@@ -614,3 +614,10 @@ ISOLINE_ARM64_STEP_ROW(SwappedBinary, rowForm({ def(Result), use(Operand1), use(
 ISOLINE_ARM64_STEP_ROW(ShiftImmediate,
     rowForm({ def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::LaneAmount) }).unless(CountIsZero),
     rowAlternate({ def(Result), use(Operand0), imm(0) }).when(CountIsZero))
+
+// v128.const: a vector modified immediate (movi, mvni, fmov) where both halves are one constant it writes
+// (ImmediateEncodes, P5b Decision D11), else the module pool's constant, which adrp and ldr q reach
+// (Pseudo::LoadVectorConstant).
+ISOLINE_ARM64_STEP_ROW(V128Const,
+    instruction(Mnemonic::VectorModifiedImmediate, { def(Result), immediateOf(0) }).when(ImmediateEncodes),
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateOf(0), immediateOf(1) }).unless(ImmediateEncodes))

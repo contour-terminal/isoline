@@ -1968,7 +1968,6 @@ namespace
                 case EmitterKind::HighHalf:
                 case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
-                case EmitterKind::VectorConstant:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
                 case EmitterKind::LaneStore:
@@ -2637,9 +2636,18 @@ namespace
             return 0;
         }
 
-        /// The folded constant second operand encodes as an add/sub immediate as it is, not negated.
+        /// The folded constant second operand encodes as an add/sub immediate as it is, not negated; or
+        /// v128.const's constant as a vector modified immediate.
         [[nodiscard]] machine::Facts immediateFactsOf(uint32_t index) const
         {
+            // v128.const's: both halves one constant a vector modified immediate writes (movi, mvni, fmov).
+            if (_function.instruction(index).operation == Operation::V128Const)
+            {
+                auto const immediates = immediatesOf(index);
+                return immediates[0] == immediates[1] && encodeVectorModifiedImmediate(immediates[0])
+                           ? machine::Facts { machine::Fact::ImmediateEncodes }
+                           : machine::Facts {};
+            }
             if (auto const constant = signedConstantOf(operandsOf(index)[1]))
                 if (auto const encoded = encodeArithmeticImmediate(*constant);
                     encoded && encoded->sign == ImmediateSign::AsIs)
@@ -3793,26 +3801,6 @@ namespace
             return check;
         }
 
-        /// v128.const at @p index (EmitterKind::VectorConstant).
-        void emitVectorConstant(uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const low = immediates[0];
-            auto const high = immediates[1];
-            auto const result = resultOf(index);
-            if (low == high && encodeVectorModifiedImmediate(low))
-            {
-                _writer.emit(Mnemonic::VectorModifiedImmediate,
-                             { _writer.def(result), immediate(static_cast<int64_t>(low)) });
-                return;
-            }
-            // Every other constant is the module pool's, which adrp and ldr q reach (P5b Decision D11).
-            _writer.emit(Pseudo::LoadVectorConstant,
-                         { _writer.def(result),
-                           immediate(static_cast<int64_t>(low)),
-                           immediate(static_cast<int64_t>(high)) });
-        }
-
         /// The vector sequence @p sequence of the instruction at @p index: each step's form of its operands,
         /// each register in the role its encoding row gives it, the temporaries created as a step first names
         /// them (VectorSequences.hpp).
@@ -4402,7 +4390,6 @@ namespace
                                  : VectorSequence::CanonicalizeNanDoubles,
                              index);
                 return;
-            case EmitterKind::VectorConstant: emitVectorConstant(index); return;
             case EmitterKind::VectorLoad: emitVectorLoad(index); return;
             case EmitterKind::LaneLoad:
             case EmitterKind::LaneStore: emitLaneAccess(emitter.kind, index); return;
