@@ -152,4 +152,9 @@ ISOLINE_X86_64_STEP_ROW(TestZero,
     instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
     instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
 
+// An integer operation of one register, the row's form of a Def and a Use (lzcnt, tzcnt, popcnt, the wraps
+// and the extensions), into a General register of its own.
+ISOLINE_X86_64_STEP_ROW(Unary,
+    rowForm({ def(Result), use(Operand0) }))
+
 // clang-format on
