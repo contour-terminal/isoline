@@ -2735,7 +2735,8 @@ def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
         for row in rows:
             output = executor.run([*pin, str(pathlib.Path(tree) / row.runner), row.kind, str(calls)])
             kind, nanoseconds, checksum = output.split()
-            # Each call returns its argument, the last result plus one: any other sum ran something else.
+            # Each call returns its argument, the last result plus one (a nested row's, its hops): any other sum ran
+            # something else.
             if kind != row.kind or int(checksum) != calls:
                 raise Refused(f"{row.name} printed {output.strip()!r}, not {calls} calls of {row.kind}")
             series[row.name][index // rounds].append(float(nanoseconds))
@@ -2775,6 +2776,28 @@ GUEST_CALL_ROWS = (
 )
 
 
+# The nested-call benchmark (#416, milestone 2): guest to host to guest, NestedCallsModule's hops
+# (benchmarks/CallGuest.hpp) at depth 1 and NESTED_CALLS_DEEP_DEPTH, each row's nanoseconds and checksum per hop.
+# Each depth is held against Wasmtime's wasmtime_func_new_unchecked() host function calling back through
+# wasmtime_func_call_unchecked(). Every row is published, none held yet: until TypedCall::call(HostContext&, ...)
+# exists (Task 6), nested-typed-* calls back through the checked HostContext::invoke().
+NESTED_CALLS_DEEP_DEPTH = 32
+NESTED_CALL_DEPTHS = (1, NESTED_CALLS_DEEP_DEPTH)
+NESTED_CALL_ROWS = (
+    *(HostCallRow(f"isoline-nested-typed-{depth}", "benchmarks/isoline-calls-runner", f"nested-typed-{depth}",
+                  against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
+    HostCallRow("isoline-nested-typed-store-1", "benchmarks/isoline-calls-runner", "nested-typed-store-1",
+                against="wasmtime-nested-unchecked-1"),
+    HostCallRow("isoline-nested-generic-1", "benchmarks/isoline-calls-runner", "nested-generic-1",
+                against="wasmtime-nested-unchecked-1"),
+    # The floor: the same hops in C++, two functions calling each other through function pointers.
+    *(HostCallRow(f"isoline-nested-floor-{depth}", "benchmarks/isoline-calls-runner", f"nested-floor-{depth}",
+                  against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
+    *(HostCallRow(f"wasmtime-nested-unchecked-{depth}", "wasmtime-calls-runner", f"nested-unchecked-{depth}",
+                  against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
+)
+
+
 class CallBenchmark(typing.NamedTuple):
     """A call benchmark's command: its rows, timed by measureHostCalls(), and where its table goes."""
 
@@ -2782,17 +2805,25 @@ class CallBenchmark(typing.NamedTuple):
     help: str     # Its help line.
     rows: tuple   # Its HostCallRows.
     key: str      # The JSON key its table is written under.
+    # What --calls must be a multiple of: a nested row's runner times whole runs of its guest, a tenth of the
+    # calls and all of them, each call of its run export NESTED_CALLS_DEEP_DEPTH hops at the most.
+    callsMultiple: int = 1
 
 
 CALL_BENCHMARKS = (
     CallBenchmark("host-calls", "one host→guest call, Isoline's and Wasmtime's C API's", HOST_CALL_ROWS, "host_calls"),
     CallBenchmark("guest-calls", "one guest→host call, Isoline's, Wasmtime's C API's and a native call's",
                   GUEST_CALL_ROWS, "guest_calls"),
+    CallBenchmark("nested-calls", "one guest→host→guest hop, at depth 1 and 32, Isoline's, Wasmtime's C API's and "
+                  "a native call's", NESTED_CALL_ROWS, "nested_calls", callsMultiple=10 * NESTED_CALLS_DEEP_DEPTH),
 )
 
 
 def commandCallBenchmark(benchmarkRow, arguments):
     """@p benchmarkRow's table, printed and written to --json."""
+    if arguments.calls <= 0 or arguments.calls % benchmarkRow.callsMultiple:
+        raise Refused(f"{benchmarkRow.command} --calls {arguments.calls}: not a positive multiple of "
+                      f"{benchmarkRow.callsMultiple}")
     pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
     table = measureHostCalls(benchmarkRow.rows, arguments.tree, arguments.calls, arguments.rounds, ProcessExecutor(), pin)
     for name, cell in table.items():
@@ -2913,7 +2944,8 @@ def main(argv=None):
     for benchmarkRow in CALL_BENCHMARKS:
         callCommand = commands.add_parser(benchmarkRow.command, help=benchmarkRow.help)
         callCommand.add_argument("--rounds", type=int, default=15, help="the rounds of each of the two series")
-        callCommand.add_argument("--calls", type=int, default=3_000_000, help="the calls a process times")
+        callCommand.add_argument("--calls", type=int, default=3_000_000,
+                                 help="the calls (a nested row's hops) a process times")
         callCommand.add_argument("--core", type=int, default=None,
                                  help="the core each process is pinned to (default: none)")
         callCommand.add_argument("--tree", default=str(THREADS_DEFAULT_TREE),

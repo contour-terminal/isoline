@@ -104,7 +104,8 @@ namespace
             ->executor(engines::ExecutorRequest { .config = engine.config(),
                                                   .limits = limits,
                                                   .stackBounds = stackBounds,
-                                                  .alternateStack = engine.alternateStack() });
+                                                  .alternateStack = engine.alternateStack(),
+                                                  .shadowStacks = engine.shadowStacks() });
     }
 
     /// The bytes of stack the calling thread has left below this frame, by @p stackBounds.
