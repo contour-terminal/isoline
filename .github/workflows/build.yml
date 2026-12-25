@@ -594,6 +594,17 @@ jobs:
           -DCMAKE_CXX_COMPILER="g++-$GCC_VERSION"
           -DISOLINE_EXPECT_LANGUAGE_FEATURES=fallback
           -DISOLINE_FETCH_DEPS=ON
+      - name: Swap for GCC's heaviest units
+        # A hosted runner's 16 GB no longer hold four GCC compiles of the heaviest units at once: from 2026-12-24
+        # on, its gcc-debug build was ended by the runner's shutdown signal (exit 143) some 35 minutes in, on master
+        # as on pull requests. 8 GB of swap on the runner's spare disk keeps its four jobs; our runners need none.
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          sudo fallocate -l 8G /mnt/isoline.swap
+          sudo chmod 600 /mnt/isoline.swap
+          sudo mkswap /mnt/isoline.swap
+          sudo swapon /mnt/isoline.swap
+          free -h
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       # A row on our runners tests here, in the tree it just built (scripts/ci-plan.py, ours()), instead of
