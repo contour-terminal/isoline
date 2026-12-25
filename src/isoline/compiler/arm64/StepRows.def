@@ -474,3 +474,11 @@ ISOLINE_ARM64_STEP_ROW(CheckAlignment,
     instruction(AndsImmediateW, { def(Zero), use(Operand0), immediateOf(2, ImmediateTransform::AlignmentMask) }).when(OffsetAlignedToSpan).unless(SpanIsOne),
     trap(Pseudo::TrapIf, UnalignedAtomic, { cond(NotEqual) }).unless(SpanIsOne),
     noResult())
+
+// loadTableRow: the dispatch row a table slot holds (operand 0, checkTable's guarded address) at the slot's row
+// offset (immediate 1), by one ldur, then cbz of the row to the trap the instruction carries (immediate 2,
+// UninitializedElement), naming the index (operand 1): no flags.
+ISOLINE_ARM64_STEP_ROW(LoadTableRow,
+    instruction(LdurX, { def(General0), memoryAt(Operand0, 1) }),
+    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1) }),
+    bind({ def(Result), use(General0) }))

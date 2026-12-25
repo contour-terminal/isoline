@@ -1987,7 +1987,6 @@ namespace
                 case EmitterKind::LoadTableElement:
                 case EmitterKind::StoreTableElement:
                 case EmitterKind::TableSize:
-                case EmitterKind::LoadTableRow:
                 case EmitterKind::LoadDispatchType:
                 case EmitterKind::CheckFunctionReference:
                 case EmitterKind::TypeId:
@@ -4029,16 +4028,6 @@ namespace
                                  tableViewOf(immediatesOf(index)[0]),
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
-                return;
-            case EmitterKind::LoadTableRow: {
-                auto const immediates = immediatesOf(index);
-                define(index,
-                       loadTableRow(_writer,
-                                    TableRowLoad { .slot = registerOf(operands[0]),
-                                                   .index = registerOf(operands[1]),
-                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
-                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
-            }
                 return;
             case EmitterKind::CheckFunctionReference:
                 define(

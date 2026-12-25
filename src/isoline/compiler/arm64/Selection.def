@@ -270,7 +270,7 @@ ISOLINE_ARM64_SELECTION(CheckTable,         CheckTable,        Any,             
 ISOLINE_ARM64_SELECTION(LoadTableElement,   LoadTableElement,  Any,                    Baseline, 1,  special(LoadTableElement))
 ISOLINE_ARM64_SELECTION(StoreTableElement,  StoreTableElement, Any,                    Baseline, 12, special(StoreTableElement))
 ISOLINE_ARM64_SELECTION(TableSize,          TableSize,         Any,                    Baseline, 3,  special(TableSize))
-ISOLINE_ARM64_SELECTION(LoadTableRow,       LoadTableRow,      Any,                    Baseline, 3,  special(LoadTableRow))
+ISOLINE_ARM64_SELECTION(LoadTableRow,       LoadTableRow,      Any,                    Baseline, 3,  steps(arm64::StepRowId::LoadTableRow))
 ISOLINE_ARM64_SELECTION(LoadDispatchType,   LoadDispatchType,  Any,                    Baseline, 1,  special(LoadDispatchType))
 ISOLINE_ARM64_SELECTION(TypeId,             TypeId,            Any,                    Baseline, 2,  special(TypeId))
 ISOLINE_ARM64_SELECTION(CheckFunctionReference, CheckFunctionReference, Any,          Baseline, 9,  special(CheckFunctionReference))

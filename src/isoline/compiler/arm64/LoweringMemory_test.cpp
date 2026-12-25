@@ -75,6 +75,7 @@ using isoline::compiler::machine::OperandRole;
 using isoline::compiler::machine::RegisterKind;
 using isoline::compiler::machine::RegisterName;
 using isoline::compiler::machine::RegisterOperand;
+using isoline::compiler::machine::VirtualRegister;
 using isoline::runtime::TrapCode;
 
 /// Both Spectre modes.
@@ -88,6 +89,35 @@ struct Scratch
     BlockId block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
     arm64::Writer writer { function, block };
 };
+
+/// The row @p row's steps (StepRows.def) emitted into @p scratch, under @p facts, of the instruction whose
+/// operands' registers are @p operands and whose immediates are @p immediates, its result of @p resultType.
+arm64::StepBindings emitRow(Scratch const& scratch,
+                            arm64::StepRowId row,
+                            isoline::compiler::machine::Facts facts,
+                            std::span<std::optional<VirtualRegister> const> operands,
+                            std::span<uint64_t const> immediates,
+                            Type resultType = Type::Pointer)
+{
+    return arm64::emitSteps(scratch.writer,
+                            arm64::stepRow(row).used(),
+                            facts,
+                            arm64::StepInputs { .operands = operands,
+                                                .immediates = immediates,
+                                                .constants = {},
+                                                .folded = {},
+                                                .foldedOperation = std::nullopt,
+                                                .foldedCondition = std::nullopt,
+                                                .guarded = {},
+                                                .resultType = resultType });
+}
+
+/// The register the row's steps bound the result to (emitRow()).
+VirtualRegister resultOf(arm64::StepBindings const& bindings)
+{
+    REQUIRE(bindings.resultCount == 1);
+    return bindings.results[0];
+}
 
 /// @p names joined by spaces, for a failure's message.
 std::string joined(std::vector<std::string_view> const& names)
@@ -1431,12 +1461,15 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                 };
                 auto const slot = general();
                 auto const index = general();
+                // The LoadTableRow row's steps (StepRows.def): the slot and the index, the table, the row
+                // offset and the code.
+                auto const operands = std::array { std::optional { slot }, std::optional { index } };
+                auto const immediates =
+                    std::array { uint64_t { 0 },
+                                 static_cast<uint64_t>(RowOffset),
+                                 uint64_t { std::to_underlying(TrapCode::UninitializedElement) } };
                 auto const loaded =
-                    arm64::loadTableRow(scratch.writer,
-                                        arm64::TableRowLoad { .slot = slot,
-                                                              .index = index,
-                                                              .rowOffset = RowOffset,
-                                                              .code = TrapCode::UninitializedElement });
+                    resultOf(emitRow(scratch, arm64::StepRowId::LoadTableRow, {}, operands, immediates));
                 auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
                     REQUIRE(address == slotAt + RowOffset);
                     REQUIRE(bytes == 8);

@@ -234,7 +234,6 @@ enum class EmitterKind : uint8_t
     LoadTableElement, ///< loadRef().
     StoreTableElement,      ///< storeRef().
     TableSize,              ///< A table's size through its view.
-    LoadTableRow,           ///< loadTableRow(): a table slot's dispatch row.
     LoadDispatchType,       ///< A dispatch row's TypeId.
     CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch rows.
     TypeId,                 ///< A module type's TypeId.

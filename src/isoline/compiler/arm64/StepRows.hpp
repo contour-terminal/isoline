@@ -61,6 +61,9 @@ enum class ImmediateTransform : uint8_t
                        ///< clears.
     /// Immediate `a`, an offset, modulo immediate `a` + 1, the span after it (alignmentRemainder()).
     AlignmentRemainder,
+    /// Immediate `a` as it is, a runtime::TrapCode the instruction carries: a Trap step whose second operand
+    /// it is takes its code from it rather than from its own `trap` (carriesItsTrapCode()).
+    TrapCode,
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -248,6 +251,7 @@ enum class ImmediateSource : uint8_t
         case ImmediateTransform::FoldedShiftAmount: return 0; // foldedShiftImmediate(), of the folded shift
         case ImmediateTransform::AlignmentMask: return static_cast<int64_t>(value - 1);
         case ImmediateTransform::AlignmentRemainder: return 0; // alignmentRemainder(), of two immediates
+        case ImmediateTransform::TrapCode: return static_cast<int64_t>(value);
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -407,6 +411,24 @@ namespace stepRows
                  .value = std::to_underlying(ImmediateSource::Immediate) };
     }
 
+    /// The trap code the IR instruction carries as its immediate @p which: a Trap step's second operand
+    /// (trap(Pseudo, …)).
+    constexpr machine::StepOperand trapCodeOf(uint8_t which) noexcept
+    {
+        return immediateOf(which, ImmediateTransform::TrapCode);
+    }
+
+    /// The memory operand [@p base, #displacement], the displacement the IR instruction's immediate @p which:
+    /// a Memory slot without an index (Slot::None), whose `value` names the immediate.
+    constexpr machine::StepOperand memoryAt(machine::Slot base, uint8_t which) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(machine::Slot::None),
+                 .value = which };
+    }
+
     /// The constant the IR instruction's operand @p which holds (a folded constant), or the folded
     /// instruction's (Folded0, Folded1), under @p transform.
     constexpr machine::StepOperand constantOf(machine::Slot which, ImmediateTransform transform) noexcept
@@ -464,6 +486,13 @@ namespace stepRows
         auto result = stepOf(machine::StepKind::Trap, std::to_underlying(form), operands);
         result.step.trap = code;
         return result;
+    }
+
+    /// The trap site @p form of the code the instruction carries: @p operands as written, its condition or
+    /// tested register first, then the code (trapCodeOf()), then the rest.
+    constexpr RowStep trap(Pseudo form, std::initializer_list<machine::StepOperand> operands) noexcept
+    {
+        return stepOf(machine::StepKind::Trap, std::to_underlying(form), operands);
     }
 
     /// The result bound to @p operands, emitting nothing: def(Result), then its base, its index and its
@@ -610,6 +639,15 @@ inline constexpr auto StepRowTable = [] {
 {
     return step.kind == machine::StepKind::Bind && step.count == 4
            && step.operands[3].slot == machine::Slot::InstructionImmediate;
+}
+
+/// @return Whether the Trap step @p step takes its code from its second operand, an immediate the instruction
+/// carries (stepRows::trapCodeOf()), rather than from its `trap`.
+[[nodiscard]] constexpr bool carriesItsTrapCode(machine::Step const& step) noexcept
+{
+    return step.kind == machine::StepKind::Trap && step.count >= 2
+           && step.operands[1].slot == machine::Slot::InstructionImmediate
+           && step.operands[1].b == std::to_underlying(ImmediateTransform::TrapCode);
 }
 
 /// @return Whether the row @p row binds its result to a guarded address (a Bind step) rather than a register.
