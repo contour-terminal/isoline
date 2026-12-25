@@ -602,8 +602,9 @@ ISOLINE_ARM64_STEP_ROW(I64PopcntCssc, instruction(CntX, { def(Result), use(Opera
 
 // The shared rows (#528's E2): one instruction of the selection row's own form (rowForm()), which names it
 // (steps(row, form)), so that one row serves every selection row of its shape. Unary: the form of the operand's
-// register (abs, neg, cnt, dup of a General register, saddlp, sshll); Binary: of both operands' registers in
-// order (add, cmeq, smull, tbl); SwappedBinary: of both exchanged (cmgt b, a for a.lt_s).
+// register (abs, neg, cnt, dup of a General register, saddlp, sshll; a scalar float's fabs, frint*, fsqrt, scvtf,
+// fcvt, fcvtz* and fmov of its bits); Binary: of both operands' registers in order (add, cmeq, smull, tbl; fadd,
+// fmin); SwappedBinary: of both exchanged (cmgt b, a for a.lt_s).
 ISOLINE_ARM64_STEP_ROW(Unary, rowForm({ def(Result), use(Operand0) }))
 ISOLINE_ARM64_STEP_ROW(Binary, rowForm({ def(Result), use(Operand0), use(Operand1) }))
 ISOLINE_ARM64_STEP_ROW(SwappedBinary, rowForm({ def(Result), use(Operand1), use(Operand0) }))

@@ -7717,6 +7717,2052 @@ Return #0 #0 #0 #0
       &guardPageOptions<uint64_t { 4 } << 30, SpectreGuard::Disabled> },
 });
 
+/// The scalar float rows of one instruction of their operands: arithmetic, conversions, reinterpretations
+/// and the saturating truncations (of(Unary), of(Binary)).
+constexpr auto ScalarFloatInstructions = std::to_array<OldCode>({
+    { "f32.abs",
+      SelectionRowId::F32Abs,
+      R"((module (func (param f32) (result f32) (f32.abs (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FabsS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.neg",
+      SelectionRowId::F32Neg,
+      R"((module (func (param f32) (result f32) (f32.neg (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FnegS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.ceil",
+      SelectionRowId::F32Ceil,
+      R"((module (func (param f32) (result f32) (f32.ceil (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintpS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.floor",
+      SelectionRowId::F32Floor,
+      R"((module (func (param f32) (result f32) (f32.floor (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintmS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.trunc",
+      SelectionRowId::F32Trunc,
+      R"((module (func (param f32) (result f32) (f32.trunc (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintzS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.nearest",
+      SelectionRowId::F32Nearest,
+      R"((module (func (param f32) (result f32) (f32.nearest (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintnS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.sqrt",
+      SelectionRowId::F32Sqrt,
+      R"((module (func (param f32) (result f32) (f32.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FsqrtS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.add",
+      SelectionRowId::F32Add,
+      R"((module (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FaddS vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32.sub",
+      SelectionRowId::F32Sub,
+      R"((module (func (param f32 f32) (result f32) (f32.sub (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FsubS vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32.mul",
+      SelectionRowId::F32Mul,
+      R"((module (func (param f32 f32) (result f32) (f32.mul (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmulS vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32.div",
+      SelectionRowId::F32Div,
+      R"((module (func (param f32 f32) (result f32) (f32.div (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FdivS vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32.min",
+      SelectionRowId::F32Min,
+      R"((module (func (param f32 f32) (result f32) (f32.min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FminS vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32.max",
+      SelectionRowId::F32Max,
+      R"((module (func (param f32 f32) (result f32) (f32.max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmaxS vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64.abs",
+      SelectionRowId::F64Abs,
+      R"((module (func (param f64) (result f64) (f64.abs (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FabsD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.neg",
+      SelectionRowId::F64Neg,
+      R"((module (func (param f64) (result f64) (f64.neg (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FnegD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.ceil",
+      SelectionRowId::F64Ceil,
+      R"((module (func (param f64) (result f64) (f64.ceil (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintpD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.floor",
+      SelectionRowId::F64Floor,
+      R"((module (func (param f64) (result f64) (f64.floor (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintmD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.trunc",
+      SelectionRowId::F64Trunc,
+      R"((module (func (param f64) (result f64) (f64.trunc (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintzD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.nearest",
+      SelectionRowId::F64Nearest,
+      R"((module (func (param f64) (result f64) (f64.nearest (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FrintnD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.sqrt",
+      SelectionRowId::F64Sqrt,
+      R"((module (func (param f64) (result f64) (f64.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FsqrtD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.add",
+      SelectionRowId::F64Add,
+      R"((module (func (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FaddD vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64.sub",
+      SelectionRowId::F64Sub,
+      R"((module (func (param f64 f64) (result f64) (f64.sub (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FsubD vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64.mul",
+      SelectionRowId::F64Mul,
+      R"((module (func (param f64 f64) (result f64) (f64.mul (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmulD vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64.div",
+      SelectionRowId::F64Div,
+      R"((module (func (param f64 f64) (result f64) (f64.div (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FdivD vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64.min",
+      SelectionRowId::F64Min,
+      R"((module (func (param f64 f64) (result f64) (f64.min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FminD vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64.max",
+      SelectionRowId::F64Max,
+      R"((module (func (param f64 f64) (result f64) (f64.max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmaxD vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32.convert_i32_s",
+      SelectionRowId::F32ConvertI32S,
+      R"((module (func (param i32) (result f32) (f32.convert_i32_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ScvtfSW vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f32.convert_i32_u",
+      SelectionRowId::F32ConvertI32U,
+      R"((module (func (param i32) (result f32) (f32.convert_i32_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UcvtfSW vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f32.convert_i64_s",
+      SelectionRowId::F32ConvertI64S,
+      R"((module (func (param i64) (result f32) (f32.convert_i64_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ScvtfSX vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f32.convert_i64_u",
+      SelectionRowId::F32ConvertI64U,
+      R"((module (func (param i64) (result f32) (f32.convert_i64_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UcvtfSX vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f64.convert_i32_s",
+      SelectionRowId::F64ConvertI32S,
+      R"((module (func (param i32) (result f64) (f64.convert_i32_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ScvtfDW vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f64.convert_i32_u",
+      SelectionRowId::F64ConvertI32U,
+      R"((module (func (param i32) (result f64) (f64.convert_i32_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UcvtfDW vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f64.convert_i64_s",
+      SelectionRowId::F64ConvertI64S,
+      R"((module (func (param i64) (result f64) (f64.convert_i64_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ScvtfDX vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f64.convert_i64_u",
+      SelectionRowId::F64ConvertI64U,
+      R"((module (func (param i64) (result f64) (f64.convert_i64_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UcvtfDX vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f32.demote_f64",
+      SelectionRowId::F32DemoteF64,
+      R"((module (func (param f64) (result f32) (f32.demote_f64 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtSD vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64.promote_f32",
+      SelectionRowId::F64PromoteF32,
+      R"((module (func (param f32) (result f64) (f64.promote_f32 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtDS vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.reinterpret_f32",
+      SelectionRowId::I32ReinterpretF32,
+      R"((module (func (param f32) (result i32) (i32.reinterpret_f32 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FmovWS vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.reinterpret_f64",
+      SelectionRowId::I64ReinterpretF64,
+      R"((module (func (param f64) (result i64) (i64.reinterpret_f64 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FmovXD vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32.reinterpret_i32",
+      SelectionRowId::F32ReinterpretI32,
+      R"((module (func (param i32) (result f32) (f32.reinterpret_i32 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+FmovSW vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "f64.reinterpret_i64",
+      SelectionRowId::F64ReinterpretI64,
+      R"((module (func (param i64) (result f64) (f64.reinterpret_i64 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+FmovDX vf1:d vg0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_sat_f32_s",
+      SelectionRowId::I32TruncSatF32S,
+      R"((module (func (param f32) (result i32) (i32.trunc_sat_f32_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzsWS vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_sat_f32_u",
+      SelectionRowId::I32TruncSatF32U,
+      R"((module (func (param f32) (result i32) (i32.trunc_sat_f32_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzuWS vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_sat_f64_s",
+      SelectionRowId::I32TruncSatF64S,
+      R"((module (func (param f64) (result i32) (i32.trunc_sat_f64_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzsWD vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_sat_f64_u",
+      SelectionRowId::I32TruncSatF64U,
+      R"((module (func (param f64) (result i32) (i32.trunc_sat_f64_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzuWD vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_sat_f32_s",
+      SelectionRowId::I64TruncSatF32S,
+      R"((module (func (param f32) (result i64) (i64.trunc_sat_f32_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzsXS vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_sat_f32_u",
+      SelectionRowId::I64TruncSatF32U,
+      R"((module (func (param f32) (result i64) (i64.trunc_sat_f32_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzuXS vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_sat_f64_s",
+      SelectionRowId::I64TruncSatF64S,
+      R"((module (func (param f64) (result i64) (i64.trunc_sat_f64_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzsXD vg1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_sat_f64_u",
+      SelectionRowId::I64TruncSatF64U,
+      R"((module (func (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcvtzuXD vg1:d vf0:u
+B ?3
+B ?3
+)" },
+});
+
+/// The trapping truncations: NaN, then each bound, trapped, then the conversion (of(TruncateChecked)).
+constexpr auto CheckedTruncations = std::to_array<OldCode>({
+    { "i32.trunc_f32_s",
+      SelectionRowId::I32TruncF32S,
+      R"((module (func (param f32) (result i32) (i32.trunc_f32_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpS vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+MoveConstant vg3:d #3472883713 #0
+FmovSW vf2:d vg3:u
+MoveConstant vg5:d #1325400064 #0
+FmovSW vf4:d vg5:u
+FcmpS vf0:u vf2:u
+CsincW vg6:d pg32:u pg32:u #13
+FcmpS vf0:u vf4:u
+CsincW vg7:d pg32:u pg32:u #5
+AndW vg8:d vg6:u vg7:u
+SubsImmediateW pg32:d vg8:u #0 #0
+TrapIf #0 #2
+FcmpS vf0:u vf0:u
+TrapIf #6 #3
+MoveConstant vg10:d #3472883713 #0
+FmovSW vf9:d vg10:u
+FcmpS vf0:u vf9:u
+TrapIf #9 #2
+MoveConstant vg12:d #1325400064 #0
+FmovSW vf11:d vg12:u
+FcmpS vf0:u vf11:u
+TrapIf #10 #2
+FcvtzsWS vg13:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_f32_u",
+      SelectionRowId::I32TruncF32U,
+      R"((module (func (param f32) (result i32) (i32.trunc_f32_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpS vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+FmovSImmediate vf2:d #240
+MoveConstant vg4:d #1333788672 #0
+FmovSW vf3:d vg4:u
+FcmpS vf0:u vf2:u
+CsincW vg5:d pg32:u pg32:u #13
+FcmpS vf0:u vf3:u
+CsincW vg6:d pg32:u pg32:u #5
+AndW vg7:d vg5:u vg6:u
+SubsImmediateW pg32:d vg7:u #0 #0
+TrapIf #0 #2
+FcmpS vf0:u vf0:u
+TrapIf #6 #3
+FmovSImmediate vf8:d #240
+FcmpS vf0:u vf8:u
+TrapIf #9 #2
+MoveConstant vg10:d #1333788672 #0
+FmovSW vf9:d vg10:u
+FcmpS vf0:u vf9:u
+TrapIf #10 #2
+FcvtzuWS vg11:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_f64_s",
+      SelectionRowId::I32TruncF64S,
+      R"((module (func (param f64) (result i32) (i32.trunc_f64_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpD vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+MoveConstant vg3:d #-4476578029604175872 #1
+FmovDX vf2:d vg3:u
+MoveConstant vg5:d #4746794007248502784 #1
+FmovDX vf4:d vg5:u
+FcmpD vf0:u vf2:u
+CsincW vg6:d pg32:u pg32:u #13
+FcmpD vf0:u vf4:u
+CsincW vg7:d pg32:u pg32:u #5
+AndW vg8:d vg6:u vg7:u
+SubsImmediateW pg32:d vg8:u #0 #0
+TrapIf #0 #2
+FcmpD vf0:u vf0:u
+TrapIf #6 #3
+MoveConstant vg10:d #-4476578029604175872 #1
+FmovDX vf9:d vg10:u
+FcmpD vf0:u vf9:u
+TrapIf #9 #2
+MoveConstant vg12:d #4746794007248502784 #1
+FmovDX vf11:d vg12:u
+FcmpD vf0:u vf11:u
+TrapIf #10 #2
+FcvtzsWD vg13:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32.trunc_f64_u",
+      SelectionRowId::I32TruncF64U,
+      R"((module (func (param f64) (result i32) (i32.trunc_f64_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpD vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+FmovDImmediate vf2:d #240
+MoveConstant vg4:d #4751297606875873280 #1
+FmovDX vf3:d vg4:u
+FcmpD vf0:u vf2:u
+CsincW vg5:d pg32:u pg32:u #13
+FcmpD vf0:u vf3:u
+CsincW vg6:d pg32:u pg32:u #5
+AndW vg7:d vg5:u vg6:u
+SubsImmediateW pg32:d vg7:u #0 #0
+TrapIf #0 #2
+FcmpD vf0:u vf0:u
+TrapIf #6 #3
+FmovDImmediate vf8:d #240
+FcmpD vf0:u vf8:u
+TrapIf #9 #2
+MoveConstant vg10:d #4751297606875873280 #1
+FmovDX vf9:d vg10:u
+FcmpD vf0:u vf9:u
+TrapIf #10 #2
+FcvtzuWD vg11:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_f32_s",
+      SelectionRowId::I64TruncF32S,
+      R"((module (func (param f32) (result i64) (i64.trunc_f32_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpS vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+MoveConstant vg3:d #3741319169 #0
+FmovSW vf2:d vg3:u
+MoveConstant vg5:d #1593835520 #0
+FmovSW vf4:d vg5:u
+FcmpS vf0:u vf2:u
+CsincW vg6:d pg32:u pg32:u #13
+FcmpS vf0:u vf4:u
+CsincW vg7:d pg32:u pg32:u #5
+AndW vg8:d vg6:u vg7:u
+SubsImmediateW pg32:d vg8:u #0 #0
+TrapIf #0 #2
+FcmpS vf0:u vf0:u
+TrapIf #6 #3
+MoveConstant vg10:d #3741319169 #0
+FmovSW vf9:d vg10:u
+FcmpS vf0:u vf9:u
+TrapIf #9 #2
+MoveConstant vg12:d #1593835520 #0
+FmovSW vf11:d vg12:u
+FcmpS vf0:u vf11:u
+TrapIf #10 #2
+FcvtzsXS vg13:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_f32_u",
+      SelectionRowId::I64TruncF32U,
+      R"((module (func (param f32) (result i64) (i64.trunc_f32_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpS vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+FmovSImmediate vf2:d #240
+MoveConstant vg4:d #1602224128 #0
+FmovSW vf3:d vg4:u
+FcmpS vf0:u vf2:u
+CsincW vg5:d pg32:u pg32:u #13
+FcmpS vf0:u vf3:u
+CsincW vg6:d pg32:u pg32:u #5
+AndW vg7:d vg5:u vg6:u
+SubsImmediateW pg32:d vg7:u #0 #0
+TrapIf #0 #2
+FcmpS vf0:u vf0:u
+TrapIf #6 #3
+FmovSImmediate vf8:d #240
+FcmpS vf0:u vf8:u
+TrapIf #9 #2
+MoveConstant vg10:d #1602224128 #0
+FmovSW vf9:d vg10:u
+FcmpS vf0:u vf9:u
+TrapIf #10 #2
+FcvtzuXS vg11:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_f64_s",
+      SelectionRowId::I64TruncF64S,
+      R"((module (func (param f64) (result i64) (i64.trunc_f64_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpD vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+MoveConstant vg3:d #-4332462841530417151 #1
+FmovDX vf2:d vg3:u
+MoveConstant vg5:d #4890909195324358656 #1
+FmovDX vf4:d vg5:u
+FcmpD vf0:u vf2:u
+CsincW vg6:d pg32:u pg32:u #13
+FcmpD vf0:u vf4:u
+CsincW vg7:d pg32:u pg32:u #5
+AndW vg8:d vg6:u vg7:u
+SubsImmediateW pg32:d vg8:u #0 #0
+TrapIf #0 #2
+FcmpD vf0:u vf0:u
+TrapIf #6 #3
+MoveConstant vg10:d #-4332462841530417151 #1
+FmovDX vf9:d vg10:u
+FcmpD vf0:u vf9:u
+TrapIf #9 #2
+MoveConstant vg12:d #4890909195324358656 #1
+FmovDX vf11:d vg12:u
+FcmpD vf0:u vf11:u
+TrapIf #10 #2
+FcvtzsXD vg13:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i64.trunc_f64_u",
+      SelectionRowId::I64TruncF64U,
+      R"((module (func (param f64) (result i64) (i64.trunc_f64_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FcmpD vf0:u vf0:u
+CsincW vg1:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #1 #3
+FmovDImmediate vf2:d #240
+MoveConstant vg4:d #4895412794951729152 #1
+FmovDX vf3:d vg4:u
+FcmpD vf0:u vf2:u
+CsincW vg5:d pg32:u pg32:u #13
+FcmpD vf0:u vf3:u
+CsincW vg6:d pg32:u pg32:u #5
+AndW vg7:d vg5:u vg6:u
+SubsImmediateW pg32:d vg7:u #0 #0
+TrapIf #0 #2
+FcmpD vf0:u vf0:u
+TrapIf #6 #3
+FmovDImmediate vf8:d #240
+FcmpD vf0:u vf8:u
+TrapIf #9 #2
+MoveConstant vg10:d #4895412794951729152 #1
+FmovDX vf9:d vg10:u
+FcmpD vf0:u vf9:u
+TrapIf #10 #2
+FcvtzuXD vg11:d vf0:u
+B ?3
+B ?3
+)" },
+});
+
+/// The float comparisons: each row on its own (fcmp, cset), and folded into a branch and a select.
+constexpr auto FloatComparisons = std::to_array<OldCode>({
+    { "f32.eq",
+      SelectionRowId::F32Eq,
+      R"((module (func (param f32 f32) (result i32) (f32.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "f32.ne",
+      SelectionRowId::F32Ne,
+      R"((module (func (param f32 f32) (result i32) (f32.ne (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "f32.lt",
+      SelectionRowId::F32Lt,
+      R"((module (func (param f32 f32) (result i32) (f32.lt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #5
+B ?3
+B ?3
+)" },
+    { "f32.gt",
+      SelectionRowId::F32Gt,
+      R"((module (func (param f32 f32) (result i32) (f32.gt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #13
+B ?3
+B ?3
+)" },
+    { "f32.le",
+      SelectionRowId::F32Le,
+      R"((module (func (param f32 f32) (result i32) (f32.le (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #8
+B ?3
+B ?3
+)" },
+    { "f32.ge",
+      SelectionRowId::F32Ge,
+      R"((module (func (param f32 f32) (result i32) (f32.ge (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #11
+B ?3
+B ?3
+)" },
+    { "f64.eq",
+      SelectionRowId::F64Eq,
+      R"((module (func (param f64 f64) (result i32) (f64.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #1
+B ?3
+B ?3
+)" },
+    { "f64.ne",
+      SelectionRowId::F64Ne,
+      R"((module (func (param f64 f64) (result i32) (f64.ne (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #0
+B ?3
+B ?3
+)" },
+    { "f64.lt",
+      SelectionRowId::F64Lt,
+      R"((module (func (param f64 f64) (result i32) (f64.lt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #5
+B ?3
+B ?3
+)" },
+    { "f64.gt",
+      SelectionRowId::F64Gt,
+      R"((module (func (param f64 f64) (result i32) (f64.gt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #13
+B ?3
+B ?3
+)" },
+    { "f64.le",
+      SelectionRowId::F64Le,
+      R"((module (func (param f64 f64) (result i32) (f64.le (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #8
+B ?3
+B ?3
+)" },
+    { "f64.ge",
+      SelectionRowId::F64Ge,
+      R"((module (func (param f64 f64) (result i32) (f64.ge (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+CsincW vg2:d pg32:u pg32:u #11
+B ?3
+B ?3
+)" },
+    { "f32.lt into a branch",
+      SelectionRowId::BranchFloatCompare,
+      R"((module (func (param f32 f32) (result i32) (if (result i32) (f32.lt (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+BCond #4 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "f64.ne into a branch",
+      SelectionRowId::BranchFloatCompare,
+      R"((module (func (param f64 f64) (result i32) (if (result i32) (f64.ne (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+BCond #1 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "f32.eq into a branch",
+      SelectionRowId::BranchFloatCompare,
+      R"((module (func (param f32 f32) (result i32) (if (result i32) (f32.eq (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+BCond #0 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "f64.ge into a branch",
+      SelectionRowId::BranchFloatCompare,
+      R"((module (func (param f64 f64) (result i32) (if (result i32) (f64.ge (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+BCond #10 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "f32.le into a branch",
+      SelectionRowId::BranchFloatCompare,
+      R"((module (func (param f32 f32) (result i32) (if (result i32) (f32.le (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpS vf0:u vf1:u
+BCond #9 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "f64.gt into a branch",
+      SelectionRowId::BranchFloatCompare,
+      R"((module (func (param f64 f64) (result i32) (if (result i32) (f64.gt (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FcmpD vf0:u vf1:u
+BCond #12 ?3
+B ?3
+MoveConstant vg3:d #1 #0
+B ?3
+MoveConstant vg2:d #2 #0
+B ?3
+B ?3
+B ?3
+)" },
+    { "f32.lt into a select",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param f32 f32 i32 i32) (result i32) (select (local.get 2) (local.get 3) (f32.lt (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+OrrX vg2:d pg32:u pg0:u
+OrrX vg3:d pg32:u pg1:u
+B ?3
+FcmpS vf0:u vf1:u
+CselW vg4:d vg2:u vg3:u #4
+B ?3
+B ?3
+)" },
+    { "f64.ne into a select",
+      SelectionRowId::SelectCompare,
+      R"((module (func (param f64 f64 i32 i32) (result i32) (select (local.get 2) (local.get 3) (f64.ne (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+OrrX vg2:d pg32:u pg0:u
+OrrX vg3:d pg32:u pg1:u
+B ?3
+FcmpD vf0:u vf1:u
+CselW vg4:d vg2:u vg3:u #1
+B ?3
+B ?3
+)" },
+});
+
+/// The float constants: an fmov immediate, +0 from the zero register, and the bits moved (-0, 0.1, a NaN).
+constexpr auto FloatConstants = std::to_array<OldCode>({
+    { "f32.const 1.0",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const 1.0))))",
+      R"(Entry #0 #0 #0
+B ?3
+FmovSImmediate vf0:d #112
+B ?3
+B ?3
+)" },
+    { "f32.const -2.5",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const -2.5))))",
+      R"(Entry #0 #0 #0
+B ?3
+FmovSImmediate vf0:d #132
+B ?3
+B ?3
+)" },
+    { "f32.const 0",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const 0.0))))",
+      R"(Entry #0 #0 #0
+B ?3
+FmovSW vf0:d pg32:u
+B ?3
+B ?3
+)" },
+    { "f32.const -0",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const -0.0))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #2147483648 #0
+FmovSW vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f32.const 0.1",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const 0.1))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #1036831949 #0
+FmovSW vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f32.const nan",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const nan))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #2143289344 #0
+FmovSW vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f32.const 1e10",
+      SelectionRowId::F32Const,
+      R"((module (func (result f32) (f32.const 1e10))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #1343554297 #0
+FmovSW vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f64.const 1.0",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const 1.0))))",
+      R"(Entry #0 #0 #0
+B ?3
+FmovDImmediate vf0:d #112
+B ?3
+B ?3
+)" },
+    { "f64.const -2.5",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const -2.5))))",
+      R"(Entry #0 #0 #0
+B ?3
+FmovDImmediate vf0:d #132
+B ?3
+B ?3
+)" },
+    { "f64.const 0",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const 0.0))))",
+      R"(Entry #0 #0 #0
+B ?3
+FmovDX vf0:d pg32:u
+B ?3
+B ?3
+)" },
+    { "f64.const -0",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const -0.0))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #-9223372036854775808 #1
+FmovDX vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f64.const 0.1",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const 0.1))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #4591870180066957722 #1
+FmovDX vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f64.const nan",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const nan))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #9221120237041090560 #1
+FmovDX vf0:d vg1:u
+B ?3
+B ?3
+)" },
+    { "f64.const 1e10",
+      SelectionRowId::F64Const,
+      R"((module (func (result f64) (f64.const 1e10))))",
+      R"(Entry #0 #0 #0
+B ?3
+MoveConstant vg1:d #4756540486875873280 #1
+FmovDX vf0:d vg1:u
+B ?3
+B ?3
+)" },
+});
+
+/// copysign through General registers.
+constexpr auto CopySigns = std::to_array<OldCode>({
+    { "f32.copysign",
+      SelectionRowId::F32Copysign,
+      R"((module (func (param f32 f32) (result f32) (f32.copysign (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmovWS vg2:d vf0:u
+FmovWS vg3:d vf1:u
+AndImmediateW vg4:d vg2:u #2147483647
+AndImmediateW vg5:d vg3:u #2147483648
+OrrW vg6:d vg4:u vg5:u
+FmovSW vf7:d vg6:u
+B ?3
+B ?3
+)" },
+    { "f64.copysign",
+      SelectionRowId::F64Copysign,
+      R"((module (func (param f64 f64) (result f64) (f64.copysign (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmovXD vg2:d vf0:u
+FmovXD vg3:d vf1:u
+AndImmediateX vg4:d vg2:u #9223372036854775807
+AndImmediateX vg5:d vg3:u #-9223372036854775808
+OrrX vg6:d vg4:u vg5:u
+FmovDX vf7:d vg6:u
+B ?3
+B ?3
+)" },
+});
+
+/// Deterministic mode's canonicalizeNan, scalar and vector, after an arithmetic and a square root.
+constexpr auto CanonicalizeNans = std::to_array<OldCode>({
+    { "f32.add, deterministic",
+      SelectionRowId::CanonicalizeNan,
+      R"((module (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FaddS vf2:d vf0:u vf1:u
+MoveConstant vg4:d #2143289344 #0
+FmovSW vf3:d vg4:u
+FcmpS vf2:u vf2:u
+FcselS vf5:d vf3:u vf2:u #6
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f32.sqrt, deterministic",
+      SelectionRowId::CanonicalizeNan,
+      R"((module (func (param f32) (result f32) (f32.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FsqrtS vf1:d vf0:u
+MoveConstant vg3:d #2143289344 #0
+FmovSW vf2:d vg3:u
+FcmpS vf1:u vf1:u
+FcselS vf4:d vf2:u vf1:u #6
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f64.add, deterministic",
+      SelectionRowId::CanonicalizeNan,
+      R"((module (func (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FaddD vf2:d vf0:u vf1:u
+MoveConstant vg4:d #9221120237041090560 #1
+FmovDX vf3:d vg4:u
+FcmpD vf2:u vf2:u
+FcselD vf5:d vf3:u vf2:u #6
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f64.sqrt, deterministic",
+      SelectionRowId::CanonicalizeNan,
+      R"((module (func (param f64) (result f64) (f64.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+FmovD vf0:d pf0:u
+B ?3
+FsqrtD vf1:d vf0:u
+MoveConstant vg3:d #9221120237041090560 #1
+FmovDX vf2:d vg3:u
+FcmpD vf1:u vf1:u
+FcselD vf4:d vf2:u vf1:u #6
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f32x4.add, deterministic",
+      SelectionRowId::CanonicalizeNanVector,
+      R"((module (func (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FaddFourSingles vf2:d vf0:u vf1:u
+FcmeqFourSingles vf3:d vf2:u vf2:u
+MoveConstant vg4:d #2143289344 #1
+DupGeneralFourWords vf5:d vg4:u
+BslSixteenBytes vf3:ud vf2:u vf5:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f32x4.sqrt, deterministic",
+      SelectionRowId::CanonicalizeNanVector,
+      R"((module (func (param v128) (result v128) (f32x4.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FsqrtFourSingles vf1:d vf0:u
+FcmeqFourSingles vf2:d vf1:u vf1:u
+MoveConstant vg3:d #2143289344 #1
+DupGeneralFourWords vf4:d vg3:u
+BslSixteenBytes vf2:ud vf1:u vf4:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f64x2.add, deterministic",
+      SelectionRowId::CanonicalizeNanVector,
+      R"((module (func (param v128 v128) (result v128) (f64x2.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FaddTwoDoubles vf2:d vf0:u vf1:u
+FcmeqTwoDoubles vf3:d vf2:u vf2:u
+MoveConstant vg4:d #9221120237041090560 #1
+DupGeneralTwoDoublewords vf5:d vg4:u
+BslSixteenBytes vf3:ud vf2:u vf5:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f64x2.sqrt, deterministic",
+      SelectionRowId::CanonicalizeNanVector,
+      R"((module (func (param v128) (result v128) (f64x2.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FsqrtTwoDoubles vf1:d vf0:u
+FcmeqTwoDoubles vf2:d vf1:u vf1:u
+MoveConstant vg3:d #9221120237041090560 #1
+DupGeneralTwoDoublewords vf4:d vg3:u
+BslSixteenBytes vf2:ud vf1:u vf4:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+});
+
+/// The float SIMD rows of one instruction of their operands, in order or exchanged: of(Unary), of(Binary),
+/// swapped().
+constexpr auto VectorFloatInstructions = std::to_array<OldCode>({
+    { "f32x4.abs",
+      SelectionRowId::F32x4Abs,
+      R"((module (func (param v128) (result v128) (f32x4.abs (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FabsFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.neg",
+      SelectionRowId::F32x4Neg,
+      R"((module (func (param v128) (result v128) (f32x4.neg (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FnegFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.sqrt",
+      SelectionRowId::F32x4Sqrt,
+      R"((module (func (param v128) (result v128) (f32x4.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FsqrtFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.ceil",
+      SelectionRowId::F32x4Ceil,
+      R"((module (func (param v128) (result v128) (f32x4.ceil (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintpFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.floor",
+      SelectionRowId::F32x4Floor,
+      R"((module (func (param v128) (result v128) (f32x4.floor (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintmFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.trunc",
+      SelectionRowId::F32x4Trunc,
+      R"((module (func (param v128) (result v128) (f32x4.trunc (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintzFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.nearest",
+      SelectionRowId::F32x4Nearest,
+      R"((module (func (param v128) (result v128) (f32x4.nearest (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintnFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.add",
+      SelectionRowId::F32x4Add,
+      R"((module (func (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FaddFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.sub",
+      SelectionRowId::F32x4Sub,
+      R"((module (func (param v128 v128) (result v128) (f32x4.sub (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FsubFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.mul",
+      SelectionRowId::F32x4Mul,
+      R"((module (func (param v128 v128) (result v128) (f32x4.mul (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmulFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.div",
+      SelectionRowId::F32x4Div,
+      R"((module (func (param v128 v128) (result v128) (f32x4.div (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FdivFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.min",
+      SelectionRowId::F32x4Min,
+      R"((module (func (param v128 v128) (result v128) (f32x4.min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FminFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.max",
+      SelectionRowId::F32x4Max,
+      R"((module (func (param v128 v128) (result v128) (f32x4.max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmaxFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.eq",
+      SelectionRowId::F32x4Eq,
+      R"((module (func (param v128 v128) (result v128) (f32x4.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmeqFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.lt",
+      SelectionRowId::F32x4Lt,
+      R"((module (func (param v128 v128) (result v128) (f32x4.lt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgtFourSingles vf2:d vf1:u vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.gt",
+      SelectionRowId::F32x4Gt,
+      R"((module (func (param v128 v128) (result v128) (f32x4.gt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgtFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.le",
+      SelectionRowId::F32x4Le,
+      R"((module (func (param v128 v128) (result v128) (f32x4.le (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgeFourSingles vf2:d vf1:u vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.ge",
+      SelectionRowId::F32x4Ge,
+      R"((module (func (param v128 v128) (result v128) (f32x4.ge (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgeFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.relaxed_min",
+      SelectionRowId::F32x4RelaxedMinProduction,
+      R"((module (func (param v128 v128) (result v128) (f32x4.relaxed_min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FminFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.relaxed_min, deterministic",
+      SelectionRowId::F32x4RelaxedMin,
+      R"((module (func (param v128 v128) (result v128) (f32x4.relaxed_min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FminFourSingles vf2:d vf0:u vf1:u
+FcmeqFourSingles vf3:d vf2:u vf2:u
+MoveConstant vg4:d #2143289344 #1
+DupGeneralFourWords vf5:d vg4:u
+BslSixteenBytes vf3:ud vf2:u vf5:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f32x4.relaxed_max",
+      SelectionRowId::F32x4RelaxedMaxProduction,
+      R"((module (func (param v128 v128) (result v128) (f32x4.relaxed_max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmaxFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.relaxed_max, deterministic",
+      SelectionRowId::F32x4RelaxedMax,
+      R"((module (func (param v128 v128) (result v128) (f32x4.relaxed_max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmaxFourSingles vf2:d vf0:u vf1:u
+FcmeqFourSingles vf3:d vf2:u vf2:u
+MoveConstant vg4:d #2143289344 #1
+DupGeneralFourWords vf5:d vg4:u
+BslSixteenBytes vf3:ud vf2:u vf5:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f64x2.abs",
+      SelectionRowId::F64x2Abs,
+      R"((module (func (param v128) (result v128) (f64x2.abs (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FabsTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.neg",
+      SelectionRowId::F64x2Neg,
+      R"((module (func (param v128) (result v128) (f64x2.neg (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FnegTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.sqrt",
+      SelectionRowId::F64x2Sqrt,
+      R"((module (func (param v128) (result v128) (f64x2.sqrt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FsqrtTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.ceil",
+      SelectionRowId::F64x2Ceil,
+      R"((module (func (param v128) (result v128) (f64x2.ceil (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintpTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.floor",
+      SelectionRowId::F64x2Floor,
+      R"((module (func (param v128) (result v128) (f64x2.floor (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintmTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.trunc",
+      SelectionRowId::F64x2Trunc,
+      R"((module (func (param v128) (result v128) (f64x2.trunc (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintzTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.nearest",
+      SelectionRowId::F64x2Nearest,
+      R"((module (func (param v128) (result v128) (f64x2.nearest (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FrintnTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.add",
+      SelectionRowId::F64x2Add,
+      R"((module (func (param v128 v128) (result v128) (f64x2.add (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FaddTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.sub",
+      SelectionRowId::F64x2Sub,
+      R"((module (func (param v128 v128) (result v128) (f64x2.sub (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FsubTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.mul",
+      SelectionRowId::F64x2Mul,
+      R"((module (func (param v128 v128) (result v128) (f64x2.mul (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmulTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.div",
+      SelectionRowId::F64x2Div,
+      R"((module (func (param v128 v128) (result v128) (f64x2.div (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FdivTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.min",
+      SelectionRowId::F64x2Min,
+      R"((module (func (param v128 v128) (result v128) (f64x2.min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FminTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.max",
+      SelectionRowId::F64x2Max,
+      R"((module (func (param v128 v128) (result v128) (f64x2.max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmaxTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.eq",
+      SelectionRowId::F64x2Eq,
+      R"((module (func (param v128 v128) (result v128) (f64x2.eq (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmeqTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.lt",
+      SelectionRowId::F64x2Lt,
+      R"((module (func (param v128 v128) (result v128) (f64x2.lt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgtTwoDoubles vf2:d vf1:u vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.gt",
+      SelectionRowId::F64x2Gt,
+      R"((module (func (param v128 v128) (result v128) (f64x2.gt (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgtTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.le",
+      SelectionRowId::F64x2Le,
+      R"((module (func (param v128 v128) (result v128) (f64x2.le (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgeTwoDoubles vf2:d vf1:u vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.ge",
+      SelectionRowId::F64x2Ge,
+      R"((module (func (param v128 v128) (result v128) (f64x2.ge (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FcmgeTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.relaxed_min",
+      SelectionRowId::F64x2RelaxedMinProduction,
+      R"((module (func (param v128 v128) (result v128) (f64x2.relaxed_min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FminTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.relaxed_min, deterministic",
+      SelectionRowId::F64x2RelaxedMin,
+      R"((module (func (param v128 v128) (result v128) (f64x2.relaxed_min (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FminTwoDoubles vf2:d vf0:u vf1:u
+FcmeqTwoDoubles vf3:d vf2:u vf2:u
+MoveConstant vg4:d #9221120237041090560 #1
+DupGeneralTwoDoublewords vf5:d vg4:u
+BslSixteenBytes vf3:ud vf2:u vf5:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f64x2.relaxed_max",
+      SelectionRowId::F64x2RelaxedMaxProduction,
+      R"((module (func (param v128 v128) (result v128) (f64x2.relaxed_max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmaxTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.relaxed_max, deterministic",
+      SelectionRowId::F64x2RelaxedMax,
+      R"((module (func (param v128 v128) (result v128) (f64x2.relaxed_max (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+FmaxTwoDoubles vf2:d vf0:u vf1:u
+FcmeqTwoDoubles vf3:d vf2:u vf2:u
+MoveConstant vg4:d #9221120237041090560 #1
+DupGeneralTwoDoublewords vf5:d vg4:u
+BslSixteenBytes vf3:ud vf2:u vf5:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "f32x4.demote_f64x2_zero",
+      SelectionRowId::F32x4DemoteF64x2Zero,
+      R"((module (func (param v128) (result v128) (f32x4.demote_f64x2_zero (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtnTwoSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f64x2.promote_low_f32x4",
+      SelectionRowId::F64x2PromoteLowF32x4,
+      R"((module (func (param v128) (result v128) (f64x2.promote_low_f32x4 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtlTwoDoubles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32x4.trunc_sat_f32x4_s",
+      SelectionRowId::I32x4TruncSatF32x4S,
+      R"((module (func (param v128) (result v128) (i32x4.trunc_sat_f32x4_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtzsFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32x4.trunc_sat_f32x4_u",
+      SelectionRowId::I32x4TruncSatF32x4U,
+      R"((module (func (param v128) (result v128) (i32x4.trunc_sat_f32x4_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtzuFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.convert_i32x4_s",
+      SelectionRowId::F32x4ConvertI32x4S,
+      R"((module (func (param v128) (result v128) (f32x4.convert_i32x4_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+ScvtfFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "f32x4.convert_i32x4_u",
+      SelectionRowId::F32x4ConvertI32x4U,
+      R"((module (func (param v128) (result v128) (f32x4.convert_i32x4_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+UcvtfFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32x4.relaxed_trunc_f32x4_s",
+      SelectionRowId::I32x4RelaxedTruncF32x4SProduction,
+      R"((module (func (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtzsFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32x4.relaxed_trunc_f32x4_u",
+      SelectionRowId::I32x4RelaxedTruncF32x4UProduction,
+      R"((module (func (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtzuFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)" },
+    { "i32x4.relaxed_trunc_f32x4_s, deterministic",
+      SelectionRowId::I32x4RelaxedTruncF32x4S,
+      R"((module (func (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtzsFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+    { "i32x4.relaxed_trunc_f32x4_u, deterministic",
+      SelectionRowId::I32x4RelaxedTruncF32x4U,
+      R"((module (func (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+B ?3
+FcvtzuFourSingles vf1:d vf0:u
+B ?3
+B ?3
+)",
+      &deterministicOptions },
+});
+
+/// The float SIMD products by a folded splat's lane 0, and conversions of a folded shuffle's high half.
+constexpr auto VectorFloatSpecials = std::to_array<OldCode>({
+    { "f32x4.mul by a splat",
+      SelectionRowId::F32x4MulSplat,
+      R"((module (func (param v128 f32) (result v128) (f32x4.mul (local.get 0) (f32x4.splat (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmulLaneZeroFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f32x4.mul of a splat",
+      SelectionRowId::F32x4MulSplat,
+      R"((module (func (param v128 f32) (result v128) (f32x4.mul (f32x4.splat (local.get 1)) (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmulLaneZeroFourSingles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.mul by a splat",
+      SelectionRowId::F64x2MulSplat,
+      R"((module (func (param v128 f64) (result v128) (f64x2.mul (local.get 0) (f64x2.splat (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmulLaneZeroTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.mul of a splat",
+      SelectionRowId::F64x2MulSplat,
+      R"((module (func (param v128 f64) (result v128) (f64x2.mul (f64x2.splat (local.get 1)) (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+FmovD vf1:d pf1:u
+B ?3
+FmulLaneZeroTwoDoubles vf2:d vf0:u vf1:u
+B ?3
+B ?3
+)" },
+    { "f64x2.convert_low_i32x4_s of operand 0's high half",
+      SelectionRowId::F64x2ConvertHighI32x4S,
+      R"((module (func (param v128 v128) (result v128) (f64x2.convert_low_i32x4_s (i8x16.shuffle 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+Sshll2TwoDoublewords vf2:d vf0:u
+ScvtfTwoDoubles vf3:d vf2:u
+B ?3
+B ?3
+)" },
+    { "f64x2.convert_low_i32x4_s of operand 1's high half",
+      SelectionRowId::F64x2ConvertHighI32x4S,
+      R"((module (func (param v128 v128) (result v128) (f64x2.convert_low_i32x4_s (i8x16.shuffle 24 25 26 27 28 29 30 31 0 1 2 3 4 5 6 7 (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+Sshll2TwoDoublewords vf2:d vf1:u
+ScvtfTwoDoubles vf3:d vf2:u
+B ?3
+B ?3
+)" },
+    { "f64x2.convert_low_i32x4_u of operand 0's high half",
+      SelectionRowId::F64x2ConvertHighI32x4U,
+      R"((module (func (param v128 v128) (result v128) (f64x2.convert_low_i32x4_u (i8x16.shuffle 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+Ushll2TwoDoublewords vf2:d vf0:u
+UcvtfTwoDoubles vf3:d vf2:u
+B ?3
+B ?3
+)" },
+    { "f64x2.convert_low_i32x4_u of operand 1's high half",
+      SelectionRowId::F64x2ConvertHighI32x4U,
+      R"((module (func (param v128 v128) (result v128) (f64x2.convert_low_i32x4_u (i8x16.shuffle 24 25 26 27 28 29 30 31 0 1 2 3 4 5 6 7 (local.get 0) (local.get 1))))))",
+      R"(Entry #0 #0 #0
+OrrSixteenBytes vf0:d pf0:u pf0:u
+OrrSixteenBytes vf1:d pf1:u pf1:u
+B ?3
+Ushll2TwoDoublewords vf2:d vf1:u
+UcvtfTwoDoubles vf3:d vf2:u
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -7871,6 +9917,46 @@ TEST_CASE("Arm64Steps.vectorSequencesEmitTheOldCode")
 TEST_CASE("Arm64Steps.vectorSpecialsEmitTheOldCode")
 {
     checkOldCode(VectorSpecials);
+}
+
+TEST_CASE("Arm64Steps.scalarFloatInstructionsEmitTheOldCode")
+{
+    checkOldCode(ScalarFloatInstructions);
+}
+
+TEST_CASE("Arm64Steps.vectorFloatInstructionsEmitTheOldCode")
+{
+    checkOldCode(VectorFloatInstructions);
+}
+
+TEST_CASE("Arm64Steps.floatComparisonsEmitTheOldCode")
+{
+    checkOldCode(FloatComparisons);
+}
+
+TEST_CASE("Arm64Steps.floatConstantsEmitTheOldCode")
+{
+    checkOldCode(FloatConstants);
+}
+
+TEST_CASE("Arm64Steps.copySignsEmitTheOldCode")
+{
+    checkOldCode(CopySigns);
+}
+
+TEST_CASE("Arm64Steps.canonicalizeNansEmitTheOldCode")
+{
+    checkOldCode(CanonicalizeNans);
+}
+
+TEST_CASE("Arm64Steps.checkedTruncationsEmitTheOldCode")
+{
+    checkOldCode(CheckedTruncations);
+}
+
+TEST_CASE("Arm64Steps.vectorFloatSpecialsEmitTheOldCode")
+{
+    checkOldCode(VectorFloatSpecials);
 }
 
 TEST_CASE("Arm64Steps.immediateTransformsReadTheOperandsWidth")
