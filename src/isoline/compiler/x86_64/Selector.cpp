@@ -2747,7 +2747,10 @@ namespace
             // A memory check's bound - span, where the bound's definition made it (BoundLess).
             auto const isMemoryCheck =
                 std::ranges::contains(MemoryCheckOperations, _function.instruction(index).operation);
-            auto facts = factsOf(index, static_cast<uint8_t>(read), used);
+            // The facts a row's steps test, computed only for a row that names one (most name none).
+            auto facts = StepRowTable[std::to_underlying(row)].named.empty()
+                             ? machine::Facts {}
+                             : factsOf(index, static_cast<uint8_t>(read), used);
             if (constant && fitsByte(*constant))
                 facts = facts.with(machine::Fact::ImmediateEncodes);
             if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))
