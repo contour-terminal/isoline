@@ -341,13 +341,11 @@ enum class EmitterKind : uint8_t
     /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
     /// CanonicalizeNanDoubles step row.
     CanonicalizeNanVector,
-    VectorLoad,  ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
-                 ///< extension.
-    LaneLoad,    ///< loadLane: the vector copied, then ld1 of one lane at the address.
-    LaneStore,   ///< storeLane: st1 of one lane at the address.
-    ExtractLane, ///< extractLane: umov, smov, or mov of a float lane, by its size, extension and type.
-    ReplaceLane, ///< replaceLane: the vector copied, then ins of the scalar into its lane.
-    Shuffle,     ///< i8x16.shuffle by ShufflePatternTable's cheapest match (P5b Decision D12).
+    VectorLoad, ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
+                ///< extension.
+    LaneLoad,   ///< loadLane: the vector copied, then ld1 of one lane at the address.
+    LaneStore,  ///< storeLane: st1 of one lane at the address.
+    Shuffle,    ///< i8x16.shuffle by ShufflePatternTable's cheapest match (P5b Decision D12).
     // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
     HeapBase,    ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
     LoadField,   ///< loadField: an object's heap-bound check (D12), then the field's load.

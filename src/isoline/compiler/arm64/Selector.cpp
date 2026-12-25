@@ -1970,8 +1970,6 @@ namespace
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
                 case EmitterKind::LaneStore:
-                case EmitterKind::ExtractLane:
-                case EmitterKind::ReplaceLane:
                 case EmitterKind::Shuffle:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
@@ -2774,6 +2772,36 @@ namespace
                        : machine::Facts {};
         }
 
+        /// The instruction's lane (its Size immediate) is 1, 2 or 4 bytes wide.
+        [[nodiscard]] machine::Facts laneFactsOf(uint32_t index) const
+        {
+            switch (immediateFieldOf(index, intermediate::ImmediateField::Size))
+            {
+                case 1: return machine::Facts { machine::Fact::LaneIsByte };
+                case 2: return machine::Facts { machine::Fact::LaneIsHalfword };
+                case 4: return machine::Facts { machine::Fact::LaneIsWord };
+                default: return {};
+            }
+        }
+
+        /// The instruction's Extension immediate is Sign.
+        [[nodiscard]] machine::Facts extensionFactsOf(uint32_t index) const
+        {
+            return static_cast<intermediate::Extension>(
+                       immediateFieldOf(index, intermediate::ImmediateField::Extension))
+                           == intermediate::Extension::Sign
+                       ? machine::Facts { machine::Fact::SignExtends }
+                       : machine::Facts {};
+        }
+
+        /// replaceLane's scalar, its second operand, is in a Float register.
+        [[nodiscard]] machine::Facts scalarFactsOf(uint32_t index) const
+        {
+            return machine::registerClassOf(_function.typeOf(operandsOf(index)[1])) == RegisterClass::Float
+                       ? machine::Facts { machine::Fact::ScalarIsFloat }
+                       : machine::Facts {};
+        }
+
         /// One row of FactPredicates: the facts one predicate computes, and the predicate.
         struct FactPredicate
         {
@@ -2822,6 +2850,14 @@ namespace
                   .holds = &FunctionSelection::barrierFactsOf },
                 { .facts = machine::Facts { machine::Fact::CountIsZero },
                   .holds = &FunctionSelection::countFactsOf },
+                { .facts = machine::Facts { machine::Fact::LaneIsByte,
+                                            machine::Fact::LaneIsHalfword,
+                                            machine::Fact::LaneIsWord },
+                  .holds = &FunctionSelection::laneFactsOf },
+                { .facts = machine::Facts { machine::Fact::SignExtends },
+                  .holds = &FunctionSelection::extensionFactsOf },
+                { .facts = machine::Facts { machine::Fact::ScalarIsFloat },
+                  .holds = &FunctionSelection::scalarFactsOf },
             });
 
             static_assert(
@@ -3440,63 +3476,6 @@ namespace
             _writer.emit(Mnemonic::OrrSixteenBytes,
                          { _writer.def(result), _writer.use(vector), _writer.use(vector) });
             _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), address });
-        }
-
-        /// extractLane at @p index: [lane, size, extension, type] (EmitterKind::ExtractLane).
-        void emitExtractLane(uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const lane = static_cast<int64_t>(immediates[0]);
-            auto const size = immediates[1];
-            auto const extension = static_cast<intermediate::Extension>(immediates[2]);
-            auto const type = static_cast<Type>(immediates[3]);
-            auto const vector = use(operandsOf(index)[0]);
-            auto const form = [&] {
-                switch (type)
-                {
-                    case Type::F32: return Mnemonic::DupScalarWord;
-                    case Type::F64: return Mnemonic::DupScalarDoubleword;
-                    case Type::I64: return Mnemonic::UmovDoubleword;
-                    default: break;
-                }
-                auto const isSigned = extension == intermediate::Extension::Sign;
-                if (size == 1)
-                    return isSigned ? Mnemonic::SmovWByte : Mnemonic::UmovByte;
-                if (size == 2)
-                    return isSigned ? Mnemonic::SmovWHalfword : Mnemonic::UmovHalfword;
-                return Mnemonic::UmovWord;
-            }();
-            _writer.emit(form, { _writer.def(resultOf(index)), vector, immediate(lane) });
-        }
-
-        /// replaceLane at @p index: [lane, size] (EmitterKind::ReplaceLane): the vector copied, then the
-        /// scalar's low size bytes into its lane, from a General register or a Float one's lane 0.
-        void emitReplaceLane(uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const lane = static_cast<int64_t>(immediates[0]);
-            auto const size = immediates[1];
-            auto const operands = operandsOf(index);
-            auto const result = resultOf(index);
-            _writer.emit(Mnemonic::OrrSixteenBytes,
-                         { _writer.def(result), use(operands[0]), use(operands[0]) });
-            auto const at = static_cast<std::size_t>(std::countr_zero(size));
-            Require(at < 4);
-            if (_machine.registerClass(registerOf(operands[1])) == RegisterClass::Float)
-            {
-                auto const forms = std::to_array({ Mnemonic::InsElementByte,
-                                                   Mnemonic::InsElementHalfword,
-                                                   Mnemonic::InsElementWord,
-                                                   Mnemonic::InsElementDoubleword });
-                _writer.emit(forms[at],
-                             { _writer.useDef(result), immediate(lane), use(operands[1]), immediate(0) });
-                return;
-            }
-            auto const forms = std::to_array({ Mnemonic::InsGeneralByte,
-                                               Mnemonic::InsGeneralHalfword,
-                                               Mnemonic::InsGeneralWord,
-                                               Mnemonic::InsGeneralDoubleword });
-            _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), use(operands[1]) });
         }
 
         /// i8x16.shuffle at @p index, by ShufflePatternTable's cheapest pattern (EmitterKind::Shuffle).
@@ -4324,8 +4303,6 @@ namespace
             case EmitterKind::VectorLoad: emitVectorLoad(index); return;
             case EmitterKind::LaneLoad:
             case EmitterKind::LaneStore: emitLaneAccess(emitter.kind, index); return;
-            case EmitterKind::ExtractLane: emitExtractLane(index); return;
-            case EmitterKind::ReplaceLane: emitReplaceLane(index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::HeapBase:
             case EmitterKind::LoadField:

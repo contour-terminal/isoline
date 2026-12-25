@@ -91,10 +91,17 @@ enum class Fact : uint8_t
     /// A vector shift's constant count, modulo its lane's bits, is 0: no shift (arm64's sshr and ushr encode
     /// 1 … the lane's bits alone, so its row takes shl #0).
     CountIsZero,
+    LaneIsByte,     ///< The instruction's lane or access (its Size immediate) is 1 byte wide.
+    LaneIsHalfword, ///< It is 2 bytes wide.
+    LaneIsWord,     ///< It is 4 bytes wide.
+    SignExtends,    ///< The instruction's Extension immediate is Sign: a lane extracted sign-extended.
+    /// replaceLane's scalar (its second operand) is a float, in a Float register: its lane 0 is inserted, not
+    /// a General register.
+    ScalarIsFloat,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::CountIsZero;
+inline constexpr auto LastFact = Fact::ScalarIsFloat;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;

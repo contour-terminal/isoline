@@ -942,3 +942,28 @@ ISOLINE_ARM64_STEP_ROW(DotBytesAdd,
     instruction(SqaddEightHalfwords, { def(Vector4), use(Vector2), use(Vector3) }),
     instruction(SaddlpFourWords, { def(Vector5), use(Vector4) }),
     instruction(AddFourWords, { def(Result), use(Vector5), use(Operand2) }))
+
+// extractLane (its immediates: lane, size, extension, type): mov of a float lane (dup), umov of an i64's, smov or
+// umov of a narrow lane by its extension, umov of a word.
+ISOLINE_ARM64_STEP_ROW(ExtractLane,
+    instruction(DupScalarDoubleword, { def(Result), use(Operand0), immediateOf(0) }).when(ResultIsFloat, ResultIsWide),
+    instruction(DupScalarWord, { def(Result), use(Operand0), immediateOf(0) }).when(ResultIsFloat).unless(ResultIsWide),
+    instruction(UmovDoubleword, { def(Result), use(Operand0), immediateOf(0) }).when(ResultIsWide).unless(ResultIsFloat),
+    instruction(SmovWByte, { def(Result), use(Operand0), immediateOf(0) }).when(LaneIsByte, SignExtends).unless(ResultIsFloat, ResultIsWide),
+    instruction(UmovByte, { def(Result), use(Operand0), immediateOf(0) }).when(LaneIsByte).unless(SignExtends, ResultIsFloat, ResultIsWide),
+    instruction(SmovWHalfword, { def(Result), use(Operand0), immediateOf(0) }).when(LaneIsHalfword, SignExtends).unless(LaneIsByte, ResultIsFloat, ResultIsWide),
+    instruction(UmovHalfword, { def(Result), use(Operand0), immediateOf(0) }).when(LaneIsHalfword).unless(LaneIsByte, SignExtends, ResultIsFloat, ResultIsWide),
+    instruction(UmovWord, { def(Result), use(Operand0), immediateOf(0) }).unless(LaneIsByte, LaneIsHalfword, ResultIsFloat, ResultIsWide))
+
+// replaceLane (its immediates: lane, size): the vector copied, then the scalar's low size bytes into its lane, from
+// a General register (ins of a general) or a Float one's lane 0 (ins of an element).
+ISOLINE_ARM64_STEP_ROW(ReplaceLane,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand0), use(Operand0) }),
+    instruction(InsGeneralByte, { useDef(Result), immediateOf(0), use(Operand1) }).when(LaneIsByte).unless(ScalarIsFloat),
+    instruction(InsGeneralHalfword, { useDef(Result), immediateOf(0), use(Operand1) }).when(LaneIsHalfword).unless(LaneIsByte, ScalarIsFloat),
+    instruction(InsGeneralWord, { useDef(Result), immediateOf(0), use(Operand1) }).when(LaneIsWord).unless(LaneIsByte, LaneIsHalfword, ScalarIsFloat),
+    instruction(InsGeneralDoubleword, { useDef(Result), immediateOf(0), use(Operand1) }).unless(LaneIsByte, LaneIsHalfword, LaneIsWord, ScalarIsFloat),
+    instruction(InsElementByte, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(LaneIsByte, ScalarIsFloat),
+    instruction(InsElementHalfword, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(LaneIsHalfword, ScalarIsFloat).unless(LaneIsByte),
+    instruction(InsElementWord, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(LaneIsWord, ScalarIsFloat).unless(LaneIsByte, LaneIsHalfword),
+    instruction(InsElementDoubleword, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(ScalarIsFloat).unless(LaneIsByte, LaneIsHalfword, LaneIsWord))
