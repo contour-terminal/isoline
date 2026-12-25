@@ -13,10 +13,25 @@ if(isolineFiberBackendRefusal)
     message(FATAL_ERROR "[isoline] ${isolineFiberBackendRefusal} (cmake/IsolineFiberBackend.cmake)")
 endif()
 # The target's extra backends follow the host's (ISOLINE_FIBER_EXTRA_BACKEND_ROWS), and the None backend, compiled
-# into every build (backendOf(FiberBackend::None) always answers), comes last.
+# into every build (backendOf(FiberBackend::None) always answers), comes last. A C library without makecontext, as
+# musl, which only declares it, gets no UContext beside its own backend.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+    #include <ucontext.h>
+    int main()
+    {
+        ucontext_t context;
+        ucontext_t other;
+        makecontext(&context, nullptr, 0);
+        return getcontext(&context) + swapcontext(&other, &context);
+    }" ISOLINE_HAS_UCONTEXT)
+set(isolineExtraFiberRows ${ISOLINE_FIBER_EXTRA_BACKEND_ROWS})
+if(NOT ISOLINE_HAS_UCONTEXT)
+    list(FILTER isolineExtraFiberRows EXCLUDE REGEX "[|]UContext[|]")
+endif()
 isoline_fiber_extra_backends(isolineExtraFiberBackends isolineExtraFiberSources "${isolineKernelArchitecture}"
                              "${isolineTargetOperatingSystem}" "${isolineBarrierFrontend}"
-                             "${ISOLINE_FIBER_EXTRA_BACKEND_ROWS}")
+                             "${isolineExtraFiberRows}")
 set(isolineCompiledFiberBackends ${isolineFiberBackend} ${isolineExtraFiberBackends})
 set(isolineCompiledFiberSources ${isolineFiberBackendSources} ${isolineExtraFiberSources} fiber/FiberBackendNone.cpp)
 list(APPEND isolineCompiledFiberBackends None)

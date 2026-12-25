@@ -30,8 +30,8 @@ set(ISOLINE_FIBER_BACKEND_ROWS
 
 # The backends a target compiles besides its own, in the same columns; unlike the rows above, every row that matches
 # adds its backend. Linux and FreeBSD compile UContext beside Switch, so that the fiber tests run it there too
-# (compiledFiberBackends() lists both); macOS does not, since ucontext is deprecated there (a warning, so an error
-# under -Werror).
+# (compiledFiberBackends() lists both), where the C library has it, which musl does not; macOS does not, since
+# ucontext is deprecated there (a warning, so an error under -Werror).
 set(ISOLINE_FIBER_EXTRA_BACKEND_ROWS
     "*|Linux|*|UContext|fiber/FiberUContext.cpp"
     "*|FreeBSD|*|UContext|fiber/FiberUContext.cpp")
