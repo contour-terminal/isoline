@@ -8,3 +8,911 @@
 // that the build's constexpr budget holds per row, not per file.
 //
 // The file has no include guard; it is included only by OperationMeanings.def.
+
+// clang-format off
+
+// Comparisons: per lane, all ones where the relation holds, else zero (i8x16.ne is OperationMeanings.def's, stage
+// 1's). gt is lt of the operands exchanged, le and ge the complements of gt and lt.
+ISOLINE_OPERATION_MEANING(I8x16Eq, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::equal(lhs, rhs), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16LtS, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedLess(lhs, rhs), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16LtU, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::unsignedLess(lhs, rhs), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16GtS, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedGreater(lhs, rhs), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16GtU, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::unsignedGreater(lhs, rhs), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16LeS, 97, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedGreater(lhs, rhs)), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16LeU, 97, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::unsignedGreater(lhs, rhs)), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16GeS, 97, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedLess(lhs, rhs)), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16GeU, 97, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::unsignedLess(lhs, rhs)), 8); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Eq, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::equal(lhs, rhs), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Ne, 49, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::equal(lhs, rhs)), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8LtS, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedLess(lhs, rhs), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8LtU, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::unsignedLess(lhs, rhs), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8GtS, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedGreater(lhs, rhs), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8GtU, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::unsignedGreater(lhs, rhs), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8LeS, 49, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedGreater(lhs, rhs)), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8LeU, 49, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::unsignedGreater(lhs, rhs)), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8GeS, 49, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedLess(lhs, rhs)), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8GeU, 49, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::unsignedLess(lhs, rhs)), 16); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Eq, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::equal(lhs, rhs), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Ne, 25, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::equal(lhs, rhs)), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4LtS, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedLess(lhs, rhs), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4LtU, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::unsignedLess(lhs, rhs), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4GtS, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedGreater(lhs, rhs), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4GtU, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::unsignedGreater(lhs, rhs), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4LeS, 25, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedGreater(lhs, rhs)), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4LeU, 25, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::unsignedGreater(lhs, rhs)), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4GeS, 25, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedLess(lhs, rhs)), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4GeU, 25, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::unsignedLess(lhs, rhs)), 32); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Eq, 11, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::equal(lhs, rhs), 64); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Ne, 13, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::equal(lhs, rhs)), 64); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2LtS, 11, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedLess(lhs, rhs), 64); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2GtS, 11, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::signedGreater(lhs, rhs), 64); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2LeS, 13, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedGreater(lhs, rhs)), 64); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2GeS, 13, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::laneMask(meaning::bitNot(meaning::signedLess(lhs, rhs)), 64); }));
+}))
+
+// Lane arithmetic: wrapping at the lane's width, the saturating forms clamped to the lane's range read signed or
+// unsigned, min and max by the reading, avgr_u rounded up without overflow, abs of the least value itself.
+ISOLINE_OPERATION_MEANING(I8x16Abs, 112, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 8, [](auto value) { return meaning::absolute(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16Neg, 64, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 8, [](auto value) { return meaning::negate(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16Add, 65, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::add(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16Sub, 65, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::sub(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16AddSatS, 241, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::addSaturatedSigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16AddSatU, 177, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::addSaturatedUnsigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16SubSatS, 241, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::subSaturatedSigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16SubSatU, 113, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::subSaturatedUnsigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16AvgrU, 177, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::averageRounded(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16MinS, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::signedMin(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16MinU, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::unsignedMin(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16MaxS, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::signedMax(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16MaxU, 81, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 8,
+        [](auto lhs, auto rhs) { return meaning::unsignedMax(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Abs, 56, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 16, [](auto value) { return meaning::absolute(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Neg, 32, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 16, [](auto value) { return meaning::negate(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Add, 33, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::add(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Sub, 33, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::sub(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Mul, 33, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::mul(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8AddSatS, 121, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::addSaturatedSigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8AddSatU, 89, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::addSaturatedUnsigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8SubSatS, 121, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::subSaturatedSigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8SubSatU, 57, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::subSaturatedUnsigned(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8AvgrU, 89, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::averageRounded(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8MinS, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::signedMin(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8MinU, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::unsignedMin(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8MaxS, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::signedMax(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8MaxU, 41, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::unsignedMax(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Abs, 28, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 32, [](auto value) { return meaning::absolute(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Neg, 16, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 32, [](auto value) { return meaning::negate(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Add, 17, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::add(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Sub, 17, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::sub(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Mul, 17, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::mul(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4MinS, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::signedMin(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4MinU, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::unsignedMin(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4MaxS, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::signedMax(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4MaxU, 21, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 32,
+        [](auto lhs, auto rhs) { return meaning::unsignedMax(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Abs, 14, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 64, [](auto value) { return meaning::absolute(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Neg, 8, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 64, [](auto value) { return meaning::negate(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Add, 9, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::add(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Sub, 9, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::sub(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Mul, 9, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 64,
+        [](auto lhs, auto rhs) { return meaning::mul(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16Popcnt, 400, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 8, [](auto value) { return meaning::setBits(value); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Q15mulrSatS, 153, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::q15MulRoundSaturated(lhs, rhs); }));
+}))
+
+// Shifts: the i32 count modulo the lane width, shr_s copying the sign in.
+ISOLINE_OPERATION_MEANING(I8x16Shl, 52, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 8);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 8, [&](auto value) { return meaning::shl(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16ShrS, 52, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 8);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 8, [&](auto value) { return meaning::ashr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16ShrU, 52, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 8);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 8, [&](auto value) { return meaning::lshr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Shl, 28, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 16);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 16, [&](auto value) { return meaning::shl(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ShrS, 28, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 16);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 16, [&](auto value) { return meaning::ashr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ShrU, 28, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 16);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 16, [&](auto value) { return meaning::lshr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Shl, 16, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 32);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 32, [&](auto value) { return meaning::shl(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ShrS, 16, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 32);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 32, [&](auto value) { return meaning::ashr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ShrU, 16, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 32);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 32, [&](auto value) { return meaning::lshr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Shl, 10, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 64);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 64, [&](auto value) { return meaning::shl(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ShrS, 10, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 64);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 64, [&](auto value) { return meaning::ashr(value, count); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ShrU, 10, ([](auto& build) {
+    auto const count = meaning::laneShiftCount(integerOperand(build, 1, 32), 64);
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), 64, [&](auto value) { return meaning::lshr(value, count); }));
+}))
+
+// The tests: bitmask gathers the lanes' top bits, lane i's at bit i; all_true is 1 where no lane is zero; any_true
+// where some bit is set.
+ISOLINE_OPERATION_MEANING(I8x16Bitmask, 49, ([](auto& build) {
+    return operationTerms(meaning::laneSignBits(vectorOperand(build, 0), 8));
+}))
+ISOLINE_OPERATION_MEANING(I8x16AllTrue, 81, ([](auto& build) {
+    return operationTerms(truthOf(meaning::everyLaneNonZero(vectorOperand(build, 0), 8)));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Bitmask, 25, ([](auto& build) {
+    return operationTerms(meaning::laneSignBits(vectorOperand(build, 0), 16));
+}))
+ISOLINE_OPERATION_MEANING(I16x8AllTrue, 41, ([](auto& build) {
+    return operationTerms(truthOf(meaning::everyLaneNonZero(vectorOperand(build, 0), 16)));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Bitmask, 13, ([](auto& build) {
+    return operationTerms(meaning::laneSignBits(vectorOperand(build, 0), 32));
+}))
+ISOLINE_OPERATION_MEANING(I32x4AllTrue, 21, ([](auto& build) {
+    return operationTerms(truthOf(meaning::everyLaneNonZero(vectorOperand(build, 0), 32)));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Bitmask, 7, ([](auto& build) {
+    return operationTerms(meaning::laneSignBits(vectorOperand(build, 0), 64));
+}))
+ISOLINE_OPERATION_MEANING(I64x2AllTrue, 11, ([](auto& build) {
+    return operationTerms(truthOf(meaning::everyLaneNonZero(vectorOperand(build, 0), 64)));
+}))
+ISOLINE_OPERATION_MEANING(V128AnyTrue, 5, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(truthOf(meaning::bitNot(isZero(value))));
+}))
+
+// Narrowing: each lane of the wider operands, the first's in the low half, clamped to the narrower lane's range,
+// signed or unsigned (the wider lanes read signed either way).
+ISOLINE_OPERATION_MEANING(I8x16NarrowI16x8S, 177, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::clampedSigned(meaning::lane(lane < 8 ? first : second, lane % 8, 16), 8);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16NarrowI16x8U, 177, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::clampedUnsigned(meaning::lane(lane < 8 ? first : second, lane % 8, 16), 8);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8NarrowI32x4S, 89, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::clampedSigned(meaning::lane(lane < 4 ? first : second, lane % 4, 32), 16);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8NarrowI32x4U, 89, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::clampedUnsigned(meaning::lane(lane < 4 ? first : second, lane % 4, 32), 16);
+    }));
+}))
+
+// Widening: extend_low and extend_high the low or high half's lanes, extended; extmul their products, exact in the
+// wider lane; extadd_pairwise the sum of each pair of adjacent lanes.
+ISOLINE_OPERATION_MEANING(I16x8ExtendLowI8x16S, 24, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 0U, 8), 16, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtmulLowI8x16S, 49, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 0U, 8), 16, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(second, lane + 0U, 8), 16, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtendLowI8x16U, 24, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 0U, 8), 16, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtmulLowI8x16U, 49, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 0U, 8), 16, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(second, lane + 0U, 8), 16, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtendHighI8x16S, 24, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 8U, 8), 16, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtmulHighI8x16S, 49, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 8U, 8), 16, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(second, lane + 8U, 8), 16, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtendHighI8x16U, 24, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 8U, 8), 16, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtmulHighI8x16U, 49, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 8U, 8), 16, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(second, lane + 8U, 8), 16, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtendLowI16x8S, 12, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 0U, 16), 32, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtmulLowI16x8S, 25, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 0U, 16), 32, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(second, lane + 0U, 16), 32, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtendLowI16x8U, 12, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 0U, 16), 32, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtmulLowI16x8U, 25, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 0U, 16), 32, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(second, lane + 0U, 16), 32, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtendHighI16x8S, 12, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 4U, 16), 32, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtmulHighI16x8S, 25, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 4U, 16), 32, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(second, lane + 4U, 16), 32, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtendHighI16x8U, 12, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 4U, 16), 32, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtmulHighI16x8U, 25, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 4U, 16), 32, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(second, lane + 4U, 16), 32, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtendLowI32x4S, 6, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 0U, 32), 64, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtmulLowI32x4S, 13, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 0U, 32), 64, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(second, lane + 0U, 32), 64, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtendLowI32x4U, 6, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 0U, 32), 64, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtmulLowI32x4U, 13, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 0U, 32), 64, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(second, lane + 0U, 32), 64, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtendHighI32x4S, 6, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 2U, 32), 64, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtmulHighI32x4S, 13, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 2U, 32), 64, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(second, lane + 2U, 32), 64, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtendHighI32x4U, 6, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::extended(meaning::lane(value, lane + 2U, 32), 64, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2ExtmulHighI32x4U, 13, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::mul(meaning::extended(meaning::lane(first, lane + 2U, 32), 64, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(second, lane + 2U, 32), 64, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtaddPairwiseI8x16S, 48, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::add(meaning::extended(meaning::lane(value, 2 * lane, 8), 16, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(value, (2 * lane) + 1, 8), 16, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8ExtaddPairwiseI8x16U, 48, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::add(meaning::extended(meaning::lane(value, 2 * lane, 8), 16, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(value, (2 * lane) + 1, 8), 16, binary::Extension::Zero));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtaddPairwiseI16x8S, 24, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::add(meaning::extended(meaning::lane(value, 2 * lane, 16), 32, binary::Extension::Sign),
+                            meaning::extended(meaning::lane(value, (2 * lane) + 1, 16), 32, binary::Extension::Sign));
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4ExtaddPairwiseI16x8U, 24, ([](auto& build) {
+    auto const value = vectorOperand(build, 0);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::add(meaning::extended(meaning::lane(value, 2 * lane, 16), 32, binary::Extension::Zero),
+                            meaning::extended(meaning::lane(value, (2 * lane) + 1, 16), 32, binary::Extension::Zero));
+    }));
+}))
+
+// i32x4.dot_i16x8_s: each 32-bit lane the sum of the products of its two signed 16-bit lane pairs, wrapping (only
+// two products of -32768 × -32768 overflow).
+ISOLINE_OPERATION_MEANING(I32x4DotI16x8S, 49, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        auto const product = [&](unsigned part) {
+            return meaning::mul(meaning::signExtend(meaning::lane(first, part, 16), 32),
+                                meaning::signExtend(meaning::lane(second, part, 16), 32));
+        };
+        return meaning::add(product(2 * lane), product((2 * lane) + 1));
+    }));
+}))
+
+// Splats: the scalar's low lane-width bits in every lane.
+ISOLINE_OPERATION_MEANING(I8x16Splat, 32, ([](auto& build) {
+    auto const scalar = integerOperand(build, 0, 32);
+    return operationTerms(meaning::perLane(128, 8, [&](unsigned) { return meaning::extract(scalar, 7, 0); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8Splat, 16, ([](auto& build) {
+    auto const scalar = integerOperand(build, 0, 32);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned) { return meaning::extract(scalar, 15, 0); }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4Splat, 8, ([](auto& build) {
+    auto const scalar = integerOperand(build, 0, 32);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned) { return meaning::extract(scalar, 31, 0); }));
+}))
+ISOLINE_OPERATION_MEANING(I64x2Splat, 4, ([](auto& build) {
+    auto const scalar = integerOperand(build, 0, 64);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned) { return meaning::extract(scalar, 63, 0); }));
+}))
+
+// v128 bitwise: andnot is the first and the complement of the second; bitselect takes each bit of the first where
+// the mask's (the third operand's) is set, else the second's.
+ISOLINE_OPERATION_MEANING(V128Not, 2, ([](auto& build) {
+    return operationTerms(meaning::bitNot(vectorOperand(build, 0)));
+}))
+ISOLINE_OPERATION_MEANING(V128And, 3, ([](auto& build) {
+    return operationTerms(meaning::bitAnd(vectorOperand(build, 0), vectorOperand(build, 1)));
+}))
+ISOLINE_OPERATION_MEANING(V128Or, 3, ([](auto& build) {
+    return operationTerms(meaning::bitOr(vectorOperand(build, 0), vectorOperand(build, 1)));
+}))
+ISOLINE_OPERATION_MEANING(V128Xor, 3, ([](auto& build) {
+    return operationTerms(meaning::bitXor(vectorOperand(build, 0), vectorOperand(build, 1)));
+}))
+ISOLINE_OPERATION_MEANING(V128Andnot, 4, ([](auto& build) {
+    return operationTerms(meaning::bitAnd(vectorOperand(build, 0), meaning::bitNot(vectorOperand(build, 1))));
+}))
+ISOLINE_OPERATION_MEANING(V128Bitselect, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+
+// i8x16.swizzle: each byte the first operand's byte its index (the second operand's byte) names, 0 for an index of
+// 16 or more (byteAt()'s shift past the width).
+ISOLINE_OPERATION_MEANING(I8x16Swizzle, 113, ([](auto& build) {
+    auto const bytes = vectorOperand(build, 0);
+    auto const indices = vectorOperand(build, 1);
+    return operationTerms(meaning::lanewise(indices, 8, [&](auto index) { return meaning::byteAt(bytes, index); }));
+}))
+
+// The relaxed operators' deterministic rows (SimdOperations.def): the wg-3.0 text's deterministic profile,
+// RelaxedChoicePolicy::deterministic(), which numerics' kernels compute. relaxed_swizzle is swizzle,
+// relaxed_laneselect bitselect, relaxed_q15mulr_s q15mulr_sat_s; both dot products read the second operand signed
+// and saturate each pair's sum to i16 ([N]'s ivdotsat, R_idot = 0: dotPairSaturated()), dot_add summing the two pairs of a
+// lane and the addend in 32 bits, wrapping.
+ISOLINE_OPERATION_MEANING(I8x16RelaxedSwizzle, 113, ([](auto& build) {
+    auto const bytes = vectorOperand(build, 0);
+    auto const indices = vectorOperand(build, 1);
+    return operationTerms(meaning::lanewise(indices, 8, [&](auto index) { return meaning::byteAt(bytes, index); }));
+}))
+ISOLINE_OPERATION_MEANING(I8x16RelaxedLaneselect, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_OPERATION_MEANING(I16x8RelaxedLaneselect, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_OPERATION_MEANING(I32x4RelaxedLaneselect, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_OPERATION_MEANING(I64x2RelaxedLaneselect, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_OPERATION_MEANING(I16x8RelaxedQ15mulrS, 153, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::q15MulRoundSaturated(lhs, rhs); }));
+}))
+ISOLINE_OPERATION_MEANING(I16x8RelaxedDotI8x16I7x16S, 185, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16, [](auto lhs, auto rhs) {
+        return meaning::dotPairSaturated(lhs, rhs, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_OPERATION_MEANING(I32x4RelaxedDotI8x16I7x16AddS, 202, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const addend = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        auto const pair = [&](unsigned part) {
+            return meaning::signExtend(
+                meaning::dotPairSaturated(meaning::lane(first, part, 16), meaning::lane(second, part, 16), binary::Extension::Sign), 32);
+        };
+        return meaning::add(meaning::add(pair(2 * lane), pair((2 * lane) + 1)), meaning::lane(addend, lane, 32));
+    }));
+}))
+
+// The relaxed operators' production rows (#528's E11), one per choice of RelaxedResults.hpp a target's lowering
+// takes (x86_64/RelaxedChoices.hpp, arm64/RelaxedChoices.hpp), keyed by the production operation: swizzle's choice 1
+// takes the byte an index's low four bits name where its top bit is clear; laneselect's choice 1 each lane by the
+// mask lane's top bit; q15mulr's choice 1 gives 0x8000 for 0x8000 × 0x8000; the dot products' choice 1 read the
+// second operand unsigned, choice 2 signed, each pair's sum saturated to i16.
+ISOLINE_RELAXED_OPERATION_MEANING(I8x16RelaxedSwizzleProduction, 0, 113, ([](auto& build) {
+    auto const bytes = vectorOperand(build, 0);
+    auto const indices = vectorOperand(build, 1);
+    return operationTerms(meaning::lanewise(indices, 8, [&](auto index) { return meaning::byteAt(bytes, index); }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I8x16RelaxedSwizzleProduction, 1, 193, ([](auto& build) {
+    auto const bytes = vectorOperand(build, 0);
+    auto const indices = vectorOperand(build, 1);
+    return operationTerms(meaning::lanewise(indices, 8, [&](auto index) {
+        return meaning::ifThenElse(meaning::extract(index, 7, 7), meaning::constantLike(index, 0),
+                                   meaning::byteAt(bytes, meaning::bitAnd(index, meaning::constantLike(index, 15))));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I8x16RelaxedLaneselectProduction, 0, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I8x16RelaxedLaneselectProduction, 1, 98, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::extract(meaning::lane(mask, lane, 8), 7, 7), meaning::lane(first, lane, 8),
+                                   meaning::lane(second, lane, 8));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I16x8RelaxedLaneselectProduction, 0, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I16x8RelaxedLaneselectProduction, 1, 50, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::extract(meaning::lane(mask, lane, 16), 15, 15), meaning::lane(first, lane, 16),
+                                   meaning::lane(second, lane, 16));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I32x4RelaxedLaneselectProduction, 0, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I32x4RelaxedLaneselectProduction, 1, 26, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::extract(meaning::lane(mask, lane, 32), 31, 31), meaning::lane(first, lane, 32),
+                                   meaning::lane(second, lane, 32));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I64x2RelaxedLaneselectProduction, 0, 7, ([](auto& build) {
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vectorOperand(build, 0), mask),
+                                         meaning::bitAnd(vectorOperand(build, 1), meaning::bitNot(mask))));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I64x2RelaxedLaneselectProduction, 1, 14, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const mask = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::extract(meaning::lane(mask, lane, 64), 63, 63), meaning::lane(first, lane, 64),
+                                   meaning::lane(second, lane, 64));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I16x8RelaxedQ15mulrSProduction, 0, 153, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16,
+        [](auto lhs, auto rhs) { return meaning::q15MulRoundSaturated(lhs, rhs); }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I16x8RelaxedQ15mulrSProduction, 1, 193, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16, [](auto lhs, auto rhs) {
+        auto const least = meaning::constantLike(lhs, 0x8000);
+        auto const bothLeast = meaning::bitAnd(meaning::equal(lhs, least), meaning::equal(least, rhs));
+        return meaning::ifThenElse(bothLeast, least, meaning::q15MulRoundSaturated(lhs, rhs));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I16x8RelaxedDotI8x16I7x16SProduction, 1, 185, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16, [](auto lhs, auto rhs) {
+        return meaning::dotPairSaturated(lhs, rhs, binary::Extension::Zero);
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I16x8RelaxedDotI8x16I7x16SProduction, 2, 185, ([](auto& build) {
+    return operationTerms(meaning::lanewise(vectorOperand(build, 0), vectorOperand(build, 1), 16, [](auto lhs, auto rhs) {
+        return meaning::dotPairSaturated(lhs, rhs, binary::Extension::Sign);
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I32x4RelaxedDotI8x16I7x16AddSProduction, 1, 202, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const addend = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        auto const pair = [&](unsigned part) {
+            return meaning::signExtend(
+                meaning::dotPairSaturated(meaning::lane(first, part, 16), meaning::lane(second, part, 16), binary::Extension::Zero), 32);
+        };
+        return meaning::add(meaning::add(pair(2 * lane), pair((2 * lane) + 1)), meaning::lane(addend, lane, 32));
+    }));
+}))
+ISOLINE_RELAXED_OPERATION_MEANING(I32x4RelaxedDotI8x16I7x16AddSProduction, 2, 202, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const addend = vectorOperand(build, 2);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned lane) {
+        auto const pair = [&](unsigned part) {
+            return meaning::signExtend(
+                meaning::dotPairSaturated(meaning::lane(first, part, 16), meaning::lane(second, part, 16), binary::Extension::Sign), 32);
+        };
+        return meaning::add(meaning::add(pair(2 * lane), pair((2 * lane) + 1)), meaning::lane(addend, lane, 32));
+    }));
+}))
+
+// The forms of an immediate (Operations.def). v128.const: its Value immediates, one 128-bit variable
+// (vectorImmediate()). i8x16.shuffle: byte i the first operand's byte the lane index i names below 16, else the
+// second's byte (index - 16); its ShuffleLane immediates are one 128-bit variable, index i in byte i.
+ISOLINE_OPERATION_MEANING(V128Const, 1, ([](auto& build) {
+    return operationTerms(vectorImmediate(build, ImmediateField::Value));
+}))
+ISOLINE_OPERATION_MEANING(Shuffle, 258, ([](auto& build) {
+    auto const first = vectorOperand(build, 0);
+    auto const second = vectorOperand(build, 1);
+    auto const indices = vectorImmediate(build, ImmediateField::ShuffleLane);
+    return operationTerms(meaning::lanewise(indices, 8, [&](auto index) {
+        auto const sixteen = meaning::constantLike(index, 16);
+        return meaning::ifThenElse(meaning::unsignedLess(index, sixteen), meaning::byteAt(first, index),
+                                   meaning::byteAt(second, meaning::sub(index, sixteen)));
+    }));
+}))
+// extract_lane [lane, size, extension, type]: the `size` bytes at lane × size, extended as `extension` says to the
+// 64-bit result, then an I32's or F32's low 32 bits zero-extended: a result's type's width is its value, the bits
+// above it zero (each immediate one 8-bit variable; extension and type their enumerators).
+ISOLINE_OPERATION_MEANING(ExtractLane, 35, ([](auto& build) {
+    auto const vector = vectorOperand(build, 0);
+    auto const size = build.variable(operationVariableOf(ImmediateField::Size), 8);
+    auto const offset = meaning::shl(meaning::mul(meaning::zeroExtend(build.variable(operationVariableOf(ImmediateField::Lane), 8), 128),
+                                                  meaning::zeroExtend(size, 128)),
+                                     build.constant(3, 128));
+    auto const bits = meaning::shl(meaning::zeroExtend(size, 64), build.constant(3, 64));
+    auto const value = meaning::bitAnd(meaning::extract(meaning::lshr(vector, offset), 63, 0),
+                                       meaning::sub(meaning::shl(build.constant(1, 64), bits), build.constant(1, 64)));
+    auto const spread = meaning::sub(build.constant(64, 64), bits);
+    auto const isSigned = meaning::equal(build.variable(operationVariableOf(ImmediateField::Extension), 8),
+                                         build.constant(std::to_underlying(binary::Extension::Sign), 8));
+    auto const extended = meaning::ifThenElse(isSigned, meaning::ashr(meaning::shl(value, spread), spread), value);
+    auto const type = build.variable(operationVariableOf(ImmediateField::Type), 8);
+    auto const isWide = meaning::bitOr(meaning::equal(type, build.constant(std::to_underlying(Type::I64), 8)),
+                                       meaning::equal(type, build.constant(std::to_underlying(Type::F64), 8)));
+    return operationTerms(meaning::ifThenElse(isWide, extended, meaning::zeroExtend(meaning::extract(extended, 31, 0), 64)));
+}))
+// replace_lane [lane, size]: the vector with its `size` bytes at lane × size its scalar operand's low `size` bytes
+// (the scalar one 64-bit variable, a General register's or a float register's low half).
+ISOLINE_OPERATION_MEANING(ReplaceLane, 21, ([](auto& build) {
+    auto const vector = vectorOperand(build, 0);
+    auto const size = meaning::zeroExtend(build.variable(operationVariableOf(ImmediateField::Size), 8), 128);
+    auto const three = build.constant(3, 128);
+    auto const offset = meaning::shl(meaning::mul(meaning::zeroExtend(build.variable(operationVariableOf(ImmediateField::Lane), 8), 128), size), three);
+    auto const laneBits = meaning::sub(meaning::shl(build.constant(1, 128), meaning::shl(size, three)), build.constant(1, 128));
+    auto const scalar = meaning::bitAnd(meaning::zeroExtend(build.variable(operationVariableOf(1), 64), 128), laneBits);
+    return operationTerms(meaning::bitOr(meaning::bitAnd(vector, meaning::bitNot(meaning::shl(laneBits, offset))),
+                                         meaning::shl(scalar, offset)));
+}))
+// clang-format on

@@ -20,6 +20,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
@@ -338,6 +339,31 @@ template <std::size_t N>
                                                             unsigned high)
 {
     return machine::meaning::concat(integerOperand(build, high, 64), integerOperand(build, low, 64));
+}
+
+// The vector operations' building blocks (#537).
+
+/// Operand @p operand of a vector operation: its register's 128 bits.
+/// @param build The row's builder.
+/// @param operand The operand's index.
+/// @return Its term, 128 bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> vectorOperand(machine::MeaningBuilder<N>& build,
+                                                              unsigned operand)
+{
+    return build.variable(operationVariableOf(operand), 128);
+}
+
+/// The 128-bit immediates of a vector operation: v128.const's Value (its two 64-bit immediates, the high one
+/// above), i8x16.shuffle's ShuffleLane (its sixteen lane indices, lane i's in byte i), each one variable.
+/// @param build The row's builder.
+/// @param field The immediate.
+/// @return Its term, 128 bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> vectorImmediate(machine::MeaningBuilder<N>& build,
+                                                                ImmediateField field)
+{
+    return build.variable(operationVariableOf(field), 128);
 }
 
 // The guards' building blocks (#536): what Guards.hpp's functions share.
