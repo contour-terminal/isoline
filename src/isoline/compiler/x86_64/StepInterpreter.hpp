@@ -721,12 +721,23 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
 /// The last StepRowId enumerator.
 inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size() - 1);
 
+/// Whether the x86-64 row of @p steps is well formed (machine::isWellFormed()), each register a Reserve step
+/// creates defined by a later step under the Reserve's facts.
+/// @param steps The row's steps.
+/// @param result Whether its instruction has a result.
+/// @return Ok, or the first fault found.
+[[nodiscard]] constexpr machine::WellFormedness stepRowWellFormednessOf(
+    std::span<machine::Step const> steps, machine::RowResult result = machine::RowResult::Defined) noexcept
+{
+    return machine::isWellFormed(steps, result, std::to_underlying(StepProvider::Reserve));
+}
+
 /// @return Whether every row of StepRowTable sits at its StepRowId's index and is well formed.
 [[nodiscard]] constexpr bool stepRowsAreWellFormed() noexcept
 {
     for (auto const index: std::views::iota(std::size_t { 0 }, StepRowTable.size()))
         if (std::to_underlying(StepRowTable[index].row) != index
-            || machine::isWellFormed(StepRowTable[index].steps, StepRowTable[index].result)
+            || stepRowWellFormednessOf(StepRowTable[index].steps, StepRowTable[index].result)
                    != machine::WellFormedness::Ok)
             return false;
     return true;

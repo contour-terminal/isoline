@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -98,8 +99,8 @@ enum class Fact : uint8_t
     /// replaceLane's scalar (its second operand) is a float, in a Float register: its lane 0 is inserted, not
     /// a General register.
     ScalarIsFloat,
-    /// The instruction's immediate 0, masked to its type's width, is 0: a float constant's bits are +0.0's, which
-    /// a register's xor with itself (x86-64) or an fmov of the zero register (arm64) makes.
+    /// The instruction's immediate 0, masked to its type's width, is 0: a float constant's bits are +0.0's,
+    /// which a register's xor with itself (x86-64) or an fmov of the zero register (arm64) makes.
     ImmediateIsZero,
     /// The folded shuffle's low doubleword is its second operand's high doubleword, not its first's (arm64's
     /// HighHalfOperand).
@@ -621,6 +622,10 @@ enum class WellFormedness : uint8_t
     /// A step outside a ForEach's body tests an iteration's fact (IterationFacts) or reads its index or a
     /// strided immediate.
     IterationOutsideForEach,
+    /// A register a Reserve step created (the target's reserving provider) that no later step defines under
+    /// some combination: before the end of the ForEach body the Reserve is in, or of the row. It would carry
+    /// into the next iteration's definition, or past the row.
+    ReserveUnconsumed,
 };
 
 /// Whether a row's instruction has a result, which its steps must then define.
@@ -720,9 +725,12 @@ namespace detail
     [[nodiscard]] constexpr WellFormedness faultUnder(std::span<Step const> steps,
                                                       RowResult result,
                                                       Facts facts,
-                                                      std::span<bool> applied) noexcept
+                                                      std::span<bool> applied,
+                                                      std::optional<uint16_t> reserveProvider) noexcept
     {
         auto defined = OperandSlots;
+        // The registers a Reserve created that no step has defined yet: each is defined in the same body.
+        auto reserved = uint64_t { 0 };
         // The registers defined when the ForEach the steps are in, if any, began its body: each iteration
         // begins with them, and its own are undefined at its end.
         auto beforeBody = uint64_t { 0 };
@@ -750,7 +758,15 @@ namespace detail
             {
                 // Every iteration begins as the first did, under the facts of its own, which the caller
                 // enumerates: one walk of the body under each combination checks every iteration.
+                if (reserved != 0)
+                    return WellFormedness::ReserveUnconsumed;
                 defined = beforeBody;
+                continue;
+            }
+            if (step.kind == StepKind::Derive && reserveProvider == step.derive && step.count == 1
+                && step.operands[0].slot == Slot::Immediate)
+            {
+                reserved |= slotBit(static_cast<Slot>(step.operands[0].value));
                 continue;
             }
             auto const operands = std::span(step.operands).first(step.count);
@@ -766,7 +782,10 @@ namespace detail
             if ((definitions & defined) != 0)
                 return WellFormedness::DefinedTwice;
             defined |= definitions;
+            reserved &= ~definitions;
         }
+        if (reserved != 0)
+            return WellFormedness::ReserveUnconsumed;
         auto const isDefined = (defined & slotBit(Slot::Result)) != 0;
         if (result == RowResult::None)
             return isDefined ? WellFormedness::ResultDefined : WellFormedness::Ok;
@@ -845,12 +864,17 @@ namespace detail
 /// (never, of a row of no result). A ForEach's body is checked under every combination of the iteration's
 /// facts and the instruction's: each iteration begins with the registers defined before the loop, defines
 /// its own (which no step after the loop reads), and defines none of those again but in place (UseDef) or
-/// through its carry.
+/// through its carry. A register a Reserve step creates (a Derive of @p reserveProvider, its immediate
+/// operand the slot) is defined by a later step under each combination, in the same ForEach body if it is in
+/// one.
 /// @param steps The row's steps, in order.
 /// @param result Whether the row's instruction has a result.
+/// @param reserveProvider The target's Derive provider that reserves a register, if it has one.
 /// @return Ok, or the first fault found.
-[[nodiscard]] constexpr WellFormedness isWellFormed(std::span<Step const> steps,
-                                                    RowResult result = RowResult::Defined) noexcept
+[[nodiscard]] constexpr WellFormedness isWellFormed(
+    std::span<Step const> steps,
+    RowResult result = RowResult::Defined,
+    std::optional<uint16_t> reserveProvider = std::nullopt) noexcept
 {
     auto named = Facts {};
     for (auto const& step: steps)
@@ -886,7 +910,8 @@ namespace detail
                 facts |= factBits[position];
         if (!isPossible(Facts::fromBits(facts), named))
             continue;
-        if (auto const fault = detail::faultUnder(steps, result, Facts::fromBits(facts), applied);
+        if (auto const fault =
+                detail::faultUnder(steps, result, Facts::fromBits(facts), applied, reserveProvider);
             fault != WellFormedness::Ok)
             return fault;
     }

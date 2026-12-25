@@ -2362,8 +2362,39 @@ TEST_CASE("X86_64Steps.rowsAreWellFormed")
     for (auto const& row: isoline::compiler::x86_64::StepRowTable)
     {
         INFO(row.name);
-        CHECK(isoline::compiler::machine::isWellFormed(row.steps, row.result) == WellFormedness::Ok);
+        CHECK(isoline::compiler::x86_64::stepRowWellFormednessOf(row.steps, row.result)
+              == WellFormedness::Ok);
     }
+}
+
+TEST_CASE("X86_64Steps.reserveIsConsumedUnderItsFacts")
+{
+    // A Reserve creates a register a later step defines: one no step defines would carry into the next
+    // ForEach iteration's created(), or past the row. Each is refused.
+    using namespace isoline::compiler::x86_64::rowSteps;
+    using isoline::compiler::x86_64::Mnemonic;
+    constexpr auto UnconsumedInBody = std::to_array<isoline::compiler::machine::Step>({
+        instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }),
+        forEachOf(ShuffleWords, Result, Vector0),
+        reserve(General0),
+        instruction(Mnemonic::MovapsRR, { def(Vector0), use(Result) }),
+        endForEach(),
+    });
+    constexpr auto UnconsumedAtTheEnd = std::to_array<isoline::compiler::machine::Step>({
+        reserve(General0),
+        instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }),
+    });
+    constexpr auto ConsumedUnderOtherFacts = std::to_array<isoline::compiler::machine::Step>({
+        reserve(Result, Facts { VexEncoding }),
+        instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+        instruction(Mnemonic::VmovapsRR, { def(Result), use(Operand0) }, Facts { VexEncoding }),
+    });
+    STATIC_CHECK(isoline::compiler::x86_64::stepRowWellFormednessOf(UnconsumedInBody)
+                 == WellFormedness::ReserveUnconsumed);
+    STATIC_CHECK(isoline::compiler::x86_64::stepRowWellFormednessOf(UnconsumedAtTheEnd)
+                 == WellFormedness::ReserveUnconsumed);
+    STATIC_CHECK(isoline::compiler::x86_64::stepRowWellFormednessOf(ConsumedUnderOtherFacts)
+                 == WellFormedness::Ok);
 }
 
 TEST_CASE("X86_64Steps.instructionStepsTakeTheirFormsRoles")
