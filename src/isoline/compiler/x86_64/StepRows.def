@@ -731,4 +731,100 @@ ISOLINE_X86_64_STEP_ROW(RoundTruncate,
 ISOLINE_X86_64_STEP_ROW(RoundNearest,
     rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Nearest)) }))
 
+// f32.abs (#538): the bits (movd), and 0x7fffffff, and back into a Float register of its own.
+ISOLINE_X86_64_STEP_ROW(FloatAbs32,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::And32RI, { useDef(General0), immediateValue(0x7fff'ffff) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.abs: the bits (movq), the sign shifted out and back, and back.
+ISOLINE_X86_64_STEP_ROW(FloatAbs64,
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// f32.neg: the bits, xor 0x80000000, and back.
+ISOLINE_X86_64_STEP_ROW(FloatNeg32,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Xor32RI, { useDef(General0), wideConstant(Bit31) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.neg: the bits, xor a register of 1 << 63, and back.
+ISOLINE_X86_64_STEP_ROW(FloatNeg64,
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }),
+    constantValue(Bits64, General1, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// f32.copysign: both operands' bits, operand 0's magnitude (and 0x7fffffff) or'd with operand 1's sign (and
+// 0x80000000), and back.
+ISOLINE_X86_64_STEP_ROW(FloatCopysign32,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::MovdRX, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::And32RI, { useDef(General0), immediateValue(0x7fff'ffff) }),
+    instruction(Mnemonic::And32RI, { useDef(General1), wideConstant(Bit31) }),
+    instruction(Mnemonic::Or32RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.copysign: the same, the magnitude by the sign shifted out and back, the sign by the rest shifted out
+// and back.
+ISOLINE_X86_64_STEP_ROW(FloatCopysign64,
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(63) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General1), immediateValue(63) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// f32.min and f32.max: the row's minss or maxss both ways (each of a copy), combined by its alternate (orps
+// for min, so that -0 wins; andps for max, so that +0 does); a NaN operand's case is their sum (a quiet
+// NaN), which cmovp picks where ucomiss finds the operands unordered; the bits back into a Float register.
+// The legacy forms under AVX too, as before.
+ISOLINE_X86_64_STEP_ROW(FloatMinMax32,
+    instruction(Mnemonic::MovapsRR, { def(Float0), use(Operand0) }),
+    rowForm({ useDef(Float0), use(Operand1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float1), use(Operand1) }),
+    rowForm({ useDef(Float1), use(Operand0) }),
+    rowAlternate({ useDef(Float0), use(Float1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float2), use(Operand0) }),
+    instruction(Mnemonic::AddssRR, { useDef(Float2), use(Operand1) }),
+    instruction(Mnemonic::MovdRX, { def(General0), use(Float0) }),
+    instruction(Mnemonic::MovdRX, { def(General1), use(Float2) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Parity), useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.min and f64.max: the same of the sd forms and 64-bit bits.
+ISOLINE_X86_64_STEP_ROW(FloatMinMax64,
+    instruction(Mnemonic::MovapsRR, { def(Float0), use(Operand0) }),
+    rowForm({ useDef(Float0), use(Operand1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float1), use(Operand1) }),
+    rowForm({ useDef(Float1), use(Operand0) }),
+    rowAlternate({ useDef(Float0), use(Float1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float2), use(Operand0) }),
+    instruction(Mnemonic::AddsdRR, { useDef(Float2), use(Operand1) }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Float0) }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Float2) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Parity), useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// canonicalizeNan (Deterministic mode, P5b D13): the operand's bits, replaced by the canonical NaN of its width
+// (positive, quiet, the payload's top bit alone) where ucomis finds it unordered with itself (cmovp), and
+// back; of an f64 (ResultIsWide) by the 64-bit forms.
+ISOLINE_X86_64_STEP_ROW(CanonicalizeNan,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }, Facts { ResultIsWide }),
+    constantValue(Bits32, General1, immediateValue(0x7fc0'0000), {}, Facts { ResultIsWide }),
+    constantValue(Bits64, General1, wideConstant(CanonicalNan64), Facts { ResultIsWide }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }, Facts { ResultIsWide }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Parity), useDef(General0), use(General1) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Parity), useDef(General0), use(General1) }, Facts { ResultIsWide }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { ResultIsWide }))
+
 // clang-format on
