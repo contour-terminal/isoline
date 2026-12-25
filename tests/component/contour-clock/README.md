@@ -19,10 +19,11 @@ The host side is `ContourClock_test.cpp`; the WASI 0.2 the component imports is 
 The crate is Contour's at commit `54387ba8140a81e62e92a2b1beb9a76b591be04f` (`extension.contour.commit` in
 `scripts/tools.lock`), built as Contour's `cmake/ContourCargo.cmake` builds it: `cargo build --release --locked
 --target wasm32-wasip1 -p clock` in its `extensions/` workspace, with Contour's `Cargo.lock` (whose `wit-bindgen` crate is
-0.63.0, the release `wit-bindgen.version` pins) and Contour's Rust, 1.100.0 (`scripts/install-rust-wasm.sh` there).
+0.63.0, which `extension.contour.wit-bindgen` records) and the Rust `rust.version` pins, 1.101.0 (Contour pins its own,
+`scripts/install-rust-wasm.sh` there).
 Rust builds a reactor: a core module that exports `_initialize` and imports `wasi_snapshot_preview1`. `wasm-tools
 component new --adapt wasi_snapshot_preview1=<adapter>` turns it into a component, the adapter being Wasmtime
-51.0.0's `wasi_snapshot_preview1.reactor.wasm`: it implements the preview-1 functions the module imports
+52.0.1's `wasi_snapshot_preview1.reactor.wasm`: it implements the preview-1 functions the module imports
 (`environ_get`, `environ_sizes_get`, `clock_time_get`, `fd_write`, `proc_exit`) over WASI 0.2, and wit-component keeps
 only what those reach.
 
@@ -72,7 +73,7 @@ then re-derive, from `wasm-tools print clock.wasm`:
 
 | File | Built by | SHA-256 |
 |---|---|---|
-| `clock.wasm` | Rust 1.100.0, `wasm-tools component new` 1.263.0, Wasmtime 51.0.0's reactor adapter | `f2e2555d97a71117de3775c917d036c177bf490190780ddc857e254438d897b5` |
+| `clock.wasm` | Rust 1.101.0, `wasm-tools component new` 1.264.0, Wasmtime 52.0.1's reactor adapter | `1648922e4dab3b640bfeb5fca923544730bc6e8d749ad3c32d010223ec6cecac` |
 
 ## What the component is
 

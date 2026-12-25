@@ -109,10 +109,10 @@ if rows != listed:
 PYTHON
     fail "Contour's EngineFeatures (${features_header}) differs from contour-engine-features.txt, above"
 
-# The crate's bindings are those of the wit-bindgen release the lock pins, whose C generator built guest.c.
+# The crate's bindings are those of the wit-bindgen release Contour's Cargo.lock names, as the lock records it.
 locked="$(sed -n '/^name = "wit-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' "${work}/contour/extensions/Cargo.lock")"
-if [[ "${locked}" != "$(pinned wit-bindgen.version)" ]]; then
-    fail "Contour's Cargo.lock has wit-bindgen ${locked}, scripts/tools.lock $(pinned wit-bindgen.version)"
+if [[ "${locked}" != "$(pinned extension.contour.wit-bindgen)" ]]; then
+    fail "Contour's Cargo.lock has wit-bindgen ${locked}, scripts/tools.lock $(pinned extension.contour.wit-bindgen)"
 fi
 
 # A cargo home of its own, so that no configuration of the caller's (config.toml, credentials) reaches the build. Only

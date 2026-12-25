@@ -43,7 +43,8 @@ clang="${wasi_sdk}/bin/clang"
 # clang reports its LLVM, so its own VERSION file is read instead.
 python3 -I "${scripts}/fetch-tools.py" --check-version "${wasm_tools}" --tool wasm-tools > /dev/null
 python3 -I "${scripts}/fetch-tools.py" --check-version "${wit_bindgen}" --tool wit-bindgen > /dev/null
-if [[ "$(head -n 1 "${wasi_sdk}/VERSION")" != "$(pinned wasi-sdk.version)" ]]; then
+# Its first line is the release, and a release built from a tree with local changes says so (35.0+m).
+if [[ "$(head -n 1 "${wasi_sdk}/VERSION" | cut -d + -f 1)" != "$(pinned wasi-sdk.version)" ]]; then
     echo "build-guests.sh: ${wasi_sdk} is not wasi-sdk $(pinned wasi-sdk.version) (scripts/tools.lock)" >&2
     exit 1
 fi
@@ -60,7 +61,8 @@ trap 'rm -rf "${work}"' EXIT
 "${wasm_tools}" validate --features component-model "${work}/extension.wasm"
 
 "${wit_bindgen}" c "${here}/extension.wit" --out-dir "${work}/bindings" > /dev/null
-# The bindings include two C library headers; guest.c defines what they declare.
+# The bindings include two C library headers; guest.c defines what they declare. -nostdlibinc below: clang's own
+# freestanding headers (stdint.h, stdbool.h), not wasi-sdk's sysroot, whose headers need a WASI target.
 mkdir -p "${work}/libc"
 cat > "${work}/libc/stdlib.h" <<'HEADER'
 #pragma once
@@ -76,7 +78,7 @@ cat > "${work}/libc/string.h" <<'HEADER'
 void* memcpy(void* destination, void const* source, size_t count);
 size_t strlen(char const* text);
 HEADER
-"${clang}" --target=wasm32-unknown-unknown -nostdlib -O2 -Wall -Wextra -Werror \
+"${clang}" --target=wasm32-unknown-unknown -nostdlib -nostdlibinc -O2 -Wall -Wextra -Werror \
     -I "${work}/bindings" -I "${work}/libc" \
     -Wl,--no-entry \
     -o "${work}/guest.core.wasm" \

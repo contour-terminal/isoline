@@ -56,5 +56,5 @@ two C library headers stood in for by declarations of what `guest.c` defines, an
 
 | File | Built by | SHA-256 |
 |---|---|---|
-| `extension.wasm` | `wasm-tools parse` 1.263.0 | `5710b957fde570a0b2b94a76f779b1a16c82e334dae12eb08e85feb3069f07fd` |
-| `guest.wasm` | `wit-bindgen c` 0.63.0, wasi-sdk 34.0, `wasm-tools component new` 1.263.0 | `8b2b01e98ad487034fc8775fbddec18276fbb1b6bc0b2e3f1c887a8131a4cde4` |
+| `extension.wasm` | `wasm-tools parse` 1.264.0 | `5710b957fde570a0b2b94a76f779b1a16c82e334dae12eb08e85feb3069f07fd` |
+| `guest.wasm` | `wit-bindgen c` 0.64.1, wasi-sdk 35.0, `wasm-tools component new` 1.264.0 | `5c3422f0015358441001a183f994f10ee0b9d7e14b422eea671a0a21e8f2fade` |
