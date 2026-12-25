@@ -624,7 +624,7 @@ one: a dispatched fuzz campaign (`fuzz.yml`) sets it from its `cap` input, whose
 fuzz a forced tier, and checks the cap against the runner's CPU before it fuzzes
 ([fuzzing.md](fuzzing.md#a-campaign)).
 
-The runner, `actions/runner` 2.339.0, is pinned in the image. When GitHub's minimum runner version passes it, each job
+The runner, `actions/runner` 2.339.1, is pinned in the image. When GitHub's minimum runner version passes it, each job
 first updates the runner, or is no longer assigned. So bump `RUNNER_VERSION` and its SHA-256 with each runner
 release, then rerun `install.sh`.
 

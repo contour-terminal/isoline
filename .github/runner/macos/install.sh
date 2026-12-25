@@ -13,8 +13,8 @@ XCODE=${XCODE:-/Applications/Xcode-16.4.0.app}
 PACE_BIN=${PACE_BIN-/opt/pace/bin}
 PACE_NODE=${PACE_NODE:-127.0.0.1:6674}
 [ -d "$XCODE/Contents/Developer" ] || { echo "no Xcode at $XCODE" >&2; exit 1; }
-VERSION=2.339.0
-SHA256=663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085d1a0   # actions/runner release page, osx-arm64
+VERSION=2.339.1
+SHA256=7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962   # actions/runner release page, osx-arm64
 etc="/Library/Application Support/isoline-runner"
 lib=/usr/local/libexec/isoline-runner
 

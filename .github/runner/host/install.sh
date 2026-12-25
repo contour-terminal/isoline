@@ -47,7 +47,7 @@ PACE_FLEET_SEED=${PACE_FLEET_SEED:-127.0.0.1:6674}
 [ -n "$PACE_FLEET_ID" ] || { echo "this host's pace-node names no fleet (pacectl node): start it first" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 image=$(cd "$here/../image" && pwd)
-user=gh-runner home=/var/lib/gh-runner version=2.339.0
+user=gh-runner home=/var/lib/gh-runner version=2.339.1
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 umask 077
 

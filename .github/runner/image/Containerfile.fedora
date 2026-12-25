@@ -8,7 +8,7 @@
 
 # Pace, built from the commit the fleet runs (pace-node --version: 0.8.0-20-g9a165df2): no release carries it, and the
 # release the workflow pins for hosted runs writes a value generation the fleet refuses. The commit is the pin.
-FROM registry.fedoraproject.org/fedora:44@sha256:27aeac3935c2eb2649d7927563e637389a60b2b60d213348c00e0f933d10264a AS pace
+FROM registry.fedoraproject.org/fedora:44@sha256:90e2fa9815ff49423117086992e7bd0dc0412239d26c27879047460ebe73de2c AS pace
 ARG PACE_COMMIT=9a165df22f0b13d9701f40a2a663b96a45582048
 RUN dnf -y -q install --setopt=install_weak_deps=False git gcc-c++ libstdc++-static cmake ninja-build make \
  && git clone -q --filter=blob:none --no-checkout https://github.com/LASTRADA-Software/pace /src \
@@ -18,9 +18,9 @@ RUN dnf -y -q install --setopt=install_weak_deps=False git gcc-c++ libstdc++-sta
  && cmake --build /build --target pace-cc pace-node pacectl \
  && install -D -m 0755 -t /opt/pace/bin /build/target/pace-cc /build/target/pace-node /build/target/pacectl
 
-FROM registry.fedoraproject.org/fedora:44@sha256:27aeac3935c2eb2649d7927563e637389a60b2b60d213348c00e0f933d10264a
-ARG RUNNER_VERSION=2.339.0
-ARG RUNNER_SHA256=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
+FROM registry.fedoraproject.org/fedora:44@sha256:90e2fa9815ff49423117086992e7bd0dc0412239d26c27879047460ebe73de2c
+ARG RUNNER_VERSION=2.339.1
+ARG RUNNER_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
 ARG LLVM_VERSION=22
 # The host's toolchain, one Koji URL per RPM, separated by spaces (install.sh, TOOLCHAIN_PACKAGES).
 ARG TOOLCHAIN_URLS
