@@ -488,3 +488,22 @@ TEST_CASE("X86_64Meanings.scalarFloatNanIsAnyNanInTheLowLaneAlone")
     CHECK(addps.nanLanes == 4);
     CHECK(agreesUnderNanRule(otherUpperNan, expected, addps.nanRule, addps.nanLaneBits, addps.nanLanes));
 }
+
+TEST_CASE("X86_64Meanings.roundingByMxcsrIsNearest")
+{
+    // roundss's immediate bit 2 takes MXCSR.RC's mode in place of its low two bits: Isoline pins MXCSR's
+    // rounding control to round-to-nearest-even (runtime/FloatControlX86_64.cpp), so imm 5 (floor's bits, bit
+    // 2 set) rounds to nearest, and imm 1 is floor. Checked on any host.
+    auto const meaning = *meaningOf(Mnemonic::RoundssRRI);
+    auto const roundedOf = [&](uint64_t immediate) {
+        auto variables = std::array<BitVector, 32> {};
+        variables[0] = BitVector { .width = 128 };
+        variables[1] = BitVector { .low = 0x3FC0'0000, .width = 128 }; // 1.5f
+        variables[2] = BitVector { .low = immediate, .width = 64 };
+        return evaluateWithKernels(meaning.nodes, *meaning.result, variables).low & 0xFFFF'FFFFU;
+    };
+    CHECK(roundedOf(1) == 0x3F80'0000);   // floor: 1.0f
+    CHECK(roundedOf(5) == 0x4000'0000);   // MXCSR's nearest: 2.0f
+    CHECK(roundedOf(0xD) == 0x4000'0000); // the same, the precision exception suppressed
+    CHECK(roundedOf(0xA) == 0x4000'0000); // ceil, bit 3 set: 2.0f
+}

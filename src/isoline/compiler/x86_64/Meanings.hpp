@@ -634,8 +634,9 @@ template <std::size_t N>
 }
 
 /// roundss's, roundps's and their kin's result of @p value by the mode in the low two bits of @p mode
-/// (RoundingMode: 0 nearest, 1 floor, 2 ceil, 3 trunc; bit 2, MXCSR's mode, never set; bit 3 suppresses the
-/// precision exception, which a meaning does not state): the kernel of each mode.
+/// (RoundingMode: 0 nearest, 1 floor, 2 ceil, 3 trunc), or where its bit 2 is set by MXCSR.RC's mode, which
+/// Isoline pins to round-to-nearest-even (runtime/FloatControlX86_64.cpp); bit 3 suppresses the precision
+/// exception, which a meaning does not state: the kernel of each mode.
 template <std::size_t N>
 [[nodiscard]] constexpr machine::MeaningTerm<N> roundedBy(
     machine::MeaningTerm<N> mode,
@@ -644,12 +645,14 @@ template <std::size_t N>
 {
     namespace meaning = machine::meaning;
     auto const selector = meaning::extract(mode, 1, 0);
+    auto const nearest = meaning::apply(kernels[0], value);
     auto rounded = meaning::apply(kernels[3], value);
-    for (auto const index: std::views::iota(0U, 3U) | std::views::reverse)
+    for (auto const index: std::views::iota(1U, 3U) | std::views::reverse)
         rounded = meaning::ifThenElse(meaning::equal(selector, value.builder->constant(index, 2)),
                                       meaning::apply(kernels[index], value),
                                       rounded);
-    return rounded;
+    rounded = meaning::ifThenElse(meaning::equal(selector, value.builder->constant(0, 2)), nearest, rounded);
+    return meaning::ifThenElse(meaning::extract(mode, 2, 2), nearest, rounded);
 }
 
 /// cvttss2si's, cvttps2dq's and their kin's result of the float @p value: its saturating truncation
