@@ -91,6 +91,8 @@ enum class FixedOffset : uint8_t
     ContextTypeIds,   ///< InstanceContext::typeIds: the module's types' TypeIds.
     ContextFunctions, ///< InstanceContext::functions: the functions' addresses.
     DispatchTypeId,   ///< runtime::FunctionDispatch::typeId.
+    ContextGlobals,   ///< InstanceContext::globals: the globals' cells.
+    CellSecondWord,   ///< A runtime::RawValue cell's second word: a Ref's address.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -105,9 +107,11 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(InstanceContextField::TypeIds).offset),
     static_cast<int64_t>(layoutOf(InstanceContextField::Functions).offset),
     static_cast<int64_t>(layoutOf(FunctionDispatchField::TypeId).offset),
+    static_cast<int64_t>(layoutOf(InstanceContextField::Globals).offset),
+    static_cast<int64_t>(sizeof(runtime::RawValue) / 2),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::DispatchTypeId) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::CellSecondWord) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -777,6 +781,9 @@ namespace rowSteps
 
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
 
+    /// A function's Ref kind byte (runtime::RefKind::Func): what a table slot's dispatch row is kept for.
+    inline constexpr auto FunctionKind = static_cast<int32_t>(std::to_underlying(runtime::RefKind::Func));
+
     using enum machine::Slot;
     using enum machine::Fact;
     using enum ConditionCode;
@@ -827,7 +834,9 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::AtomicUnusedReadModifyWriteImmediate,
                                StepRowId::StoredReadModifyWrite,
                                StepRowId::StoredReadModifyWriteImmediate,
-                               StepRowId::Fence });
+                               StepRowId::Fence,
+                               StepRowId::StoreTableElement,
+                               StepRowId::StoreGlobal });
 
 /// One row of StepRowTable.
 struct StepRow

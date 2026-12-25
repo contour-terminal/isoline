@@ -473,13 +473,6 @@ namespace
     }
 } // namespace
 
-VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
-{
-    auto const word = writer.general();
-    writer.emit(Mnemonic::Mov64RM, { writer.def(word), writer.at(pointer, offsets.word) });
-    return word;
-}
-
 VirtualRegister slotRowOf(Writer const& writer,
                           VirtualRegister word,
                           VirtualRegister rows,
@@ -492,13 +485,6 @@ VirtualRegister slotRowOf(Writer const& writer,
                 { writer.use(kind), immediate(std::to_underlying(runtime::RefKind::Func)) });
     clampToZero(writer, ConditionCode::NotEqual, row);
     return row;
-}
-
-void storeRef(Writer const& writer, RefStore const& store)
-{
-    writer.emit(Mnemonic::Mov64MR, { writer.at(store.pointer, store.offsets.word), writer.use(store.word) });
-    auto const row = slotRowOf(writer, store.word, store.rows, store.spectre);
-    writer.emit(Mnemonic::Mov64MR, { writer.at(store.pointer, store.offsets.row), writer.use(row) });
 }
 
 namespace

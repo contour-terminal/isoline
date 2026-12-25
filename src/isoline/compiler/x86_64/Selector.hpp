@@ -312,11 +312,6 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    LoadTableElement,     ///< loadRef().
-    StoreTableElement,    ///< storeRef().
-    TableSize,            ///< A table's size through its view.
-    LoadGlobal,           ///< A global's cell read.
-    StoreGlobal,          ///< A global's cell written.
     LoadContext,          ///< A context value: the step countdown, memory 0's base or bound.
     TrapCountdown,        ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
     CountdownPastEntry,   ///< The countdown less one, or 0: its copy, sub 1, cmovb back from it.

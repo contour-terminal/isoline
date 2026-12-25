@@ -269,6 +269,8 @@ namespace
         AtomicUnusedImmediate, ///< That of an imm8, its constant operand the imm8 (inMemoryImmediateOf()).
         StoredUnused,          ///< The plain form in memory of the folded operation's register operand.
         StoredUnusedImmediate, ///< That of its constant, as an imm8.
+        GlobalLoad,            ///< A global's: the load of its type (valueFormOf()).
+        GlobalStore,           ///< The store of its value's type.
     };
 
     /// One step row whose forms a FormChoice makes.
@@ -290,6 +292,8 @@ namespace
         { StepRowId::AtomicUnusedReadModifyWriteImmediate, FormChoice::AtomicUnusedImmediate },
         { StepRowId::StoredReadModifyWrite, FormChoice::StoredUnused },
         { StepRowId::StoredReadModifyWriteImmediate, FormChoice::StoredUnusedImmediate },
+        { StepRowId::LoadGlobal, FormChoice::GlobalLoad },
+        { StepRowId::StoreGlobal, FormChoice::GlobalStore },
     });
 
     /// The FormChoice of @p row, if the instruction chooses its forms.
@@ -2489,6 +2493,12 @@ namespace
 
         /// Every fact of an operation's immediates its row's steps test.
         static constexpr auto ImmediateFacts = std::to_array<ImmediateFact>({
+            { .operation = Operation::LoadGlobal,
+              .fact = machine::Fact::ReferenceValue,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return static_cast<Type>(immediates[1]) == Type::Ref;
+                  } },
             { .operation = Operation::I31Get,
               .fact = machine::Fact::SignExtends,
               .holds =
@@ -2610,6 +2620,9 @@ namespace
             for (auto const& row: ImmediateFacts)
                 if (row.operation == instruction.operation && row.holds(immediatesOf(index)))
                     facts = facts.with(row.fact);
+            // A global.set's value is its operand, whose type no immediate names.
+            if (instruction.operation == Operation::StoreGlobal && _function.typeOf(operands[0]) == Type::Ref)
+                facts = facts.with(Fact::ReferenceValue);
             auto const offsetOperation =
                 std::ranges::find(OffsetOperations, instruction.operation, &OffsetOperation::operation);
             if (offsetOperation == OffsetOperations.end())
@@ -2773,6 +2786,12 @@ namespace
                         Require(constant.has_value()); // StoredReadModifyWriteConst matched it
                     }
                 }
+                    return;
+                case FormChoice::GlobalLoad:
+                    emitter.form = valueFormOf(static_cast<Type>(immediates[1])).load;
+                    return;
+                case FormChoice::GlobalStore:
+                    emitter.form = valueFormOf(_function.typeOf(operands[0])).store;
                     return;
             }
             Require(false); // uncovered(exhaustive-switch)
@@ -3295,7 +3314,7 @@ namespace
             emitAggregate(row, index);
         else if (kind <= EmitterKind::VectorSequence)
             emitArithmetic(row, index);
-        else if (kind <= EmitterKind::TableSize)
+        else if (kind <= EmitterKind::Shuffle)
             emitMemory(row, index);
         else if (kind <= EmitterKind::StoreContext)
             emitState(row, index);
@@ -3576,34 +3595,10 @@ namespace
 
     void FunctionSelection::emitMemory(SelectionRow const& row, uint32_t index)
     {
-        auto const& emitter = row.emitter;
-        auto const operands = operandsOf(index);
-        auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
             case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::LoadTableElement:
-            case EmitterKind::StoreTableElement: {
-                auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
-                                                      .row = static_cast<int64_t>(immediates[2]) };
-                if (emitter.kind == EmitterKind::LoadTableElement)
-                    define(index, loadRef(_writer, registerOf(operands[0]), offsets));
-                else
-                    storeRef(_writer,
-                             RefStore { .pointer = registerOf(operands[0]),
-                                        .word = registerOf(operands[1]),
-                                        .rows = dispatchRows(),
-                                        .offsets = offsets,
-                                        .spectre = _context.config.spectre });
-            }
-                return;
-            case EmitterKind::TableSize:
-                define(index,
-                       fieldOf(tableViewOf(immediates[0]),
-                               layoutOf(TableViewField::Size).offset,
-                               IntegerWidth::Bits64));
-                return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
@@ -3614,41 +3609,6 @@ namespace
         auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::LoadGlobal:
-            case EmitterKind::StoreGlobal: {
-                // A global's RawValue cell: a value at its own width in word 0, a Ref in both words.
-                auto const cell = globalCellOf(immediates[0]);
-                auto const isLoad = row.emitter.kind == EmitterKind::LoadGlobal;
-                auto const valueType =
-                    isLoad ? static_cast<Type>(immediates[1]) : _function.typeOf(operands[0]);
-                auto const value = isLoad ? _writer.create(valueType) : registerOf(operands[0]);
-                if (valueType == Type::Ref)
-                {
-                    auto const first = _writer.general();
-                    auto const second = _writer.general();
-                    auto const reg = [&](RefRegister which, OperandRole role) {
-                        auto name = which == RefRegister::First ? first : second;
-                        if (which == RefRegister::Word)
-                            name = value;
-                        return MachineOperand { machine::RegisterOperand { .name = _machine.name(name),
-                                                                           .role = role } };
-                    };
-                    auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> list) {
-                        _writer.emit(mnemonic, list);
-                    };
-                    if (isLoad)
-                        refWordFromCell(emit, reg, _writer.at(cell), _writer.at(cell, 8));
-                    else
-                        refWordToCell(emit, reg, _writer.at(cell), _writer.at(cell, 8));
-                }
-                else if (isLoad)
-                    _writer.emit(valueFormOf(valueType).load, { _writer.def(value), _writer.at(cell) });
-                else
-                    _writer.emit(valueFormOf(valueType).store, { _writer.at(cell), _writer.use(value) });
-                if (isLoad)
-                    define(index, value);
-            }
-                return;
             case EmitterKind::LoadContext: {
                 switch (static_cast<intermediate::ContextValue>(immediates[0]))
                 {

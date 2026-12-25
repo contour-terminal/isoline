@@ -682,29 +682,6 @@ struct GuardedAddress
                                                      machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
-/// Where a table slot's fields lie (runtime::RefSlot): the immediates of loadTableElement and
-/// storeTableElement.
-struct RefSlotOffsets
-{
-    int64_t word = 0; ///< The reference's word.
-    int64_t row = 0;  ///< Its function's dispatch row.
-};
-
-/// loadTableElement: a table slot's word, in one load: the Ref's word as it is.
-[[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
-                                               machine::VirtualRegister pointer,
-                                               RefSlotOffsets const& offsets);
-
-/// One storeTableElement's operands.
-struct RefStore
-{
-    machine::VirtualRegister pointer {}; ///< The slot, checkTable's guarded address.
-    machine::VirtualRegister word {};    ///< The Ref's word.
-    machine::VirtualRegister rows {};    ///< The store's dispatch rows (ExecutionState::dispatchRows).
-    RefSlotOffsets offsets {};           ///< Where the slot's fields lie.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the row is clamped.
-};
-
 /// The row a table slot holding @p word has, as the store makes it (runtime::Store::slotOf()):
 /// checkFunctionReference's row of the word's address, clamped as it clamps it, replaced by 0 (`movzx k, w;
 /// cmp k, Func; cmovne`) unless the word's kind is a function's. The address comes from a register a guest
@@ -718,9 +695,6 @@ struct RefStore
                                                  machine::VirtualRegister word,
                                                  machine::VirtualRegister rows,
                                                  SpectreGuard spectre);
-
-/// storeTableElement: the word written in one store, then the slot's row (slotRowOf()).
-void storeRef(Writer const& writer, RefStore const& store);
 
 /// Which way an execution-state counter moves.
 enum class CounterAdjustment : uint8_t

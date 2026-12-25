@@ -106,8 +106,6 @@ x86_64:Jump
 x86_64:LeaveFrame
 x86_64:LoadContext
 x86_64:LoadField
-x86_64:LoadGlobal
-x86_64:LoadTableElement
 x86_64:Poll
 x86_64:PollCountdown
 x86_64:PollStored
@@ -122,10 +120,7 @@ x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:StoreContext
 x86_64:StoreField
-x86_64:StoreGlobal
-x86_64:StoreTableElement
 x86_64:Switch
-x86_64:TableSize
 x86_64:TestCast
 x86_64:Throw
 x86_64:ThrowReference

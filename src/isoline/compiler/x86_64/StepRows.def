@@ -1261,4 +1261,56 @@ ISOLINE_X86_64_STEP_ROW(TypeId,
     instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTypeIds)) }),
     instruction(Mnemonic::Mov32RM, { def(Result), memory(General0, None, 1, displacementOf(0, TimesTypeId)) }))
 
+// Tables (#540). load_table_element(slot) [table, word_offset, row_offset]: the slot's word; store_table_element(slot,
+// word): the word, then its dispatch row (the store's rows, through the execution state, + its address × a row's
+// four words; under SpectreGuard 0 where the address is at or past the rows' capacity), kept only for a function's
+// kind, else 0; table.size [table]: the table's view's size.
+ISOLINE_X86_64_STEP_ROW(LoadTableElement,
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) }))
+ISOLINE_X86_64_STEP_ROW(StoreTableElement,
+    derive(DispatchRows, { def(General0) }),
+    instruction(Mnemonic::Mov64MR, { memory(Operand0, None, 1, displacementOf(1)), use(Operand1) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Lea64RM, { def(General2), memory(None, General1, 4, NoDisplacement) }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(General0, General2, 8, NoDisplacement) }),
+    instruction(Mnemonic::Cmp32RM, { use(General1), executionStateAt(fixedDisplacement(FixedOffset::DispatchCapacity)) },
+                Facts { SpectreGuard }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General3), clampZero() }, Facts { SpectreGuard }),
+    instruction(Mnemonic::Movzx32R8, { def(General4), use(Operand1) }),
+    instruction(Mnemonic::Cmp32RI8, { use(General4), immediateValue(FunctionKind) }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(NotEqual), useDef(General3), clampZero() }),
+    instruction(Mnemonic::Mov64MR, { memory(Operand0, None, 1, displacementOf(2)), use(General3) }))
+ISOLINE_X86_64_STEP_ROW(TableSize,
+    derive(TableView, { def(General0), immediateOf(0) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) }))
+
+// Globals (#540). global.get and global.set [global]: the global's RawValue cell, from the instance context's
+// globals; a value at its own width in word 0 (the row's form, its type's load or store, valueFormOf()), a Ref
+// (ReferenceValue) in both words: its kind and view (word 0's low 16 bits) and its address (word 1), as
+// refWordFromCell() and refWordToCell() move them. A Ref's load makes a register the C++ it replaces made and
+// did not use (General3), so that the registers after it are numbered as they were.
+ISOLINE_X86_64_STEP_ROW(LoadGlobal,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextGlobals)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    rowForm({ def(Result), memory(General1, None, 1, NoDisplacement) }, {}, Facts { ReferenceValue }),
+    reserve(Result, Facts { ReferenceValue }),
+    reserve(General2, Facts { ReferenceValue }),
+    reserve(General3, Facts { ReferenceValue }),
+    instruction(Mnemonic::Movzx32M16, { def(Result), memory(General1, None, 1, NoDisplacement) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov32RM, { def(General2), memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)) },
+                Facts { ReferenceValue }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General2), immediateValue(RefAddressShift) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Or64RR, { useDef(Result), use(General2) }, Facts { ReferenceValue }))
+ISOLINE_X86_64_STEP_ROW(StoreGlobal,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextGlobals)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    rowForm({ memory(General1, None, 1, NoDisplacement), use(Operand0) }, {}, Facts { ReferenceValue }),
+    instruction(Mnemonic::Movzx32R16, { def(General2), use(Operand0) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov64MR, { memory(General1, None, 1, NoDisplacement), use(General2) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(Operand0) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General3), immediateValue(RefAddressShift) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov64MR, { memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)), use(General3) },
+                Facts { ReferenceValue }))
+
 // clang-format on

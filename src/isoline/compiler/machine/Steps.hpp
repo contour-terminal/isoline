@@ -117,10 +117,13 @@ enum class Fact : uint8_t
     /// The access is narrower than a 32-bit register write, 1 or 2 bytes: what it leaves in a register is
     /// wrapped to its width after.
     AccessIsNarrow,
+    /// The value the instruction moves is a Ref, two words of a RawValue cell (x86-64's global.get and
+    /// global.set of a reference).
+    ReferenceValue,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::AccessIsNarrow;
+inline constexpr auto LastFact = Fact::ReferenceValue;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
