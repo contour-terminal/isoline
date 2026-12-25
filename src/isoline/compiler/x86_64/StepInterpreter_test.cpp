@@ -2366,6 +2366,67 @@ TEST_CASE("X86_64Steps.rowsAreWellFormed")
     }
 }
 
+TEST_CASE("X86_64Steps.instructionStepsTakeTheirFormsRoles")
+{
+    // Every instruction step takes its encoding row's operands (Writer::emit() checks only their count at
+    // run time), each register in the role the row gives it: a step of a fixed form in every row, and a row
+    // form's step in the form of each selection row that names its row (#528's E2), as Arm64's do.
+    using isoline::compiler::machine::Role;
+    using isoline::compiler::machine::StepKind;
+    using isoline::compiler::x86_64::Mnemonic;
+    namespace x64 = isoline::compiler::x86_64;
+    auto const roleOfStep = [](Role role) {
+        switch (role)
+        {
+            case Role::Def: return isoline::compiler::machine::OperandRole::Def;
+            case Role::UseDef: return isoline::compiler::machine::OperandRole::UseDef;
+            case Role::Early: return isoline::compiler::machine::OperandRole::Early;
+            default: return isoline::compiler::machine::OperandRole::Use;
+        }
+    };
+    auto const checkRoles = [&](isoline::compiler::machine::Step const& step, Mnemonic form) {
+        auto const constraints = x64::constraintsOf(form);
+        INFO(x64::encodingRow(form).name);
+        REQUIRE(step.count == constraints.size());
+        for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+        {
+            auto const& operand = step.operands[position];
+            INFO(position);
+            if (operand.role == Role::Value)
+                continue;
+            // An early clobber is a definition the allocator keeps apart from the uses.
+            auto const expected = constraints[position].role == isoline::compiler::machine::OperandRole::Def
+                                          && operand.role == Role::Early
+                                      ? isoline::compiler::machine::OperandRole::Early
+                                      : constraints[position].role;
+            CHECK(roleOfStep(operand.role) == expected);
+        }
+    };
+    for (auto const& row: x64::StepRowTable)
+    {
+        INFO(row.name);
+        for (auto const& step: row.steps)
+            if (step.kind == StepKind::Instruction && !isoline::compiler::machine::isRowForm(step.form))
+                checkRoles(step, static_cast<Mnemonic>(step.form));
+    }
+    auto checkedForms = std::size_t { 0 };
+    for (auto const& selection: x64::SelectionTable)
+    {
+        if (selection.emitter.kind != x64::EmitterKind::Steps)
+            continue;
+        INFO(selection.name);
+        for (auto const& step: x64::stepsOf(static_cast<x64::StepRowId>(selection.emitter.parameter)))
+            if (step.kind == StepKind::Instruction && isoline::compiler::machine::isRowForm(step.form))
+            {
+                checkRoles(step,
+                           isoline::compiler::machine::resolveRowForm(
+                               step.form, selection.emitter.form, selection.emitter.alternate));
+                ++checkedForms;
+            }
+    }
+    CHECK(checkedForms > 0);
+}
+
 TEST_CASE("X86_64Steps.addEmitsTheOldLea")
 {
     // i32.add and i64.add of two registers: one lea of the width, its result a register of its own.
