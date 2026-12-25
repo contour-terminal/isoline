@@ -124,9 +124,9 @@ The suites are pinned in `scripts/tools.lock` as `source.<name>.repository` and
 | Source | Repository | Commit |
 |---|---|---|
 | `wasm3` | [WebAssembly/spec](https://github.com/WebAssembly/spec), tag `wg-3.0` | `9d36019973201a19f9c9ebb0f10828b2fe2374aa` |
-| `wide-arithmetic` | [WebAssembly/wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) | `024d4ce1b28cee7fd006d9c5175e3b7ece52b429` |
+| `wide-arithmetic` | [WebAssembly/wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) | `93d0a5a7f5a2e09671fd1a6f1320d6af97a10b0a` |
 | `custom-page-sizes` | [WebAssembly/custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) | `61c873a1860acad2772539164f284cc5110f1b1b` |
-| `compact-imports` | [WebAssembly/compact-import-section](https://github.com/WebAssembly/compact-import-section) | `0624de829e2663da799e708444dec80337a3fe54` |
+| `compact-imports` | [WebAssembly/compact-import-section](https://github.com/WebAssembly/compact-import-section) | `c968af8596355ad5ba4f78a1d2b291bd136ca249` |
 | `threads` | [WebAssembly/threads](https://github.com/WebAssembly/threads), `main` | `cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0` |
 
 The `threads` fork predates multi-memory and the rest of 3.0, so only its own files (`core/threads/*.wast`)

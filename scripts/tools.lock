@@ -315,11 +315,11 @@ source.wasm3.commit = 9d36019973201a19f9c9ebb0f10828b2fe2374aa
 # The proposals beyond 3.0 that Isoline implements, each its repository's suite at the commit
 # imported (docs/conformance.md lists them with the feature they test).
 source.wide-arithmetic.repository = https://github.com/WebAssembly/wide-arithmetic
-source.wide-arithmetic.commit = 024d4ce1b28cee7fd006d9c5175e3b7ece52b429
+source.wide-arithmetic.commit = 93d0a5a7f5a2e09671fd1a6f1320d6af97a10b0a
 source.custom-page-sizes.repository = https://github.com/WebAssembly/custom-page-sizes
 source.custom-page-sizes.commit = 61c873a1860acad2772539164f284cc5110f1b1b
 source.compact-imports.repository = https://github.com/WebAssembly/compact-import-section
-source.compact-imports.commit = 0624de829e2663da799e708444dec80337a3fe54
+source.compact-imports.commit = c968af8596355ad5ba4f78a1d2b291bd136ca249
 
 # The threads proposal's suite (test/core/threads), the head of its main branch (2026-07-30). The fork predates
 # multi-memory and the rest of 3.0, so only its threads-specific files are imported; the wasm3 source
