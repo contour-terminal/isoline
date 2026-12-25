@@ -241,6 +241,21 @@ template <std::size_t N, typename Map>
     return perLane(value.width, laneBits, [&](unsigned index) { return map(lane(value, index, laneBits)); });
 }
 
+/// The 1-bit @p predicate of each lane of @p value, @p laneBits wide, gathered: lane i's at bit i.
+/// @param predicate From a lane to a 1-bit term.
+/// @return Its term, as many bits wide as @p value has lanes.
+template <std::size_t N, typename Predicate>
+[[nodiscard]] constexpr MeaningTerm<N> gatheredLanes(MeaningTerm<N> value,
+                                                     uint8_t laneBits,
+                                                     Predicate predicate)
+{
+    auto const lanes = static_cast<unsigned>(value.width / laneBits);
+    auto bits = predicate(lane(value, lanes - 1U, laneBits));
+    for (auto const index: std::views::iota(0U, lanes - 1U) | std::views::reverse)
+        bits = concat(bits, predicate(lane(value, index, laneBits)));
+    return bits;
+}
+
 /// bitmask: the top bit of each lane of @p value, @p laneBits wide, lane i's at bit i, zero-extended to 32.
 /// @return Its term, 32 bits wide.
 template <std::size_t N>

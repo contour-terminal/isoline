@@ -18,6 +18,8 @@
 #include <span>
 #include <utility>
 
+#include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
@@ -233,6 +235,34 @@ template <std::size_t N>
                             (row & 1U) != 0 ? c : notC);
         result = meaning::bitOr(result, meaning::bitAnd(selected, minterm));
     }
+    return result;
+}
+
+/// gf2p8affineqb of one byte: bit i of the result is the parity of @p matrix's byte 7 - i and'd with @p byte,
+/// exclusive-or'd with bit i of @p constant (Intel SDM, GF2P8AFFINEQB).
+/// @param matrix The byte's quadword of the matrix operand, 64 bits.
+/// @param byte The source byte, 8 bits.
+/// @param constant The immediate, its low 8 bits read.
+/// @return Its term, 8 bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> affineByte(machine::MeaningTerm<N> matrix,
+                                                           machine::MeaningTerm<N> byte,
+                                                           machine::MeaningTerm<N> constant)
+{
+    namespace meaning = machine::meaning;
+    auto const bitOf = [&](unsigned bit) {
+        auto const low = static_cast<uint8_t>(8U * (7U - bit));
+        auto const selected =
+            meaning::bitAnd(meaning::extract(matrix, static_cast<uint8_t>(low + 7U), low), byte);
+        auto parity = meaning::extract(selected, 0, 0);
+        for (auto const position: std::views::iota(uint8_t { 1 }, uint8_t { 8 }))
+            parity = meaning::bitXor(parity, meaning::extract(selected, position, position));
+        return meaning::bitXor(
+            parity, meaning::extract(constant, static_cast<uint8_t>(bit), static_cast<uint8_t>(bit)));
+    };
+    auto result = bitOf(7);
+    for (auto const bit: std::views::iota(0U, 7U) | std::views::reverse)
+        result = meaning::concat(result, bitOf(bit));
     return result;
 }
 
