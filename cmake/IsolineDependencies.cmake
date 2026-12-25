@@ -132,9 +132,9 @@ if(ISOLINE_TESTING AND NOT TARGET Catch2::Catch2WithMain)
             isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
             include("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
         endif()
-        CPMAddPackage(NAME Catch2 VERSION 3.8.0 GITHUB_REPOSITORY catchorg/Catch2
+        CPMAddPackage(NAME Catch2 VERSION 3.16.1 GITHUB_REPOSITORY catchorg/Catch2
                       EXCLUDE_FROM_ALL YES SYSTEM YES)
-        message(STATUS "[isoline] Catch2: fetched by CPM, version 3.8.0")
+        message(STATUS "[isoline] Catch2: fetched by CPM, version 3.16.1")
     else()
         message(FATAL_ERROR
             "ISOLINE_TESTING needs Catch2 v3, which find_package(Catch2 3) did not find. "
