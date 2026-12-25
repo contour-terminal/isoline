@@ -740,12 +740,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Compare:
         case EmitterKind::FloatCompare:
             return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);
-        case EmitterKind::ShiftImmediate:
-            return emitters::shiftImmediate(
-                emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
-        case EmitterKind::RotateImmediate:
-            return emitters::rotateImmediate(
-                emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
         case EmitterKind::VectorShiftImmediate:
             return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
         case EmitterKind::DivideByConstant:

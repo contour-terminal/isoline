@@ -1183,6 +1183,210 @@ B ?3
 )" },
 });
 
+/// Immediates
+constexpr auto Immediates = std::to_array<OldCode>({
+    { "i32.and of an immediate",
+      SelectionRowId::I32AndImmediate,
+      R"((module (func (param i32) (result i32) (i32.and (local.get 0) (i32.const 0xFF)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndImmediateW vg1:d vg0:u #255
+B ?3
+B ?3
+)" },
+    { "i32.or of an immediate",
+      SelectionRowId::I32OrImmediate,
+      R"((module (func (param i32) (result i32) (i32.or (local.get 0) (i32.const 0xFF)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrImmediateW vg1:d vg0:u #255
+B ?3
+B ?3
+)" },
+    { "i32.xor of an immediate",
+      SelectionRowId::I32XorImmediate,
+      R"((module (func (param i32) (result i32) (i32.xor (local.get 0) (i32.const 0xFF)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+EorImmediateW vg1:d vg0:u #255
+B ?3
+B ?3
+)" },
+    { "i64.and of an immediate",
+      SelectionRowId::I64AndImmediate,
+      R"((module (func (param i64) (result i64) (i64.and (local.get 0) (i64.const 0xFF00)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndImmediateX vg1:d vg0:u #65280
+B ?3
+B ?3
+)" },
+    { "i64.or of an immediate",
+      SelectionRowId::I64OrImmediate,
+      R"((module (func (param i64) (result i64) (i64.or (local.get 0) (i64.const 0xFF00)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrImmediateX vg1:d vg0:u #65280
+B ?3
+B ?3
+)" },
+    { "i64.xor of an immediate",
+      SelectionRowId::I64XorImmediate,
+      R"((module (func (param i64) (result i64) (i64.xor (local.get 0) (i64.const 0xFF00)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+EorImmediateX vg1:d vg0:u #65280
+B ?3
+B ?3
+)" },
+    { "i32.shl of an immediate",
+      SelectionRowId::I32ShlImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.shl (local.get 0) (i32.const 35)) (i32.shl (local.get 0) (i32.const 32))) (i32.shl (local.get 0) (i32.const 31))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UbfmW vg1:d vg0:u #29 #28
+UbfmW vg2:d vg0:u #0 #31
+MaddW vg3:d vg1:u vg2:u pg32:u
+UbfmW vg4:d vg0:u #1 #0
+MaddW vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.shr_s of an immediate",
+      SelectionRowId::I32ShrSImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.shr_s (local.get 0) (i32.const 35)) (i32.shr_s (local.get 0) (i32.const 32))) (i32.shr_s (local.get 0) (i32.const 31))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SbfmW vg1:d vg0:u #3 #31
+SbfmW vg2:d vg0:u #0 #31
+MaddW vg3:d vg1:u vg2:u pg32:u
+SbfmW vg4:d vg0:u #31 #31
+MaddW vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.shr_u of an immediate",
+      SelectionRowId::I32ShrUImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.shr_u (local.get 0) (i32.const 35)) (i32.shr_u (local.get 0) (i32.const 32))) (i32.shr_u (local.get 0) (i32.const 31))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UbfmW vg1:d vg0:u #3 #31
+UbfmW vg2:d vg0:u #0 #31
+MaddW vg3:d vg1:u vg2:u pg32:u
+UbfmW vg4:d vg0:u #31 #31
+MaddW vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.rotl of an immediate",
+      SelectionRowId::I32RotlImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.rotl (local.get 0) (i32.const 35)) (i32.rotl (local.get 0) (i32.const 32))) (i32.rotl (local.get 0) (i32.const 31))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ExtrW vg1:d vg0:u vg0:u #29
+ExtrW vg2:d vg0:u vg0:u #0
+MaddW vg3:d vg1:u vg2:u pg32:u
+ExtrW vg4:d vg0:u vg0:u #1
+MaddW vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.rotr of an immediate",
+      SelectionRowId::I32RotrImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.rotr (local.get 0) (i32.const 35)) (i32.rotr (local.get 0) (i32.const 32))) (i32.rotr (local.get 0) (i32.const 31))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ExtrW vg1:d vg0:u vg0:u #3
+ExtrW vg2:d vg0:u vg0:u #0
+MaddW vg3:d vg1:u vg2:u pg32:u
+ExtrW vg4:d vg0:u vg0:u #31
+MaddW vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.shl of an immediate",
+      SelectionRowId::I64ShlImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.shl (local.get 0) (i64.const 67)) (i64.shl (local.get 0) (i64.const 64))) (i64.shl (local.get 0) (i64.const 63))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UbfmX vg1:d vg0:u #61 #60
+UbfmX vg2:d vg0:u #0 #63
+MaddX vg3:d vg1:u vg2:u pg32:u
+UbfmX vg4:d vg0:u #1 #0
+MaddX vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.shr_s of an immediate",
+      SelectionRowId::I64ShrSImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.shr_s (local.get 0) (i64.const 67)) (i64.shr_s (local.get 0) (i64.const 64))) (i64.shr_s (local.get 0) (i64.const 63))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SbfmX vg1:d vg0:u #3 #63
+SbfmX vg2:d vg0:u #0 #63
+MaddX vg3:d vg1:u vg2:u pg32:u
+SbfmX vg4:d vg0:u #63 #63
+MaddX vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.shr_u of an immediate",
+      SelectionRowId::I64ShrUImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.shr_u (local.get 0) (i64.const 67)) (i64.shr_u (local.get 0) (i64.const 64))) (i64.shr_u (local.get 0) (i64.const 63))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+UbfmX vg1:d vg0:u #3 #63
+UbfmX vg2:d vg0:u #0 #63
+MaddX vg3:d vg1:u vg2:u pg32:u
+UbfmX vg4:d vg0:u #63 #63
+MaddX vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.rotl of an immediate",
+      SelectionRowId::I64RotlImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.rotl (local.get 0) (i64.const 67)) (i64.rotl (local.get 0) (i64.const 64))) (i64.rotl (local.get 0) (i64.const 63))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ExtrX vg1:d vg0:u vg0:u #61
+ExtrX vg2:d vg0:u vg0:u #0
+MaddX vg3:d vg1:u vg2:u pg32:u
+ExtrX vg4:d vg0:u vg0:u #1
+MaddX vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.rotr of an immediate",
+      SelectionRowId::I64RotrImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.rotr (local.get 0) (i64.const 67)) (i64.rotr (local.get 0) (i64.const 64))) (i64.rotr (local.get 0) (i64.const 63))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+ExtrX vg1:d vg0:u vg0:u #3
+ExtrX vg2:d vg0:u vg0:u #0
+MaddX vg3:d vg1:u vg2:u pg32:u
+ExtrX vg4:d vg0:u vg0:u #63
+MaddX vg5:d vg3:u vg4:u pg32:u
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -1203,4 +1407,9 @@ TEST_CASE("Arm64Steps.pairsEmitTheOldCode")
 TEST_CASE("Arm64Steps.divisionsEmitTheOldCode")
 {
     checkOldCode(Divisions);
+}
+
+TEST_CASE("Arm64Steps.immediatesEmitTheOldCode")
+{
+    checkOldCode(Immediates);
 }
