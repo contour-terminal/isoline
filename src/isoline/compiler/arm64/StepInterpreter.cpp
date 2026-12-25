@@ -144,8 +144,8 @@ namespace
         {
             switch (operand.slot)
             {
-                case Slot::Immediate:
-                case Slot::Condition: return machine::Immediate { .value = operand.value };
+                case Slot::Immediate: return machine::Immediate { .value = operand.value };
+                case Slot::Condition: return machine::Immediate { .value = conditionOf(operand) };
                 case Slot::InstructionImmediate: {
                     auto const transform = static_cast<ImmediateTransform>(operand.b);
                     auto const values =
@@ -181,6 +181,20 @@ namespace
                 case Role::Value: break;
             }
             return _writer.use(reg);
+        }
+
+        /// The code of the Condition operand @p operand: its own, or the folded comparison's
+        /// (ConditionSource).
+        [[nodiscard]] int64_t conditionOf(StepOperand const& operand) const
+        {
+            auto const source = static_cast<ConditionSource>(operand.a);
+            if (source == ConditionSource::AsWritten)
+                return operand.value;
+            Require(_inputs.foldedCondition.has_value()); // the selector set the folded comparison's flags
+            auto const condition = source == ConditionSource::Folded ? _inputs.foldedCondition
+                                                                     : inverse(*_inputs.foldedCondition);
+            Require(condition.has_value()); // no comparison's condition is al or nv
+            return std::to_underlying(*condition);
         }
 
         /// The machine operands of @p step's operands from @p first on.

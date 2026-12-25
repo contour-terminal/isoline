@@ -341,33 +341,39 @@ namespace
                       && std::to_underlying(ZeroTestFormTable[1].width) == 1,
                   "ZeroTestFormTable must hold one row per OperandWidth, at the index of its enumerator");
 
-    /// The conditional select of a value of @p type.
-    struct SelectForm
+    /// The facts a value of a type gives an instruction whose result it is: what a select of it emits.
+    struct TypeFacts
     {
-        Type type;     ///< The type; equal to the row's index.
-        Mnemonic form; ///< csel or fcsel; bsl for a V128, under a mask of the condition (emitSelect()).
+        Type type;            ///< The type; equal to the row's index.
+        machine::Facts facts; ///< Its facts.
     };
 
-    constexpr auto SelectFormTable = std::to_array<SelectForm>({
-        { .type = Type::I32, .form = Mnemonic::CselW },
-        { .type = Type::I64, .form = Mnemonic::CselX },
-        { .type = Type::F32, .form = Mnemonic::FcselS },
-        { .type = Type::F64, .form = Mnemonic::FcselD },
-        { .type = Type::Ref, .form = Mnemonic::CselX },
-        { .type = Type::Pointer, .form = Mnemonic::CselX },
-        { .type = Type::V128, .form = Mnemonic::BslSixteenBytes },
+    constexpr auto TypeFactsTable = std::to_array<TypeFacts>({
+        { .type = Type::I32, .facts = machine::Facts {} },
+        { .type = Type::I64, .facts = machine::Facts { machine::Fact::ResultIsWide } },
+        { .type = Type::F32, .facts = machine::Facts { machine::Fact::ResultIsFloat } },
+        { .type = Type::F64,
+          .facts = machine::Facts { machine::Fact::ResultIsFloat, machine::Fact::ResultIsWide } },
+        { .type = Type::Ref, .facts = machine::Facts { machine::Fact::ResultIsWide } },
+        { .type = Type::Pointer, .facts = machine::Facts { machine::Fact::ResultIsWide } },
+        { .type = Type::V128, .facts = machine::Facts { machine::Fact::ResultIsVector } },
     });
 
     static_assert(
         [] {
-            if (SelectFormTable.size() != static_cast<std::size_t>(intermediate::LastType) + 1)
+            if (TypeFactsTable.size() != static_cast<std::size_t>(intermediate::LastType) + 1)
                 return false;
-            for (auto const index: std::views::iota(std::size_t { 0 }, SelectFormTable.size()))
-                if (static_cast<std::size_t>(SelectFormTable[index].type) != index)
+            for (auto const index: std::views::iota(std::size_t { 0 }, TypeFactsTable.size()))
+                if (static_cast<std::size_t>(TypeFactsTable[index].type) != index)
                     return false;
             return true;
         }(),
-        "SelectFormTable must hold one row per Type, at the index of its enumerator");
+        "TypeFactsTable must hold one row per Type, at the index of its enumerator");
+
+    /// The facts of a result's type a row may name.
+    constexpr auto TypeFactsNamed = machine::Facts { machine::Fact::ResultIsWide,
+                                                     machine::Fact::ResultIsFloat,
+                                                     machine::Fact::ResultIsVector };
 
     /// Which operands of a shifted-register root the shift may be.
     enum class ShiftedSide : uint8_t
@@ -1951,8 +1957,6 @@ namespace
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
-                case EmitterKind::Select:
-                case EmitterKind::CompareSelect:
                 case EmitterKind::Jump:
                 case EmitterKind::Branch:
                 case EmitterKind::BitTestBranch:
@@ -2050,37 +2054,6 @@ namespace
         {
             _writer.emit(form,
                          { zeroRegister(machine::OperandRole::Def), use(value), immediate(0), immediate(0) });
-        }
-
-        /// The select at @p index of its type's form: its first operand on @p condition, else its second.
-        void emitSelect(uint32_t index, ConditionCode condition)
-        {
-            auto const operands = operandsOf(index);
-            auto const type = static_cast<std::size_t>(_function.instruction(index).type);
-            Require(type < SelectFormTable.size());
-            auto const form = SelectFormTable[type].form;
-            if (form == Mnemonic::BslSixteenBytes)
-            {
-                // No conditional select of a q: the condition's mask (csetm, every bit of it), in every lane,
-                // selects the first operand's bits where it is set and the second's where not.
-                auto const inverted = inverse(condition);
-                Require(inverted.has_value()); // no select's condition is al or nv
-                auto const mask = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::CsinvX,
-                             { _writer.def(mask),
-                               zeroRegister(machine::OperandRole::Use),
-                               zeroRegister(machine::OperandRole::Use),
-                               conditionOperand(*inverted) });
-                auto const result = resultOf(index);
-                _writer.emit(Mnemonic::DupGeneralTwoDoublewords, { _writer.def(result), _writer.use(mask) });
-                _writer.emit(form, { _writer.useDef(result), use(operands[0]), use(operands[1]) });
-                return;
-            }
-            _writer.emit(form,
-                         { _writer.def(resultOf(index)),
-                           use(operands[0]),
-                           use(operands[1]),
-                           conditionOperand(condition) });
         }
 
         /// @return Whether @p value's instruction is folded into the row of the instruction using it, which
@@ -2714,6 +2687,12 @@ namespace
             // it first).
             if (named.contains(machine::Fact::FirstOperandFolded) && !isFoldedValue(operandsOf(index)[1]))
                 facts = facts.with(machine::Fact::FirstOperandFolded);
+            if (named.intersects(TypeFactsNamed))
+            {
+                // TypeFactsTable holds one row per Type, at its enumerator's index.
+                facts = facts.unitedWith(
+                    TypeFactsTable[static_cast<std::size_t>(_function.instruction(index).type)].facts);
+            }
             if (named.contains(machine::Fact::SpectreGuard)
                 && _context.config.spectre == SpectreGuard::Enabled)
                 facts = facts.with(machine::Fact::SpectreGuard);
@@ -2732,6 +2711,15 @@ namespace
         {
             auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
+            // A row reading the condition of a comparison it folds: that comparison's flags first.
+            auto foldedCondition = std::optional<ConditionCode> {};
+            if (named.conditions == ConditionSource::Folded)
+            {
+                auto const compare =
+                    std::ranges::find_if(operands, [this](ValueId value) { return isFoldedValue(value); });
+                Require(compare != operands.end()); // the row's pattern folded a comparison
+                foldedCondition = emitFlags(*definitionOf(*compare));
+            }
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, FoldedConstantBase + 2> {};
             auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
@@ -2771,6 +2759,7 @@ namespace
                                           .constants = constants,
                                           .folded = folded,
                                           .foldedOperation = foldedOperation,
+                                          .foldedCondition = foldedCondition,
                                           .guarded = std::span { guarded }.first(operands.size()),
                                           .resultType = _function.instruction(index).type });
         }
@@ -3751,11 +3740,6 @@ namespace
                 define(index,
                        canonicalizeNan(_writer, floatWidthOf(instruction.type), registerOf(operands[0])));
                 return;
-            case EmitterKind::Select:
-                emitCompareWithZero(emitter.form, operands[2]);
-                emitSelect(index, ConditionCode::NotEqual);
-                return;
-            case EmitterKind::CompareSelect: emitSelect(index, emitFlags(foldedAt(index, 2))); return;
             case EmitterKind::LoadContext: emitLoadContext(index); return;
             case EmitterKind::StoreContext: {
                 auto const& context = ContextValueTable[immediatesOf(index)[0]];

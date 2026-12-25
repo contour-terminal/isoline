@@ -332,8 +332,6 @@ arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
-arm64:Select
-arm64:SelectCompare
 arm64:SharedMemorySize
 arm64:Shuffle
 arm64:ShuffleOfShuffle

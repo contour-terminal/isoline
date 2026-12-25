@@ -207,8 +207,6 @@ enum class EmitterKind : uint8_t
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
-    Select,             ///< A comparison of the condition with #0, then a conditional select by type.
-    CompareSelect,      ///< The folded comparison's flags, then a conditional select by type.
     LoadContext,        ///< A context value: the step countdown, memory 0's base or bound.
     StoreContext,       ///< The step countdown stored.
     TrapCountdown,      ///< The step countdown stored for the block's trap sites after it: on arm64, before

@@ -414,3 +414,26 @@ ISOLINE_ARM64_STEP_ROW(I64AddMultiply,
     instruction(MaddX, { def(Result), use(Folded0), use(Folded1), use(Operand0) }).unless(FirstOperandFolded),
     instruction(MaddX, { def(Result), use(Folded0), use(Folded1), use(Operand1) }).when(FirstOperandFolded))
 ISOLINE_ARM64_STEP_ROW(I64SubMultiply, instruction(MsubX, { def(Result), use(Folded0), use(Folded1), use(Operand0) }))
+
+// A select: its first operand where the condition holds, else its second, by its type's form (csel w or x, fcsel s
+// or d); a v128 has no conditional select, so the condition's mask (csinv x of the zero register on the inverse:
+// every bit where it holds), in both lanes, selects the first operand's bits where set (bsl). A select of a
+// condition compares it with #0 (ne); one folding a comparison reads the flags the selector set for it before the
+// first step (foldedCondition()).
+ISOLINE_ARM64_STEP_ROW(SelectCompare,
+    instruction(CselW, { def(Result), use(Operand0), use(Operand1), foldedCondition() }).unless(ResultIsWide, ResultIsFloat, ResultIsVector),
+    instruction(CselX, { def(Result), use(Operand0), use(Operand1), foldedCondition() }).when(ResultIsWide).unless(ResultIsFloat, ResultIsVector),
+    instruction(FcselS, { def(Result), use(Operand0), use(Operand1), foldedCondition() }).when(ResultIsFloat).unless(ResultIsWide, ResultIsVector),
+    instruction(FcselD, { def(Result), use(Operand0), use(Operand1), foldedCondition() }).when(ResultIsFloat, ResultIsWide).unless(ResultIsVector),
+    instruction(CsinvX, { def(General0), use(Zero), use(Zero), foldedInverseCondition() }).when(ResultIsVector),
+    instruction(DupGeneralTwoDoublewords, { def(Result), use(General0) }).when(ResultIsVector),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Operand1) }).when(ResultIsVector))
+ISOLINE_ARM64_STEP_ROW(Select,
+    instruction(SubsImmediateW, { def(Zero), use(Operand2), imm(0), imm(0) }),
+    instruction(CselW, { def(Result), use(Operand0), use(Operand1), cond(NotEqual) }).unless(ResultIsWide, ResultIsFloat, ResultIsVector),
+    instruction(CselX, { def(Result), use(Operand0), use(Operand1), cond(NotEqual) }).when(ResultIsWide).unless(ResultIsFloat, ResultIsVector),
+    instruction(FcselS, { def(Result), use(Operand0), use(Operand1), cond(NotEqual) }).when(ResultIsFloat).unless(ResultIsWide, ResultIsVector),
+    instruction(FcselD, { def(Result), use(Operand0), use(Operand1), cond(NotEqual) }).when(ResultIsFloat, ResultIsWide).unless(ResultIsVector),
+    instruction(CsinvX, { def(General0), use(Zero), use(Zero), cond(Equal) }).when(ResultIsVector),
+    instruction(DupGeneralTwoDoublewords, { def(Result), use(General0) }).when(ResultIsVector),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Operand1) }).when(ResultIsVector))
