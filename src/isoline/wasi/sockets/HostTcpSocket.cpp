@@ -474,7 +474,12 @@ core::async::Task<typed::HostResult<UnitAnswer>> HostTcpSocket::connect(typed::H
     auto const socket = core->unconnected;
     core->state = TcpState::Connecting;
     auto const attempt = ConnectAttempt { core };
-    auto connected = co_await socket->connect(core::net::toEndpoint(address));
+    // The task is made in a statement of its own, so that the endpoint temporary is gone before the
+    // `co_await`: MSVC at /O2 cannot emit a symmetric transfer's tail call with a destructor still pending in
+    // the awaiting full-expression (C4737, which /WX makes fatal; core-cpp's ReadinessDial.cpp says the
+    // same).
+    auto connecting = socket->connect(core::net::toEndpoint(address));
+    auto connected = co_await std::move(connecting);
     if (!connected)
         co_return UnitAnswer { std::unexpect, socketErrorCodeOf(connected.error()) };
     core->connection = std::shared_ptr<core::net::ISocket> { std::move(*connected) };
