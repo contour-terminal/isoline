@@ -97,6 +97,10 @@ enum class FixedOffset : uint8_t
     GcHeapBase,       ///< runtime::GcHeapView::base.
     GcHeapStart,      ///< runtime::GcHeapView::activeHalfStart.
     GcHeapBound,      ///< runtime::GcHeapView::bound.
+    GcHeapBump,       ///< runtime::GcHeapView::bump: where the next inline allocation starts.
+    GcHeapLimit,      ///< runtime::GcHeapView::limit: where inline allocations end.
+    StepsLeft,        ///< ExecutionState::stepsLeft: the stored step countdown.
+    InterruptFlag,    ///< ExecutionState::interruptFlag: the interrupt flag's address.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -117,9 +121,13 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(GcHeapViewField::Base).offset),
     static_cast<int64_t>(layoutOf(GcHeapViewField::ActiveHalfStart).offset),
     static_cast<int64_t>(layoutOf(GcHeapViewField::Bound).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::Bump).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::Limit).offset),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::StepsLeft).offset),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::InterruptFlag).offset),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::GcHeapBound) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::InterruptFlag) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -181,6 +189,9 @@ enum class ImmediateTransform : uint8_t
     /// The bottom of the heap hierarchy whose top the immediate names (validate::HeapTable), at its place in
     /// a Ref's word: a converted null's view.
     BottomHeapKindBits,
+    /// The steps an allocation of the immediate's bytes charges (runtime::stepsCharged() of
+    /// StepCharge::PerAllocationUnit, D5).
+    AllocationSteps,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -791,6 +802,27 @@ namespace rowSteps
 
     /// A function's Ref kind byte (runtime::RefKind::Func): what a table slot's dispatch row is kept for.
     inline constexpr auto FunctionKind = static_cast<int32_t>(std::to_underlying(runtime::RefKind::Func));
+
+    /// The kind and heap kind of a new struct's Ref word: RefKind::Struct, and AbstractHeapType::Any above it
+    /// (D2; GcSelection.hpp's reservationOf()).
+    inline constexpr auto StructReferenceBits = static_cast<int32_t>(
+        std::to_underlying(runtime::RefKind::Struct)
+        | (std::to_underlying(binary::AbstractHeapType::Any) << intermediate::RefWordHeapKindShift));
+
+    /// The kind and heap kind of a new array's Ref word: RefKind::Array, and AbstractHeapType::Any above it.
+    inline constexpr auto ArrayReferenceBits = static_cast<int32_t>(
+        std::to_underlying(runtime::RefKind::Array)
+        | (std::to_underlying(binary::AbstractHeapType::Any) << intermediate::RefWordHeapKindShift));
+
+    /// An allocation step's bytes less one (runtime::AllocationStepBytes): what ⌈bytes / step⌉ adds first.
+    inline constexpr auto AllocationStepRounding = static_cast<int32_t>(runtime::AllocationStepBytes - 1);
+
+    /// The shift that divides by an allocation step's bytes, a power of two.
+    inline constexpr auto AllocationStepShift =
+        static_cast<int32_t>(std::countr_zero(runtime::AllocationStepBytes));
+
+    static_assert(std::has_single_bit(runtime::AllocationStepBytes),
+                  "an allocation step's bytes are a shift");
 
     using enum machine::Slot;
     using enum machine::Fact;

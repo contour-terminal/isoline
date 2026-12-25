@@ -130,10 +130,13 @@ enum class Fact : uint8_t
     /// The access is an array element's, whose checkArrayIndex checked it: only the object's offset is
     /// needed.
     ElementAccess,
+    // Facts of the module's type section (#540), of the type an immediate of the instruction names.
+    /// The type is an array's, not a struct's: an allocation's Ref word is RefKind::Array's.
+    TypeIsArray,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ElementAccess;
+inline constexpr auto LastFact = Fact::TypeIsArray;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
@@ -343,7 +346,9 @@ enum class Slot : uint8_t
     /// itself, outside the allocator's virtual registers (x86-64's rax of a compare-exchange). Not tracked by
     /// isWellFormed().
     Physical,
-    None, ///< No value: an unused operand, or a Memory operand without an index.
+    General12, ///< A general-purpose temporary (#540: an allocation's inline fast path).
+    General13, ///< A general-purpose temporary.
+    None,      ///< No value: an unused operand, or a Memory operand without an index.
 };
 
 /// The number of Slot enumerators.
@@ -415,6 +420,8 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::Iteration, .kind = SlotKind::Value },
     { .slot = Slot::IterationImmediate, .kind = SlotKind::Value },
     { .slot = Slot::Physical, .kind = SlotKind::Value },
+    { .slot = Slot::General12, .kind = SlotKind::General },
+    { .slot = Slot::General13, .kind = SlotKind::General },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 

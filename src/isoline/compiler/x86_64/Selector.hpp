@@ -352,8 +352,6 @@ enum class EmitterKind : uint8_t
     EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
     // Garbage collection (P20b; LoweringAggregates.cpp), from TestCast to CopyArrayInline one group.
     TestCast, ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
-    /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
-    ReserveObject,
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its

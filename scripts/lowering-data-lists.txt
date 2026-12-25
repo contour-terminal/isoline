@@ -104,8 +104,6 @@ x86_64:Poll
 x86_64:PollCountdown
 x86_64:PollStored
 x86_64:PollStoredAtEntry
-x86_64:ReserveArray
-x86_64:ReserveObject
 x86_64:Return
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect

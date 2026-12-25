@@ -464,7 +464,6 @@ compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_allo
 compiler/x86_64/LoweringAggregates.cpp | checkObject | 1 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | extendObjectReach | 1 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | checkArrayCopy | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/LoweringAggregates.cpp | reserve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface

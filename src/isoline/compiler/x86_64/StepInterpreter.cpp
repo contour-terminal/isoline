@@ -236,6 +236,8 @@ namespace
                     return (countMask + 1 - (value & countMask)) & countMask;
                 case ImmediateTransform::WordOfLane: return (value % 16) / 2;
                 case ImmediateTransform::TimesPointer: return value * sizeof(void*);
+                case ImmediateTransform::AllocationSteps:
+                    return runtime::stepsCharged(runtime::StepCharge::PerAllocationUnit, value);
                 case ImmediateTransform::Pair: break; // emitForm() spreads it into two operands
                 case ImmediateTransform::TimesTypeId: return value * sizeof(runtime::TypeId);
                 case ImmediateTransform::TimesFunctionAddress: return value * sizeof(runtime::FuncAddr);

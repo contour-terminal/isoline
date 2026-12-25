@@ -2624,6 +2624,33 @@ namespace
                   } },
         });
 
+        /// A fact that holds of an operation's instruction where a predicate of the module's type section
+        /// does, of the type its immediates name (#540).
+        struct TypeFact
+        {
+            Operation operation; ///< The operation.
+            machine::Fact fact;  ///< The fact.
+            /// Whether it holds, of the module and the instruction's immediates.
+            bool (*holds)(binary::Module const&, std::span<uint64_t const>);
+        };
+
+        /// Whether the type @p module's immediate 0 names is an array's.
+        [[nodiscard]] static bool namesArrayType(binary::Module const& module,
+                                                 std::span<uint64_t const> immediates)
+        {
+            return std::holds_alternative<binary::ArrayType>(module.types.at(immediates[0]).composite);
+        }
+
+        /// Every fact of the module's types an operation's row's steps test.
+        static constexpr auto TypeFacts = std::to_array<TypeFact>({
+            { .operation = Operation::ReserveObject,
+              .fact = machine::Fact::TypeIsArray,
+              .holds = namesArrayType },
+            { .operation = Operation::ReserveArray,
+              .fact = machine::Fact::TypeIsArray,
+              .holds = namesArrayType },
+        });
+
         static_assert(intermediate::DominatingGuardOperand == 2,
                       "StepRows.def's ClampAddress reads the dominating guard's address as operand 2");
 
@@ -2674,6 +2701,10 @@ namespace
                 facts = facts.with(Fact::Index64);
             for (auto const& row: ImmediateFacts)
                 if (row.operation == instruction.operation && row.holds(immediatesOf(index)))
+                    facts = facts.with(row.fact);
+            for (auto const& row: TypeFacts)
+                if (row.operation == instruction.operation
+                    && row.holds(_context.module.module(), immediatesOf(index)))
                     facts = facts.with(row.fact);
             // A field access's checks of its object so far in the block (the CheckedObject memo).
             if (instruction.operation == Operation::LoadField
@@ -3589,22 +3620,6 @@ namespace
                                       .nullable = nullable,
                                       .rows = isFunction ? dispatchRows() : VirtualRegister {},
                                       .spectre = spectre }));
-                return;
-            }
-            case EmitterKind::ReserveObject: {
-                auto const typeIndex = static_cast<uint32_t>(immediates[0]);
-                if (_function.instruction(index).operation == Operation::ReserveArray)
-                {
-                    // An array of a length the guest computes: its bytes an operand, its steps worked out.
-                    define(index,
-                           reserveArray(_writer,
-                                        registerOf(ownOperandsOf(index)[0]),
-                                        reservationOf(_context.module.module(), typeIndex, 0).kindBits));
-                    return;
-                }
-                define(index,
-                       reserveObject(_writer,
-                                     reservationOf(_context.module.module(), typeIndex, immediates[1])));
                 return;
             }
             case EmitterKind::CopyArrayInline: {
