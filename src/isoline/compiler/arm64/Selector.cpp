@@ -81,6 +81,33 @@ namespace
         return type == Type::I32 ? OperandWidth::W32 : OperandWidth::X64;
     }
 
+    /// How the instruction chooses its step row among the rows from the one its selection row names: by an
+    /// index added to that row's StepRowId.
+    enum class StepChoice : uint8_t
+    {
+        VectorLoadShape, ///< Its VectorLoad's shape (immediate 2: VectorLoadFormTable's).
+    };
+
+    /// One step row the instruction chooses from.
+    struct StepChoiceRow
+    {
+        StepRowId row;     ///< The first row, which the selection row names.
+        StepChoice choice; ///< How the instruction chooses its row from it.
+    };
+
+    /// Every step row whose instruction chooses its row.
+    inline constexpr auto StepChoiceTable = std::to_array<StepChoiceRow>({
+        { .row = StepRowId::LoadVector, .choice = StepChoice::VectorLoadShape },
+    });
+
+    static_assert(std::to_underlying(StepRowId::LoadVectorSplat)
+                          == std::to_underlying(StepRowId::LoadVector)
+                                 + std::to_underlying(VectorLoadShape::Splat)
+                      && std::to_underlying(StepRowId::LoadVectorExtend)
+                             == std::to_underlying(StepRowId::LoadVector)
+                                    + std::to_underlying(VectorLoadShape::Extended),
+                  "StepRows.def's loadVector rows follow VectorLoadShape");
+
     /// How far below its base an unscaled access (ldur, stur) reaches: imm9's most negative value, −256.
     constexpr auto UnscaledReach = uint64_t { 1 } << (valueBitsOf(fieldRow(Field::Immediate9)) - 1);
 
@@ -1931,7 +1958,7 @@ namespace
                     auto const row = static_cast<StepRowId>(emitter.parameter);
                     auto const condition = comparisonConditionOf(row);
                     Require(condition.has_value()); // compareMatch() folds comparisons only
-                    std::ignore = emitStepsOf(emitter, comparisonFlagSteps(row), compare);
+                    std::ignore = emitStepsOf(emitter, row, comparisonFlagSteps(row), compare);
                     return *condition;
                 }
                 // uncovered-begin(flags-of-a-non-comparison)
@@ -1958,9 +1985,6 @@ namespace
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
                 case EmitterKind::CallIndirect:
-                case EmitterKind::VectorLoad:
-                case EmitterKind::LaneLoad:
-                case EmitterKind::LaneStore:
                 case EmitterKind::Shuffle:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
@@ -2512,40 +2536,6 @@ namespace
             return spectreOf(_function.instruction(root).operation);
         }
 
-        /// The start of the access memory pointer @p pointer was checked for, in a register: the pointer less
-        /// its bias, by a sub immediate of its own (the bias a constant of the compiler's, never the guest's,
-        /// so a pointer its clamp left 0 still reaches below 0). A checked pointer's bias is its check's end,
-        /// at least the access's width; an InBoundsAddress's is 0, which starts where it points: its own
-        /// register, with no copy.
-        [[nodiscard]] VirtualRegister startOf(ValueId pointer)
-        {
-            auto const bias = pointerBiasOf(pointer);
-            if (bias == 0)
-                return registerOf(pointer);
-            auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
-            Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
-            auto const start = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::SubImmediateX,
-                         { _writer.def(start),
-                           use(pointer),
-                           immediate(encoded->immediate12),
-                           immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-            return start;
-        }
-
-        /// The address of the access at @p index: [pointer, #−bias]. A bias past ldur's and stur's reach (a
-        /// check widened over a window of accesses, up to MaximumCheckSpan bytes) is subtracted first, by a
-        /// sub immediate of its own: a constant of the compiler's, never the guest's, so a pointer its clamp
-        /// left 0 still reaches below 0 (StepRows.def's Load and Store rows address it as this does).
-        [[nodiscard]] MachineOperand unscaledAccessAddressOf(uint32_t index)
-        {
-            auto const pointer = operandsOf(index)[0];
-            auto const bias = pointerBiasOf(pointer);
-            if (bias <= UnscaledReach)
-                return _writer.at(registerOf(pointer), -static_cast<int64_t>(bias));
-            return _writer.at(startOf(pointer));
-        }
-
         /// Gives the result of the guard at @p index the guard-page address @p address, which its accesses
         /// read; no register.
         void indexedResult(uint32_t index, IndexedAddress const& address)
@@ -3035,14 +3025,36 @@ namespace
                                           .laneBits = emitter.lanes });
         }
 
-        /// @p steps, of the Steps row of @p emitter, for the instruction at @p index (StepInterpreter.hpp):
-        /// its operands' registers, in operand order, before the first step, and the selection row's forms.
+        /// The step row the instruction at @p index takes from the one @p emitter names (StepChoiceTable):
+        /// that row itself where it chooses none.
+        [[nodiscard]] StepRowId chosenStepRow(Emission const& emitter, uint32_t index) const
+        {
+            auto const row = static_cast<StepRowId>(emitter.parameter);
+            auto const found = std::ranges::find(StepChoiceTable, row, &StepChoiceRow::row);
+            if (found == StepChoiceTable.end())
+                return row;
+            auto const offset = [&]() -> std::size_t {
+                switch (found->choice)
+                {
+                    case StepChoice::VectorLoadShape:
+                        return std::to_underlying(
+                            VectorLoadFormTable[static_cast<std::size_t>(immediatesOf(index)[2])].shape);
+                }
+                return 0; // uncovered(exhaustive-switch)
+            }();
+            return static_cast<StepRowId>(std::to_underlying(row) + offset);
+        }
+
+        /// @p steps, of the Steps row @p row of @p emitter, for the instruction at @p index
+        /// (StepInterpreter.hpp): its operands' registers, in operand order, before the first step, and the
+        /// selection row's forms.
         /// @return What the steps defined.
         [[nodiscard]] StepBindings emitStepsOf(Emission const& emitter,
+                                               StepRowId row,
                                                std::span<machine::Step const> steps,
                                                uint32_t index)
         {
-            auto const& named = stepRow(static_cast<StepRowId>(emitter.parameter));
+            auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
             if (named.shape == machine::StepRowShape::Single)
                 return emitSingleStepOf(named, emitter, steps, index);
@@ -3140,8 +3152,8 @@ namespace
         /// result, a register or a guarded address.
         void emitStepRow(Emission const& emitter, uint32_t index)
         {
-            auto const bindings =
-                emitStepsOf(emitter, stepRow(static_cast<StepRowId>(emitter.parameter)).used(), index);
+            auto const row = chosenStepRow(emitter, index);
+            auto const bindings = emitStepsOf(emitter, row, stepRow(row).used(), index);
             if (bindings.address.has_value())
             {
                 indexedResult(index, *bindings.address);
@@ -3365,147 +3377,6 @@ namespace
         [[nodiscard]] VirtualRegister elementObjectOffset(ValueId base,
                                                           ValueId array,
                                                           VirtualRegister reference);
-
-        /// The address of the vector access at @p index, of @p bytes, as a base register alone, which ld1r,
-        /// ld1 and st1 of a lane take (and every vector access, for uniformity of a guard-page address):
-        /// explicit code's clamped pointer less its bias (accessAddressOf()'s [pointer, #-bias]); a
-        /// guard-page address's sum (indexedAccess()), its operand still one that may fault, so that its
-        /// fault site is recorded.
-        [[nodiscard]] MachineOperand vectorAccessBaseOf(uint32_t index, uint8_t bytes)
-        {
-            auto const immediates = immediatesOf(index);
-            if (auto const& indexed = _indexed[std::to_underlying(operandsOf(index)[0])])
-            {
-                auto access =
-                    indexedAccess(_writer, *indexed, static_cast<uint32_t>(immediates[0]), bytes).operand;
-                if (access.index.kind != machine::RegisterKind::None)
-                {
-                    auto const base = _writer.create(RegisterClass::General);
-                    _writer.emit(
-                        Mnemonic::AddExtendedX,
-                        { _writer.def(base),
-                          machine::RegisterOperand { .name = access.base, .role = machine::OperandRole::Use },
-                          machine::RegisterOperand { .name = access.index,
-                                                     .role = machine::OperandRole::Use },
-                          immediate(UnsignedExtendWord) });
-                    access.base = _machine.name(base);
-                }
-                else if (access.displacement != 0)
-                    access.base = _machine.name(addConstant(_writer,
-                                                            VirtualRegister { access.base.number },
-                                                            static_cast<uint64_t>(access.displacement)));
-                access.index = {};
-                access.displacement = 0;
-                access.extension = machine::IndexExtension::None;
-                return access;
-            }
-            auto const address = std::get<machine::MemoryOperand>(unscaledAccessAddressOf(index));
-            if (address.displacement == 0)
-                return address;
-            auto const base = _writer.create(RegisterClass::General);
-            _writer.emit(
-                Mnemonic::SubImmediateX,
-                { _writer.def(base),
-                  machine::RegisterOperand { .name = address.base, .role = machine::OperandRole::Use },
-                  immediate(-address.displacement),
-                  immediate(0) });
-            return _writer.at(base);
-        }
-
-        /// The memory operand of the vector access at @p index of @p bytes by an unscaled load (ldur q, s,
-        /// d): explicit code's [pointer, #-bias] itself; a guard-page address's base alone
-        /// (vectorAccessBaseOf()).
-        [[nodiscard]] MachineOperand vectorAccessOperandOf(uint32_t index, uint8_t bytes)
-        {
-            if (_indexed[std::to_underlying(operandsOf(index)[0])])
-                return vectorAccessBaseOf(index, bytes);
-            return unscaledAccessAddressOf(index);
-        }
-
-        /// loadVector at @p index: [memory, size, vector_load] (EmitterKind::VectorLoad).
-        void emitVectorLoad(uint32_t index)
-        {
-            using intermediate::VectorLoad;
-            auto const immediates = immediatesOf(index);
-            auto const load = static_cast<VectorLoad>(immediates[2]);
-            auto const result = resultOf(index);
-            /// The extension each extending load's eight bytes take into wider lanes.
-            auto const extension = [&]() -> std::optional<Mnemonic> {
-                switch (load)
-                {
-                    case VectorLoad::Extend8x8S: return Mnemonic::SshllEightHalfwords;
-                    case VectorLoad::Extend8x8U: return Mnemonic::UshllEightHalfwords;
-                    case VectorLoad::Extend16x4S: return Mnemonic::SshllFourWords;
-                    case VectorLoad::Extend16x4U: return Mnemonic::UshllFourWords;
-                    case VectorLoad::Extend32x2S: return Mnemonic::SshllTwoDoublewords;
-                    case VectorLoad::Extend32x2U: return Mnemonic::UshllTwoDoublewords;
-                    default: return std::nullopt;
-                }
-            }();
-            if (extension)
-            {
-                auto const half = _writer.createVector();
-                _writer.emit(Mnemonic::LdurD, { _writer.def(half), vectorAccessOperandOf(index, 8) });
-                _writer.emit(*extension, { _writer.def(result), _writer.use(half) });
-                return;
-            }
-            switch (load)
-            {
-                case VectorLoad::Plain:
-                    _writer.emit(Mnemonic::LdurQ, { _writer.def(result), vectorAccessOperandOf(index, 16) });
-                    return;
-                // A scalar load writes the register's other bits 0.
-                case VectorLoad::Zero32:
-                    _writer.emit(Mnemonic::LdurS, { _writer.def(result), vectorAccessOperandOf(index, 4) });
-                    return;
-                case VectorLoad::Zero64:
-                    _writer.emit(Mnemonic::LdurD, { _writer.def(result), vectorAccessOperandOf(index, 8) });
-                    return;
-                default: break;
-            }
-            // Every other VectorLoad is a splat: one element into every lane, ld1r of its address.
-            auto const splat = [&] {
-                switch (load)
-                {
-                    case VectorLoad::Splat8: return Mnemonic::Ld1rSixteenBytes;
-                    case VectorLoad::Splat16: return Mnemonic::Ld1rEightHalfwords;
-                    case VectorLoad::Splat32: return Mnemonic::Ld1rFourWords;
-                    default: return Mnemonic::Ld1rTwoDoublewords;
-                }
-            }();
-            _writer.emit(
-                splat,
-                { _writer.def(result), vectorAccessBaseOf(index, static_cast<uint8_t>(immediates[1])) });
-        }
-
-        /// loadLane or storeLane at @p index: [memory, size, lane] (EmitterKind::LaneLoad, LaneStore).
-        void emitLaneAccess(EmitterKind kind, uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const size = immediates[1];
-            auto const lane = static_cast<int64_t>(immediates[2]);
-            auto const at = static_cast<std::size_t>(std::countr_zero(size));
-            Require(at < 4); // a lane of 1, 2, 4 or 8 bytes
-            auto const vector = registerOf(operandsOf(index)[1]);
-            auto const address = vectorAccessBaseOf(index, static_cast<uint8_t>(size));
-            if (kind == EmitterKind::LaneStore)
-            {
-                auto const forms = std::to_array({ Mnemonic::St1LaneByte,
-                                                   Mnemonic::St1LaneHalfword,
-                                                   Mnemonic::St1LaneWord,
-                                                   Mnemonic::St1LaneDoubleword });
-                _writer.emit(forms[at], { _writer.use(vector), immediate(lane), address });
-                return;
-            }
-            auto const forms = std::to_array({ Mnemonic::Ld1LaneByte,
-                                               Mnemonic::Ld1LaneHalfword,
-                                               Mnemonic::Ld1LaneWord,
-                                               Mnemonic::Ld1LaneDoubleword });
-            auto const result = resultOf(index);
-            _writer.emit(Mnemonic::OrrSixteenBytes,
-                         { _writer.def(result), _writer.use(vector), _writer.use(vector) });
-            _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), address });
-        }
 
         /// i8x16.shuffle at @p index (shufflePattern()): ShufflePatternTable's cheapest pattern
         /// (selectShuffle()), emitted by the steps of its shape's ShuffleShapeTable row in the pattern's
@@ -4097,9 +3968,6 @@ namespace
                 emitStubCall(static_cast<StubRowId>(emitter.parameter), index);
                 return;
                 // uncovered-end(stub-row-none-yet)
-            case EmitterKind::VectorLoad: emitVectorLoad(index); return;
-            case EmitterKind::LaneLoad:
-            case EmitterKind::LaneStore: emitLaneAccess(emitter.kind, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::HeapBase:
             case EmitterKind::LoadField:

@@ -333,7 +333,6 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std:
 compiler/arm64/Selector.cpp | FunctionSelection::emitFlags | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitTailCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::emitLaneAccess | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitShuffle | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 8 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -344,7 +343,6 @@ compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing 
 compiler/arm64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::rowFor | 1 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::stackAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::startOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::run | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::clampedFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)

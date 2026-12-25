@@ -475,19 +475,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             }
             return names;
         }
-        case EmitterKind::VectorLoad:
-            return { { "LdurQ",
-                       "LdurS",
-                       "LdurD",
-                       "Ld1rSixteenBytes",
-                       "Ld1rEightHalfwords",
-                       "Ld1rFourWords",
-                       "Ld1rTwoDoublewords" } };
-        case EmitterKind::LaneLoad:
-            return { { "OrrSixteenBytes" },
-                     { "Ld1LaneByte", "Ld1LaneHalfword", "Ld1LaneWord", "Ld1LaneDoubleword" } };
-        case EmitterKind::LaneStore:
-            return { { "St1LaneByte", "St1LaneHalfword", "St1LaneWord", "St1LaneDoubleword" } };
         case EmitterKind::Shuffle: return {};
         case EmitterKind::Branch: return { { form }, { alternate } };
         case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
@@ -560,9 +547,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CaughtValue:
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
-        case EmitterKind::VectorLoad:
-        case EmitterKind::LaneLoad:
-        case EmitterKind::LaneStore:
         case EmitterKind::Shuffle:
         case EmitterKind::HeapBase:
         case EmitterKind::LoadField:

@@ -302,11 +302,7 @@ enum class EmitterKind : uint8_t
     /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
     /// (StepInterpreter.hpp).
     Steps,
-    VectorLoad, ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
-                ///< extension.
-    LaneLoad,   ///< loadLane: the vector copied, then ld1 of one lane at the address.
-    LaneStore,  ///< storeLane: st1 of one lane at the address.
-    Shuffle,    ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
+    Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
     HeapBase,    ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
     LoadField,   ///< loadField: an object's heap-bound check (D12), then the field's load.

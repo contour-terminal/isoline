@@ -895,3 +895,87 @@ TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
                 }
     }
 }
+
+TEST_CASE("OperationMeanings.vectorAccessesAgreeWithTheirLanes")
+{
+    // load_vector, load_lane and store_lane (#540) against the lanes as the Wasm spec forms them, byte by
+    // byte, little-endian: each VectorLoad, each lane width and every lane of it.
+    using isoline::compiler::intermediate::VectorLoad;
+    using isoline::compiler::intermediate::VectorLoadTable;
+    auto image = Image {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, image.bytes.size()))
+        image.bytes[index] = static_cast<uint8_t>(0x80U + (index * 7U));
+    auto const* const at = image.bytes.data() + AccessAddress;
+    auto const vectorOf = [](std::array<uint8_t, 16> const& bytes) {
+        auto vector = BitVector { .width = 128 };
+        std::memcpy(&vector.low, bytes.data(), 8);
+        std::memcpy(&vector.high, bytes.data() + 8, 8);
+        return vector;
+    };
+
+    SECTION("load_vector: the bytes, a splat, the low lane zero-extended or eight bytes' lanes widened")
+    {
+        auto const load = rowOf(Operation::LoadVector);
+        CHECK(load.order == MemoryOrder::Plain);
+        CHECK(load.effects.empty());
+        for (auto const& row: VectorLoadTable)
+        {
+            CAPTURE(row.name);
+            auto expected = std::array<uint8_t, 16> {};
+            auto const form = std::to_underlying(row.load);
+            if (row.load == VectorLoad::Plain)
+                std::memcpy(expected.data(), at, 16);
+            else if (row.load >= VectorLoad::Splat8 && row.load <= VectorLoad::Splat64)
+                for (auto const index: std::views::iota(std::size_t { 0 }, expected.size()))
+                    expected[index] = at[index % row.bytes];
+            else if (row.load == VectorLoad::Zero32 || row.load == VectorLoad::Zero64)
+                std::memcpy(expected.data(), at, row.bytes);
+            else
+            {
+                auto const widened = static_cast<unsigned>(form - std::to_underlying(VectorLoad::Extend8x8S));
+                auto const from = std::size_t { 1 } << (widened / 2U);
+                auto const isSigned = widened % 2U == 0;
+                for (auto const lane: std::views::iota(std::size_t { 0 }, 8 / from))
+                {
+                    auto const top = at[(lane * from) + from - 1];
+                    auto const fill = isSigned && (top & 0x80U) != 0 ? uint8_t { 0xFF } : uint8_t { 0 };
+                    for (auto const byte: std::views::iota(std::size_t { 0 }, 2 * from))
+                        expected[(lane * 2 * from) + byte] = byte < from ? at[(lane * from) + byte] : fill;
+                }
+            }
+            auto variables = Variables {};
+            variables[operationVariableOf(0)] = word(AccessAddress);
+            variables[operationVariableOf(ImmediateField::Size)] = word(row.bytes);
+            variables[operationVariableOf(ImmediateField::VectorLoad)] =
+                BitVector { .low = form, .width = 8 };
+            CHECK(resultOf(load, variables, image) == vectorOf(expected));
+        }
+    }
+
+    SECTION("load_lane and store_lane: one lane of 1, 2, 4 or 8 bytes, each lane of the vector")
+    {
+        auto const loadLane = rowOf(Operation::LoadLane);
+        auto const storeLane = rowOf(Operation::StoreLane);
+        CHECK(loadLane.effects.empty());
+        CHECK_FALSE(storeLane.result.has_value());
+        auto vector = std::array<uint8_t, 16> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, vector.size()))
+            vector[index] = static_cast<uint8_t>(0x11U * (index + 1));
+        for (auto const bytes: { std::size_t { 1 }, std::size_t { 2 }, std::size_t { 4 }, std::size_t { 8 } })
+            for (auto const lane: std::views::iota(std::size_t { 0 }, 16 / bytes))
+            {
+                CAPTURE(bytes, lane);
+                auto variables = Variables {};
+                variables[operationVariableOf(0)] = word(AccessAddress);
+                variables[operationVariableOf(1)] = vectorOf(vector);
+                variables[operationVariableOf(ImmediateField::Size)] = word(bytes);
+                variables[operationVariableOf(ImmediateField::Lane)] = word(lane);
+                auto loaded = vector;
+                std::memcpy(loaded.data() + (lane * bytes), at, bytes);
+                CHECK(resultOf(loadLane, variables, image) == vectorOf(loaded));
+                auto stored = image;
+                std::memcpy(stored.bytes.data() + AccessAddress, vector.data() + (lane * bytes), bytes);
+                CHECK(writtenBy(storeLane, variables, image).bytes == stored.bytes);
+            }
+    }
+}

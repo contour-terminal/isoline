@@ -412,7 +412,84 @@ enum class FormTable : uint8_t
     Store, ///< A store's StoreFormTable row (its value's type, immediate 1), the column as Load's.
     LoadRegisterOffset,  ///< A load's LoadFormTable row, its register-offset column.
     StoreRegisterOffset, ///< A store's StoreFormTable row, its register-offset column.
+    /// A loadVector's VectorLoadFormTable row (immediate 2): its load, its extension the alternate.
+    VectorLoad,
+    LaneLoad,  ///< A loadLane's ld1 of a lane of its width (immediate 1: 1, 2, 4 or 8 bytes).
+    LaneStore, ///< A storeLane's st1 of a lane of its width.
 };
+
+/// The rows a loadVector takes by its VectorLoad, from StepRowId::LoadVector on (VectorLoadFormTable).
+enum class VectorLoadShape : uint8_t
+{
+    Whole, ///< ldur q, s or d of its bytes, which writes the register's other bits 0: StepRowId::LoadVector.
+    Splat, ///< ld1r of one element into every lane, from a base register alone: LoadVectorSplat.
+    Extended, ///< ldur d of eight bytes, then their extension into lanes twice as wide: LoadVectorExtend.
+};
+
+/// One VectorLoad's forms and row.
+struct VectorLoadForm
+{
+    intermediate::VectorLoad load; ///< The VectorLoad; equal to the row's index.
+    Mnemonic form;                 ///< Its load (machine::rowForm()).
+    Mnemonic extension;            ///< Its extension of the eight bytes (machine::rowAlternate()), or Brk.
+    VectorLoadShape shape;         ///< Its row.
+};
+
+/// Every VectorLoad's forms and row, in enumerator order (intermediate::VectorLoadTable's).
+inline constexpr auto VectorLoadFormTable = std::to_array<VectorLoadForm>({
+    { intermediate::VectorLoad::Plain, Mnemonic::LdurQ, Mnemonic::Brk, VectorLoadShape::Whole },
+    { intermediate::VectorLoad::Splat8, Mnemonic::Ld1rSixteenBytes, Mnemonic::Brk, VectorLoadShape::Splat },
+    { intermediate::VectorLoad::Splat16,
+      Mnemonic::Ld1rEightHalfwords,
+      Mnemonic::Brk,
+      VectorLoadShape::Splat },
+    { intermediate::VectorLoad::Splat32, Mnemonic::Ld1rFourWords, Mnemonic::Brk, VectorLoadShape::Splat },
+    { intermediate::VectorLoad::Splat64,
+      Mnemonic::Ld1rTwoDoublewords,
+      Mnemonic::Brk,
+      VectorLoadShape::Splat },
+    { intermediate::VectorLoad::Zero32, Mnemonic::LdurS, Mnemonic::Brk, VectorLoadShape::Whole },
+    { intermediate::VectorLoad::Zero64, Mnemonic::LdurD, Mnemonic::Brk, VectorLoadShape::Whole },
+    { intermediate::VectorLoad::Extend8x8S,
+      Mnemonic::LdurD,
+      Mnemonic::SshllEightHalfwords,
+      VectorLoadShape::Extended },
+    { intermediate::VectorLoad::Extend8x8U,
+      Mnemonic::LdurD,
+      Mnemonic::UshllEightHalfwords,
+      VectorLoadShape::Extended },
+    { intermediate::VectorLoad::Extend16x4S,
+      Mnemonic::LdurD,
+      Mnemonic::SshllFourWords,
+      VectorLoadShape::Extended },
+    { intermediate::VectorLoad::Extend16x4U,
+      Mnemonic::LdurD,
+      Mnemonic::UshllFourWords,
+      VectorLoadShape::Extended },
+    { intermediate::VectorLoad::Extend32x2S,
+      Mnemonic::LdurD,
+      Mnemonic::SshllTwoDoublewords,
+      VectorLoadShape::Extended },
+    { intermediate::VectorLoad::Extend32x2U,
+      Mnemonic::LdurD,
+      Mnemonic::UshllTwoDoublewords,
+      VectorLoadShape::Extended },
+});
+
+static_assert(VectorLoadFormTable.size() == std::to_underlying(intermediate::LastVectorLoad) + 1U
+                  && std::ranges::all_of(std::views::iota(std::size_t { 0 }, VectorLoadFormTable.size()),
+                                         [](std::size_t index) {
+                                             return std::to_underlying(VectorLoadFormTable[index].load)
+                                                    == index;
+                                         }),
+              "VectorLoadFormTable must hold one row per VectorLoad, at its enumerator's index");
+
+/// The ld1 of a lane of 1, 2, 4 and 8 bytes, at log2 of the width (FormTable::LaneLoad).
+inline constexpr auto LaneLoadForms = std::to_array(
+    { Mnemonic::Ld1LaneByte, Mnemonic::Ld1LaneHalfword, Mnemonic::Ld1LaneWord, Mnemonic::Ld1LaneDoubleword });
+/// The st1 of a lane of 1, 2, 4 and 8 bytes, at log2 of the width (FormTable::LaneStore).
+inline constexpr auto LaneStoreForms = std::to_array(
+    { Mnemonic::St1LaneByte, Mnemonic::St1LaneHalfword, Mnemonic::St1LaneWord, Mnemonic::St1LaneDoubleword });
 
 /// The value of @p value under @p transform, at @p bits (32 or 64).
 /// @param transform The transform.

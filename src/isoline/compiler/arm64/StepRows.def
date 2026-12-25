@@ -1451,3 +1451,70 @@ ISOLINE_ARM64_STEP_ROW(RefFunc,
 ISOLINE_ARM64_STEP_ROW(RefIsNull,
     instruction(AndsImmediateX, { def(Zero), use(Operand0), imm(RefKindMask) }),
     cset(Equal))
+
+// The vector accesses (#540). load_vector(address) [memory, size, vector_load], load_lane(address, vector) and
+// store_lane(address, vector) [memory, size, lane]: the form FormTable::VectorLoad, LaneLoad or LaneStore gives (the
+// VectorLoad's, the lane's width's). A load's result is made first; a load_vector takes the row of its VectorLoad's
+// shape from LoadVector on (VectorLoadFormTable).
+// - Explicit code's pointer: an unscaled load's address [pointer, #-bias] within ldur's reach (PointerBiasUnscaled),
+//   else the pointer less the bias by a sub immediate first; a base register alone (ld1r, ld1 and st1 of a lane) is
+//   the pointer where its bias is 0, else the pointer less the bias by a sub immediate.
+// - A guard-page address (OperandGuarded), its base and index (Derivation::GuardedBase, GuardedIndex): sum = base +
+//   uxtw(index), its offset added (an add immediate where it encodes, else from a constant's register made after the
+//   sum's), the access of [sum] a fault site, whatever the form.
+#define ISOLINE_ARM64_VECTOR_GUARDED_BASE(Access) \
+    derive(Derivation::GuardedBase, { def(General1), valueOf(Operand0) }).when(OperandGuarded), \
+    derive(Derivation::GuardedIndex, { def(General2), valueOf(Operand0) }).when(OperandGuarded), \
+    instruction(AddExtendedX, { def(General0), use(General1), use(General2), imm(UnsignedExtendWord) }).when(OperandGuarded), \
+    instruction(AddImmediateX, { def(General4), use(General0), selectedOf(SelectedValue::GuardedOffset, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::GuardedOffset, ImmediateTransform::ArithmeticImmediateShift) }).when(OperandGuarded, GuardedOffsetEncodes).unless(GuardedOffsetIsZero), \
+    reserve(General4).when(OperandGuarded).unless(GuardedOffsetIsZero, GuardedOffsetEncodes), \
+    pseudo(Pseudo::MoveConstant, { def(General3), selectedOf(SelectedValue::GuardedOffset), imm(X64) }).when(OperandGuarded).unless(GuardedOffsetIsZero, GuardedOffsetEncodes), \
+    instruction(AddX, { def(General4), use(General0), use(General3) }).when(OperandGuarded).unless(GuardedOffsetIsZero, GuardedOffsetEncodes), \
+    Access(faultSite(memoryAtOffset(General0, 0)), .when(OperandGuarded, GuardedOffsetIsZero)), \
+    Access(faultSite(memoryAtOffset(General4, 0)), .when(OperandGuarded).unless(GuardedOffsetIsZero))
+
+#define ISOLINE_ARM64_VECTOR_UNSCALED_ACCESS(Access) \
+    instruction(SubImmediateX, { def(General0), use(Operand0), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediateShift) }).unless(OperandGuarded, PointerBiasUnscaled), \
+    Access(memoryAtSelected(Operand0, SelectedValue::PointerBias, ImmediateTransform::Negated), .when(PointerBiasUnscaled).unless(OperandGuarded)), \
+    Access(memoryAtOffset(General0, 0), .unless(OperandGuarded, PointerBiasUnscaled)), \
+    ISOLINE_ARM64_VECTOR_GUARDED_BASE(Access)
+
+#define ISOLINE_ARM64_VECTOR_BASE_ACCESS(Access) \
+    instruction(SubImmediateX, { def(General0), use(Operand0), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediateShift) }).unless(OperandGuarded, PointerBiasIsZero), \
+    Access(memoryAtOffset(Operand0, 0), .when(PointerBiasIsZero).unless(OperandGuarded)), \
+    Access(memoryAtOffset(General0, 0), .unless(OperandGuarded, PointerBiasIsZero)), \
+    ISOLINE_ARM64_VECTOR_GUARDED_BASE(Access)
+
+#define ISOLINE_ARM64_VECTOR_LOAD(Address, ...) rowForm({ def(Result), Address }) __VA_ARGS__
+#define ISOLINE_ARM64_VECTOR_HALF(Address, ...) rowForm({ def(Vector0), Address }) __VA_ARGS__
+#define ISOLINE_ARM64_LANE_LOAD(Address, ...) \
+    instruction(OrrSixteenBytes, { def(Result), use(Operand1), use(Operand1) }) __VA_ARGS__, \
+    rowForm({ useDef(Result), immediateOf(2), Address }) __VA_ARGS__
+#define ISOLINE_ARM64_LANE_STORE(Address, ...) rowForm({ use(Operand1), immediateOf(2), Address }) __VA_ARGS__
+
+// ldur q, s or d of the bytes (VectorLoadShape::Whole).
+ISOLINE_ARM64_STEP_ROW(LoadVector,
+    reserve(Result),
+    ISOLINE_ARM64_VECTOR_UNSCALED_ACCESS(ISOLINE_ARM64_VECTOR_LOAD))
+// ld1r of one element into every lane (VectorLoadShape::Splat).
+ISOLINE_ARM64_STEP_ROW(LoadVectorSplat,
+    reserve(Result),
+    ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64_VECTOR_LOAD))
+// ldur d of eight bytes, then their extension into wider lanes, the row's alternate (VectorLoadShape::Extended).
+ISOLINE_ARM64_STEP_ROW(LoadVectorExtend,
+    reserve(Result),
+    reserve(Vector0),
+    ISOLINE_ARM64_VECTOR_UNSCALED_ACCESS(ISOLINE_ARM64_VECTOR_HALF),
+    rowAlternate({ def(Result), use(Vector0) }))
+// The vector copied into the result (orr) once its address is made, then ld1 of the lane into it.
+ISOLINE_ARM64_STEP_ROW(LoadLane, ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64_LANE_LOAD))
+// st1 of the lane.
+ISOLINE_ARM64_STEP_ROW(StoreLane, ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64_LANE_STORE), noResult())
+
+#undef ISOLINE_ARM64_LANE_STORE
+#undef ISOLINE_ARM64_LANE_LOAD
+#undef ISOLINE_ARM64_VECTOR_HALF
+#undef ISOLINE_ARM64_VECTOR_LOAD
+#undef ISOLINE_ARM64_VECTOR_BASE_ACCESS
+#undef ISOLINE_ARM64_VECTOR_UNSCALED_ACCESS
+#undef ISOLINE_ARM64_VECTOR_GUARDED_BASE

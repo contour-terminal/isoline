@@ -370,6 +370,20 @@ TableForms tableFormsOf(FormTable table,
         return { .form = valueFormOf(value).load };
     if (table == FormTable::GlobalStore)
         return { .form = valueFormOf(value).store };
+    if (table == FormTable::VectorLoad)
+    {
+        ISOLINE_PRECONDITION(immediates.size() > 2 && immediates[2] < VectorLoadFormTable.size());
+        auto const& row = VectorLoadFormTable[static_cast<std::size_t>(immediates[2])];
+        return { .form = row.form, .alternate = row.extension };
+    }
+    if (table == FormTable::LaneLoad || table == FormTable::LaneStore)
+    {
+        // A lane of 1, 2, 4 or 8 bytes.
+        ISOLINE_PRECONDITION(immediates.size() > 1 && std::has_single_bit(immediates[1])
+                             && immediates[1] <= 8);
+        auto const at = static_cast<std::size_t>(std::countr_zero(immediates[1]));
+        return { .form = table == FormTable::LaneLoad ? LaneLoadForms[at] : LaneStoreForms[at] };
+    }
     if (table == FormTable::Load || table == FormTable::LoadRegisterOffset || table == FormTable::Store
         || table == FormTable::StoreRegisterOffset)
     {
@@ -413,6 +427,9 @@ TableForms tableFormsOf(FormTable table,
         case FormTable::Store:
         case FormTable::LoadRegisterOffset:
         case FormTable::StoreRegisterOffset:
+        case FormTable::VectorLoad:
+        case FormTable::LaneLoad:
+        case FormTable::LaneStore:
         case FormTable::None: break;
     }
     ISOLINE_INVARIANT(false); // a row of its own forms reads no table

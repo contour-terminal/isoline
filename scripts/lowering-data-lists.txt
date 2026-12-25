@@ -31,8 +31,6 @@ arm64:Jump
 arm64:LeaveFrame
 arm64:LoadContext
 arm64:LoadField
-arm64:LoadLane
-arm64:LoadVector
 arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
@@ -45,7 +43,6 @@ arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:StoreContext
 arm64:StoreField
-arm64:StoreLane
 arm64:Switch
 arm64:TestCast
 arm64:Throw
@@ -116,8 +113,6 @@ arm64:LeaveCheckedFrame
 arm64:LeaveFrame
 arm64:LeaveFrameIntoTailCall
 arm64:LoadContext
-arm64:LoadLane
-arm64:LoadVector
 arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
@@ -128,7 +123,6 @@ arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:StoreContext
-arm64:StoreLane
 arm64:Switch
 arm64:Throw
 arm64:ThrowReference
@@ -158,12 +152,6 @@ x86_64:Jump
 x86_64:LeaveCheckedFrame
 x86_64:LeaveFrame
 x86_64:LoadContext
-x86_64:LoadLane
-x86_64:LoadLaneSse41
-x86_64:LoadVector
-x86_64:LoadVectorAvx2
-x86_64:LoadVectorSse41
-x86_64:LoadVectorSsse3
 x86_64:Poll
 x86_64:PollCountdown
 x86_64:PollStored
@@ -176,8 +164,6 @@ x86_64:ReturnCallReference
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:StoreContext
-x86_64:StoreLane
-x86_64:StoreLaneSse41
 x86_64:Switch
 x86_64:Throw
 x86_64:ThrowReference

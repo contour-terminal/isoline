@@ -13254,3 +13254,2682 @@ TEST_CASE("Arm64Steps.singleStepRowsEmitAsTheLoopDoes")
     }
     CHECK(singles > 0);
 }
+
+namespace
+{
+
+/// The vector accesses (#540): each VectorLoad, load_lane and store_lane of every lane width, explicit, under
+/// guard pages, capped and without the Spectre guard, at offsets an unscaled, a scaled and no access form
+/// reaches.
+constexpr auto VectorAccesses = std::to_array<OldCode>({
+    { "v128.load, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #16 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurQ vf7:d [vg6,-,s1,x0,f0,c-,-16]
+B ?3
+B ?3
+)" },
+    { "v128.load offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #32 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurQ vf7:d [vg6,-,s1,x0,f0,c-,-16]
+B ?3
+B ?3
+)" },
+    { "v128.load, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+LdurQ vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+LdurQ vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+LdurQ vf4:d [vg5,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load, nospectre",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #16 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+LdurQ vf6:d [vg5,-,s1,x0,f0,c-,-16]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load32_zero, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_zero (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurS vf7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "v128.load32_zero offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_zero offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #20 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurS vf7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "v128.load32_zero, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_zero (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+LdurS vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32_zero offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_zero offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+LdurS vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_zero, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_zero (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf7:d [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)" },
+    { "v128.load64_zero offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_zero offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf7:d [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)" },
+    { "v128.load64_zero, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_zero (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+LdurD vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_zero offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_zero offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+LdurD vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_splat, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #1 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #1 #0
+Ld1rSixteenBytes vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_splat offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #17 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #1 #0
+Ld1rSixteenBytes vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_splat, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+Ld1rSixteenBytes vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_splat offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+Ld1rSixteenBytes vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_splat, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+Ld1rSixteenBytes vf4:d [vg5,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_splat offset=16, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+AddImmediateX vg6:d vg5:u #16 #0
+Ld1rSixteenBytes vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_splat, nospectre",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #1 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+SubImmediateX vg7:d vg5:u #1 #0
+Ld1rSixteenBytes vf6:d [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load8_splat offset=16, nospectre",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #17 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+SubImmediateX vg7:d vg5:u #1 #0
+Ld1rSixteenBytes vf6:d [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load16_splat, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #2 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #2 #0
+Ld1rEightHalfwords vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load16_splat offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #18 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #2 #0
+Ld1rEightHalfwords vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load16_splat, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+Ld1rEightHalfwords vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load16_splat offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+Ld1rEightHalfwords vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32_splat, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #4 #0
+Ld1rFourWords vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load32_splat offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #20 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #4 #0
+Ld1rFourWords vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load32_splat, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+Ld1rFourWords vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32_splat offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+Ld1rFourWords vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_splat, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #8 #0
+Ld1rTwoDoublewords vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_splat offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #8 #0
+Ld1rTwoDoublewords vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_splat, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_splat (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+Ld1rTwoDoublewords vf2:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_splat offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load64_splat offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+Ld1rTwoDoublewords vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_s, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_s offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_s, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+LdurD vf3:d [vg4,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_s offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #16 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_s, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg6:d vg1:u vg3:u #2
+LdurD vf5:d [vg6,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf4:d vf5:u
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8x8_s offset=16, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg6:d vg1:u vg3:u #2
+AddImmediateX vg7:d vg6:u #16 #0
+LdurD vf5:d [vg7,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf4:d vf5:u
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8x8_s, nospectre",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+LdurD vf7:d [vg5,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf6:d vf7:u
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load8x8_s offset=16, nospectre",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+LdurD vf7:d [vg5,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf6:d vf7:u
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load8x8_u, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+UshllEightHalfwords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_u offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_u offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+UshllEightHalfwords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_u, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+LdurD vf3:d [vg4,-,s1,x0,f1,c-,0]
+UshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_u offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_u offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #16 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+UshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load16x4_s, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllFourWords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load16x4_s offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllFourWords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load16x4_s, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+LdurD vf3:d [vg4,-,s1,x0,f1,c-,0]
+SshllFourWords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load16x4_s offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #16 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+SshllFourWords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load16x4_u, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+UshllFourWords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load16x4_u offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_u offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+UshllFourWords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load16x4_u, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+LdurD vf3:d [vg4,-,s1,x0,f1,c-,0]
+UshllFourWords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load16x4_u offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load16x4_u offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #16 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+UshllFourWords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32x2_s, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllTwoDoublewords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load32x2_s offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllTwoDoublewords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load32x2_s, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_s (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+LdurD vf3:d [vg4,-,s1,x0,f1,c-,0]
+SshllTwoDoublewords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32x2_s offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #16 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+SshllTwoDoublewords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32x2_u, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #8 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+UshllTwoDoublewords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load32x2_u offset=16, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_u offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #24 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+UshllTwoDoublewords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load32x2_u, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_u (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+LdurD vf3:d [vg4,-,s1,x0,f1,c-,0]
+UshllTwoDoublewords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32x2_u offset=16, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load32x2_u offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #16 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+UshllTwoDoublewords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_lane 3, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #1 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #1 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneByte vf9:ud #3 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_lane 3 offset=16, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=16 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #17 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #1 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneByte vf9:ud #3 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_lane 3, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+OrrSixteenBytes vf4:d vf1:u vf1:u
+Ld1LaneByte vf4:ud #3 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_lane 3 offset=16, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=16 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+OrrSixteenBytes vf5:d vf1:u vf1:u
+Ld1LaneByte vf5:ud #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_lane 3, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+OrrSixteenBytes vf6:d vf1:u vf1:u
+Ld1LaneByte vf6:ud #3 [vg5,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_lane 3 offset=16, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=16 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+AddImmediateX vg6:d vg5:u #16 #0
+OrrSixteenBytes vf7:d vf1:u vf1:u
+Ld1LaneByte vf7:ud #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_lane 3, nospectre",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #1 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+SubImmediateX vg7:d vg6:u #1 #0
+OrrSixteenBytes vf8:d vf1:u vf1:u
+Ld1LaneByte vf8:ud #3 [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load8_lane 3 offset=16, nospectre",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=16 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #17 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+SubImmediateX vg7:d vg6:u #1 #0
+OrrSixteenBytes vf8:d vf1:u vf1:u
+Ld1LaneByte vf8:ud #3 [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load16_lane 5, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load16_lane 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #2 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #2 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneHalfword vf9:ud #5 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load16_lane 5 offset=16, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load16_lane offset=16 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #18 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #2 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneHalfword vf9:ud #5 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load16_lane 5, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load16_lane 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+OrrSixteenBytes vf4:d vf1:u vf1:u
+Ld1LaneHalfword vf4:ud #5 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load16_lane 5 offset=16, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load16_lane offset=16 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+OrrSixteenBytes vf5:d vf1:u vf1:u
+Ld1LaneHalfword vf5:ud #5 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32_lane 2, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load32_lane 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #4 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #4 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneWord vf9:ud #2 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load32_lane 2 offset=16, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load32_lane offset=16 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #20 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #4 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneWord vf9:ud #2 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load32_lane 2, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load32_lane 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+OrrSixteenBytes vf4:d vf1:u vf1:u
+Ld1LaneWord vf4:ud #2 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load32_lane 2 offset=16, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load32_lane offset=16 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+OrrSixteenBytes vf5:d vf1:u vf1:u
+Ld1LaneWord vf5:ud #2 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_lane 1, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #8 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneDoubleword vf9:ud #1 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_lane 1 offset=16, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=16 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #24 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneDoubleword vf9:ud #1 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_lane 1, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+OrrSixteenBytes vf4:d vf1:u vf1:u
+Ld1LaneDoubleword vf4:ud #1 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_lane 1 offset=16, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=16 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+OrrSixteenBytes vf5:d vf1:u vf1:u
+Ld1LaneDoubleword vf5:ud #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store8_lane 3, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #1 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #1 #0
+St1LaneByte vf1:u #3 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store8_lane 3 offset=16, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=16 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #17 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #1 #0
+St1LaneByte vf1:u #3 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store8_lane 3, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+St1LaneByte vf1:u #3 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store8_lane 3 offset=16, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=16 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+St1LaneByte vf1:u #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store16_lane 5, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store16_lane 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #2 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #2 #0
+St1LaneHalfword vf1:u #5 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store16_lane 5 offset=16, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store16_lane offset=16 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #18 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #2 #0
+St1LaneHalfword vf1:u #5 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store16_lane 5, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store16_lane 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+St1LaneHalfword vf1:u #5 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store16_lane 5 offset=16, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store16_lane offset=16 5 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+St1LaneHalfword vf1:u #5 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store32_lane 2, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store32_lane 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #4 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #4 #0
+St1LaneWord vf1:u #2 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store32_lane 2 offset=16, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store32_lane offset=16 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #20 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #4 #0
+St1LaneWord vf1:u #2 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store32_lane 2, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store32_lane 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+St1LaneWord vf1:u #2 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store32_lane 2 offset=16, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store32_lane offset=16 2 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+St1LaneWord vf1:u #2 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store64_lane 1, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #8 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store64_lane 1 offset=16, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=16 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #24 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store64_lane 1, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+St1LaneDoubleword vf1:u #1 [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store64_lane 1 offset=16, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=16 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #0
+St1LaneDoubleword vf1:u #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store64_lane 1, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+St1LaneDoubleword vf1:u #1 [vg5,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store64_lane 1 offset=16, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=16 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+AddImmediateX vg6:d vg5:u #16 #0
+St1LaneDoubleword vf1:u #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store64_lane 1, nospectre",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #8 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+SubImmediateX vg7:d vg6:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.store64_lane 1 offset=16, nospectre",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=16 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #24 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+SubImmediateX vg7:d vg6:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      withoutSpectreGuard },
+    { "v128.load offset=300, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #316 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurQ vf7:d [vg6,-,s1,x0,f0,c-,-16]
+B ?3
+B ?3
+)" },
+    { "v128.load offset=4100, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4116 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurQ vf8:d [vg7,-,s1,x0,f0,c-,-16]
+B ?3
+B ?3
+)" },
+    { "v128.load offset=70000, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #70016 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurQ vf8:d [vg7,-,s1,x0,f0,c-,-16]
+B ?3
+B ?3
+)" },
+    { "v128.load offset=300, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #300 #0
+LdurQ vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load offset=4100, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+MoveConstant vg5:d #4100 #1
+AddX vg4:d vg3:u vg5:u
+LdurQ vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load offset=70000, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+MoveConstant vg5:d #70000 #1
+AddX vg4:d vg3:u vg5:u
+LdurQ vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load offset=300, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+AddImmediateX vg6:d vg5:u #300 #0
+LdurQ vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load offset=4100, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+MoveConstant vg7:d #4100 #1
+AddX vg6:d vg5:u vg7:u
+LdurQ vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load offset=70000, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+MoveConstant vg7:d #70000 #1
+AddX vg6:d vg5:u vg7:u
+LdurQ vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_splat offset=300, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #301 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg8:d vg6:u #1 #0
+Ld1rSixteenBytes vf7:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_splat offset=4100, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4101 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg9:d vg7:u #1 #0
+Ld1rSixteenBytes vf8:d [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_splat offset=70000, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #70001 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg9:d vg7:u #1 #0
+Ld1rSixteenBytes vf8:d [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_splat offset=300, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+AddImmediateX vg4:d vg3:u #300 #0
+Ld1rSixteenBytes vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_splat offset=4100, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+MoveConstant vg5:d #4100 #1
+AddX vg4:d vg3:u vg5:u
+Ld1rSixteenBytes vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_splat offset=70000, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg3:d vg1:u vg0:u #2
+MoveConstant vg5:d #70000 #1
+AddX vg4:d vg3:u vg5:u
+Ld1rSixteenBytes vf2:d [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_splat offset=300, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+AddImmediateX vg6:d vg5:u #300 #0
+Ld1rSixteenBytes vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_splat offset=4100, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+MoveConstant vg7:d #4100 #1
+AddX vg6:d vg5:u vg7:u
+Ld1rSixteenBytes vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_splat offset=70000, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8_splat offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg1:u vg3:u #2
+MoveConstant vg7:d #70000 #1
+AddX vg6:d vg5:u vg7:u
+Ld1rSixteenBytes vf4:d [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8x8_s offset=300, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #308 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf8:d [vg6,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf7:d vf8:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_s offset=4100, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4108 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurD vf9:d [vg7,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf8:d vf9:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_s offset=70000, -",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #70008 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurD vf9:d [vg7,-,s1,x0,f0,c-,-8]
+SshllEightHalfwords vf8:d vf9:u
+B ?3
+B ?3
+)" },
+    { "v128.load8x8_s offset=300, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+AddImmediateX vg5:d vg4:u #300 #0
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_s offset=4100, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+MoveConstant vg6:d #4100 #1
+AddX vg5:d vg4:u vg6:u
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_s offset=70000, guard",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg4:d vg1:u vg0:u #2
+MoveConstant vg6:d #70000 #1
+AddX vg5:d vg4:u vg6:u
+LdurD vf3:d [vg5,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf2:d vf3:u
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8x8_s offset=300, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg6:d vg1:u vg3:u #2
+AddImmediateX vg7:d vg6:u #300 #0
+LdurD vf5:d [vg7,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf4:d vf5:u
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8x8_s offset=4100, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=4100 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg6:d vg1:u vg3:u #2
+MoveConstant vg8:d #4100 #1
+AddX vg7:d vg6:u vg8:u
+LdurD vf5:d [vg7,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf4:d vf5:u
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8x8_s offset=70000, capped",
+      SelectionRowId::LoadVector,
+      R"((module (memory 1) (func (param i32) (result v128) (v128.load8x8_s offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg6:d vg1:u vg3:u #2
+MoveConstant vg8:d #70000 #1
+AddX vg7:d vg6:u vg8:u
+LdurD vf5:d [vg7,-,s1,x0,f1,c-,0]
+SshllEightHalfwords vf4:d vf5:u
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_lane 3 offset=300, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=300 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #301 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #1 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneByte vf9:ud #3 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_lane 3 offset=4100, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=4100 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #4101 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #1 #0
+OrrSixteenBytes vf10:d vf1:u vf1:u
+Ld1LaneByte vf10:ud #3 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_lane 3 offset=70000, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=70000 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #70001 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #1 #0
+OrrSixteenBytes vf10:d vf1:u vf1:u
+Ld1LaneByte vf10:ud #3 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load8_lane 3 offset=300, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=300 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #300 #0
+OrrSixteenBytes vf5:d vf1:u vf1:u
+Ld1LaneByte vf5:ud #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_lane 3 offset=4100, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=4100 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #4100 #1
+AddX vg4:d vg3:u vg5:u
+OrrSixteenBytes vf6:d vf1:u vf1:u
+Ld1LaneByte vf6:ud #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_lane 3 offset=70000, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=70000 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #70000 #1
+AddX vg4:d vg3:u vg5:u
+OrrSixteenBytes vf6:d vf1:u vf1:u
+Ld1LaneByte vf6:ud #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load8_lane 3 offset=300, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=300 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+AddImmediateX vg6:d vg5:u #300 #0
+OrrSixteenBytes vf7:d vf1:u vf1:u
+Ld1LaneByte vf7:ud #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_lane 3 offset=4100, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=4100 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #4100 #1
+AddX vg6:d vg5:u vg7:u
+OrrSixteenBytes vf8:d vf1:u vf1:u
+Ld1LaneByte vf8:ud #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load8_lane 3 offset=70000, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load8_lane offset=70000 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #70000 #1
+AddX vg6:d vg5:u vg7:u
+OrrSixteenBytes vf8:d vf1:u vf1:u
+Ld1LaneByte vf8:ud #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load64_lane 1 offset=300, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=300 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #308 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+OrrSixteenBytes vf9:d vf1:u vf1:u
+Ld1LaneDoubleword vf9:ud #1 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_lane 1 offset=4100, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=4100 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #4108 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #8 #0
+OrrSixteenBytes vf10:d vf1:u vf1:u
+Ld1LaneDoubleword vf10:ud #1 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_lane 1 offset=70000, -",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=70000 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #70008 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #8 #0
+OrrSixteenBytes vf10:d vf1:u vf1:u
+Ld1LaneDoubleword vf10:ud #1 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.load64_lane 1 offset=300, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=300 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #300 #0
+OrrSixteenBytes vf5:d vf1:u vf1:u
+Ld1LaneDoubleword vf5:ud #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_lane 1 offset=4100, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=4100 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #4100 #1
+AddX vg4:d vg3:u vg5:u
+OrrSixteenBytes vf6:d vf1:u vf1:u
+Ld1LaneDoubleword vf6:ud #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_lane 1 offset=70000, guard",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=70000 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #70000 #1
+AddX vg4:d vg3:u vg5:u
+OrrSixteenBytes vf6:d vf1:u vf1:u
+Ld1LaneDoubleword vf6:ud #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.load64_lane 1 offset=300, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=300 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+AddImmediateX vg6:d vg5:u #300 #0
+OrrSixteenBytes vf7:d vf1:u vf1:u
+Ld1LaneDoubleword vf7:ud #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load64_lane 1 offset=4100, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=4100 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #4100 #1
+AddX vg6:d vg5:u vg7:u
+OrrSixteenBytes vf8:d vf1:u vf1:u
+Ld1LaneDoubleword vf8:ud #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.load64_lane 1 offset=70000, capped",
+      SelectionRowId::LoadLane,
+      R"((module (memory 1) (func (param i32 v128) (result v128) (v128.load64_lane offset=70000 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #70000 #1
+AddX vg6:d vg5:u vg7:u
+OrrSixteenBytes vf8:d vf1:u vf1:u
+Ld1LaneDoubleword vf8:ud #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store8_lane 3 offset=300, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=300 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #301 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #1 #0
+St1LaneByte vf1:u #3 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store8_lane 3 offset=4100, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=4100 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #4101 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #1 #0
+St1LaneByte vf1:u #3 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store8_lane 3 offset=70000, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=70000 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #70001 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #1 #0
+St1LaneByte vf1:u #3 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store8_lane 3 offset=300, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=300 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #300 #0
+St1LaneByte vf1:u #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store8_lane 3 offset=4100, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=4100 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #4100 #1
+AddX vg4:d vg3:u vg5:u
+St1LaneByte vf1:u #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store8_lane 3 offset=70000, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=70000 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #70000 #1
+AddX vg4:d vg3:u vg5:u
+St1LaneByte vf1:u #3 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store8_lane 3 offset=300, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=300 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+AddImmediateX vg6:d vg5:u #300 #0
+St1LaneByte vf1:u #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store8_lane 3 offset=4100, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=4100 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #4100 #1
+AddX vg6:d vg5:u vg7:u
+St1LaneByte vf1:u #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store8_lane 3 offset=70000, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store8_lane offset=70000 3 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #70000 #1
+AddX vg6:d vg5:u vg7:u
+St1LaneByte vf1:u #3 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store64_lane 1 offset=300, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=300 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #308 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store64_lane 1 offset=4100, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=4100 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #4108 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store64_lane 1 offset=70000, -",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=70000 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+MoveConstant vg6:d #70008 #1
+AddX vg4:d vg6:u vg5:u
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg4:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #8 #0
+St1LaneDoubleword vf1:u #1 [vg9,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "v128.store64_lane 1 offset=300, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=300 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #300 #0
+St1LaneDoubleword vf1:u #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store64_lane 1 offset=4100, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=4100 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #4100 #1
+AddX vg4:d vg3:u vg5:u
+St1LaneDoubleword vf1:u #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store64_lane 1 offset=70000, guard",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=70000 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+MoveConstant vg5:d #70000 #1
+AddX vg4:d vg3:u vg5:u
+St1LaneDoubleword vf1:u #1 [vg4,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      guardPageLayout },
+    { "v128.store64_lane 1 offset=300, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=300 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+AddImmediateX vg6:d vg5:u #300 #0
+St1LaneDoubleword vf1:u #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store64_lane 1 offset=4100, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=4100 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #4100 #1
+AddX vg6:d vg5:u vg7:u
+St1LaneDoubleword vf1:u #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+    { "v128.store64_lane 1 offset=70000, capped",
+      SelectionRowId::StoreLane,
+      R"((module (memory 1) (func (param i32 v128) (v128.store64_lane offset=70000 1 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrSixteenBytes vf1:d pf0:u pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+MoveConstant vg7:d #70000 #1
+AddX vg6:d vg5:u vg7:u
+St1LaneDoubleword vf1:u #1 [vg6,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      cappedLayout },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.vectorAccessesEmitTheOldCode")
+{
+    checkOldCode(VectorAccesses);
+}

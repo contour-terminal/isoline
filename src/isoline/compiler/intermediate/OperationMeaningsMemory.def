@@ -306,3 +306,67 @@ ISOLINE_TRAPPING_OPERATION_MEANING(TestCast, 768, HeapCorrupted, ([](auto& build
         meaning::bitAnd(isObject, passesHeapBound(address, build.constant(garbagecollection::ObjectHeaderBytes, 64))));
     return trappingTerms(truthOf(passes), corrupt);
 }))
+
+// The vector accesses (#540), of memory as load and store read and write it; the lanes count from the lowest bytes.
+
+// load_vector(address) [memory, size, vector_load]: what its VectorLoad does with the bytes at the address: the
+// sixteen (Plain); one element of `size` bytes in every lane (Splat8 … Splat64); 4 or 8 bytes in the lowest lane, 0
+// above (Zero32, Zero64); eight bytes, each lane of them sign- or zero-extended into a lane twice as wide
+// (Extend8x8S … Extend32x2U).
+ISOLINE_OPERATION_MEANING(LoadVector, 320, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const kind = build.variable(operationVariableOf(ImmediateField::VectorLoad), 8);
+    auto value = meaning::load(address, 16);
+    for (auto const& row: VectorLoadTable | std::views::drop(1))
+    {
+        auto const loaded = meaning::load(address, row.bytes);
+        auto result = meaning::zeroExtend(loaded, 128);
+        if (row.load >= VectorLoad::Splat8 && row.load <= VectorLoad::Splat64)
+            result = meaning::perLane(128, static_cast<uint8_t>(row.bytes * 8U), [&](unsigned) { return loaded; });
+        else if (row.load >= VectorLoad::Extend8x8S)
+        {
+            auto const form = static_cast<unsigned>(std::to_underlying(row.load) - std::to_underlying(VectorLoad::Extend8x8S));
+            auto const from = static_cast<uint8_t>(8U << (form / 2U));
+            auto const isSigned = form % 2U == 0;
+            result = meaning::perLane(128, static_cast<uint8_t>(from * 2U), [&](unsigned lane) {
+                auto const narrow = meaning::lane(loaded, lane, from);
+                return isSigned ? meaning::signExtend(narrow, static_cast<uint8_t>(from * 2U))
+                                : meaning::zeroExtend(narrow, static_cast<uint8_t>(from * 2U));
+            });
+        }
+        value = meaning::ifThenElse(meaning::equal(kind, build.constant(std::to_underlying(row.load), 8)), result, value);
+    }
+    return operationTerms(value);
+}))
+
+// load_lane(address, vector) [memory, size, lane]: the vector, its lane of `size` bytes the bytes at the address.
+ISOLINE_OPERATION_MEANING(LoadLane, 96, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const vector = build.variable(operationVariableOf(1), 128);
+    auto const size = sizeImmediate(build);
+    auto const lane = meaning::zeroExtend(build.variable(operationVariableOf(ImmediateField::Lane), 64), 128);
+    auto value = vector;
+    for (auto const bytes: std::span(AccessSizes).first(4))
+    {
+        auto const shift = meaning::mul(lane, build.constant(bytes * 8U, 128));
+        auto const mask = meaning::shl(build.constant(bytes == 8 ? ~uint64_t { 0 } : (uint64_t { 1 } << (bytes * 8U)) - 1U, 128), shift);
+        auto const inserted = meaning::bitOr(meaning::bitAnd(vector, meaning::bitNot(mask)),
+                                             meaning::shl(meaning::zeroExtend(meaning::load(address, bytes), 128), shift));
+        value = meaning::ifThenElse(sizeIs(size, bytes), inserted, value);
+    }
+    return operationTerms(value);
+}))
+
+// store_lane(address, vector) [memory, size, lane]: the vector's lane of `size` bytes at the address.
+ISOLINE_OPERATION_MEANING(StoreLane, 64, ([](auto& build) {
+    auto const address = build.variable(operationVariableOf(0), 64);
+    auto const vector = build.variable(operationVariableOf(1), 128);
+    auto const size = sizeImmediate(build);
+    auto const lane = meaning::zeroExtend(build.variable(operationVariableOf(ImmediateField::Lane), 64), 128);
+    auto terms = noTerms(build);
+    for (auto const bytes: std::span(AccessSizes).first(4))
+        terms = withEffect(terms, meaning::storeWhen(sizeIs(size, bytes), address,
+                                                     meaning::extract(meaning::lshr(vector, meaning::mul(lane, build.constant(bytes * 8U, 128))),
+                                                                      static_cast<uint8_t>((bytes * 8U) - 1U), 0)));
+    return terms;
+}))
