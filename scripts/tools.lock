@@ -371,17 +371,17 @@ component.cut.features = wasm3,-gc,threads,wide-arithmetic,compact-imports,custo
 
 # Mull (docs/mutation-testing.md): mutation testing, run natively on Apple silicon. Its runner (and reporter), and the
 # IR frontend plugin the instrumented build loads, built for LLVM 23. Mull's Linux releases are packages (.deb, .rpm),
-# not archives, so only aarch64-macos is pinned here. The SHA-256 were verified by scripts/fetch-tools.py on 2026-12-10.
-mull.version = 0.39.1
+# not archives, so only aarch64-macos is pinned here. The SHA-256 were verified by download on 2026-12-25.
+mull.version = 0.40.0
 mull.url = https://github.com/mull-project/mull/releases/download/{version}/{archive}
-mull.archive.aarch64-macos = Mull-{version}-macOS-aarch64-26.7.2.zip
+mull.archive.aarch64-macos = Mull-{version}-macOS-aarch64-26.7.3.zip
 mull.executable.aarch64-macos = bin/mull-runner
-mull.sha256.aarch64-macos = 2ffeb4d0d91199c4c7588b26f018e70a057b2fd784f01421bcbdea0592106e3b
-mull-ir-frontend.version = 0.39.1
+mull.sha256.aarch64-macos = c977e08803195abc647dab0aff98eb924ca3d3f7627b070306e0adfe29223330
+mull-ir-frontend.version = 0.40.0
 mull-ir-frontend.url = https://github.com/mull-project/mull/releases/download/{version}/{archive}
-mull-ir-frontend.archive.aarch64-macos = Mull-23-{version}-LLVM-23.1.4-macOS-aarch64-26.7.2.zip
+mull-ir-frontend.archive.aarch64-macos = Mull-23-{version}-LLVM-23.1.7-macOS-aarch64-26.7.3.zip
 mull-ir-frontend.executable.aarch64-macos = lib/mull-ir-frontend-23
-mull-ir-frontend.sha256.aarch64-macos = 73521db507f6483b01cb72a263f7c3079164b34c77a771fbc873d87df7ba04bd
+mull-ir-frontend.sha256.aarch64-macos = f06028620ea2bc3ca1513d2e3d060a27b22857becc86daedfbbdf0bf895ae94d
 
 # WASI 0.3's WIT (wit/wasi/<release>/, docs/conformance.md): WebAssembly/WASI's proposals/<package>/wit/*.wit at the
 # commit the tag v0.3.2 names, vendored verbatim by scripts/vendor-wasi-wit.py from GitHub's archive of the commit.

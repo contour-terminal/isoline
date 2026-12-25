@@ -19,7 +19,7 @@ the cross tree of [cross-compiling.md](cross-compiling.md) — a route not yet r
 
 ### Tools
 
-Mull 0.39.1 is pinned in `scripts/tools.lock` (`mull`: `mull-runner`; `mull-ir-frontend`: the LLVM 23 plugin),
+Mull 0.40.0 is pinned in `scripts/tools.lock` (`mull`: `mull-runner`; `mull-ir-frontend`: the LLVM 23 plugin),
 fetched and checked by `python3 -I scripts/fetch-tools.py --tool mull` and `--tool mull-ir-frontend`. Only
 aarch64-macos is pinned: Mull's Linux releases are packages, not archives. The compiler must be the LLVM major the
 plugin was built for, 23 (Homebrew's `llvm@23`, 23.1.6 here); Apple Clang cannot load it.
