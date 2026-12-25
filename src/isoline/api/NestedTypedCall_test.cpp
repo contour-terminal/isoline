@@ -83,6 +83,12 @@ using isoline::api::testing::onSettledStack;
 namespace
 {
 
+/// Where a host frame publishes the room it took with ISOLINE_NESTED_TEST_ALLOCA. An alloca whose address
+/// never escapes may be dropped at -O2 (Clang drops it, a volatile store into it notwithstanding), and the
+/// frame then takes none of the native stack a stack case measures: the address escapes here, so the room is
+/// kept.
+std::byte volatile* volatile publishedRoom = nullptr;
+
 /// The ping-pong guest. The host's h(k) calls down(k - 1) back and adds one to what it returns, so that
 /// down(k) is k after k hops, guest to host to guest; run(n) calls h(1) n times, one hop each. The other
 /// exports are what a host calls back into, or calls h a way of their own.
@@ -830,6 +836,7 @@ TEST_CASE("NestedTypedCall.recursionEndsAtTheNativeStack", "[typed-host]")
         auto const script = [](Rig& rig, Caller const& caller, uint32_t argument) {
             auto volatile* const room = static_cast<std::byte*>(ISOLINE_NESTED_TEST_ALLOCA(Room));
             *room = std::byte { 1 };
+            publishedRoom = room;
             auto const nested = rig.reenter(caller, "down", argument - 1);
             if (!nested)
             {
@@ -1100,6 +1107,7 @@ TEST_CASE("NestedTypedCall.eachRefusalAloneTakesTheCheckedPathWithTheSameResult"
             auto const script = [](Rig& rig, Caller const& caller, uint32_t argument) {
                 auto volatile* const room = static_cast<std::byte*>(ISOLINE_NESTED_TEST_ALLOCA(Room));
                 *room = std::byte { 1 };
+                publishedRoom = room;
                 return rig.reenter(caller, "down", argument - 1).transform([](uint32_t value) {
                     return value + 1;
                 });
