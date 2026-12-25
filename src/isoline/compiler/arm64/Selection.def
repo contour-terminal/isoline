@@ -338,11 +338,11 @@ ISOLINE_ARM64_SELECTION(ThrowReference,     ThrowReference,    Any,             
 ISOLINE_ARM64_SELECTION(Trap,               Trap,              Any,                    Baseline, 1,  special(Trap))
 
 // Vectors (P5b Tasks 25 and 26): constants (a modified immediate, else the module pool's: D11), shuffles
-// (ShufflePatternTable: D12), lanes, memory, canonicalizeNanVector, relaxed SIMD's production rows and fused
-// multiply-adds (D14), and below, SimdOperations.def's rows.
+// (ShufflePatternTable: D12, each shape steps by ShuffleShapeTable), lanes, memory, canonicalizeNanVector, relaxed
+// SIMD's production rows and fused multiply-adds (D14), and below, SimdOperations.def's rows.
 ISOLINE_ARM64_SELECTION(V128Const, V128Const, Any, Baseline, 2, steps(arm64::StepRowId::V128Const))
-ISOLINE_ARM64_SELECTION(ShuffleOfShuffle, Shuffle, ShuffleOfShuffle, Baseline, 2, special(Shuffle))
-ISOLINE_ARM64_SELECTION(Shuffle, Shuffle, Any, Baseline, 2, special(Shuffle))
+ISOLINE_ARM64_SELECTION(ShuffleOfShuffle, Shuffle, ShuffleOfShuffle, Baseline, 2, shufflePattern())
+ISOLINE_ARM64_SELECTION(Shuffle, Shuffle, Any, Baseline, 2, shufflePattern())
 ISOLINE_ARM64_SELECTION(ExtractLane, ExtractLane, Any, Baseline, 1, steps(arm64::StepRowId::ExtractLane))
 ISOLINE_ARM64_SELECTION(ReplaceLane, ReplaceLane, Any, Baseline, 2, steps(arm64::StepRowId::ReplaceLane))
 ISOLINE_ARM64_SELECTION(LoadVector, LoadVector, Any, Baseline, 2, special(VectorLoad))

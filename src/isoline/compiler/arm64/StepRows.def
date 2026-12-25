@@ -622,6 +622,30 @@ ISOLINE_ARM64_STEP_ROW(V128Const,
     instruction(Mnemonic::VectorModifiedImmediate, { def(Result), immediateOf(0) }).when(ImmediateEncodes),
     pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateOf(0), immediateOf(1) }).unless(ImmediateEncodes))
 
+// i8x16.shuffle (P5b Decision D12): ShufflePatternTable's cheapest row (selectShuffle()), each shape one row here
+// (ShuffleShapeTable) in the pattern's form (the row form). Operand0 and Operand1 are the match's first and second
+// operands, Operand2 and Operand3 the shuffle's own; immediate 0 is the match's parameter (dup's lane, ext's byte
+// offset, the lane ins writes), 1 the lane ins reads, 2 and 3 tbl's indices, its low and high doubleword
+// (shuffleImmediatesOf()). An insert copies its first operand, then writes the lane; a table's indices are a pool
+// constant (Pseudo::LoadVectorConstant), made after the result's register (reserve()). tbl of two reads the pair
+// v30/v31, the shuffle's operands in order, by the form's fixed constraints: the second after the explicit operands.
+ISOLINE_ARM64_STEP_ROW(ShuffleCopy, rowForm({ def(Result), use(Operand0), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(ShuffleDup, rowForm({ def(Result), use(Operand0), immediateOf(0) }))
+ISOLINE_ARM64_STEP_ROW(ShufflePair, rowForm({ def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(ShuffleExt, rowForm({ def(Result), use(Operand0), use(Operand1), immediateOf(0) }))
+ISOLINE_ARM64_STEP_ROW(ShuffleReverse, rowForm({ def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(ShuffleInsert,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand0), use(Operand0) }),
+    rowForm({ useDef(Result), immediateOf(0), use(Operand1), immediateOf(1) }))
+ISOLINE_ARM64_STEP_ROW(ShuffleTableOne,
+    reserve(Result),
+    pseudo(Pseudo::LoadVectorConstant, { def(Vector0), immediateOf(2), immediateOf(3) }),
+    rowForm({ def(Result), use(Operand0), use(Vector0) }))
+ISOLINE_ARM64_STEP_ROW(ShuffleTableTwo,
+    reserve(Result),
+    pseudo(Pseudo::LoadVectorConstant, { def(Vector0), immediateOf(2), immediateOf(3) }),
+    rowForm({ def(Result), use(Operand2), use(Vector0), use(Operand3) }))
+
 // The vector sequences (P5b Task 25, folded in from VectorSequences.def): the Wasm SIMD operations NEON has no one
 // instruction for, each a short program over the operation's operands, its result and a few temporaries. A
 // 64-bit constant no immediate holds (a lane mask, a canonical NaN) is a row constant (rowConstant()), moved into

@@ -769,6 +769,9 @@ against the sixteen lane indices; the cheapest match wins and a tie goes to the 
 `zip2`, `uzp1`/`uzp2`, `trn1`/`trn2` at each lane width, `ext`, the `rev`s, `ins` of a word, halfword or byte, and
 `tbl` of one register; `tbl` of two registers takes the fixed pair v30/v31 (`RegisterListBase`), both operands
 moved there, and matches every shuffle, so every shuffle selects (`Arm64Simd.shufflePatternsMatchTheKernel`).
+Both targets emit the chosen row as data (#537): x86-64 by its shape's sequence template or step row, arm64 by its
+shape's row of `arm64/StepRows.def` (`ShuffleShapeTable`) in the pattern's form, of the match's operands and
+immediates (its parameter, and `tbl`'s indices as a pool constant).
 
 **Constant pools** (D11). Zero is `pxor`/`movi`, all ones `pcmpeqd`/`mvni`, and on arm64 any value a vector
 modified immediate writes is one `movi`/`mvni`/`fmov` (`arm64/VectorModifiedImmediates.def`, generated and checked

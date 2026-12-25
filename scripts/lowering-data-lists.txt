@@ -196,8 +196,6 @@ arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:SharedMemorySize
-arm64:Shuffle
-arm64:ShuffleOfShuffle
 arm64:Store
 arm64:StoreContext
 arm64:StoreField

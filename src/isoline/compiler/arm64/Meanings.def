@@ -1055,6 +1055,18 @@ ISOLINE_ARM64_MEANING(TblOneRegister, 113, ([](auto& build) {
     auto const table = sourceOf(build, 1, 128);
     return writes(meaning::lanewise(sourceOf(build, 2, 128), 8, [&](auto index) { return meaning::byteAt(table, index); }));
 }))
+// tbl v.16b, { v<n>.16b, v<n+1>.16b }, v.16b: per byte, byte i of the pair's 32 (the table register, operand 1, its
+// bytes 0 … 15; the next register, 16 … 31), 0 for an index of 32 or more. The instruction reads the next register
+// without naming it: it is operand 3, after the explicit operands, where the selector passes it to the register
+// allocator (the fixed pair v30/v31, its second v31).
+ISOLINE_ARM64_MEANING(TblTwoRegisters, 260, ([](auto& build) {
+    auto const low = sourceOf(build, 1, 128);
+    auto const high = sourceOf(build, 3, 128);
+    auto const sixteen = build.constant(16, 8);
+    return writes(meaning::lanewise(sourceOf(build, 2, 128), 8, [&](auto index) {
+        return meaning::bitOr(meaning::byteAt(low, index), meaning::byteAt(high, meaning::sub(index, sixteen)));
+    }));
+}))
 ISOLINE_ARM64_MEANING(UaddlpEightHalfwords, 48, ([](auto& build) {
     auto const source = sourceOf(build, 1, 128);
     return writes(meaning::perLane(128, 16, [&](unsigned lane) {

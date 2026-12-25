@@ -8,7 +8,8 @@ the step form, and gives every row a meaning. Three lists say how far that has c
   [emitter]   rows that still name an emitter written in C++: anything but steps(), nothing(), stubCall() (a stub
               call by its StubRows.def row, #528's E6) and the step data a target already had (x86-64's
               vectorSequence, vexSequence, evexSequence and vectorChoice, and shufflePattern, ShufflePatterns.def's
-              rows by ShuffleShapeTable: a sequence template or a step row; arm64's sequence).
+              rows by ShuffleShapeTable: a sequence template or a step row; arm64's sequence, and shufflePattern,
+              its ShufflePatterns.def's rows by its ShuffleShapeTable: a step row each).
   [meaning]   rows whose root operation has no row in intermediate/OperationMeanings.def or the per-stage files it
               includes (OperationMeaningsSimd.def, …Float.def, …Atomic.def, …Memory.def, …Control.def); any row
               macro counts, a relaxed operation's ISOLINE_RELAXED_OPERATION_MEANING (one per choice) among them.
@@ -47,7 +48,7 @@ TARGETS = {
                {"steps", "nothing", "stubCall", "vectorSequence", "vexSequence", "evexSequence", "vectorChoice",
                 "shufflePattern"}),
     "arm64": (pathlib.Path("src/isoline/compiler/arm64/Selection.def"), "ISOLINE_ARM64_SELECTION",
-              {"steps", "nothing", "stubCall", "sequence"}),
+              {"steps", "nothing", "stubCall", "sequence", "shufflePattern"}),
 }
 
 # Per target: its table of Derive step providers, and the macro of a row (Name, Effect, "meaning").

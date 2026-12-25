@@ -3478,73 +3478,50 @@ namespace
             _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), address });
         }
 
-        /// i8x16.shuffle at @p index, by ShufflePatternTable's cheapest pattern (EmitterKind::Shuffle).
+        /// i8x16.shuffle at @p index (shufflePattern()): ShufflePatternTable's cheapest pattern
+        /// (selectShuffle()), emitted by the steps of its shape's ShuffleShapeTable row in the pattern's
+        /// form, of the match's operands and immediates (shuffleImmediatesOf()). A folded inner shuffle
+        /// (ShuffleOfShuffle) is composed into this one: each lane the inner lane it reads, of the inner
+        /// shuffle's operands.
         void emitShuffle(uint32_t index)
         {
-            // A folded inner shuffle (ShuffleOfShuffle) is composed into this one: each lane the inner lane
-            // it reads, of the inner shuffle's operands.
             auto const inner = innerShuffleOf(index);
             auto const isComposed = inner && _coverage[*inner] == Coverage::Folded;
             auto const lanes = shuffleLanesOf(index, isComposed ? inner : std::nullopt);
             auto const match = selectShuffle(lanes);
-            auto const& row = ShufflePatternTable[std::to_underlying(match.pattern)];
+            auto const& pattern = ShufflePatternTable[std::to_underlying(match.pattern)];
+            auto const& steps = stepRow(shuffleShapeRow(pattern.shape).stepRow);
             auto const operands = operandsOf(isComposed ? *inner : index);
-            auto const first = use(operands[match.first]);
-            auto const second = use(operands[match.second]);
-            auto const result = resultOf(index);
-            // The table's indices, a pool constant: of one operand's bytes, or of both.
-            auto const indices = [&](uint8_t less) {
-                auto words = std::array<uint64_t, 2> {};
-                for (auto const [position, lane]: core::views::enumerate(lanes))
-                    words[static_cast<std::size_t>(position) / 8] |=
-                        uint64_t { static_cast<uint8_t>(lane - less) }
-                        << (8 * (static_cast<std::size_t>(position) % 8));
-                auto const reg = _writer.createVector();
-                _writer.emit(Pseudo::LoadVectorConstant,
-                             { _writer.def(reg),
-                               immediate(static_cast<int64_t>(words[0])),
-                               immediate(static_cast<int64_t>(words[1])) });
-                return reg;
-            };
-            switch (row.shape)
-            {
-                case ShuffleShape::Copy:
-                    _writer.emit(row.form, { _writer.def(result), first, first });
-                    return;
-                case ShuffleShape::Dup:
-                    _writer.emit(row.form, { _writer.def(result), first, immediate(match.parameter) });
-                    return;
-                case ShuffleShape::Ext:
-                    _writer.emit(row.form,
-                                 { _writer.def(result), first, second, immediate(match.parameter) });
-                    return;
-                case ShuffleShape::Rev16:
-                case ShuffleShape::Rev32:
-                case ShuffleShape::Rev64: _writer.emit(row.form, { _writer.def(result), first }); return;
-                case ShuffleShape::Insert:
-                    _writer.emit(Mnemonic::OrrSixteenBytes, { _writer.def(result), first, first });
-                    _writer.emit(row.form,
-                                 { _writer.useDef(result),
-                                   immediate(match.parameter),
-                                   second,
-                                   immediate(match.sourceLane) });
-                    return;
-                case ShuffleShape::TableOne: {
-                    auto const table = indices(static_cast<uint8_t>(match.first * 16));
-                    _writer.emit(row.form, { _writer.def(result), first, _writer.use(table) });
-                }
-                    return;
-                case ShuffleShape::TableTwo: {
-                    // The pair v30/v31 by the row's fixed constraints: the first operand fixed to v30, the
-                    // second to v31 after the explicit operands (P5b Decision D12).
-                    auto const table = indices(0);
-                    _writer.emit(
-                        row.form,
-                        { _writer.def(result), use(operands[0]), _writer.use(table), use(operands[1]) });
-                }
-                    return;
-                default: _writer.emit(row.form, { _writer.def(result), first, second }); return;
-            }
+            // Operand0 and Operand1 the match's, then the shuffle's own where the steps read them (tbl of
+            // two's pair), their registers made in that order.
+            auto registers =
+                std::array<std::optional<VirtualRegister>, 4> { registerOf(operands[match.first]),
+                                                                registerOf(operands[match.second]),
+                                                                std::nullopt,
+                                                                std::nullopt };
+            for (auto const operand: { std::size_t { 0 }, std::size_t { 1 } })
+                if ((steps.operandRegisters & (1U << (2 + operand))) != 0)
+                    registers[2 + operand] = registerOf(operands[operand]);
+            auto const immediates = shuffleImmediatesOf(match, lanes);
+            auto const bindings = emitSteps(_writer,
+                                            steps.used(),
+                                            machine::Facts {},
+                                            StepInputs { .operands = registers,
+                                                         .immediates = immediates,
+                                                         .constants = {},
+                                                         .folded = {},
+                                                         .foldedOperation = std::nullopt,
+                                                         .foldedCondition = std::nullopt,
+                                                         .guarded = {},
+                                                         .resultType = _function.instruction(index).type,
+                                                         .operandType = std::nullopt,
+                                                         .providers = nullptr,
+                                                         .form = pattern.form,
+                                                         .alternate = Mnemonic::Brk,
+                                                         .laneBits = 0 });
+            auto const& result = bindings.registers[std::to_underlying(machine::Slot::Result)];
+            Require(result.has_value()); // every shape's steps define the result
+            define(index, *result);
         }
 
         /// The tail call right after the instruction at @p index in its block, if one is: what a leaveFrame
