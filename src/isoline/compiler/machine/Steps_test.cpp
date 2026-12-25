@@ -275,6 +275,10 @@ TEST_CASE("Steps.impossibleFactCombinationsAreNotChecked")
     // and a result left undefined only there is no fault.
     for (auto const& implication: isoline::compiler::machine::FactImplications)
     {
+        // An iteration's facts are tested in a ForEach's body only: Steps.forEachBodyIsCheckedUnderEvery-
+        // IterationFact checks theirs.
+        if (isoline::compiler::machine::IterationFacts.contains(implication.fact))
+            continue;
         auto const fact = Facts { implication.fact };
         auto const implied = Facts { implication.implied };
         auto const both = fact.unitedWith(implied);
@@ -482,4 +486,154 @@ TEST_CASE("Steps.stubCallHalfWordsNameTheCallsHalf")
           == std::array<uint64_t, MaxStubWords> { 0, 1, 10, 5 });
     CHECK(stubWordRegistersOf<uint64_t>(Row, 1, {}, operandRegister, halfRegister, materialize)
           == std::array<uint64_t, MaxStubWords> { 0, 1, 11, 5 });
+}
+
+namespace
+{
+
+using isoline::compiler::machine::endForEach;
+using isoline::compiler::machine::forEach;
+using isoline::compiler::machine::iterationIndex;
+
+/// The instruction's immediate @p which + @p stride × the iteration's index, in a ForEach's body.
+constexpr StepOperand stridedImmediate(uint8_t which, int32_t stride)
+{
+    return { .slot = Slot::IterationImmediate, .role = Role::Value, .a = which, .value = stride };
+}
+
+/// A loop as the shuffle's SSE2 fallback has one: the result starts as operand 0, and each iteration not in
+/// place makes a word (one instruction of a whole word, three of two bytes) and inserts it into a new
+/// register, which the result then is.
+constexpr auto WordLoop = std::array {
+    step(StepKind::Bind, { def(Slot::Result), use(Slot::Operand0) }),
+    forEach(0, 8, Slot::Result, Slot::Vector0),
+    step(StepKind::Instruction,
+         { def(Slot::General0), use(Slot::Operand1), stridedImmediate(0, 2) },
+         Facts { Fact::WordWhole },
+         Facts { Fact::WordInPlace }),
+    step(StepKind::Instruction,
+         { def(Slot::General1), use(Slot::Operand0), stridedImmediate(0, 2) },
+         {},
+         Facts { Fact::WordWhole }),
+    step(StepKind::Instruction,
+         { useDef(Slot::General1), immediate(8) },
+         Facts { Fact::WordLowOdd },
+         Facts { Fact::WordWhole }),
+    step(StepKind::Instruction, { def(Slot::General0), use(Slot::General1) }, {}, Facts { Fact::WordWhole }),
+    step(StepKind::Instruction,
+         { def(Slot::Vector0), use(Slot::Result), use(Slot::General0), iterationIndex() },
+         {},
+         Facts { Fact::WordInPlace }),
+    endForEach(),
+};
+
+} // namespace
+
+TEST_CASE("Steps.forEachBodyIsCheckedUnderEveryIterationFact")
+{
+    STATIC_REQUIRE(isWellFormed(WordLoop) == WellFormedness::Ok);
+
+    // A register the body defines under one iteration fact and reads without it.
+    auto partial = WordLoop;
+    partial[5].unless = Facts { Fact::WordWhole, Fact::WordLowOdd };
+    CHECK(isWellFormed(partial) == WellFormedness::ReadBeforeDefined);
+
+    // A body step no combination of the iteration's facts applies.
+    auto never = WordLoop;
+    never[4].when = Facts { Fact::WordLowOdd, Fact::WordWhole };
+    CHECK(isWellFormed(never) == WellFormedness::NeverApplies);
+
+    // A word in place is whole (FactImplications): a step of a word in place and not whole is never checked,
+    // and never applies.
+    auto impossible = std::vector<Step>(WordLoop.begin(), WordLoop.end());
+    impossible.insert(impossible.begin() + 2,
+                      step(StepKind::Instruction,
+                           { def(Slot::General3), use(Slot::Operand0) },
+                           Facts { Fact::WordInPlace },
+                           Facts { Fact::WordWhole }));
+    CHECK(isWellFormed(impossible) == WellFormedness::NeverApplies);
+
+    // An iteration's fact, index or strided immediate outside the body.
+    auto outside = std::array {
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, Facts { Fact::WordWhole }),
+        step(
+            StepKind::Instruction, { def(Slot::Result), use(Slot::Operand1) }, {}, Facts { Fact::WordWhole }),
+    };
+    CHECK(isWellFormed(outside) == WellFormedness::IterationOutsideForEach);
+    auto const index = std::array { step(StepKind::Instruction, { def(Slot::Result), iterationIndex() }) };
+    CHECK(isWellFormed(index) == WellFormedness::IterationOutsideForEach);
+    auto const strided =
+        std::array { step(StepKind::Instruction, { def(Slot::Result), stridedImmediate(1, 2) }) };
+    CHECK(isWellFormed(strided) == WellFormedness::IterationOutsideForEach);
+    // The instruction's own facts hold in the body too.
+    auto instruction = WordLoop;
+    instruction[6].when = Facts { Fact::VexEncoding };
+    instruction[6].unless = Facts { Fact::WordInPlace };
+    CHECK(isWellFormed(instruction) == WellFormedness::Ok);
+
+    // The loop's own shape: closed, not nested, under no fact, of a bound of 1 to MaxForEachIterations.
+    auto unclosed = std::vector<Step>(WordLoop.begin(), WordLoop.end() - 1);
+    CHECK(isWellFormed(unclosed) == WellFormedness::MalformedForEach);
+    auto const unopened =
+        std::array { step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }), endForEach() };
+    CHECK(isWellFormed(unopened) == WellFormedness::MalformedForEach);
+    auto nested = std::vector<Step>(WordLoop.begin(), WordLoop.end());
+    nested.insert(nested.begin() + 2, forEach(0, 2));
+    CHECK(isWellFormed(nested) == WellFormedness::MalformedForEach);
+    auto conditional = WordLoop;
+    conditional[1].unless = Facts { Fact::VexEncoding };
+    CHECK(isWellFormed(conditional) == WellFormedness::MalformedForEach);
+    for (auto const bound: { 0, isoline::compiler::machine::MaxForEachIterations + 1 })
+    {
+        auto unbounded = WordLoop;
+        unbounded[1] = forEach(0, bound, Slot::Result, Slot::Vector0);
+        CHECK(isWellFormed(unbounded) == WellFormedness::MalformedForEach);
+    }
+}
+
+TEST_CASE("Steps.forEachRefusesASlotDefinedTwiceAcrossIterations")
+{
+    // The body defines a register defined before the loop: the second iteration would define it again.
+    auto again = WordLoop;
+    again[5] = step(
+        StepKind::Instruction, { def(Slot::Result), use(Slot::General1) }, {}, Facts { Fact::WordWhole });
+    CHECK(isWellFormed(again) == WellFormedness::DefinedTwice);
+
+    // The carry is the next register's at the end of an iteration, never the body's own definition.
+    auto carried = WordLoop;
+    carried[6].operands[0] = def(Slot::Result);
+    CHECK(isWellFormed(carried) == WellFormedness::DefinedTwice);
+
+    // The next register is the body's own: defined before the loop, it would be defined twice.
+    auto early = std::vector<Step>(WordLoop.begin(), WordLoop.end());
+    early.insert(early.begin(), step(StepKind::Instruction, { def(Slot::Vector0), use(Slot::Operand1) }));
+    CHECK(isWellFormed(early) == WellFormedness::DefinedTwice);
+
+    // A register of an iteration is its own: after the loop it is undefined, though each iteration defines
+    // it.
+    auto escaping = std::vector<Step>(WordLoop.begin(), WordLoop.end());
+    escaping.push_back(step(StepKind::Instruction, { useDef(Slot::Result), use(Slot::General1) }));
+    CHECK(isWellFormed(escaping) == WellFormedness::ReadBeforeDefined);
+
+    // The carry must be defined before the loop, and be a register a step defines: no operand, no value.
+    auto unset = WordLoop;
+    unset[0].operands[0] = def(Slot::General3);
+    CHECK(isWellFormed(unset) == WellFormedness::ReadBeforeDefined);
+    auto operand = WordLoop;
+    operand[1] = forEach(0, 8, Slot::Operand0, Slot::Vector0);
+    CHECK(isWellFormed(operand) == WellFormedness::MalformedForEach);
+    auto same = WordLoop;
+    same[1] = forEach(0, 8, Slot::Result, Slot::Result);
+    CHECK(isWellFormed(same) == WellFormedness::MalformedForEach);
+
+    // An accumulator defined before the loop and rewritten in place by every iteration needs no carry, and a
+    // temporary each iteration defines anew is the iteration's own.
+    static constexpr auto Accumulating = std::array {
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }),
+        forEach(0, 4),
+        step(StepKind::Instruction, { def(Slot::General0), use(Slot::Operand1), iterationIndex() }),
+        step(StepKind::Instruction, { useDef(Slot::Result), use(Slot::General0) }, Facts { Fact::WordWhole }),
+        endForEach(),
+    };
+    STATIC_REQUIRE(isWellFormed(Accumulating) == WellFormedness::Ok);
 }
