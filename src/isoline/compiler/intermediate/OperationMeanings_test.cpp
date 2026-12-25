@@ -905,3 +905,39 @@ TEST_CASE("OperationMeanings.everyGuardHasAMeaning")
     }
     CHECK(meaningOf(Operation::CheckAlignment).has_value());
 }
+
+TEST_CASE("OperationMeanings.guardsStateTheirClamp")
+{
+    // A guard's meaning states where its lowering selects under SpectreGuard::Enabled: checkMemory,
+    // checkMemoryIndex, checkTable and checkArrayIndex exactly where they trap; guardAddress and
+    // checkFunctionReference on conditions of their own; a guard whose pointer needs no select, and every
+    // operation that is no guard, nowhere.
+    using isoline::compiler::intermediate::ClampRule;
+    using isoline::compiler::intermediate::guardRowOf;
+    using isoline::compiler::intermediate::needsNoSelect;
+    using isoline::compiler::intermediate::OperationMeaningTable;
+    constexpr auto OnTrap = std::to_array({ Operation::CheckMemory,
+                                            Operation::CheckMemoryIndex,
+                                            Operation::CheckTable,
+                                            Operation::CheckArrayIndex });
+    constexpr auto OwnCondition =
+        std::to_array({ Operation::GuardAddress, Operation::CheckFunctionReference });
+    for (auto const& row: OperationMeaningTable)
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(row.operation));
+        auto const guard = guardRowOf(row.operation);
+        if (std::ranges::contains(OnTrap, row.operation))
+        {
+            CHECK(row.clamp == ClampRule::OnTrapCondition);
+            CHECK(row.trapsWhen.has_value());
+        }
+        else if (std::ranges::contains(OwnCondition, row.operation))
+            CHECK(row.clamp == ClampRule::OwnCondition);
+        else
+            CHECK(row.clamp == ClampRule::None);
+        if (guard && needsNoSelect(*guard))
+            CHECK(row.clamp == ClampRule::None);
+        if (!guard)
+            CHECK(row.clamp == ClampRule::None);
+    }
+}

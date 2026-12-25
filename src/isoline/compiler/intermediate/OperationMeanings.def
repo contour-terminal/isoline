@@ -385,14 +385,14 @@ ISOLINE_OPERATION_MEANING(I8x16Ne, 97, ([](auto& build) {
 // check_memory_index(index, base, bound) [memory, offset, span]: guardMemoryIndex()'s body, built term by term.
 // The index is guardedIndexOf(I32, …), the index register's low 32 bits zero-extended; it traps where that is
 // at or past the bound, and gives base + index + offset otherwise (guardMemoryIndex()'s index + offset, past
-// the memory's base).
+// the memory's base). Under SpectreGuard::Enabled its index is selected 0 exactly where it traps.
 ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemoryIndex, 10, OutOfBoundsMemoryAccess, ([](auto& build) {
     auto const index = meaning::zeroExtend(meaning::extract(build.variable(operationVariableOf(0), 64), 31, 0), 64);
     auto const base = build.variable(operationVariableOf(1), 64);
     auto const bound = build.variable(operationVariableOf(2), 64);
     auto const offset = build.variable(operationVariableOf(ImmediateField::Offset), 64);
-    return trappingTerms(meaning::add(base, meaning::add(index, offset)),
-                         meaning::bitNot(meaning::unsignedLess(index, bound)));
+    return clampedOnTrap(trappingTerms(meaning::add(base, meaning::add(index, offset)),
+                                       meaning::bitNot(meaning::unsignedLess(index, bound))));
 }))
 
 // check_memory_contained(index, base, bound) [memory, offset, span]: guardMemoryAccess(I32, …)'s body, built
@@ -412,11 +412,10 @@ ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemoryContained, 24, OutOfBoundsMemoryAc
 }))
 
 // guard_address(address) [offset]: the address moved on by the offset, which its dominating check covered
-// (guardCovers()). It traps nowhere; the select that keeps a clamped 0 at 0 is the Spectre clamp, not the
-// meaning.
+// (guardCovers()). It traps nowhere; its Spectre clamp keeps a clamped 0 at 0, a condition of its own.
 ISOLINE_OPERATION_MEANING(GuardAddress, 3, ([](auto& build) {
-    return operationTerms(meaning::add(build.variable(operationVariableOf(0), 64),
-                                       build.variable(operationVariableOf(ImmediateField::Offset), 64)));
+    return clampedOnItsOwnCondition(operationTerms(meaning::add(
+        build.variable(operationVariableOf(0), 64), build.variable(operationVariableOf(ImmediateField::Offset), 64))));
 }))
 
 // in_bounds_address(base) [memory, offset, span]: base + offset, an access within the memory's declared
@@ -448,7 +447,7 @@ ISOLINE_OPERATION_MEANING(UnguardedAddress, 7, ([](auto& build) {
 // check_memory(index, base, bound) [memory, offset, span]: guardMemoryAccess()'s body, built term by term. The
 // index is guardedIndexOf(type, …), its type the operand's: an I32's low 32 bits zero-extended, an I64's 64. It
 // traps where index + offset + span, taken without wrapping (here at 128 bits), passes the bound, and gives base
-// + index + offset otherwise; the Spectre clamp that selects 0 there is not the meaning.
+// + index + offset otherwise. Its Spectre clamp selects 0 exactly where it traps.
 ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemory, 24, OutOfBoundsMemoryAccess, ([](auto& build) {
     auto const index = guardedIndexOperand(build, 0);
     auto const base = build.variable(operationVariableOf(1), 64);
@@ -457,8 +456,8 @@ ISOLINE_TRAPPING_OPERATION_MEANING(CheckMemory, 24, OutOfBoundsMemoryAccess, ([]
     auto const span = build.variable(operationVariableOf(ImmediateField::Span), 64);
     auto const end = meaning::add(meaning::add(meaning::zeroExtend(index, 128), meaning::zeroExtend(offset, 128)),
                                   meaning::zeroExtend(span, 128));
-    return trappingTerms(meaning::add(base, meaning::add(index, offset)),
-                         meaning::unsignedLess(meaning::zeroExtend(bound, 128), end));
+    return clampedOnTrap(trappingTerms(meaning::add(base, meaning::add(index, offset)),
+                                       meaning::unsignedLess(meaning::zeroExtend(bound, 128), end)));
 }))
 
 // check_alignment(index) [memory, offset, span]: no result; it traps UnalignedAtomic unless index + offset is a
@@ -473,7 +472,8 @@ ISOLINE_TRAPPING_OPERATION_MEANING(CheckAlignment, 16, UnalignedAtomic, ([](auto
 // check_table(index) [table, trap]: guardTableIndex()'s body, built term by term, over the table's view: table
 // 0's straight from the instance context (InstanceContextField::Table0), any other's through the context's
 // tables. The index is guardedIndexOf(type, …); it traps, with its `trap` code, where that is at or past the
-// view's size, and gives the view's data + index slots (RefSlotBytes each) otherwise.
+// view's size, and gives the view's data + index slots (RefSlotBytes each) otherwise. Its Spectre clamp selects 0
+// exactly where it traps.
 ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckTable, 40, ([](auto& build) {
     auto const index = guardedIndexOperand(build, 0);
     auto const table = build.variable(operationVariableOf(ImmediateField::Table), 64);
@@ -485,8 +485,8 @@ ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckTable, 40, ([](auto& build) {
         meaning::load(meaning::add(tables, meaning::mul(table, build.constant(sizeof(void*), 64))), 8));
     auto const size = wordAt(view, layoutOf(TableViewField::Size).offset);
     auto const data = wordAt(view, layoutOf(TableViewField::Data).offset);
-    return trappingTerms(meaning::add(data, meaning::mul(index, build.constant(RefSlotBytes, 64))),
-                         meaning::bitNot(meaning::unsignedLess(index, size)));
+    return clampedOnTrap(trappingTerms(meaning::add(data, meaning::mul(index, build.constant(RefSlotBytes, 64))),
+                                       meaning::bitNot(meaning::unsignedLess(index, size))));
 }))
 
 // load_table_row(slot, index) [table, row_offset, trap]: the dispatch row the slot holds at its row offset; a null
@@ -503,7 +503,8 @@ ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(LoadTableRow, 8, ([](auto& build) {
 // its `trap` code; any other gives its function's dispatch row, the store's rows (ExecutionStateField::
 // DispatchRows) + guardFunctionAddress()'s address (the word's bits from RefWordAddressShift) rows of
 // sizeof(FunctionDispatch). The address is never compared to trap: the store issued it, below its capacity; the
-// select at or past that is the Spectre clamp, not the meaning. A `nullness` of NonNull says no null reaches it.
+// select at or past that is its Spectre clamp, a condition of its own. A `nullness` of NonNull says no null reaches
+// it.
 ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckFunctionReference, 20, ([](auto& build) {
     auto const reference = build.variable(operationVariableOf(0), 64);
     auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
@@ -511,15 +512,15 @@ ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckFunctionReference, 20, ([](aut
     auto const address = meaning::lshr(reference, build.constant(RefWordAddressShift, 64));
     auto const isNull = meaning::equal(meaning::extract(reference, 7, 0),
                                        build.constant(std::to_underlying(runtime::RefKind::Null), 8));
-    return trappingTerms(
-        meaning::add(rows, meaning::mul(address, build.constant(sizeof(runtime::FunctionDispatch), 64))), isNull);
+    return clampedOnItsOwnCondition(trappingTerms(
+        meaning::add(rows, meaning::mul(address, build.constant(sizeof(runtime::FunctionDispatch), 64))), isNull));
 }))
 
 // check_array_index(heapBase, array, index) [size, trap] (P20b D12): the I32 index against the length the array's
 // header holds, 32 bits at garbagecollection::ArrayLengthOffset past its heap offset (the word's bits from
 // RefWordAddressShift) from the heap base, unsigned; at or past it, its `trap` code. It gives heap base + index ×
 // size. The heap's own check of the array's reach (HeapCorrupted), which a valid heap always passes, is not the
-// meaning.
+// meaning. Its Spectre clamp selects the index 0 exactly where it traps.
 ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckArrayIndex, 20, ([](auto& build) {
     auto const heapBase = build.variable(operationVariableOf(0), 64);
     auto const objectOffset =
@@ -529,8 +530,8 @@ ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckArrayIndex, 20, ([](auto& buil
         meaning::add(meaning::add(heapBase, objectOffset), build.constant(garbagecollection::ArrayLengthOffset, 64)),
         4);
     auto const size = build.variable(operationVariableOf(ImmediateField::Size), 64);
-    return trappingTerms(meaning::add(heapBase, meaning::mul(meaning::zeroExtend(index, 64), size)),
-                         meaning::bitNot(meaning::unsignedLess(index, length)));
+    return clampedOnTrap(trappingTerms(meaning::add(heapBase, meaning::mul(meaning::zeroExtend(index, 64), size)),
+                                       meaning::bitNot(meaning::unsignedLess(index, length))));
 }))
 
 // select(a, b, c): a where c (an i32, its register's low 32 bits) is not zero, else b. The operands' bits whole, at

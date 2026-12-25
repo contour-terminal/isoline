@@ -26,6 +26,7 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
+#include <isoline/compiler/intermediate/testing/GuardMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
@@ -2657,4 +2658,184 @@ TEST_CASE("X86_64Steps.checkArrayIndexClampIsTheTrapCondition")
                 CHECK((evaluation.trap == TrapCode::ArrayOutOfBounds) == traps);
                 CHECK(evaluation.valueOf(address) == (traps ? Base : Base + (element * width)));
             }
+}
+
+namespace
+{
+
+using isoline::compiler::intermediate::Operation;
+using isoline::compiler::intermediate::Type;
+using isoline::runtime::TrapCode;
+
+/// Checks that CheckMemoryIndex's row, under SpectreGuard, clamps exactly where checkMemoryIndex's meaning
+/// traps, on every MemoryIndexGuardEdges row, its high half known zero and not.
+void checkMemoryIndexClampsWhereItsMeaningTraps()
+{
+    using isoline::compiler::intermediate::testing::memoryGuardTraps;
+    using isoline::compiler::machine::Fact;
+    using isoline::compiler::machine::Facts;
+    for (auto const& edge: isoline::compiler::intermediate::testing::MemoryIndexGuardEdges)
+        for (auto const facts:
+             { Facts { Fact::SpectreGuard }, Facts { Fact::SpectreGuard, Fact::HighHalfZero } })
+        {
+            if (facts.contains(Fact::HighHalfZero) && (edge.index >> 32U) != 0)
+                continue;
+            INFO("index " << edge.index << " offset " << edge.offset << " bound " << edge.bound);
+            auto const operands = std::array { edge.index, uint64_t { 0x10'0000 }, edge.bound };
+            auto const immediates = std::array<uint64_t, 3> { 0, edge.offset, 1 };
+            auto const outcome = evaluateRow(
+                isoline::compiler::x86_64::StepRowId::CheckMemoryIndex, facts, operands, immediates);
+            CHECK(outcome.clamps == 1);
+            CHECK(outcome.clamped
+                  == memoryGuardTraps(
+                      Operation::CheckMemoryIndex, Type::I32, edge.index, edge.bound, edge.offset, 1));
+        }
+}
+
+/// Checks that CheckMemory's row, under SpectreGuard and with or without an index clamp, clamps exactly where
+/// checkMemory's meaning traps, on every MemoryGuardEdges row.
+void checkMemoryClampsWhereItsMeaningTraps()
+{
+    using isoline::compiler::intermediate::testing::memoryGuardTraps;
+    using isoline::compiler::machine::Fact;
+    for (auto const& edge: isoline::compiler::intermediate::testing::MemoryGuardEdges)
+        for (auto const facts: clampedCombinationsOf({ Fact::IndexClamp }))
+        {
+            auto all = facts;
+            if (edge.indexType == Type::I64)
+                all = all.with(Fact::Index64);
+            if (edge.offset == 0)
+                all = all.with(Fact::OffsetIsZero);
+            if (edge.offset <= 0x7FFF'FFFF)
+                all = all.with(Fact::OffsetFitsDisplacement);
+            if (!isoline::compiler::intermediate::staticEndOverflows(edge.offset, edge.size)
+                && edge.offset + edge.size <= 0x7FFF'FFFF)
+                all = all.with(Fact::EndFitsDisplacement);
+            // An index clamp's bound is at least the span (memoryClampOf()).
+            if (all.contains(Fact::IndexClamp) && edge.bound < edge.size)
+                continue;
+            INFO("facts " << all.bits() << " index " << edge.index << " offset " << edge.offset << " size "
+                          << edge.size << " bound " << edge.bound);
+            auto const operands = std::array { edge.index, uint64_t { 0x10'0000 }, edge.bound };
+            auto const immediates = std::array<uint64_t, 3> { 0, edge.offset, edge.size };
+            auto const outcome =
+                evaluateRow(isoline::compiler::x86_64::StepRowId::CheckMemory, all, operands, immediates);
+            CHECK(outcome.clamps == 1);
+            CHECK(
+                outcome.clamped
+                == memoryGuardTraps(
+                    Operation::CheckMemory, edge.indexType, edge.index, edge.bound, edge.offset, edge.size));
+        }
+}
+
+/// Checks that checkTable's row, under SpectreGuard, leaves its pointer 0 exactly where checkTable's meaning
+/// traps, on every TableGuardEdges row: run on a machine function and evaluated past its trap.
+void checkTableClampsWhereItsMeaningTraps()
+{
+    namespace x64 = isoline::compiler::x86_64;
+    constexpr auto Data = uint64_t { 0x2000'0000 };
+    constexpr auto View = uint64_t { 0x1000'0000 };
+    for (auto const& edge: isoline::compiler::intermediate::testing::TableGuardEdges)
+    {
+        INFO("index " << edge.index << " size " << edge.size);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+        auto const writer = x64::Writer { function, block };
+        auto const index = writer.general();
+        auto const view = writer.general();
+        auto const pointer =
+            x64::testing::checkTable(writer,
+                                     x64::testing::TableCheck { .index = index,
+                                                                .indexType = edge.indexType,
+                                                                .view = view,
+                                                                .code = TrapCode::UndefinedElement });
+        auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+            return at == View + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Data).offset
+                       ? Data
+                       : edge.size;
+        };
+        auto const evaluation = x64::testing::evaluate(
+            function,
+            block,
+            { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
+            read);
+        CHECK(evaluation.misunderstood == 0);
+        CHECK((evaluation.valueOf(pointer) == 0)
+              == isoline::compiler::intermediate::testing::tableGuardTraps(
+                  edge.indexType, edge.index, edge.size));
+    }
+}
+
+/// Checks that checkArrayIndex's row, under SpectreGuard, forms its element's address from the index 0 (the
+/// heap base itself) exactly where checkArrayIndex's meaning traps, else from the index: run on a machine
+/// function and evaluated past its trap, on indices whose register's high half holds garbage.
+void checkArrayIndexClampsWhereItsMeaningTraps()
+{
+    namespace x64 = isoline::compiler::x86_64;
+    constexpr auto Base = uint64_t { 0x4000'0000 };
+    for (auto const length: { uint32_t { 0 }, uint32_t { 1 }, uint32_t { 10 }, uint32_t { 0xFFFF'FFFF } })
+        for (auto const index: { uint64_t { 0 },
+                                 uint64_t { 9 },
+                                 uint64_t { 10 },
+                                 uint64_t { 0xFFFF'FFFF'0000'0003 },
+                                 uint64_t { 0x0000'0001'FFFF'FFFF } })
+        {
+            INFO("length " << length << " index " << index);
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            auto function = MachineFunction { memory };
+            auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+            auto const writer = x64::Writer { function, block };
+            auto const array = x64::CheckedArrayRegisters { .relative = writer.general(),
+                                                            .length = writer.general(),
+                                                            .base = writer.general(),
+                                                            .bound = writer.general() };
+            auto const reg = writer.general();
+            auto const address = x64::testing::checkArrayIndex(
+                writer, array, reg, 8, TrapCode::ArrayOutOfBounds, SpectreGuard::Enabled);
+            auto const evaluation =
+                x64::testing::evaluate(function,
+                                       block,
+                                       { { std::to_underlying(array.relative), 0x100 },
+                                         { std::to_underlying(array.length), length },
+                                         { std::to_underlying(array.base), Base },
+                                         { std::to_underlying(array.bound), ~uint64_t { 0 } },
+                                         { std::to_underlying(reg), index } });
+            CHECK(evaluation.misunderstood == 0);
+            auto const traps = isoline::compiler::intermediate::testing::arrayGuardTraps(index, length);
+            CHECK(evaluation.valueOf(address) == (traps ? Base : Base + ((index & 0xFFFF'FFFFU) * 8)));
+        }
+}
+
+/// A check that a guard's row clamps exactly where its meaning traps.
+struct ClampCheck
+{
+    Operation operation; ///< The guard.
+    void (*check)();     ///< The check.
+};
+
+/// Every x86-64 guard row whose meaning clamps on its trap condition, with its check.
+constexpr auto ClampChecks = std::to_array<ClampCheck>({
+    { .operation = Operation::CheckMemoryIndex, .check = checkMemoryIndexClampsWhereItsMeaningTraps },
+    { .operation = Operation::CheckMemory, .check = checkMemoryClampsWhereItsMeaningTraps },
+    { .operation = Operation::CheckTable, .check = checkTableClampsWhereItsMeaningTraps },
+    { .operation = Operation::CheckArrayIndex, .check = checkArrayIndexClampsWhereItsMeaningTraps },
+});
+
+} // namespace
+
+TEST_CASE("X86_64Steps.guardsClampExactlyWhereTheirMeaningsTrap")
+{
+    // A guard's meaning says its clamp is its trap's condition (ClampRule::OnTrapCondition): each such
+    // guard's row, under SpectreGuard, clamps exactly where the meaning's trap condition holds, on its edge
+    // rows (intermediate/testing/GuardEdges.hpp). A guard that comes to clamp on its trap has a check here.
+    for (auto const& meaning: isoline::compiler::intermediate::OperationMeaningTable)
+    {
+        if (meaning.clamp != isoline::compiler::intermediate::ClampRule::OnTrapCondition)
+            continue;
+        CAPTURE(isoline::compiler::intermediate::nameOf(meaning.operation));
+        auto const check = std::ranges::find(ClampChecks, meaning.operation, &ClampCheck::operation);
+        REQUIRE(check != ClampChecks.end());
+        check->check();
+    }
 }

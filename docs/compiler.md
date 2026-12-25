@@ -1513,8 +1513,10 @@ target or instruction form is a matter of rows.
   `intermediate/OperationMeanings.def` (a result, if it has one, and where it traps its condition and `TrapCode`, a
   guard's its `trap` immediate's; a guard's meaning is built from `intermediate/Guards.hpp`'s own functions, an
   operand of more than one type, an I32 or I64 index, read through its type's variable, and what it reads of the
-  runtime's records as a `Load` from the instance context or the execution state), and per instruction in each target's `Meanings.def`
-  (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
+  runtime's records as a `Load` from the instance context or the execution state; a guard's `ClampRule` too: where
+  its Spectre clamp selects, for `checkMemory`, `checkMemoryIndex`, `checkTable` and `checkArrayIndex` exactly its
+  trap condition, which each target's `guardsClampExactlyWhereTheirMeaningsTrap` holds its rows to), and per
+  instruction in each target's `Meanings.def` (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
   an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
 - **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
   rows that still name a C++ emitter and those without a meaning. The lists only shrink, and #528 ends with both
