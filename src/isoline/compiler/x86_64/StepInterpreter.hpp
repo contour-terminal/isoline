@@ -48,6 +48,23 @@ enum class ImmediateTransform : uint8_t
     RotateLeftAsRight,
 };
 
+/// The constants a row's steps name that a step operand's 32-bit value cannot hold as the immediate the
+/// handwritten code passed: an Immediate operand names one by its `a` 1 and its `value` the enumerator.
+enum class WideConstant : uint8_t
+{
+    Bit31, ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
+    Bit63, ///< 1 << 63: i64's minimum.
+};
+
+/// Each WideConstant's value, at its enumerator's index.
+inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
+    uint64_t { 0x8000'0000 },
+    uint64_t { 1 } << 63U,
+});
+
+/// The `a` of an Immediate operand whose `value` is a WideConstant.
+inline constexpr auto WideImmediate = uint8_t { 1 };
+
 /// The immediate an InstructionImmediate operand names by its index ConstantOperandIndex: the row's constant
 /// operand (StepInputs::constant), not one of the instruction's immediates.
 inline constexpr auto ConstantOperandIndex = uint8_t { 0xFE };
@@ -173,6 +190,15 @@ namespace rowSteps
         return { .slot = Slot::Immediate, .role = Role::Value, .value = value };
     }
 
+    /// The constant @p constant, which no 32-bit value holds (WideConstant).
+    [[nodiscard]] constexpr StepOperand wideConstant(WideConstant constant) noexcept
+    {
+        return { .slot = Slot::Immediate,
+                 .role = Role::Value,
+                 .a = WideImmediate,
+                 .value = std::to_underlying(constant) };
+    }
+
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
     [[nodiscard]] constexpr StepOperand clampZero() noexcept
     {
@@ -270,6 +296,14 @@ namespace rowSteps
                       unless);
     }
 
+    /// @p slot, a new General register holding @p value, an Immediate operand, at @p width
+    /// (materializeInteger()).
+    [[nodiscard]] constexpr Step constantValue(
+        IntegerWidth width, Slot slot, StepOperand value, Facts when = {}, Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Constant, std::to_underlying(width), { def(slot), value }, when, unless);
+    }
+
     /// The first of @p operands, defined by @p provider from the rest.
     [[nodiscard]] constexpr Step derive(StepProvider provider,
                                         std::initializer_list<StepOperand> operands,
@@ -293,6 +327,7 @@ namespace rowSteps
     using enum StepProvider;
     using enum ImmediateTransform;
     using enum IntegerWidth;
+    using enum WideConstant;
     using runtime::TrapCode;
 
 #define ISOLINE_X86_64_STEP_ROW(Name, ...) \

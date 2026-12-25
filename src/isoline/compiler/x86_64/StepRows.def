@@ -157,4 +157,102 @@ ISOLINE_X86_64_STEP_ROW(TestZero,
 ISOLINE_X86_64_STEP_ROW(Unary,
     rowForm({ def(Result), use(Operand0) }))
 
+// Signed division with its traps: test divisor, divisor and IntegerDivideByZero on zero; then (a ^ MIN) |
+// (b + 1), zero exactly for MIN / -1, IntegerOverflow on zero; then the quotient a copy of a, cdq or cqo
+// into the remainder's register, and idiv. The signed remainder replaces a divisor of -1 by 1 (cmp, cmove),
+// so its idiv never faults, and keeps the remainder. Unsigned division and remainder: the dividend a copy of
+// a, the remainder's register 0, and div.
+ISOLINE_X86_64_STEP_ROW(DivSigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Xor32RI, { useDef(General0), wideConstant(Bit31) }),
+    instruction(Mnemonic::Mov32RR, { def(General2), use(Operand1) }),
+    instruction(Mnemonic::Add32RI8, { useDef(General2), immediateValue(1) }),
+    instruction(Mnemonic::Or32RR, { useDef(General0), use(General2) }),
+    trapIf(Equal, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cdq, { use(Result), def(General3) }),
+    instruction(Mnemonic::Idiv32R, { use(Operand1), useDef(Result), useDef(General3) }))
+ISOLINE_X86_64_STEP_ROW(RemSigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand1) }),
+    constantValue(Bits32, General1, immediateValue(1)),
+    instruction(Mnemonic::Cmp32RI8, { use(Operand1), immediateValue(-1) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov32RR, { def(General2), use(Operand0) }),
+    instruction(Mnemonic::Cdq, { use(General2), def(Result) }),
+    instruction(Mnemonic::Idiv32R, { use(General0), useDef(General2), useDef(Result) }))
+ISOLINE_X86_64_STEP_ROW(DivUnsigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, immediateValue(0)),
+    instruction(Mnemonic::Div32R, { use(Operand1), useDef(Result), useDef(General0) }))
+ISOLINE_X86_64_STEP_ROW(RemUnsigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }),
+    constantValue(Bits32, Result, immediateValue(0)),
+    instruction(Mnemonic::Div32R, { use(Operand1), useDef(General0), useDef(Result) }))
+ISOLINE_X86_64_STEP_ROW(DivSigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    constantValue(Bits64, General1, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand1) }),
+    instruction(Mnemonic::Add64RI8, { useDef(General2), immediateValue(1) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General2) }),
+    trapIf(Equal, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cqo, { use(Result), def(General3) }),
+    instruction(Mnemonic::Idiv64R, { use(Operand1), useDef(Result), useDef(General3) }))
+ISOLINE_X86_64_STEP_ROW(RemSigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand1) }),
+    constantValue(Bits64, General1, immediateValue(1)),
+    instruction(Mnemonic::Cmp64RI8, { use(Operand1), immediateValue(-1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand0) }),
+    instruction(Mnemonic::Cqo, { use(General2), def(Result) }),
+    instruction(Mnemonic::Idiv64R, { use(General0), useDef(General2), useDef(Result) }))
+ISOLINE_X86_64_STEP_ROW(DivUnsigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, immediateValue(0)),
+    instruction(Mnemonic::Div64R, { use(Operand1), useDef(Result), useDef(General0) }))
+ISOLINE_X86_64_STEP_ROW(RemUnsigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    constantValue(Bits32, Result, immediateValue(0)),
+    instruction(Mnemonic::Div64R, { use(Operand1), useDef(General0), useDef(Result) }))
+
+// clz and ctz without LZCNT or BMI1: bsr or bsf, whose zero input leaves the destination as it is, so cmove
+// takes the zero case's constant (2 × width - 1 for clz, which the xor with width - 1 turns into the width;
+// the width for ctz).
+ISOLINE_X86_64_STEP_ROW(ClzBaseline32,
+    constantValue(Bits32, General0, immediateValue(63)),
+    instruction(Mnemonic::Bsr32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(Result), use(General0) }),
+    instruction(Mnemonic::Xor32RI8, { useDef(Result), immediateValue(31) }))
+ISOLINE_X86_64_STEP_ROW(CtzBaseline32,
+    constantValue(Bits32, General0, immediateValue(32)),
+    instruction(Mnemonic::Bsf32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(Result), use(General0) }))
+ISOLINE_X86_64_STEP_ROW(ClzBaseline64,
+    constantValue(Bits64, General0, immediateValue(127)),
+    instruction(Mnemonic::Bsr64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(General0) }),
+    instruction(Mnemonic::Xor64RI8, { useDef(Result), immediateValue(63) }))
+ISOLINE_X86_64_STEP_ROW(CtzBaseline64,
+    constantValue(Bits64, General0, immediateValue(64)),
+    instruction(Mnemonic::Bsf64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(General0) }))
+
+
 // clang-format on

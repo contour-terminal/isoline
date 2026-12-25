@@ -724,42 +724,12 @@ enum class RoundingMode : uint8_t
                                                       IntegerWidth width,
                                                       machine::VirtualRegister a);
 
-/// clz without LZCNT: bsr, 2·width − 1 on a zero source (cmove), xor width − 1.
-[[nodiscard]] machine::VirtualRegister clzBaseline(Writer const& writer,
-                                                   IntegerWidth width,
-                                                   machine::VirtualRegister a);
-
-/// ctz without BMI1: bsf, width on a zero source (cmove).
-[[nodiscard]] machine::VirtualRegister ctzBaseline(Writer const& writer,
-                                                   IntegerWidth width,
-                                                   machine::VirtualRegister a);
-
-/// div_s: a zero divisor traps IntegerDivideByZero, MIN / −1 IntegerOverflow, then cdq/cqo and idiv.
-[[nodiscard]] machine::VirtualRegister divSigned(Writer const& writer,
-                                                 IntegerWidth width,
-                                                 machine::VirtualRegister a,
-                                                 machine::VirtualRegister b);
-
-/// rem_s: a zero divisor traps; a divisor of −1 is replaced by 1 (cmove), so MIN % −1 is 0 and idiv never
-/// faults; then cdq/cqo and idiv.
-[[nodiscard]] machine::VirtualRegister remSigned(Writer const& writer,
-                                                 IntegerWidth width,
-                                                 machine::VirtualRegister a,
-                                                 machine::VirtualRegister b);
-
 /// Which of a division's results a sequence returns.
 enum class DivisionResult : uint8_t
 {
     Quotient,  ///< rax.
     Remainder, ///< rdx.
 };
-
-/// div_u or rem_u: a zero divisor traps, then rdx cleared and div.
-[[nodiscard]] machine::VirtualRegister divideUnsigned(Writer const& writer,
-                                                      IntegerWidth width,
-                                                      DivisionResult result,
-                                                      machine::VirtualRegister a,
-                                                      machine::VirtualRegister b);
 
 /// A 128-bit value in two General registers: its low half and its high half.
 struct RegisterPair

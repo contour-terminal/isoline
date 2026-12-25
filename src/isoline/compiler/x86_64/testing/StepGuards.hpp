@@ -8,6 +8,8 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <span>
+#include <utility>
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -66,6 +68,17 @@ namespace isoline::compiler::x86_64::testing
 [[nodiscard]] inline GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
 {
     return guardOf(writer, StepRowId::CheckMemoryIndex, check);
+}
+
+/// StepRows.def's @p row, which reads no immediate, of the operands @p operands, run on @p writer under no
+/// fact.
+/// @return The register its steps bound to the result.
+[[nodiscard]] inline machine::VirtualRegister resultOf(Writer const& writer,
+                                                       StepRowId row,
+                                                       std::span<machine::VirtualRegister const> operands)
+{
+    auto const bindings = emitSteps(writer, stepsOf(row), StepInputs { .operands = operands });
+    return *bindings.registers[std::to_underlying(machine::Slot::Result)];
 }
 
 } // namespace isoline::compiler::x86_64::testing

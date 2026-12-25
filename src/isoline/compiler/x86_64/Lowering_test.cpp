@@ -1276,14 +1276,21 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Imul32RRI",
             "Shr32RI8" } },
         { "clzBaseline (32)",
-          [&](Writer const& w) { std::ignore = x64::clzBaseline(w, IntegerWidth::Bits32, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::ClzBaseline32, std::array { general(w) });
+          },
           { "Mov32RI", "Bsr32RR", "Cmovcc32RR", "Xor32RI8" } },
         { "ctzBaseline (64)",
-          [&](Writer const& w) { std::ignore = x64::ctzBaseline(w, IntegerWidth::Bits64, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::CtzBaseline64, std::array { general(w) });
+          },
           { "Mov32RI", "Bsf64RR", "Cmovcc64RR" } },
         { "divSigned (32)",
           [&](Writer const& w) {
-              std::ignore = x64::divSigned(w, IntegerWidth::Bits32, general(w), general(w));
+              std::ignore = x64::testing::resultOf(
+                  w, x64::StepRowId::DivSigned32, std::array { general(w), general(w) });
           },
           { "Test32RR",
             "trap-if",
@@ -1298,7 +1305,8 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Idiv32R" } },
         { "remSigned (64): a divisor of -1 replaced by 1 before idiv, which never faults",
           [&](Writer const& w) {
-              std::ignore = x64::remSigned(w, IntegerWidth::Bits64, general(w), general(w));
+              std::ignore = x64::testing::resultOf(
+                  w, x64::StepRowId::RemSigned64, std::array { general(w), general(w) });
           },
           { "Test64RR",
             "trap-if",
