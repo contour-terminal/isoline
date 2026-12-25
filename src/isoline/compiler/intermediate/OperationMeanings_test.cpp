@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -12,11 +14,15 @@
 #include <vector>
 
 #include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/numerics/Integer.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -46,7 +52,7 @@ constexpr BitVector word(uint64_t bits)
 /// What @p row computes on @p variables.
 constexpr BitVector resultOf(OperationMeaning const& row, Variables const& variables)
 {
-    return evaluate(row.nodes, row.result, variables);
+    return evaluate(row.nodes, *row.result, variables);
 }
 
 /// The 32-bit edge set: 0, 1, -1, INT32_MIN, INT32_MAX, and the powers of two and their neighbours, 64
@@ -184,7 +190,7 @@ TEST_CASE("OperationMeanings.evaluateAtBuildTime")
         variables[1] = word(2);
         return variables;
     }();
-    static_assert(evaluate(Row.nodes, Row.result, Operands) == BitVector { .low = 1, .width = 32 });
+    static_assert(evaluate(Row.nodes, *Row.result, Operands) == BitVector { .low = 1, .width = 32 });
     CHECK(resultOf(Row, Operands) == BitVector { .low = 1, .width = 32 });
 }
 
@@ -572,4 +578,330 @@ TEST_CASE("OperationMeanings.addressGuardsAgreeWithGuards")
                 CHECK(resultOf(*row, variables) == word(pointer + offset));
             }
     }
+}
+
+namespace
+{
+
+using isoline::compiler::intermediate::OperationContext;
+using isoline::compiler::intermediate::operationTypeVariableOf;
+using isoline::compiler::intermediate::TrapCodeSource;
+using isoline::compiler::intermediate::Type;
+
+static_assert(isoline::compiler::intermediate::operationVariableOf(OperationContext::ExecutionState)
+                  < std::tuple_size_v<Variables>,
+              "the tests' variables hold every variable a meaning names");
+
+/// A type as its variable holds it: its enumerator.
+constexpr BitVector typeWord(Type type)
+{
+    return BitVector { .low = std::to_underlying(type), .width = 8 };
+}
+
+/// Bytes of memory a meaning's Load nodes read, from address 0.
+class Memory
+{
+  public:
+    /// Writes the @p bytes low bytes of @p value at @p address, little-endian.
+    void write(uint64_t address, uint64_t value, std::size_t bytes = sizeof(uint64_t))
+    {
+        REQUIRE(address + bytes <= _bytes.size());
+        for (auto const byte: std::views::iota(std::size_t { 0 }, bytes))
+            _bytes[address + byte] = static_cast<uint8_t>(value >> (8U * byte));
+    }
+
+    [[nodiscard]] std::span<uint8_t const> bytes() const noexcept { return _bytes; }
+
+  private:
+    std::vector<uint8_t> _bytes = std::vector<uint8_t>(16'384);
+};
+
+/// Whether @p row's trap condition holds on @p variables and @p memory.
+bool trapsOn(OperationMeaning const& row, Variables const& variables, Memory const& memory)
+{
+    REQUIRE(row.trapsWhen.has_value());
+    return evaluate(row.nodes, *row.trapsWhen, variables, memory.bytes())
+           == BitVector { .low = 1, .width = 1 };
+}
+
+/// What @p row computes on @p variables and @p memory.
+BitVector resultOn(OperationMeaning const& row, Variables const& variables, Memory const& memory)
+{
+    REQUIRE(row.result.has_value());
+    return evaluate(row.nodes, *row.result, variables, memory.bytes());
+}
+
+} // namespace
+
+TEST_CASE("OperationMeanings.checkMemoryAgreesWithGuards")
+{
+    // Its index is the operand's type's (guardedIndexOf()): an I32's low 32 bits, an I64's 64. Its trap
+    // condition is !guardMemoryAccess(type, ...) on the edges of index, offset, span and bound (an end past
+    // 2^64 trapping), its result base + *guardMemoryAccess(...).
+    using isoline::compiler::intermediate::guardMemoryAccess;
+    auto const row = meaningOf(Operation::CheckMemory);
+    REQUIRE(row.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trap == TrapCode::OutOfBoundsMemoryAccess);
+    CHECK(row->trapSource == TrapCodeSource::Row);
+    constexpr auto Base = uint64_t { 0x7000'0000'0000 };
+    auto variables = Variables {};
+    auto const memory = Memory {};
+    for (auto const type: { Type::I32, Type::I64 })
+        for (auto const bound: { uint64_t { 0 },
+                                 uint64_t { 4 },
+                                 uint64_t { 0x1'0000 },
+                                 uint64_t { 0xFFFF'FFFF },
+                                 uint64_t { 0x1'0000'0010 },
+                                 ~uint64_t { 0 } })
+            for (auto const index: { uint64_t { 0 },
+                                     bound - 1,
+                                     bound,
+                                     uint64_t { 0xFFFF'FFFF },
+                                     uint64_t { 0x1'0000'0000 },
+                                     uint64_t { 0xDEAD'BEEF'0000'0010 },
+                                     ~uint64_t { 0 } })
+                for (auto const offset: { uint64_t { 0 },
+                                          uint64_t { 16 },
+                                          uint64_t { 0xFFFF'FFFF },
+                                          uint64_t { 0xFFFF'FFFF'FFFF'FFF0 } })
+                    for (auto const span: { uint64_t { 1 }, uint64_t { 4 }, uint64_t { 16 } })
+                    {
+                        variables[operationVariableOf(0)] = word(index);
+                        variables[operationTypeVariableOf(0)] = typeWord(type);
+                        variables[operationVariableOf(1)] = word(Base);
+                        variables[operationVariableOf(2)] = word(bound);
+                        variables[operationVariableOf(ImmediateField::Offset)] = word(offset);
+                        variables[operationVariableOf(ImmediateField::Span)] = word(span);
+                        auto const guarded = guardMemoryAccess(type, index, offset, span, bound);
+                        CAPTURE(std::to_underlying(type), index, offset, span, bound);
+                        CHECK(trapsOn(*row, variables, memory) == !guarded.has_value());
+                        if (guarded.has_value())
+                            CHECK(resultOn(*row, variables, memory) == word(Base + *guarded));
+                    }
+}
+
+TEST_CASE("OperationMeanings.checkTableAgreesWithGuards")
+{
+    // The table's view is table 0's straight from the instance context, any other's through the context's
+    // tables; its size and data are the view's. The trap condition is !guardTableIndex(type, index, size),
+    // with the code its `trap` immediate names; the result is the slot, data + *guardTableIndex(...) slots.
+    using isoline::compiler::InstanceContextField;
+    using isoline::compiler::layoutOf;
+    using isoline::compiler::TableViewField;
+    using isoline::compiler::intermediate::guardTableIndex;
+    auto const row = meaningOf(Operation::CheckTable);
+    REQUIRE(row.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trapSource == TrapCodeSource::TrapImmediate);
+    constexpr auto Context = uint64_t { 0 };
+    constexpr auto Tables = uint64_t { 8'192 };
+    constexpr auto Data = uint64_t { 0x7000'0000'0000 };
+    constexpr auto Table = uint64_t { 3 };
+    // Table 0's view and table 3's, each at a place of its own, their data apart.
+    constexpr auto ViewOf = std::to_array<uint64_t>({ 8'448, 0, 0, 8'704 });
+    REQUIRE(layoutOf(InstanceContextField::Table0).offset + sizeof(uint64_t) <= Tables);
+    REQUIRE(layoutOf(InstanceContextField::Tables).offset + sizeof(uint64_t) <= Tables);
+    auto memory = Memory {};
+    memory.write(Context + layoutOf(InstanceContextField::Table0).offset, ViewOf[0]);
+    memory.write(Context + layoutOf(InstanceContextField::Tables).offset, Tables);
+    memory.write(Tables + (Table * sizeof(void*)), ViewOf[Table]);
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::InstanceContext)] = word(Context);
+    for (auto const table: { uint64_t { 0 }, Table })
+        for (auto const type: { Type::I32, Type::I64 })
+            for (auto const size:
+                 { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 0xFFFF'FFFF }, uint64_t { 0x1'0000'0001 } })
+            {
+                auto const data = Data + (table << 32U);
+                memory.write(ViewOf[table] + layoutOf(TableViewField::Data).offset, data);
+                memory.write(ViewOf[table] + layoutOf(TableViewField::Size).offset, size);
+                for (auto const index: { uint64_t { 0 },
+                                         size - 1,
+                                         size,
+                                         uint64_t { 0x1'0000'0000 },
+                                         uint64_t { 0xDEAD'BEEF'0000'0000 },
+                                         ~uint64_t { 0 } })
+                {
+                    variables[operationVariableOf(0)] = word(index);
+                    variables[operationTypeVariableOf(0)] = typeWord(type);
+                    variables[operationVariableOf(ImmediateField::Table)] = word(table);
+                    auto const guarded = guardTableIndex(type, index, size);
+                    CAPTURE(table, std::to_underlying(type), size, index);
+                    CHECK(trapsOn(*row, variables, memory) == !guarded.has_value());
+                    if (guarded.has_value())
+                        CHECK(resultOn(*row, variables, memory)
+                              == word(data + (*guarded * isoline::compiler::RefSlotBytes)));
+                }
+            }
+}
+
+TEST_CASE("OperationMeanings.loadTableRowReadsTheSlotsRow")
+{
+    // The row a table slot holds, at its `row_offset`; a null one traps with the code its `trap` immediate
+    // names. The index only names the trap's subject.
+    auto const row = meaningOf(Operation::LoadTableRow);
+    REQUIRE(row.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trapSource == TrapCodeSource::TrapImmediate);
+    constexpr auto Slot = uint64_t { 4'096 };
+    constexpr auto RowOffset = isoline::runtime::RefSlot::layout().rowOffset;
+    auto memory = Memory {};
+    auto variables = Variables {};
+    variables[operationVariableOf(0)] = word(Slot);
+    variables[operationVariableOf(1)] = word(0xDEAD'BEEF'0000'0007);
+    variables[operationVariableOf(ImmediateField::RowOffset)] = word(RowOffset);
+    for (auto const stored:
+         { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 0x7000'0000'1000 }, ~uint64_t { 0 } })
+    {
+        memory.write(Slot + RowOffset, stored);
+        CAPTURE(stored);
+        CHECK(trapsOn(*row, variables, memory) == (stored == 0));
+        if (stored != 0)
+            CHECK(resultOn(*row, variables, memory) == word(stored));
+    }
+}
+
+TEST_CASE("OperationMeanings.checkFunctionReferenceAgreesWithGuards")
+{
+    // A null reference traps, with the code its `trap` immediate names; any other gives its function's
+    // dispatch row, the store's rows (the execution state's) + guardFunctionAddress()'s address rows, which a
+    // reference the store issued always has.
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    using isoline::compiler::intermediate::guardFunctionAddress;
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    auto const row = meaningOf(Operation::CheckFunctionReference);
+    REQUIRE(row.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trapSource == TrapCodeSource::TrapImmediate);
+    constexpr auto State = uint64_t { 0 };
+    constexpr auto Rows = uint64_t { 0x7000'0000'0000 };
+    constexpr auto Capacity = uint64_t { 1 } << 32U;
+    auto memory = Memory {};
+    memory.write(State + layoutOf(ExecutionStateField::DispatchRows).offset, Rows);
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::ExecutionState)] = word(State);
+    for (auto const kind: { RefKind::Null, RefKind::Func })
+        for (auto const address:
+             { uint32_t { 0 }, uint32_t { 1 }, uint32_t { 0x8000 }, uint32_t { 0xFFFF'FFFF } })
+        {
+            auto const reference =
+                isoline::runtime::wordOf(Ref { .kind = kind, .heap = {}, .address = address });
+            variables[operationVariableOf(0)] = word(reference);
+            CAPTURE(std::to_underlying(kind), address);
+            CHECK(trapsOn(*row, variables, memory) == (kind == RefKind::Null));
+            if (kind == RefKind::Null)
+                continue;
+            auto const guarded = guardFunctionAddress(reference, Capacity);
+            REQUIRE(guarded.has_value());
+            CHECK(resultOn(*row, variables, memory)
+                  == word(Rows + (*guarded * sizeof(isoline::runtime::FunctionDispatch))));
+        }
+}
+
+TEST_CASE("OperationMeanings.checkArrayIndexAgreesWithTheArrayLength")
+{
+    // The I32 index against the length the array's header holds (garbagecollection::ArrayLengthOffset past
+    // the array's heap offset, the Ref word's address, from the heap base), unsigned; past it, the code its
+    // `trap` immediate names. The result is base + index × size.
+    using isoline::garbagecollection::ArrayLengthOffset;
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    auto const row = meaningOf(Operation::CheckArrayIndex);
+    REQUIRE(row.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trapSource == TrapCodeSource::TrapImmediate);
+    constexpr auto HeapBase = uint64_t { 1'024 };
+    constexpr auto ArrayOffset = uint32_t { 256 };
+    auto memory = Memory {};
+    auto variables = Variables {};
+    variables[operationVariableOf(0)] = word(HeapBase);
+    variables[operationVariableOf(1)] =
+        word(isoline::runtime::wordOf(Ref { .kind = RefKind::Array, .heap = {}, .address = ArrayOffset }));
+    for (auto const length: { uint32_t { 0 }, uint32_t { 1 }, uint32_t { 5 }, uint32_t { 0xFFFF'FFFF } })
+    {
+        memory.write(HeapBase + ArrayOffset + ArrayLengthOffset, length, sizeof(length));
+        for (auto const index: { uint64_t { 0 },
+                                 uint64_t { length } - 1,
+                                 uint64_t { length },
+                                 uint64_t { length } + 1,
+                                 uint64_t { 0xDEAD'BEEF'0000'0000 } | (uint64_t { length } - 1) })
+            for (auto const size: { uint64_t { 1 }, uint64_t { 8 }, uint64_t { 16 } })
+            {
+                variables[operationVariableOf(2)] = word(index);
+                variables[operationVariableOf(ImmediateField::Size)] = word(size);
+                auto const narrow = static_cast<uint32_t>(index);
+                CAPTURE(length, index, size);
+                CHECK(trapsOn(*row, variables, memory) == (narrow >= length));
+                if (narrow < length)
+                    CHECK(resultOn(*row, variables, memory) == word(HeapBase + (uint64_t { narrow } * size)));
+            }
+    }
+}
+
+TEST_CASE("OperationMeanings.checkAlignmentTrapsWhereTheAddressIsNotAligned")
+{
+    // It has no result, and traps UnalignedAtomic unless index + offset is a multiple of the span (an I32
+    // index's high half deciding nothing, as no bit above the span's does).
+    auto const row = meaningOf(Operation::CheckAlignment);
+    REQUIRE(row.has_value());
+    CHECK_FALSE(row->result.has_value());
+    REQUIRE(row->trapsWhen.has_value());
+    CHECK(row->trap == TrapCode::UnalignedAtomic);
+    CHECK(row->trapSource == TrapCodeSource::Row);
+    auto const memory = Memory {};
+    auto variables = Variables {};
+    for (auto const span: { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 4 }, uint64_t { 8 } })
+        for (auto const index: { uint64_t { 0 },
+                                 uint64_t { 1 },
+                                 uint64_t { 6 },
+                                 uint64_t { 0xFFFF'FFFF },
+                                 uint64_t { 0xDEAD'BEEF'0000'0008 },
+                                 ~uint64_t { 0 } })
+            for (auto const offset:
+                 { uint64_t { 0 }, uint64_t { 2 }, uint64_t { 4 }, uint64_t { 0xFFFF'FFFF } })
+            {
+                variables[operationVariableOf(0)] = word(index);
+                variables[operationVariableOf(ImmediateField::Offset)] = word(offset);
+                variables[operationVariableOf(ImmediateField::Span)] = word(span);
+                CAPTURE(span, index, offset);
+                CHECK(trapsOn(*row, variables, memory) == ((index + offset) % span != 0));
+            }
+}
+
+TEST_CASE("OperationMeanings.selectChoosesByItsCondition")
+{
+    // select(a, b, c) is a where c's low 32 bits are not zero, else b: the operands' bits whole, at 128 bits,
+    // so that one meaning serves every type.
+    auto const row = meaningOf(Operation::Select);
+    REQUIRE(row.has_value());
+    CHECK_FALSE(row->trapsWhen.has_value());
+    auto const memory = Memory {};
+    auto variables = Variables {};
+    constexpr auto A =
+        BitVector { .low = 0x0123'4567'89AB'CDEF, .high = 0xFEDC'BA98'7654'3210, .width = 128 };
+    constexpr auto B =
+        BitVector { .low = 0x1111'2222'3333'4444, .high = 0x5555'6666'7777'8888, .width = 128 };
+    variables[operationVariableOf(0)] = A;
+    variables[operationVariableOf(1)] = B;
+    for (auto const condition:
+         { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 0x8000'0000 }, uint64_t { 0xDEAD'BEEF'0000'0000 } })
+    {
+        variables[operationVariableOf(2)] = word(condition);
+        CAPTURE(condition);
+        CHECK(resultOn(*row, variables, memory) == (static_cast<uint32_t>(condition) != 0 ? A : B));
+    }
+}
+
+TEST_CASE("OperationMeanings.everyGuardHasAMeaning")
+{
+    // Every operation of GuardTable, and checkAlignment, the first check of an atomic access.
+    for (auto const& guard: isoline::compiler::intermediate::GuardTable)
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(guard.operation));
+        CHECK(meaningOf(guard.operation).has_value());
+    }
+    CHECK(meaningOf(Operation::CheckAlignment).has_value());
 }

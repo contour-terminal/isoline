@@ -393,7 +393,7 @@ TEST_CASE("Arm64Steps.i32AddRowHasItsMeaning")
         auto variables = std::array<BitVector, 8> {};
         variables[operationVariableOf(0)] = operands[0];
         variables[operationVariableOf(1)] = operands[1];
-        auto const expected = evaluate(operation->nodes, operation->result, variables);
+        auto const expected = evaluate(operation->nodes, *operation->result, variables);
         CHECK(result.slots[std::to_underlying(Slot::Result)].low == expected.low);
     }
 }
@@ -448,7 +448,7 @@ TEST_CASE("Arm64Steps.checkMemoryIndexRowHasItsMeaning")
                         continue;
                     }
                     CHECK(result.address->low
-                          == evaluate(operation->nodes, operation->result, variables).low);
+                          == evaluate(operation->nodes, *operation->result, variables).low);
                 }
     }
 }
@@ -492,7 +492,7 @@ TEST_CASE("Arm64Steps.i8x16NeSequenceHasItsMeaning")
         variables[operationVariableOf(0)] = values[std::to_underlying(SequenceSlot::Operand0)];
         variables[operationVariableOf(1)] = values[std::to_underlying(SequenceSlot::Operand1)];
         auto const result = values[std::to_underlying(SequenceSlot::Result)];
-        CHECK(result == evaluate(operation->nodes, operation->result, variables));
+        CHECK(result == evaluate(operation->nodes, *operation->result, variables));
         auto const expected = isoline::numerics::mapLanes<
             uint8_t,
             &isoline::numerics::laneCompare<uint8_t, std::not_equal_to<>, isoline::binary::Extension::Zero>>(

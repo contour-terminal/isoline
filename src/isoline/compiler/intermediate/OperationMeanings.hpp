@@ -17,21 +17,34 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::intermediate
 {
+
+/// Where the TrapCode an operation traps with where its trap condition holds comes from.
+enum class TrapCodeSource : uint8_t
+{
+    Row,           ///< Its row's: OperationMeaning::trap.
+    TrapImmediate, ///< Its instruction's `trap` immediate (ImmediateField::Trap): a guard's.
+};
 
 /// The meaning of one operation.
 struct OperationMeaning
 {
     Operation operation = Operation::Removed;    ///< The operation.
     std::span<machine::MeaningNode const> nodes; ///< Its meaning's nodes.
-    uint16_t result = 0;                         ///< The node of its result.
+    std::optional<uint16_t> result;              ///< The node of its result; none if it has none.
     std::optional<uint16_t> trapsWhen; ///< The 1-bit node of its trap condition; none if it never traps.
     runtime::TrapCode trap = runtime::TrapCode::Unreachable; ///< What it traps with where trapsWhen holds.
+    TrapCodeSource trapSource = TrapCodeSource::Row;         ///< Where that code comes from.
     /// The 1-bit node of a second trap condition, which counts where trapsWhen does not hold (div_s's
     /// overflow after its zero divisor); none if it has no second one.
     std::optional<uint16_t> secondTrapsWhen;
@@ -59,12 +72,44 @@ inline constexpr auto OperationOperandVariables = uint16_t { 4 };
     return static_cast<uint16_t>(OperationOperandVariables + std::to_underlying(field));
 }
 
+/// The number of variables of an operation's meaning that its immediates reserve, one per ImmediateField.
+inline constexpr auto OperationImmediateVariables =
+    static_cast<uint16_t>(std::to_underlying(LastImmediateField) + 1);
+
+/// The variable of an operation's meaning that holds the Type of its operand @p operand, its enumerator, 8
+/// bits: what a meaning reads whose operand may be of more than one type (an index, I32 or I64), so that one
+/// meaning states both. One per operand, after the immediates.
+/// @param operand The operand's index, below OperationOperandVariables.
+/// @return The variable's index.
+[[nodiscard]] constexpr uint16_t operationTypeVariableOf(unsigned operand) noexcept
+{
+    return static_cast<uint16_t>(OperationOperandVariables + OperationImmediateVariables + operand);
+}
+
+/// What an operation's meaning may read that is neither an operand nor an immediate: the addresses of the
+/// records the runtime keeps, which its Load nodes read fields of (ContextLayout.hpp).
+enum class OperationContext : uint8_t
+{
+    InstanceContext, ///< The instance's context (InstanceContextField).
+    ExecutionState,  ///< The store's execution state (ExecutionStateField).
+};
+
+/// The variable of an operation's meaning that holds the address @p context names, 64 bits: after the
+/// operands' types.
+/// @param context The record.
+/// @return The variable's index.
+[[nodiscard]] constexpr uint16_t operationVariableOf(OperationContext context) noexcept
+{
+    return static_cast<uint16_t>(operationTypeVariableOf(OperationOperandVariables)
+                                 + std::to_underlying(context));
+}
+
 /// What a row of OperationMeanings.def builds: its result and, where it traps, its trap condition.
 /// @tparam N The builder's capacity.
 template <std::size_t N>
 struct OperationTerms
 {
-    machine::MeaningTerm<N> result;                   ///< The result.
+    std::optional<machine::MeaningTerm<N>> result;    ///< The result; none for an operation without one.
     std::optional<machine::MeaningTerm<N>> trapsWhen; ///< The 1-bit trap condition; none if it never traps.
     std::optional<machine::MeaningTerm<N>> secondTrapsWhen; ///< The 1-bit second trap condition, if any.
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
@@ -96,6 +141,18 @@ template <std::size_t N>
              .secondTrap = runtime::TrapCode::Unreachable };
 }
 
+/// The terms of a row that has no result and traps.
+/// @param trapsWhen The 1-bit condition under which it traps.
+/// @return Its terms.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> resultlessTerms(machine::MeaningTerm<N> trapsWhen) noexcept
+{
+    return { .result = std::nullopt,
+             .trapsWhen = trapsWhen,
+             .secondTrapsWhen = std::nullopt,
+             .secondTrap = runtime::TrapCode::Unreachable };
+}
+
 /// The terms of a row that traps two ways: with the row's Trap where @p trapsWhen holds, else with
 /// @p secondTrap where @p secondTrapsWhen does.
 /// @param result Its result, where it does not trap.
@@ -119,9 +176,10 @@ template <std::size_t N>
 template <std::size_t N>
 struct BuiltOperationMeaning
 {
-    machine::Meaning<N> meaning;             ///< Its nodes and result.
-    std::optional<uint16_t> trapsWhen;       ///< The node of its trap condition, if any.
-    std::optional<uint16_t> secondTrapsWhen; ///< The node of its second, if any.
+    machine::Meaning<N> meaning;       ///< Its nodes, its root its result's (else its trap condition's).
+    std::optional<uint16_t> result;    ///< The node of its result, if any.
+    std::optional<uint16_t> trapsWhen; ///< The node of its trap condition, if any.
+    std::optional<uint16_t> secondTrapsWhen;                       ///< The node of its second, if any.
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What the second traps with.
 };
 
@@ -138,10 +196,12 @@ template <std::size_t N, typename Build>
         Require(terms.trapsWhen->width == 1);
     if (terms.secondTrapsWhen.has_value())
         Require(terms.trapsWhen.has_value() && terms.secondTrapsWhen->width == 1);
+    Require(terms.result.has_value() || terms.trapsWhen.has_value());
     auto const indexOf = [](auto const& term) {
         return term.index;
     };
-    return { .meaning = builder.finish(terms.result),
+    return { .meaning = builder.finish(terms.result.has_value() ? *terms.result : *terms.trapsWhen),
+             .result = terms.result.transform(indexOf),
              .trapsWhen = terms.trapsWhen.transform(indexOf),
              .secondTrapsWhen = terms.secondTrapsWhen.transform(indexOf),
              .secondTrap = terms.secondTrap };
@@ -206,6 +266,29 @@ template <std::size_t N>
     return machine::meaning::concat(integerOperand(build, high, 64), integerOperand(build, low, 64));
 }
 
+// The guards' building blocks (#536): what Guards.hpp's functions share.
+
+/// guardedIndexOf(type, bits) of operand @p operand, its type its type variable's: an I32's low 32 bits,
+/// zero-extended, an I64's 64.
+/// @return Its term, 64 bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> guardedIndexOperand(machine::MeaningBuilder<N>& build,
+                                                                    unsigned operand)
+{
+    namespace meaning = machine::meaning;
+    auto const bits = build.variable(operationVariableOf(operand), 64);
+    auto const isI64 = meaning::equal(build.variable(operationTypeVariableOf(operand), 8),
+                                      build.constant(std::to_underlying(Type::I64), 8));
+    return meaning::ifThenElse(isI64, bits, meaning::zeroExtend(meaning::extract(bits, 31, 0), 64));
+}
+
+/// The 64-bit field at @p offset of the record @p record points at.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> wordAt(machine::MeaningTerm<N> record, std::size_t offset)
+{
+    return machine::meaning::load(machine::meaning::add(record, record.builder->constant(offset, 64)), 8);
+}
+
 namespace detail
 {
     namespace meaning = machine::meaning;
@@ -214,26 +297,35 @@ namespace detail
     inline constexpr auto Name##Meaning = buildOperationMeaning<Nodes>(Build);
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
     ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
+#define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build) \
+    ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING
 } // namespace detail
 
 /// Every operation's meaning, one row per row of OperationMeanings.def, keyed by its operation.
 inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
-#define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
-    { .operation = Operation::Name,                                  \
-      .nodes = detail::Name##Meaning.meaning.nodes,                  \
-      .result = detail::Name##Meaning.meaning.root,                  \
-      .trapsWhen = detail::Name##Meaning.trapsWhen,                  \
-      .trap = runtime::TrapCode::Trap,                               \
-      .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen,      \
+#define ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source)       \
+    { .operation = Operation::Name,                             \
+      .nodes = detail::Name##Meaning.meaning.nodes,             \
+      .result = detail::Name##Meaning.result,                   \
+      .trapsWhen = detail::Name##Meaning.trapsWhen,             \
+      .trap = runtime::TrapCode::Trap,                          \
+      .trapSource = TrapCodeSource::Source,                     \
+      .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen, \
       .secondTrap = detail::Name##Meaning.secondTrap },
-#define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) \
-    ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Unreachable, Build)
+#define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
+    ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row)
+#define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row)
+#define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build) \
+    ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, TrapImmediate)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING
+#undef ISOLINE_OPERATION_MEANING_ROW
 });
 
 /// The meaning of @p operation.
