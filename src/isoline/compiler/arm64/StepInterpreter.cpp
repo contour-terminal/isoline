@@ -205,7 +205,11 @@ namespace
                     }
                     return _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use), displacement);
                 }
-                case Slot::Pool:
+                case Slot::Pool: // a row constant (RowConstantTable)
+                    return machine::Immediate {
+                        .value =
+                            static_cast<int64_t>(RowConstantTable[static_cast<std::size_t>(operand.value)])
+                    };
                 case Slot::None: Require(false); return {}; // no arm64 row names one yet
                 default: break;
             }

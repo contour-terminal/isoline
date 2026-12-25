@@ -417,6 +417,35 @@ struct RowStep
     }
 };
 
+/// The 64-bit constants arm64's rows move into a register (Pseudo::MoveConstant) that no step operand's
+/// 32-bit value holds: the vector sequences' lane masks and canonical NaNs. A step names one by Slot::Pool,
+/// its `value` the RowConstant (stepRows::rowConstant()): arm64's reading of Pool, whose entries are these
+/// rows', not the module's.
+enum class RowConstant : uint8_t
+{
+    ByteLaneBits,         ///< Each byte's bit (1 << i) in byte i: i8x16.bitmask's weights, in both halves.
+    HalfwordLaneBitsLow,  ///< Halfword lanes 0 … 3's bits: i16x8.bitmask's low half.
+    HalfwordLaneBitsHigh, ///< Halfword lanes 4 … 7's bits: its high half.
+    WordLaneBitsLow,      ///< Word lanes 0 and 1's bits: i32x4.bitmask's low half.
+    WordLaneBitsHigh,     ///< Word lanes 2 and 3's bits: its high half.
+    CanonicalNanSingle,   ///< f32's canonical NaN.
+    CanonicalNanDouble,   ///< f64's canonical NaN.
+};
+
+/// Each RowConstant's bits, at its enumerator's index.
+inline constexpr auto RowConstantTable = std::to_array<uint64_t>({
+    0x8040'2010'0804'0201,
+    0x0008'0004'0002'0001,
+    0x0080'0040'0020'0010,
+    0x0000'0002'0000'0001,
+    0x0000'0008'0000'0004,
+    0x7FC0'0000,
+    0x7FF8'0000'0000'0000,
+});
+
+static_assert(RowConstantTable.size() == std::to_underlying(RowConstant::CanonicalNanDouble) + 1U,
+              "RowConstantTable must hold one row per RowConstant");
+
 /// The spelling of StepRows.def's steps.
 namespace stepRows
 {
@@ -443,6 +472,10 @@ namespace stepRows
     inline constexpr auto Float2 = machine::Slot::Float2;     ///< A third Float temporary.
     inline constexpr auto Vector0 = machine::Slot::Vector0;   ///< A vector temporary.
     inline constexpr auto Vector1 = machine::Slot::Vector1;   ///< A second vector temporary.
+    inline constexpr auto Vector2 = machine::Slot::Vector2;   ///< A third vector temporary.
+    inline constexpr auto Vector3 = machine::Slot::Vector3;   ///< A fourth vector temporary.
+    inline constexpr auto Vector4 = machine::Slot::Vector4;   ///< A fifth vector temporary.
+    inline constexpr auto Vector5 = machine::Slot::Vector5;   ///< A sixth vector temporary.
     inline constexpr auto Zero = ZeroSlot;                    ///< arm64's zero register.
     inline constexpr auto Folded0 = machine::Slot::Folded0;   ///< The folded instruction's first operand.
     inline constexpr auto Folded1 = machine::Slot::Folded1;   ///< Its second operand.
@@ -502,6 +535,14 @@ namespace stepRows
         return { .slot = machine::Slot::Immediate,
                  .role = machine::Role::Value,
                  .value = static_cast<int32_t>(value) };
+    }
+
+    /// The row constant @p constant (RowConstantTable), a 64-bit immediate.
+    constexpr machine::StepOperand rowConstant(RowConstant constant) noexcept
+    {
+        return { .slot = machine::Slot::Pool,
+                 .role = machine::Role::Value,
+                 .value = std::to_underlying(constant) };
     }
 
     /// The condition @p condition.
@@ -826,13 +867,26 @@ inline constexpr auto StepRowTable = [] {
            && step.unless.empty();
 }
 
+/// @return Whether a step of @p steps names a vector temporary: a vector sequence's.
+[[nodiscard]] constexpr bool namesAVector(std::span<machine::Step const> steps) noexcept
+{
+    return std::ranges::any_of(steps, [](machine::Step const& step) {
+        return std::ranges::any_of(std::span { step.operands }.first(step.count),
+                                   [](machine::StepOperand const& operand) {
+                                       return machine::slotKindOf(operand.slot) == machine::SlotKind::Vector;
+                                   });
+    });
+}
+
 /// The condition under which the comparison row @p row's result is 1, the inverse of its last step's (a
 /// cset); none for a row that is no comparison. A branch, a trap or a select folding the comparison emits the
-/// row's steps but that last one (comparisonFlagSteps()), then reads the flags under this condition.
+/// row's steps but that last one (comparisonFlagSteps()), then reads the flags under this condition. A vector
+/// sequence that ends in a cset (any_true, all_true) is no comparison: its flags come of a vector's lanes,
+/// and nothing folds it, as nothing folded the sequence it was before #537.
 [[nodiscard]] constexpr std::optional<ConditionCode> comparisonConditionOf(StepRowId row) noexcept
 {
     auto const steps = stepRow(row).used();
-    if (steps.empty() || !isComparisonResult(steps.back()))
+    if (steps.empty() || !isComparisonResult(steps.back()) || namesAVector(steps))
         return std::nullopt;
     return inverse(static_cast<ConditionCode>(steps.back().operands[3].value));
 }

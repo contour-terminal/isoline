@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's integer SIMD rows held to their operations' meanings (#537): every selection row of an integer SIMD
-// operation that emits NEON as data (one instruction of its operands, in order or exchanged; a shift by a
-// constant count; a vector sequence, VectorSequences.def), each instruction's meaning (Meanings.def) composed
-// in order on 45 vectors, random and of edge lanes; a relaxed production row against
+// operation that emits NEON as data (its steps, StepRows.def: one instruction of its operands, in order or
+// exchanged; a shift by a constant count; a vector sequence), each instruction's meaning (Meanings.def)
+// composed in order on 45 vectors, random and of edge lanes; a relaxed production row against
 // Arm64RelaxedChoiceTable's choice.
 #include <core/Utils.hpp>
 
@@ -24,7 +24,6 @@
 #include <isoline/compiler/arm64/RelaxedChoices.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
-#include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
@@ -115,6 +114,10 @@ RunOperand runOperandOf(isoline::compiler::machine::StepOperand const& operand,
     {
         case Slot::Immediate:
         case Slot::Condition: return RunOperand { .value = static_cast<uint64_t>(operand.value) };
+        case Slot::Pool: // a row constant
+            return RunOperand {
+                .value = isoline::compiler::arm64::RowConstantTable[static_cast<std::size_t>(operand.value)]
+            };
         case Slot::InstructionImmediate: {
             REQUIRE(static_cast<ImmediateSource>(operand.value) == ImmediateSource::OperandConstant);
             auto const transform = static_cast<ImmediateTransform>(operand.b);
@@ -144,40 +147,6 @@ BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> con
                              RunOperand { .slot = Slot::Operand0 } },
                 machine);
             break;
-        case EmitterKind::VectorSequence: {
-            // A sequence's slots, by machine::Slot (Res, Op0 … Op2, V0 … V5, G0, G1, the zero register).
-            using isoline::compiler::arm64::SequenceSlot;
-            auto const slotOf = [](SequenceSlot slot) {
-                if (slot == SequenceSlot::Zero)
-                    return isoline::compiler::arm64::ZeroSlot;
-                if (slot == SequenceSlot::General0 || slot == SequenceSlot::General1)
-                    return static_cast<Slot>(std::to_underlying(Slot::General0) + std::to_underlying(slot)
-                                             - std::to_underlying(SequenceSlot::General0));
-                if (slot >= SequenceSlot::Vector0)
-                    return static_cast<Slot>(std::to_underlying(Slot::Vector0) + std::to_underlying(slot)
-                                             - std::to_underlying(SequenceSlot::Vector0));
-                return static_cast<Slot>(std::to_underlying(slot));
-            };
-            auto const& sequence = isoline::compiler::arm64::vectorSequenceRow(
-                static_cast<isoline::compiler::arm64::VectorSequence>(emitter.parameter));
-            for (auto const& step: std::span(sequence.steps).first(sequence.count))
-            {
-                if (step.kind == isoline::compiler::arm64::SequenceStepKind::Constant)
-                {
-                    machine.slots[std::to_underlying(slotOf(step.operands[0].slot))] =
-                        BitVector { .low = step.constant, .width = 64 };
-                    continue;
-                }
-                auto runOperands = std::vector<RunOperand> {};
-                for (auto const& operand: std::span(step.operands).first(step.count))
-                    runOperands.push_back(operand.slot == SequenceSlot::Immediate
-                                                  || operand.slot == SequenceSlot::Condition
-                                              ? RunOperand { .value = static_cast<uint64_t>(operand.value) }
-                                              : RunOperand { .slot = slotOf(operand.slot) });
-                run(step.form, runOperands, machine);
-            }
-            break;
-        }
         case EmitterKind::Steps: {
             // Each step of the row that applies, a row form's in the selection row's form (#528's E2): a
             // shift's count of 0, modulo its lanes, its alternate's.
@@ -192,6 +161,15 @@ BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> con
             {
                 if (!isoline::compiler::machine::appliesUnder(step, facts))
                     continue;
+                if (step.kind == isoline::compiler::machine::StepKind::Pseudo)
+                {
+                    // A constant into a General register (Pseudo::MoveConstant), a row constant's bits.
+                    REQUIRE(step.form == std::to_underlying(isoline::compiler::arm64::Pseudo::MoveConstant));
+                    machine.slots[std::to_underlying(step.operands[0].slot)] =
+                        BitVector { .low = runOperandOf(step.operands[1], constants, lanes).value,
+                                    .width = 64 };
+                    continue;
+                }
                 REQUIRE(step.kind == isoline::compiler::machine::StepKind::Instruction);
                 auto runOperands = std::vector<RunOperand> {};
                 for (auto const& operand: std::span(step.operands).first(step.count))
@@ -208,8 +186,7 @@ BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> con
 /// Whether @p kind is data whose instructions compose: the kinds composedResultOf() runs.
 bool composes(EmitterKind kind)
 {
-    return kind == EmitterKind::SwappedBinary || kind == EmitterKind::VectorSequence
-           || kind == EmitterKind::Steps;
+    return kind == EmitterKind::SwappedBinary || kind == EmitterKind::Steps;
 }
 
 } // namespace
@@ -267,7 +244,14 @@ TEST_CASE("Arm64Sequences.everyIntegerSimdRowHasItsOperationsMeaning")
         }
         CHECK(failures == 0);
         ++rows;
-        sequences += row.emitter.kind == EmitterKind::VectorSequence ? 1U : 0U;
+        // A vector sequence: a row of more than one step.
+        sequences += row.emitter.kind == EmitterKind::Steps
+                             && isoline::compiler::arm64::stepRow(
+                                    static_cast<isoline::compiler::arm64::StepRowId>(row.emitter.parameter))
+                                        .count
+                                    > 1
+                         ? 1U
+                         : 0U;
     }
     CAPTURE(rows, sequences);
     CHECK(rows > 160);

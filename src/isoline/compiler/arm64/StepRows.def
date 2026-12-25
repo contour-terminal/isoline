@@ -621,3 +621,324 @@ ISOLINE_ARM64_STEP_ROW(ShiftImmediate,
 ISOLINE_ARM64_STEP_ROW(V128Const,
     instruction(Mnemonic::VectorModifiedImmediate, { def(Result), immediateOf(0) }).when(ImmediateEncodes),
     pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateOf(0), immediateOf(1) }).unless(ImmediateEncodes))
+
+// The vector sequences (P5b Task 25, folded in from VectorSequences.def): the Wasm SIMD operations NEON has no one
+// instruction for, each a short program over the operation's operands, its result and a few temporaries. A
+// 64-bit constant no immediate holds (a lane mask, a canonical NaN) is a row constant (rowConstant()), moved into
+// a General register.
+
+// Not equal: the equality's lanes inverted. NaN lanes are unequal, as Wasm's f32x4.ne and f64x2.ne say.
+ISOLINE_ARM64_STEP_ROW(NotEqualBytes,
+    instruction(CmeqSixteenBytes, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(NotSixteenBytes, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(NotEqualHalfwords,
+    instruction(CmeqEightHalfwords, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(NotSixteenBytes, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(NotEqualWords,
+    instruction(CmeqFourWords, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(NotSixteenBytes, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(NotEqualDoublewords,
+    instruction(CmeqTwoDoublewords, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(NotSixteenBytes, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(NotEqualSingles,
+    instruction(FcmeqFourSingles, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(NotSixteenBytes, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(NotEqualDoubles,
+    instruction(FcmeqTwoDoubles, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(NotSixteenBytes, { def(Result), use(Vector0) }))
+
+// v128.bitselect: the mask (C) copied into the result, then bsl takes A's bits where it is set, B's where not.
+ISOLINE_ARM64_STEP_ROW(Bitselect,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand2), use(Operand2) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Operand1) }))
+
+// any_true: the largest word lane is nonzero. all_true: the smallest lane is (of i64x2: no lane equals 0).
+ISOLINE_ARM64_STEP_ROW(AnyTrue,
+    instruction(UmaxvFourWords, { def(Vector0), use(Operand0) }),
+    instruction(FmovWS, { def(General0), use(Vector0) }),
+    instruction(SubsImmediateW, { def(Zero), use(General0), imm(0), imm(0) }),
+    instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(Equal) }))
+
+ISOLINE_ARM64_STEP_ROW(AllTrueBytes,
+    instruction(UminvSixteenBytes, { def(Vector0), use(Operand0) }),
+    instruction(FmovWS, { def(General0), use(Vector0) }),
+    instruction(SubsImmediateW, { def(Zero), use(General0), imm(0), imm(0) }),
+    instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(Equal) }))
+
+ISOLINE_ARM64_STEP_ROW(AllTrueHalfwords,
+    instruction(UminvEightHalfwords, { def(Vector0), use(Operand0) }),
+    instruction(FmovWS, { def(General0), use(Vector0) }),
+    instruction(SubsImmediateW, { def(Zero), use(General0), imm(0), imm(0) }),
+    instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(Equal) }))
+
+ISOLINE_ARM64_STEP_ROW(AllTrueWords,
+    instruction(UminvFourWords, { def(Vector0), use(Operand0) }),
+    instruction(FmovWS, { def(General0), use(Vector0) }),
+    instruction(SubsImmediateW, { def(Zero), use(General0), imm(0), imm(0) }),
+    instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(Equal) }))
+
+ISOLINE_ARM64_STEP_ROW(AllTrueDoublewords,
+    instruction(CmeqZeroTwoDoublewords, { def(Vector0), use(Operand0) }),
+    instruction(UmaxvFourWords, { def(Vector1), use(Vector0) }),
+    instruction(FmovWS, { def(General0), use(Vector1) }),
+    instruction(SubsImmediateW, { def(Zero), use(General0), imm(0), imm(0) }),
+    instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(NotEqual) }))
+
+// bitmask: each lane's sign as all ones (sshr), weighted by its bit (a lane mask of powers of two), summed
+// across the lanes (addv); i8x16's two halves interleaved first (ext, zip1), so that one halfword sum holds
+// the low half's bits in its low byte and the high half's in its high byte.
+ISOLINE_ARM64_STEP_ROW(BitmaskBytes,
+    instruction(SshrSixteenBytes, { def(Vector0), use(Operand0), imm(7) }),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::ByteLaneBits), imm(X64) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector1), use(General0) }),
+    instruction(AndSixteenBytes, { def(Vector2), use(Vector0), use(Vector1) }),
+    instruction(ExtSixteenBytes, { def(Vector3), use(Vector2), use(Vector2), imm(8) }),
+    instruction(Zip1SixteenBytes, { def(Vector4), use(Vector2), use(Vector3) }),
+    instruction(AddvEightHalfwords, { def(Vector5), use(Vector4) }),
+    instruction(FmovWS, { def(Result), use(Vector5) }))
+
+ISOLINE_ARM64_STEP_ROW(BitmaskHalfwords,
+    instruction(SshrEightHalfwords, { def(Vector0), use(Operand0), imm(15) }),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::HalfwordLaneBitsLow), imm(X64) }),
+    pseudo(Pseudo::MoveConstant, { def(General1), rowConstant(RowConstant::HalfwordLaneBitsHigh), imm(X64) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector1), use(General0) }),
+    instruction(InsGeneralDoubleword, { useDef(Vector1), imm(1), use(General1) }),
+    instruction(AndSixteenBytes, { def(Vector2), use(Vector0), use(Vector1) }),
+    instruction(AddvEightHalfwords, { def(Vector3), use(Vector2) }),
+    instruction(FmovWS, { def(Result), use(Vector3) }))
+
+ISOLINE_ARM64_STEP_ROW(BitmaskWords,
+    instruction(SshrFourWords, { def(Vector0), use(Operand0), imm(31) }),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::WordLaneBitsLow), imm(X64) }),
+    pseudo(Pseudo::MoveConstant, { def(General1), rowConstant(RowConstant::WordLaneBitsHigh), imm(X64) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector1), use(General0) }),
+    instruction(InsGeneralDoubleword, { useDef(Vector1), imm(1), use(General1) }),
+    instruction(AndSixteenBytes, { def(Vector2), use(Vector0), use(Vector1) }),
+    instruction(AddvFourWords, { def(Vector3), use(Vector2) }),
+    instruction(FmovWS, { def(Result), use(Vector3) }))
+
+ISOLINE_ARM64_STEP_ROW(BitmaskDoublewords,
+    instruction(UshrTwoDoublewords, { def(Vector0), use(Operand0), imm(63) }),
+    instruction(UmovDoubleword, { def(General0), use(Vector0), imm(0) }),
+    instruction(UmovDoubleword, { def(General1), use(Vector0), imm(1) }),
+    instruction(AddShiftedW, { def(Result), use(General0), use(General1), imm(0), imm(1) }))
+
+// narrow: the first operand's lanes saturated into the low half, the second's into the high half (sqxtn2
+// keeps the low half). The result is written while the second operand is still read, so they never share a
+// register.
+ISOLINE_ARM64_STEP_ROW(NarrowSignedBytes,
+    instruction(SqxtnEightBytes, { def(Result), use(Operand0) }),
+    instruction(Sqxtn2SixteenBytes, { useDef(Result), use(Operand1) }))
+
+ISOLINE_ARM64_STEP_ROW(NarrowUnsignedBytes,
+    instruction(SqxtunEightBytes, { def(Result), use(Operand0) }),
+    instruction(Sqxtun2SixteenBytes, { useDef(Result), use(Operand1) }))
+
+ISOLINE_ARM64_STEP_ROW(NarrowSignedHalfwords,
+    instruction(SqxtnFourHalfwords, { def(Result), use(Operand0) }),
+    instruction(Sqxtn2EightHalfwords, { useDef(Result), use(Operand1) }))
+
+ISOLINE_ARM64_STEP_ROW(NarrowUnsignedHalfwords,
+    instruction(SqxtunFourHalfwords, { def(Result), use(Operand0) }),
+    instruction(Sqxtun2EightHalfwords, { useDef(Result), use(Operand1) }))
+
+// Shifts by an i32 count, which Wasm takes modulo the lane's bits: the masked count in every lane, then
+// sshl or ushl, which shift left by a positive lane and right by a negative one.
+ISOLINE_ARM64_STEP_ROW(ShiftLeftBytes,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(7) }),
+    instruction(DupGeneralSixteenBytes, { def(Vector0), use(General0) }),
+    instruction(UshlSixteenBytes, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightSignedBytes,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(7) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralSixteenBytes, { def(Vector0), use(General1) }),
+    instruction(SshlSixteenBytes, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightUnsignedBytes,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(7) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralSixteenBytes, { def(Vector0), use(General1) }),
+    instruction(UshlSixteenBytes, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftLeftHalfwords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(15) }),
+    instruction(DupGeneralEightHalfwords, { def(Vector0), use(General0) }),
+    instruction(UshlEightHalfwords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightSignedHalfwords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(15) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralEightHalfwords, { def(Vector0), use(General1) }),
+    instruction(SshlEightHalfwords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightUnsignedHalfwords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(15) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralEightHalfwords, { def(Vector0), use(General1) }),
+    instruction(UshlEightHalfwords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftLeftWords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(31) }),
+    instruction(DupGeneralFourWords, { def(Vector0), use(General0) }),
+    instruction(UshlFourWords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightSignedWords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(31) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralFourWords, { def(Vector0), use(General1) }),
+    instruction(SshlFourWords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightUnsignedWords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(31) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralFourWords, { def(Vector0), use(General1) }),
+    instruction(UshlFourWords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftLeftDoublewords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(63) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector0), use(General0) }),
+    instruction(UshlTwoDoublewords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightSignedDoublewords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(63) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector0), use(General1) }),
+    instruction(SshlTwoDoublewords, { def(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ShiftRightUnsignedDoublewords,
+    instruction(AndImmediateW, { def(General0), use(Operand1), imm(63) }),
+    instruction(SubW, { def(General1), use(Zero), use(General0) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector0), use(General1) }),
+    instruction(UshlTwoDoublewords, { def(Result), use(Operand0), use(Vector0) }))
+
+// i64x2.mul, which NEON lacks: the cross products of the 32-bit halves summed and shifted up by 32, plus the
+// low halves' full product.
+ISOLINE_ARM64_STEP_ROW(MultiplyDoublewords,
+    instruction(Rev64FourWords, { def(Vector0), use(Operand1) }),
+    instruction(MulFourWords, { def(Vector1), use(Vector0), use(Operand0) }),
+    instruction(XtnTwoWords, { def(Vector2), use(Operand0) }),
+    instruction(AddpFourWords, { def(Vector3), use(Vector1), use(Vector1) }),
+    instruction(XtnTwoWords, { def(Vector4), use(Operand1) }),
+    instruction(ShllTwoDoublewords, { def(Result), use(Vector3) }),
+    instruction(UmlalTwoDoublewords, { useDef(Result), use(Vector2), use(Vector4) }))
+
+// i32x4.dot_i16x8_s: the products of the low and the high halves widened, then added pairwise.
+ISOLINE_ARM64_STEP_ROW(DotHalfwords,
+    instruction(SmullFourWords, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(Smull2FourWords, { def(Vector1), use(Operand0), use(Operand1) }),
+    instruction(AddpFourWords, { def(Result), use(Vector0), use(Vector1) }))
+
+// pmin and pmax select by one comparison, as Wasm defines them (b < a ? b : a, a < b ? b : a), so that a NaN
+// or a zero of either sign picks the first operand.
+ISOLINE_ARM64_STEP_ROW(PseudoMinimumSingles,
+    instruction(FcmgtFourSingles, { def(Result), use(Operand0), use(Operand1) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand1), use(Operand0) }))
+
+ISOLINE_ARM64_STEP_ROW(PseudoMaximumSingles,
+    instruction(FcmgtFourSingles, { def(Result), use(Operand1), use(Operand0) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand1), use(Operand0) }))
+
+ISOLINE_ARM64_STEP_ROW(PseudoMinimumDoubles,
+    instruction(FcmgtTwoDoubles, { def(Result), use(Operand0), use(Operand1) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand1), use(Operand0) }))
+
+ISOLINE_ARM64_STEP_ROW(PseudoMaximumDoubles,
+    instruction(FcmgtTwoDoubles, { def(Result), use(Operand1), use(Operand0) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand1), use(Operand0) }))
+
+// Conversions through a 64-bit lane: truncated with saturation then narrowed with saturation into the low
+// half (the high half zero); or widened then converted.
+ISOLINE_ARM64_STEP_ROW(TruncateSignedDoublesZero,
+    instruction(FcvtzsTwoDoubles, { def(Vector0), use(Operand0) }),
+    instruction(SqxtnTwoWords, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(TruncateUnsignedDoublesZero,
+    instruction(FcvtzuTwoDoubles, { def(Vector0), use(Operand0) }),
+    instruction(UqxtnTwoWords, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ConvertLowSigned,
+    instruction(SshllTwoDoublewords, { def(Vector0), use(Operand0) }),
+    instruction(ScvtfTwoDoubles, { def(Result), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(ConvertLowUnsigned,
+    instruction(UshllTwoDoublewords, { def(Vector0), use(Operand0) }),
+    instruction(UcvtfTwoDoubles, { def(Result), use(Vector0) }))
+
+// A float splat: lane 0 of the scalar's register in every lane.
+ISOLINE_ARM64_STEP_ROW(SplatSingle, instruction(DupElementFourWords, { def(Result), use(Operand0), imm(0) }))
+
+ISOLINE_ARM64_STEP_ROW(SplatDouble, instruction(DupElementTwoDoublewords, { def(Result), use(Operand0), imm(0) }))
+
+// canonicalizeNanVector (P5b Decision D13): the lanes equal to themselves kept, every NaN lane replaced by the
+// canonical NaN of its width (positive, quiet, the payload's top bit alone).
+ISOLINE_ARM64_STEP_ROW(CanonicalizeNanSingles,
+    instruction(FcmeqFourSingles, { def(Result), use(Operand0), use(Operand0) }),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanSingle), imm(X64) }),
+    instruction(DupGeneralFourWords, { def(Vector0), use(General0) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(CanonicalizeNanDoubles,
+    instruction(FcmeqTwoDoubles, { def(Result), use(Operand0), use(Operand0) }),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanDouble), imm(X64) }),
+    instruction(DupGeneralTwoDoublewords, { def(Vector0), use(General0) }),
+    instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Vector0) }))
+
+// Relaxed SIMD (P5b Decision D14). madd and nmadd: the text's deterministic profile unfused (a * b rounded,
+// then c added or the product subtracted from c); production fused, the accumulator c copied into the result
+// and fmla or fmls of it (fused on every target, ruled 2026-12-11 on #90).
+ISOLINE_ARM64_STEP_ROW(MultiplyAddSingles,
+    instruction(FmulFourSingles, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(FaddFourSingles, { def(Result), use(Vector0), use(Operand2) }))
+
+ISOLINE_ARM64_STEP_ROW(NegatedMultiplyAddSingles,
+    instruction(FmulFourSingles, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(FsubFourSingles, { def(Result), use(Operand2), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(MultiplyAddDoubles,
+    instruction(FmulTwoDoubles, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(FaddTwoDoubles, { def(Result), use(Vector0), use(Operand2) }))
+
+ISOLINE_ARM64_STEP_ROW(NegatedMultiplyAddDoubles,
+    instruction(FmulTwoDoubles, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(FsubTwoDoubles, { def(Result), use(Operand2), use(Vector0) }))
+
+ISOLINE_ARM64_STEP_ROW(FusedMultiplyAddSingles,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand2), use(Operand2) }),
+    instruction(FmlaFourSingles, { useDef(Result), use(Operand0), use(Operand1) }))
+
+ISOLINE_ARM64_STEP_ROW(FusedNegatedMultiplyAddSingles,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand2), use(Operand2) }),
+    instruction(FmlsFourSingles, { useDef(Result), use(Operand0), use(Operand1) }))
+
+ISOLINE_ARM64_STEP_ROW(FusedMultiplyAddDoubles,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand2), use(Operand2) }),
+    instruction(FmlaTwoDoubles, { useDef(Result), use(Operand0), use(Operand1) }))
+
+ISOLINE_ARM64_STEP_ROW(FusedNegatedMultiplyAddDoubles,
+    instruction(OrrSixteenBytes, { def(Result), use(Operand2), use(Operand2) }),
+    instruction(FmlsTwoDoubles, { useDef(Result), use(Operand0), use(Operand1) }))
+
+// The dot products at R_idot 0 (choice 2 of both, normative): each byte pair's products, signed by signed, the
+// even and odd ones apart (uzp1, uzp2), each pair's sum saturated to i16 (sqadd); _add_s then sums those pairs
+// into i32 lanes exactly (saddlp) and adds c, wrapping.
+ISOLINE_ARM64_STEP_ROW(DotBytes,
+    instruction(SmullEightHalfwords, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(Smull2EightHalfwords, { def(Vector1), use(Operand0), use(Operand1) }),
+    instruction(Uzp1EightHalfwords, { def(Vector2), use(Vector0), use(Vector1) }),
+    instruction(Uzp2EightHalfwords, { def(Vector3), use(Vector0), use(Vector1) }),
+    instruction(SqaddEightHalfwords, { def(Result), use(Vector2), use(Vector3) }))
+
+ISOLINE_ARM64_STEP_ROW(DotBytesAdd,
+    instruction(SmullEightHalfwords, { def(Vector0), use(Operand0), use(Operand1) }),
+    instruction(Smull2EightHalfwords, { def(Vector1), use(Operand0), use(Operand1) }),
+    instruction(Uzp1EightHalfwords, { def(Vector2), use(Vector0), use(Vector1) }),
+    instruction(Uzp2EightHalfwords, { def(Vector3), use(Vector0), use(Vector1) }),
+    instruction(SqaddEightHalfwords, { def(Vector4), use(Vector2), use(Vector3) }),
+    instruction(SaddlpFourWords, { def(Vector5), use(Vector4) }),
+    instruction(AddFourWords, { def(Result), use(Vector5), use(Operand2) }))
