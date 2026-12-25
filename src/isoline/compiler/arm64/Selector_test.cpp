@@ -605,7 +605,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
         case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::CheckAlignment: return { { "AndsImmediateW" }, { "TrapIf" } };
         case EmitterKind::AtomicLoad: return { { "LdarB", "LdarH", "LdarW", "LdarX" } };
         case EmitterKind::AtomicStore: return { { "StlrB", "StlrH", "StlrW", "StlrX" } };
         case EmitterKind::AtomicReadModifyWrite:
@@ -676,7 +675,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadGlobal:
         case EmitterKind::StoreGlobal:
         case EmitterKind::CallIndirect:
-        case EmitterKind::CheckAlignment:
         case EmitterKind::AtomicLoad:
         case EmitterKind::AtomicStore:
         case EmitterKind::SharedMemorySize:

@@ -463,3 +463,14 @@ ISOLINE_ARM64_STEP_ROW(GuardAddress,
     instruction(CselX, { def(General2), use(General0), use(Zero), cond(NotEqual) }).when(SpectreGuard),
     instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
     bind({ def(Result), use(General2) }).when(SpectreGuard))
+
+// checkAlignment of an atomic access: the index plus its offset (immediate 1) a multiple of its span (immediate
+// 2, a power of two up to 8), else the trap. (index + offset) mod span is (index + offset mod span) mod span: the
+// offset's low bits alone are added, at W width, whose low bits an X index shares, then tst of the span's mask
+// (ands into wzr), the trap on ne. A span of 1 checks nothing.
+ISOLINE_ARM64_STEP_ROW(CheckAlignment,
+    instruction(AddImmediateW, { def(General0), use(Operand0), immediateOf(1, ImmediateTransform::AlignmentRemainder), imm(0) }).unless(SpanIsOne, OffsetAlignedToSpan),
+    instruction(AndsImmediateW, { def(Zero), use(General0), immediateOf(2, ImmediateTransform::AlignmentMask) }).unless(SpanIsOne, OffsetAlignedToSpan),
+    instruction(AndsImmediateW, { def(Zero), use(Operand0), immediateOf(2, ImmediateTransform::AlignmentMask) }).when(OffsetAlignedToSpan).unless(SpanIsOne),
+    trap(Pseudo::TrapIf, UnalignedAtomic, { cond(NotEqual) }).unless(SpanIsOne),
+    noResult())

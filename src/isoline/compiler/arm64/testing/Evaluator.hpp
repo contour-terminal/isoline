@@ -255,6 +255,13 @@ class Evaluator
                 _flags = EvaluatedFlags { .isNegative = (result >> 63U) != 0, .isZero = result == 0 };
             }
                 return;
+            case Mnemonic::AndsImmediateW: {
+                // Of the low words, zero-extended; C and V cleared.
+                auto const result = valueOf(operands[1]) & valueOf(operands[2]) & 0xFFFF'FFFFU;
+                write(operands[0], result);
+                _flags = EvaluatedFlags { .isNegative = (result >> 31U) != 0, .isZero = result == 0 };
+            }
+                return;
             case Mnemonic::OrrW:
                 write(operands[0], (valueOf(operands[1]) | valueOf(operands[2])) & 0xFFFF'FFFFU);
                 return;

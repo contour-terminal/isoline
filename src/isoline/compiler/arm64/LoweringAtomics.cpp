@@ -274,29 +274,6 @@ AtomicOperationForms const& atomicOperationForms(binary::AtomicOperation operati
     return AtomicOperationTable[index];
 }
 
-void checkAlignment(Writer const& writer, VirtualRegister index, uint64_t offset, uint64_t span)
-{
-    Require(std::has_single_bit(span) && span <= 8);
-    if (span == 1)
-        return;
-    // (index + offset) mod span is (index + offset mod span) mod span: the offset's low bits alone are added,
-    // at W width, whose low bits an X index shares.
-    auto const mask = span - 1;
-    auto tested = index;
-    if (auto const low = offset & mask; low != 0)
-    {
-        tested = writer.create(RegisterClass::General);
-        writer.emit(
-            Mnemonic::AddImmediateW,
-            { writer.def(tested), writer.use(index), immediate(static_cast<int64_t>(low)), immediate(0) });
-    }
-    writer.emit(Mnemonic::AndsImmediateW,
-                { zeroRegister(machine::OperandRole::Def),
-                  writer.use(tested),
-                  immediate(static_cast<int64_t>(mask)) });
-    trapIf(writer, ConditionCode::NotEqual, runtime::TrapCode::UnalignedAtomic);
-}
-
 void atomicLoad(Writer const& writer, AtomicAccess const& access, VirtualRegister result)
 {
     writer.emit(atomicWidthForms(access.bytes).acquireLoad, { writer.def(result), accessOf(writer, access) });

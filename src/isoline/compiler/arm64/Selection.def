@@ -257,7 +257,7 @@ ISOLINE_ARM64_SELECTION(StoreRegisterOffset, Store,            RegisterOffsetAcc
 ISOLINE_ARM64_SELECTION(Store,              Store,             Any,                    Baseline, 1,  access(Store, AccessAddress::Unscaled))
 ISOLINE_ARM64_SELECTION(MemoryBase,         MemoryBase,        Any,                    Baseline, 3,  special(MemoryBase))
 ISOLINE_ARM64_SELECTION(MemoryBound,        MemoryBound,       Any,                    Baseline, 3,  special(MemoryBound))
-ISOLINE_ARM64_SELECTION(CheckAlignment,     CheckAlignment,    Any,                    Baseline, 3,  special(CheckAlignment))
+ISOLINE_ARM64_SELECTION(CheckAlignment,     CheckAlignment,    Any,                    Baseline, 3,  steps(arm64::StepRowId::CheckAlignment))
 ISOLINE_ARM64_SELECTION(AtomicLoad,         AtomicLoad,        Any,                    Baseline, 2,  special(AtomicLoad))
 ISOLINE_ARM64_SELECTION(AtomicStore,        AtomicStore,       Any,                    Baseline, 2,  special(AtomicStore))
 ISOLINE_ARM64_SELECTION(AtomicReadModifyWriteLse, AtomicReadModifyWrite, Any,          Lse,      3,  atomic(AtomicReadModifyWrite, LargeSystemExtensions))

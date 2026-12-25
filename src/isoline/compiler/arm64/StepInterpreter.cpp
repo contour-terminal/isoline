@@ -153,6 +153,12 @@ namespace
                             ? _inputs.constants
                             : _inputs.immediates;
                     Require(operand.a < values.size());
+                    if (transform == ImmediateTransform::AlignmentRemainder)
+                    {
+                        Require(operand.a + 1U < values.size()); // the span follows the offset
+                        return machine::Immediate { .value = static_cast<int64_t>(alignmentRemainder(
+                                                        values[operand.a], values[operand.a + 1U])) };
+                    }
                     if (readsFoldedShift(transform))
                     {
                         Require(_inputs.foldedOperation.has_value()); // the row folds a shift
@@ -232,7 +238,9 @@ namespace
         /// instruction's results as the registers of its other operands.
         void bind(Step const& step)
         {
-            Require(step.count >= 2 && step.operands[0].slot == Slot::Result);
+            Require(step.count >= 1 && step.operands[0].slot == Slot::Result);
+            if (step.count == 1)
+                return; // noResult(): an instruction without one
             if (!bindsGuardedAddress(step))
             {
                 Require(step.count - 1U <= MaxStepResults);

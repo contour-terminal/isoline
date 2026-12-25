@@ -1996,7 +1996,6 @@ namespace
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
-                case EmitterKind::CheckAlignment:
                 case EmitterKind::AtomicLoad:
                 case EmitterKind::AtomicStore:
                 case EmitterKind::AtomicReadModifyWrite:
@@ -2660,14 +2659,21 @@ namespace
         /// naming OffsetIsZero or OffsetEncodes is of an operation that has one).
         [[nodiscard]] uint64_t staticOffsetOf(uint32_t index) const noexcept
         {
+            return immediateFieldOf(index, intermediate::ImmediateField::Offset);
+        }
+
+        /// The immediate @p field of the instruction at @p index (a row naming a fact of it is of an
+        /// operation that has it).
+        [[nodiscard]] uint64_t immediateFieldOf(uint32_t index,
+                                                intermediate::ImmediateField field) const noexcept
+        {
             auto const immediates = immediatesOf(index);
             auto const layout =
                 intermediate::immediateLayoutOf(_function.instruction(index).operation, immediates.size());
             for (auto const [position, value]: core::views::enumerate(immediates))
-                if (layout.fieldAt(static_cast<std::size_t>(position))
-                    == intermediate::ImmediateField::Offset)
+                if (layout.fieldAt(static_cast<std::size_t>(position)) == field)
                     return value;
-            ISOLINE_INVARIANT(false); // a row names the offset's facts of an operation with an offset only
+            ISOLINE_INVARIANT(false); // a row names the field's facts of an operation with that field only
             return 0;
         }
 
@@ -2718,6 +2724,17 @@ namespace
                                              : std::nullopt;
                     encoded && encoded->sign == ImmediateSign::AsIs)
                     facts = facts.with(machine::Fact::OffsetEncodes);
+            }
+            // An alignment check's span is 1, or its offset's low bits below the span are 0.
+            if (named.intersects(
+                    machine::Facts { machine::Fact::SpanIsOne, machine::Fact::OffsetAlignedToSpan }))
+            {
+                auto const span = immediateFieldOf(index, intermediate::ImmediateField::Span);
+                ISOLINE_INVARIANT(std::has_single_bit(span) && span <= 8); // an atomic access's width
+                if (span == 1)
+                    facts = facts.with(machine::Fact::SpanIsOne);
+                if (alignmentRemainder(staticOffsetOf(index), span) == 0)
+                    facts = facts.with(machine::Fact::OffsetAlignedToSpan);
             }
             // A guard clamps where its operation's guard needs a select; a guardAddress where its root's
             // does.
@@ -3946,11 +3963,6 @@ namespace
                                  pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]),
                                  layoutOf(field).offset,
                                  layoutOf(field).size));
-            }
-                return;
-            case EmitterKind::CheckAlignment: {
-                auto const immediates = immediatesOf(index);
-                checkAlignment(_writer, registerOf(operands[0]), immediates[1], immediates[2]);
             }
                 return;
             case EmitterKind::AtomicLoad: atomicLoad(_writer, atomicAccessOf(index), resultOf(index)); return;

@@ -61,9 +61,11 @@ enum class Fact : uint8_t
     /// The instruction's static offset encodes as an add immediate as it is (arm64's 12-bit field, shifted or
     /// not).
     OffsetEncodes,
-    DivisorIsOne = ShiftIsZero,  ///< arm64's synonym, until the reconciliation (#536).
-    ResultIsFloat = FloatType,   ///< arm64's synonym, until the reconciliation (#536).
-    ResultIsVector = VectorType, ///< arm64's synonym, until the reconciliation (#536).
+    DivisorIsOne = ShiftIsZero,          ///< arm64's synonym, until the reconciliation (#536).
+    ResultIsFloat = FloatType,           ///< arm64's synonym, until the reconciliation (#536).
+    ResultIsVector = VectorType,         ///< arm64's synonym, until the reconciliation (#536).
+    SpanIsOne = AccessIsByte,            ///< arm64's synonym, until the reconciliation (#536).
+    OffsetAlignedToSpan = OffsetAligned, ///< arm64's synonym, until the reconciliation (#536).
 };
 
 /// A set of Facts: one bit per Fact.

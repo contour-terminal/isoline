@@ -1667,10 +1667,6 @@ struct AtomicAccess
     uint32_t memory = 0; ///< The memory it accesses: what a fault site names.
 };
 
-/// The trap UnalignedAtomic unless @p index + @p offset is a multiple of @p span (a power of two): its low
-/// bits tested (tst), the offset's added first where they are not 0. Nothing for a span of 1.
-void checkAlignment(Writer const& writer, machine::VirtualRegister index, uint64_t offset, uint64_t span);
-
 /// @p result read from @p access by ldar, zero-extended.
 void atomicLoad(Writer const& writer, AtomicAccess const& access, machine::VirtualRegister result);
 
