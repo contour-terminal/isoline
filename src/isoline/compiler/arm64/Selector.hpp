@@ -209,12 +209,8 @@ enum class EmitterKind : uint8_t
     Unary,               ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
     Binary,              ///< Three registers: form.
     ArithmeticImmediate, ///< A register and an immediate: form, or alternate for the negated value.
-    LogicalImmediate,    ///< A register and a bit mask: form.
     ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
     MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
-    ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
-    RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
-                         ///< parameter's direction (rotl by k is ror by (width − k) mod width).
     /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
     /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
     DivideByConstant,
@@ -349,13 +345,6 @@ enum class EmitterKind : uint8_t
     Unlowered,
 };
 
-/// The direction a ShiftImmediate or RotateImmediate row shifts in: its parameter.
-enum class ShiftDirection : uint8_t
-{
-    Left,  ///< lsl (the bitfield move's ubfiz form), or rotl.
-    Right, ///< lsr or asr (the bitfield move's ubfx or sbfx form), or rotr.
-};
-
 /// How a Load or Store row addresses memory: its parameter.
 enum class AccessAddress : uint8_t
 {
@@ -374,7 +363,7 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0; ///< A ShiftDirection, a DivisionResult, an AccessAddress, an AtomicInstructions, a
+    uint8_t parameter = 0; ///< A DivisionResult, an AccessAddress, an AtomicInstructions, a
                            ///< lane's bits or a StepRowId.
 
     /// Whether both emit alike.
@@ -424,22 +413,6 @@ namespace emitters
                                ConditionCode condition) noexcept
     {
         return Emission { .kind = kind, .form = form, .alternate = alternate, .condition = condition };
-    }
-
-    /// A ShiftImmediate of bitfield move @p form, shifting in @p direction.
-    constexpr Emission shiftImmediate(Mnemonic form, ShiftDirection direction) noexcept
-    {
-        return Emission { .kind = EmitterKind::ShiftImmediate,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(direction) };
-    }
-
-    /// A RotateImmediate of extract @p form, rotating in @p direction.
-    constexpr Emission rotateImmediate(Mnemonic form, ShiftDirection direction) noexcept
-    {
-        return Emission { .kind = EmitterKind::RotateImmediate,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(direction) };
     }
 
     /// A DivideByConstant computing @p result.
@@ -558,7 +531,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using namespace emitters;                                                \
                        using enum EmitterKind;                                                  \
                        using enum ConditionCode;                                                \
-                       using enum ShiftDirection;                                               \
                        using enum AtomicInstructions;                                           \
                        return rowEmitter;                                                       \
                    }() },

@@ -192,7 +192,6 @@ arm64:I31Get
 arm64:I32AddImmediate
 arm64:I32AddMultiply
 arm64:I32AddShifted
-arm64:I32AndImmediate
 arm64:I32AndShifted
 arm64:I32CtzCssc
 arm64:I32DivUConstant
@@ -217,16 +216,10 @@ arm64:I32LtU
 arm64:I32LtUImmediate
 arm64:I32Ne
 arm64:I32NeImmediate
-arm64:I32OrImmediate
 arm64:I32OrShifted
 arm64:I32PopcntCssc
 arm64:I32ReinterpretF32
 arm64:I32RemUConstant
-arm64:I32RotlImmediate
-arm64:I32RotrImmediate
-arm64:I32ShlImmediate
-arm64:I32ShrSImmediate
-arm64:I32ShrUImmediate
 arm64:I32SubImmediate
 arm64:I32SubMultiply
 arm64:I32SubShifted
@@ -238,7 +231,6 @@ arm64:I32TruncSatF32S
 arm64:I32TruncSatF32U
 arm64:I32TruncSatF64S
 arm64:I32TruncSatF64U
-arm64:I32XorImmediate
 arm64:I32XorShifted
 arm64:I32x4Abs
 arm64:I32x4Add
@@ -281,7 +273,6 @@ arm64:I32x4TruncSatF32x4U
 arm64:I64AddImmediate
 arm64:I64AddMultiply
 arm64:I64AddShifted
-arm64:I64AndImmediate
 arm64:I64AndShifted
 arm64:I64CtzCssc
 arm64:I64Eq
@@ -305,15 +296,9 @@ arm64:I64LtU
 arm64:I64LtUImmediate
 arm64:I64Ne
 arm64:I64NeImmediate
-arm64:I64OrImmediate
 arm64:I64OrShifted
 arm64:I64PopcntCssc
 arm64:I64ReinterpretF64
-arm64:I64RotlImmediate
-arm64:I64RotrImmediate
-arm64:I64ShlImmediate
-arm64:I64ShrSImmediate
-arm64:I64ShrUImmediate
 arm64:I64SubImmediate
 arm64:I64SubMultiply
 arm64:I64SubShifted
@@ -325,7 +310,6 @@ arm64:I64TruncSatF32S
 arm64:I64TruncSatF32U
 arm64:I64TruncSatF64S
 arm64:I64TruncSatF64U
-arm64:I64XorImmediate
 arm64:I64XorShifted
 arm64:I64x2Abs
 arm64:I64x2Add

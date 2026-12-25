@@ -182,3 +182,26 @@ ISOLINE_ARM64_STEP_ROW(I64RemU,
     instruction(UdivX, { def(General0), use(Operand0), use(Operand1) }),
     instruction(MsubX, { def(General1), use(General0), use(Operand1), use(Operand0) }),
     bind({ def(Result), use(General1) }))
+
+// An immediate operand: the folded constant of Operand1, as its form's field takes it (ImmediateTransform). A
+// logical immediate is the constant itself (RhsLogicalImmediate matched an encodable mask).
+ISOLINE_ARM64_STEP_ROW(I32AndImmediate, instruction(AndImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::Constant) }))
+ISOLINE_ARM64_STEP_ROW(I32OrImmediate, instruction(OrrImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::Constant) }))
+ISOLINE_ARM64_STEP_ROW(I32XorImmediate, instruction(EorImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::Constant) }))
+ISOLINE_ARM64_STEP_ROW(I64AndImmediate, instruction(AndImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::Constant) }))
+ISOLINE_ARM64_STEP_ROW(I64OrImmediate, instruction(OrrImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::Constant) }))
+ISOLINE_ARM64_STEP_ROW(I64XorImmediate, instruction(EorImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::Constant) }))
+// A shift by a constant: Wasm masks the amount to the width; then lsl #k is ubfm #(−k mod w), #(w−1−k), and lsr or
+// asr #k is ubfm or sbfm #k, #(w−1).
+ISOLINE_ARM64_STEP_ROW(I32ShlImmediate, instruction(UbfmW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountLeft), constantOf(Operand1, ImmediateTransform::ShiftLeftTopBit) }))
+ISOLINE_ARM64_STEP_ROW(I32ShrSImmediate, instruction(SbfmW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight), imm(31) }))
+ISOLINE_ARM64_STEP_ROW(I32ShrUImmediate, instruction(UbfmW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight), imm(31) }))
+ISOLINE_ARM64_STEP_ROW(I64ShlImmediate, instruction(UbfmX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountLeft), constantOf(Operand1, ImmediateTransform::ShiftLeftTopBit) }))
+ISOLINE_ARM64_STEP_ROW(I64ShrSImmediate, instruction(SbfmX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight), imm(63) }))
+ISOLINE_ARM64_STEP_ROW(I64ShrUImmediate, instruction(UbfmX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight), imm(63) }))
+// A rotate by a constant: extr of the operand with itself by #k is ror #k; Wasm masks the amount to the width, and
+// rotl by k is ror by (w − k) mod w.
+ISOLINE_ARM64_STEP_ROW(I32RotlImmediate, instruction(ExtrW, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountLeft) }))
+ISOLINE_ARM64_STEP_ROW(I32RotrImmediate, instruction(ExtrW, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight) }))
+ISOLINE_ARM64_STEP_ROW(I64RotlImmediate, instruction(ExtrX, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountLeft) }))
+ISOLINE_ARM64_STEP_ROW(I64RotrImmediate, instruction(ExtrX, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight) }))

@@ -2030,11 +2030,8 @@ namespace
                 case EmitterKind::Unary:
                 case EmitterKind::Binary:
                 case EmitterKind::ArithmeticImmediate:
-                case EmitterKind::LogicalImmediate:
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
-                case EmitterKind::ShiftImmediate:
-                case EmitterKind::RotateImmediate:
                 case EmitterKind::DivideByConstant:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
@@ -2175,25 +2172,6 @@ namespace
                            use(shiftOperands[0]),
                            immediate(folded.shiftType),
                            immediate(static_cast<int64_t>(encoded)) });
-        }
-
-        /// @p emitter's extract of the instruction at @p index's first operand with itself, rotating it by
-        /// its constant second operand at @p width in the emitter's direction.
-        void emitRotateImmediate(uint32_t index,
-                                 Emission const& emitter,
-                                 std::span<ValueId const> operands,
-                                 OperandWidth width)
-        {
-            // extr of a register with itself by #k is ror #k; Wasm masks the amount to the width, and rotl by
-            // k is ror by (w - k) mod w.
-            auto const bits = bitsOf(width);
-            auto const amount = static_cast<uint32_t>(*constantOf(operands[1]) & (bits - 1));
-            auto const isLeft = static_cast<ShiftDirection>(emitter.parameter) == ShiftDirection::Left;
-            _writer.emit(emitter.form,
-                         { _writer.def(resultOf(index)),
-                           use(operands[0]),
-                           use(operands[0]),
-                           immediate(isLeft ? (bits - amount) % bits : amount) });
         }
 
         /// @p emitter's form, or for a negated immediate its alternate, of @p destination, @p left and @p
@@ -3853,30 +3831,8 @@ namespace
             case EmitterKind::ArithmeticImmediate:
                 emitArithmeticImmediate(emitter, _writer.def(resultOf(index)), operands[0], operands[1]);
                 return;
-            case EmitterKind::LogicalImmediate:
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[0]),
-                               immediate(static_cast<int64_t>(*constantOf(operands[1]))) });
-                return;
             case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
             case EmitterKind::MultiplyAccumulate: emitMultiplyAccumulate(index, emitter, operands); return;
-            case EmitterKind::ShiftImmediate: {
-                // Wasm masks the amount to the width; then lsl #k is ubfm #(-k mod w), #(w-1-k), and lsr or
-                // asr #k is ubfm or sbfm #k, #(w-1).
-                auto const bits = bitsOf(width);
-                auto const amount = static_cast<uint32_t>(*constantOf(operands[1]) & (bits - 1));
-                auto const isLeft = static_cast<ShiftDirection>(emitter.parameter) == ShiftDirection::Left;
-                auto const rotation = isLeft ? (bits - amount) % bits : amount;
-                auto const topBit = isLeft ? bits - 1 - amount : bits - 1;
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[0]),
-                               immediate(rotation),
-                               immediate(topBit) });
-            }
-                return;
-            case EmitterKind::RotateImmediate: emitRotateImmediate(index, emitter, operands, width); return;
             case EmitterKind::VectorShiftImmediate: {
                 // Wasm takes the count modulo the lane's bits; sshr and ushr encode 1 … bits, so a count of 0
                 // is the alternate, shl #0.
