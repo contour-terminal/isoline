@@ -60,10 +60,6 @@ namespace
     /// The shift type of an add shifted register's ArithmeticShiftType field: lsl.
     constexpr auto ShiftLeft = int64_t { 0 };
 
-    /// The Ref word's bits that hold its view (heap.kind), which ref.eq ignores and convertView rewrites, as
-    /// the 64-bit bit mask of an and that clears them: ~0xFF00, a logical immediate (a rotated run of ones).
-    constexpr auto ClearView = ~(uint64_t { 0xFF } << intermediate::RefWordHeapKindShift);
-
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
     static_assert(std::to_underlying(runtime::RefKind::Array)
                       == std::to_underlying(runtime::RefKind::Struct) + 1,
@@ -539,32 +535,6 @@ VirtualRegister reserveObject(Writer const& writer, ObjectReservation const& res
 VirtualRegister reserveArray(Writer const& writer, VirtualRegister bytes, uint64_t kindBits)
 {
     return reserve(writer, ObjectReservation { .kindBits = kindBits }, bytes);
-}
-
-VirtualRegister convertView(Writer const& writer,
-                            VirtualRegister reference,
-                            binary::AbstractHeapType top,
-                            binary::AbstractHeapType bottom)
-{
-    Require(encodeLogicalImmediate(ClearView, OperandWidth::X64).has_value());
-    auto const cleared = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::AndImmediateX,
-                { writer.def(cleared), writer.use(reference), immediate(static_cast<int64_t>(ClearView)) });
-    auto const view =
-        constantOf(writer, uint64_t { std::to_underlying(top) } << intermediate::RefWordHeapKindShift);
-    auto const nullView =
-        constantOf(writer, uint64_t { std::to_underlying(bottom) } << intermediate::RefWordHeapKindShift);
-    writer.emit(Mnemonic::AndsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(reference), immediate(0xFF) });
-    auto const chosen = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::CselX,
-                { writer.def(chosen),
-                  writer.use(nullView),
-                  writer.use(view),
-                  conditionOperand(ConditionCode::Equal) });
-    auto const word = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::OrrX, { writer.def(word), writer.use(cleared), writer.use(chosen) });
-    return word;
 }
 
 } // namespace isoline::compiler::arm64

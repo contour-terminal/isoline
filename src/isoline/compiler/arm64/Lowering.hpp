@@ -1289,12 +1289,6 @@ struct DefinedCast
                                                     machine::VirtualRegister bytes,
                                                     uint64_t kindBits);
 
-/// convertView: @p reference with its view's byte @p top, or @p bottom for a null (D2).
-[[nodiscard]] machine::VirtualRegister convertView(Writer const& writer,
-                                                   machine::VirtualRegister reference,
-                                                   binary::AbstractHeapType top,
-                                                   binary::AbstractHeapType bottom);
-
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------
 //

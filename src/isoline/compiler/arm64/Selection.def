@@ -318,7 +318,7 @@ ISOLINE_ARM64_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,              
 ISOLINE_ARM64_SELECTION(RefEq,             RefEq,             Any,                    Baseline, 3,  steps(arm64::StepRowId::RefEq))
 ISOLINE_ARM64_SELECTION(RefI31,            RefI31,            Any,                    Baseline, 3,  steps(arm64::StepRowId::RefI31))
 ISOLINE_ARM64_SELECTION(I31Get,            I31Get,            Any,                    Baseline, 2,  steps(arm64::StepRowId::I31Get))
-ISOLINE_ARM64_SELECTION(ConvertView,       ConvertView,       Any,                    Baseline, 6,  special(ConvertView))
+ISOLINE_ARM64_SELECTION(ConvertView,       ConvertView,       Any,                    Baseline, 6,  steps(arm64::StepRowId::ConvertView))
 ISOLINE_ARM64_SELECTION(Jump,               Jump,              Any,                    Baseline, 1,  of(Jump, B))
 ISOLINE_ARM64_SELECTION(BranchBitTest,      Branch,            BitTestIntoBranch,      Baseline, 2,  special(BitTestBranch))
 ISOLINE_ARM64_SELECTION(BranchZeroTest,     Branch,            ZeroTestIntoBranch,     Baseline, 2,  special(ZeroTestBranch))

@@ -16,7 +16,6 @@ arm64:CallIndirect
 arm64:CallReference
 arm64:CallStub
 arm64:CaughtValue
-arm64:ConvertView
 arm64:CopyArrayInline
 arm64:CountdownPastEntry
 arm64:EnterFrame

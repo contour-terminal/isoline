@@ -2048,7 +2048,6 @@ namespace
                 case EmitterKind::TestCast:
                 case EmitterKind::ReserveObject:
                 case EmitterKind::CopyArrayInline:
-                case EmitterKind::ConvertView:
                 case EmitterKind::Unlowered:
                 case EmitterKind::StubCall:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
@@ -4148,8 +4147,7 @@ namespace
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::TestCast:
             case EmitterKind::ReserveObject:
-            case EmitterKind::CopyArrayInline:
-            case EmitterKind::ConvertView: emitAggregate(emitter, index); return;
+            case EmitterKind::CopyArrayInline: emitAggregate(emitter, index); return;
             // uncovered-begin(unlowered-refused-before-emission)
             case EmitterKind::Unlowered:
                 // Refused before emitRow(): no row of this kind emits anything.
@@ -4346,15 +4344,6 @@ namespace
                 std::ignore = callStubOf(RuntimeStub::CopyElements,
                                          std::array { plan.destination, plan.source, plan.bytes });
                 define(index, plan.copied);
-            }
-                return;
-            case EmitterKind::ConvertView: {
-                auto const top = static_cast<binary::AbstractHeapType>(immediates[0]);
-                define(index,
-                       convertView(_writer,
-                                   registerOf(operands[0]),
-                                   top,
-                                   validate::HeapTable[static_cast<std::size_t>(top)].bottom));
             }
                 return;
             default: Require(false); // uncovered(kind-of-another-group)

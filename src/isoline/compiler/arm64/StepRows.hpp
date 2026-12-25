@@ -34,6 +34,7 @@
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -98,6 +99,10 @@ enum class ImmediateTransform : uint8_t
     TimesTypeId,          ///< A type's id (runtime::TypeId).
     TimesFunctionAddress, ///< A function's address (runtime::FuncAddr).
     Negated,              ///< Immediate `a`, negated: a displacement below the base (a pointer's bias).
+    // A Ref word's view (#540), immediate `a` a binary::AbstractHeapType: the view's byte at
+    // runtime::RefWordHeapKindShift.
+    ViewBits,       ///< The heap itself, a hierarchy's top: convertView's view of a non-null word.
+    BottomViewBits, ///< Its hierarchy's bottom (validate::HeapTable's): convertView's view of a null.
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -559,6 +564,15 @@ inline constexpr auto LaneStoreForms = std::to_array(
         case ImmediateTransform::TimesFunctionAddress:
             return static_cast<int64_t>(value * sizeof(runtime::FuncAddr));
         case ImmediateTransform::Negated: return -static_cast<int64_t>(value);
+        case ImmediateTransform::ViewBits:
+            return static_cast<int64_t>(value << runtime::RefWordHeapKindShift);
+        case ImmediateTransform::BottomViewBits:
+            return value < validate::HeapTable.size()
+                       ? static_cast<int64_t>(
+                             uint64_t { std::to_underlying(
+                                 validate::HeapTable[static_cast<std::size_t>(value)].bottom) }
+                             << runtime::RefWordHeapKindShift)
+                       : 0;
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.

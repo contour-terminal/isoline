@@ -1581,3 +1581,14 @@ ISOLINE_ARM64_STEP_ROW(StoreField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIEL
 ISOLINE_ARM64_STEP_ROW(ArrayLength,
     derive(Derivation::ArrayLength, { def(General0) }),
     bind({ def(Result), use(General0) }))
+
+// convert_view(reference) [heap]: the word with its view rewritten (D2): its view's byte cleared (and of the logical
+// immediate RefClearView), then the heap's top or, for a null (its kind byte 0), the hierarchy's bottom, each a
+// constant (ImmediateTransform::ViewBits, BottomViewBits), chosen by csel eq and or'ed in.
+ISOLINE_ARM64_STEP_ROW(ConvertView,
+    instruction(AndImmediateX, { def(General0), use(Operand0), imm(RefClearView) }),
+    pseudo(Pseudo::MoveConstant, { def(General1), immediateOf(0, ImmediateTransform::ViewBits), imm(X64) }),
+    pseudo(Pseudo::MoveConstant, { def(General2), immediateOf(0, ImmediateTransform::BottomViewBits), imm(X64) }),
+    instruction(AndsImmediateX, { def(Zero), use(Operand0), imm(RefKindMask) }),
+    instruction(CselX, { def(General3), use(General2), use(General1), cond(Equal) }),
+    instruction(OrrX, { def(Result), use(General0), use(General3) }))
