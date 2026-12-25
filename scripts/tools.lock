@@ -342,7 +342,7 @@ differential.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-si
 # and `source.<name>.features-from` says where a file's wasm-tools features come from: its `;; RUN:` line
 # (run-line), its Wasmtime `;;!` directives (directives), or `source.<name>.features` (lock).
 source.component-model.repository = https://github.com/WebAssembly/component-model
-source.component-model.commit = f78ac03c178ad0f51b307852087792f1f164dc34
+source.component-model.commit = 5a1a972d35f3583bc818577cf787ecf21f8bc0a2
 source.component-model.tests = test
 source.component-model.features-from = lock
 # The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them, and
