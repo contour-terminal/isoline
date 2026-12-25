@@ -2940,6 +2940,15 @@ TEST_CASE("X86_64Steps.truncationsEmitTheOldCode")
     checkVectorFamily("truncation");
 }
 
+TEST_CASE("X86_64Steps.vectorFloatEmitsTheOldCode")
+{
+    // f32x4 and f64x2 relaxed_madd and relaxed_nmadd below FMA (#538): the VectorFusedMultiplyAdd stub per
+    // 64-bit half of the operation's code and the three operands' halves, the values joined, under System V
+    // and the Microsoft x64 convention; and canonicalizeNanVector after a Deterministic mode's f32x4.add and
+    // f64x2.div, legacy SSE and VEX.
+    checkVectorFamily("floatVector");
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32

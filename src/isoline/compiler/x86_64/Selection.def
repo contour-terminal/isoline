@@ -396,13 +396,13 @@ ISOLINE_SELECTION(CanonicalizeNanVector, CanonicalizeNanVector, Any, Baseline, 6
 // choice X64RelaxedChoiceTable records for it (RelaxedChoices.hpp), every tier's choices a normative
 // policy. madd and nmadd are fused on every tier (ruled 2026-12-11): FMA3, else the VectorFusedMultiplyAdd stub.
 ISOLINE_SELECTION(FusedMultiplyAddF32x4Fma,                      FusedMultiplyAddF32x4,                    Any, Fma,      1,  vexSequence(FusedMultiplyAddSingles))
-ISOLINE_SELECTION(FusedMultiplyAddF32x4,                         FusedMultiplyAddF32x4,                    Any, Baseline, 14, fusedMultiplyAddStub(F32x4Madd))
+ISOLINE_SELECTION(FusedMultiplyAddF32x4,                         FusedMultiplyAddF32x4,                    Any, Baseline, 14, stubCall(StubRowId::FusedMultiplyAddF32x4))
 ISOLINE_SELECTION(FusedNegatedMultiplyAddF32x4Fma,               FusedNegatedMultiplyAddF32x4,             Any, Fma,      1,  vexSequence(FusedNegatedMultiplyAddSingles))
-ISOLINE_SELECTION(FusedNegatedMultiplyAddF32x4,                  FusedNegatedMultiplyAddF32x4,             Any, Baseline, 14, fusedMultiplyAddStub(F32x4Nmadd))
+ISOLINE_SELECTION(FusedNegatedMultiplyAddF32x4,                  FusedNegatedMultiplyAddF32x4,             Any, Baseline, 14, stubCall(StubRowId::FusedNegatedMultiplyAddF32x4))
 ISOLINE_SELECTION(FusedMultiplyAddF64x2Fma,                      FusedMultiplyAddF64x2,                    Any, Fma,      1,  vexSequence(FusedMultiplyAddDoubles))
-ISOLINE_SELECTION(FusedMultiplyAddF64x2,                         FusedMultiplyAddF64x2,                    Any, Baseline, 14, fusedMultiplyAddStub(F64x2Madd))
+ISOLINE_SELECTION(FusedMultiplyAddF64x2,                         FusedMultiplyAddF64x2,                    Any, Baseline, 14, stubCall(StubRowId::FusedMultiplyAddF64x2))
 ISOLINE_SELECTION(FusedNegatedMultiplyAddF64x2Fma,               FusedNegatedMultiplyAddF64x2,             Any, Fma,      1,  vexSequence(FusedNegatedMultiplyAddDoubles))
-ISOLINE_SELECTION(FusedNegatedMultiplyAddF64x2,                  FusedNegatedMultiplyAddF64x2,             Any, Baseline, 14, fusedMultiplyAddStub(F64x2Nmadd))
+ISOLINE_SELECTION(FusedNegatedMultiplyAddF64x2,                  FusedNegatedMultiplyAddF64x2,             Any, Baseline, 14, stubCall(StubRowId::FusedNegatedMultiplyAddF64x2))
 ISOLINE_SELECTION(I8x16RelaxedSwizzleProductionAvx,              I8x16RelaxedSwizzleProduction,            Any, Avx,      1,  vexSequence(SwizzleLowBits))
 ISOLINE_SELECTION(I8x16RelaxedSwizzleProductionSsse3,            I8x16RelaxedSwizzleProduction,            Any, Ssse3,    1,  vectorSequence(SwizzleLowBits))
 ISOLINE_SELECTION(I8x16RelaxedSwizzleProduction,                 I8x16RelaxedSwizzleProduction,            Any, Baseline, 12, stubCall(StubRowId::Swizzle))

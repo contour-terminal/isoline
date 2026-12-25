@@ -2350,7 +2350,6 @@ std::vector<Emission> emissionsAtRunTime()
     using enum isoline::compiler::x86_64::VectorEncoding;
     using enum isoline::compiler::x86_64::VectorSequence;
     using enum isoline::compiler::x86_64::VectorTier;
-    using enum isoline::compiler::FusedMultiplyAddOperation;
     auto emissions = std::vector<Emission> {};
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     emissions.push_back(rowEmitter);
