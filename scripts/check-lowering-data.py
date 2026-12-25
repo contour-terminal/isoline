@@ -11,22 +11,30 @@ the step form, and gives every row a meaning. Two lists say how far that has com
   [meaning]  rows whose root operation has no row in intermediate/OperationMeanings.def.
 
 The lists file must name exactly the rows the tables compute, so that a converted row is taken off it in the same
-change, and a row that joins a list (a new special(), a new operation without a meaning) is refused. With --base,
-the file is also compared with an older copy of itself (CI's master's): a line it has that the base has not is
-refused, so the lists only shrink.
+change. It is also compared with an older copy of itself, the base: a line it has that the base has not is refused,
+so the lists only shrink, and a row that joins a list (a new special(), a new operation without a meaning) is
+refused even when its line was added to the file. The base is --base's file; without --base, it is the file as it
+was where HEAD left origin/master (`git merge-base HEAD origin/master`), when --root is a git checkout that has that
+ref and the file existed there. Where git, the ref or the file is missing (an offline tarball, a first version of
+the file), there is no base, and only the match with the tables is checked. A section the base has no heading for
+is new, and the base does not hold it.
 
 Usage:
-  check-lowering-data.py [--root <dir>] [--base <older lists file>]
+  check-lowering-data.py [--root <dir>] [--base <older lists file> | --no-git-base]
   check-lowering-data.py [--root <dir>] --write      (writes the lists the tables compute; for its first version)
 """
 
 import argparse
 import pathlib
 import re
+import subprocess
 import sys
 
 LISTS = pathlib.Path("scripts/lowering-data-lists.txt")
 MEANINGS = pathlib.Path("src/isoline/compiler/intermediate/OperationMeanings.def")
+
+# The ref whose merge base with HEAD is the base the lists may not grow past, by default.
+BASE_REF = "origin/master"
 
 # Per target: its table, the macro of a row, and the emitters that are data already.
 TARGETS = {
@@ -95,8 +103,9 @@ def computeLists(root):
     return lists
 
 
-def readLists(text):
-    """The sections of a lists file: {section: set of lines}."""
+def readLists(text, present=None):
+    """The sections of a lists file: {section: set of lines}. Adds to @p present, given, each section it has a
+    heading for."""
     lists = {section: set() for section in SECTIONS}
     section = None
     for number, line in enumerate(text.splitlines(), start=1):
@@ -108,6 +117,8 @@ def readLists(text):
             if heading.group(1) not in lists:
                 raise SystemExit(f"{LISTS}:{number}: unknown section [{heading.group(1)}]")
             section = heading.group(1)
+            if present is not None:
+                present.add(section)
             continue
         if section is None:
             raise SystemExit(f"{LISTS}:{number}: '{line}' before any section")
@@ -124,8 +135,9 @@ def textOf(lists):
     return "".join(parts)
 
 
-def problemsOf(computed, recorded, base=None):
-    """What is wrong with @p recorded against @p computed (and, given, against the older @p base)."""
+def problemsOf(computed, recorded, base=None, baseSections=SECTIONS):
+    """What is wrong with @p recorded against @p computed (and, given, against the older @p base, of whose sections
+    @p baseSections had a heading)."""
     problems = []
     for section in SECTIONS:
         for entry in sorted(computed[section] - recorded[section]):
@@ -133,16 +145,39 @@ def problemsOf(computed, recorded, base=None):
                             "the lists only shrink")
         for entry in sorted(recorded[section] - computed[section]):
             problems.append(f"[{section}] {entry} has left the list: remove its line from {LISTS}")
-        if base is not None:
+        if base is not None and section in baseSections:
             for entry in sorted(recorded[section] - base[section]):
                 problems.append(f"[{section}] {entry} is new against the base: the lists only shrink")
     return problems
 
 
+def gitBaseText(root, ref=BASE_REF):
+    """The lists file as it was at the merge base of HEAD and @p ref in the git checkout @p root (its top level, not
+    a directory inside another checkout), or None where git, the checkout, the ref or the file there is missing."""
+    def git(*arguments):
+        try:
+            completed = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True,
+                                       check=False, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return completed.stdout if completed.returncode == 0 else None
+
+    topLevel = git("rev-parse", "--show-toplevel")
+    if topLevel is None or pathlib.Path(topLevel.strip()).resolve() != pathlib.Path(root).resolve():
+        return None
+    mergeBase = git("merge-base", "HEAD", ref)
+    if mergeBase is None or not mergeBase.strip():
+        return None
+    return git("show", f"{mergeBase.strip()}:{LISTS.as_posix()}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".", help="the source tree")
-    parser.add_argument("--base", help="an older lists file the lists may not grow past")
+    parser.add_argument("--base", help="an older lists file the lists may not grow past (default: the file at "
+                                       f"the merge base of HEAD and {BASE_REF}, where there is one)")
+    parser.add_argument("--no-git-base", action="store_true",
+                        help="do not read the base from git: without --base, there is none")
     parser.add_argument("--write", action="store_true", help="write the lists the tables compute")
     arguments = parser.parse_args(argv)
     root = pathlib.Path(arguments.root)
@@ -152,14 +187,22 @@ def main(argv=None):
         (root / LISTS).write_text(textOf(computed), encoding="utf-8")
         return 0
     recorded = readLists((root / LISTS).read_text(encoding="utf-8"))
-    base = readLists(pathlib.Path(arguments.base).read_text(encoding="utf-8")) if arguments.base else None
-    problems = problemsOf(computed, recorded, base)
+    if arguments.base:
+        baseText, baseName = pathlib.Path(arguments.base).read_text(encoding="utf-8"), arguments.base
+    elif not arguments.no_git_base:
+        baseText, baseName = gitBaseText(root), f"the merge base of HEAD and {BASE_REF}"
+    else:
+        baseText, baseName = None, None
+    baseSections = set()
+    base = readLists(baseText, baseSections) if baseText is not None else None
+    problems = problemsOf(computed, recorded, base, baseSections)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         return 1
     print(f"lowering data: {len(recorded['emitter'])} rows name a C++ emitter, "
-          f"{len(recorded['meaning'])} rows have no meaning")
+          f"{len(recorded['meaning'])} rows have no meaning"
+          + (f"; none new against {baseName}" if base is not None else "; no base to compare with"))
     return 0
 
 
