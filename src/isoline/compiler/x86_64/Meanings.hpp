@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// What x86-64's instructions compute, as meanings (machine/Meaning.hpp): Meanings.def's rows, keyed by their
+// Mnemonic. A row's steps compose its instructions' meanings in order, which the verifier (#531) proves equal
+// to its operation's meaning (intermediate/OperationMeanings.hpp); the unit tests evaluate both on chosen
+// values. An instruction's variables are its explicit operands' values by position, then the flags it reads.
+
+#include <core/Assert.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+
+#include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/x86_64/Encoder.hpp>
+
+namespace isoline::compiler::x86_64
+{
+
+/// The flags an instruction's meaning reads and writes.
+enum class Flag : uint8_t
+{
+    Carry,    ///< CF.
+    Zero,     ///< ZF.
+    Sign,     ///< SF.
+    Overflow, ///< OF.
+    Parity,   ///< PF: read by a condition, written by no row with a meaning yet.
+};
+
+/// The most explicit operands an instruction's meaning names.
+inline constexpr auto InstructionOperandVariables = uint16_t { 5 };
+
+/// The variable of an instruction's meaning that holds its explicit operand @p position.
+/// @return Its index.
+[[nodiscard]] constexpr uint16_t instructionVariableOf(unsigned position) noexcept
+{
+    return static_cast<uint16_t>(position);
+}
+
+/// The variable of an instruction's meaning that holds the flag @p flag, after its operands', 1 bit wide.
+/// @return Its index.
+[[nodiscard]] constexpr uint16_t flagVariableOf(Flag flag) noexcept
+{
+    return static_cast<uint16_t>(InstructionOperandVariables + std::to_underlying(flag));
+}
+
+/// The flags an arithmetic instruction sets, as terms.
+/// @tparam N The builder's capacity.
+template <std::size_t N>
+struct FlagTerms
+{
+    machine::MeaningTerm<N> result;   ///< The value computed, at its width.
+    machine::MeaningTerm<N> carry;    ///< CF.
+    machine::MeaningTerm<N> zero;     ///< ZF.
+    machine::MeaningTerm<N> sign;     ///< SF.
+    machine::MeaningTerm<N> overflow; ///< OF.
+
+    /// These flags with @p written the result.
+    [[nodiscard]] constexpr FlagTerms withResult(machine::MeaningTerm<N> written) const noexcept
+    {
+        auto terms = *this;
+        terms.result = written;
+        return terms;
+    }
+};
+
+/// What a row of Meanings.def builds: what it writes to its first explicit operand, and the flags it sets.
+/// @tparam N The builder's capacity.
+template <std::size_t N>
+struct InstructionTerms
+{
+    std::optional<machine::MeaningTerm<N>> result; ///< The value written; none for a compare.
+    std::optional<FlagTerms<N>> flags;             ///< The flags written; none where it sets none.
+};
+
+/// The terms of an instruction that writes @p result and sets no flag.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> writing(machine::MeaningTerm<N> result) noexcept
+{
+    return { .result = result, .flags = std::nullopt };
+}
+
+/// The terms of an instruction that writes its flags' result and sets @p flags.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> writingWithFlags(FlagTerms<N> flags) noexcept
+{
+    return { .result = flags.result, .flags = flags };
+}
+
+/// The terms of an instruction that sets @p flags and writes no operand (a compare).
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> flagsOnly(FlagTerms<N> flags) noexcept
+{
+    return { .result = std::nullopt, .flags = flags };
+}
+
+/// Explicit operand @p position, @p width bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> operand(machine::MeaningBuilder<N>& build,
+                                                        unsigned position,
+                                                        uint8_t width = 64)
+{
+    return build.variable(instructionVariableOf(position), width);
+}
+
+/// The flag @p flag.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> flag(machine::MeaningBuilder<N>& build, Flag flag)
+{
+    return build.variable(flagVariableOf(flag), 1);
+}
+
+/// The low 32 bits of the 64-bit @p value, zero-extended: what a 32-bit form leaves in its register.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> low32(machine::MeaningTerm<N> value)
+{
+    return machine::meaning::zeroExtend(machine::meaning::extract(value, 31, 0), 64);
+}
+
+/// The sign bit of @p value.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> signOf(machine::MeaningTerm<N> value)
+{
+    auto const top = static_cast<uint8_t>(value.width - 1);
+    return machine::meaning::extract(value, top, top);
+}
+
+/// @p augend + @p addend and the flags add sets: CF the unsigned carry, OF the signed overflow.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> additionOf(machine::MeaningTerm<N> augend,
+                                                machine::MeaningTerm<N> addend)
+{
+    namespace meaning = machine::meaning;
+    auto const total = meaning::add(augend, addend);
+    return { .result = total,
+             .carry = meaning::unsignedLess(total, augend),
+             .zero = meaning::equal(total, augend.builder->constant(0, total.width)),
+             .sign = signOf(total),
+             .overflow =
+                 signOf(meaning::bitAnd(meaning::bitXor(augend, total), meaning::bitXor(addend, total))) };
+}
+
+/// @p minuend - @p subtrahend and the flags sub and cmp set: CF the unsigned borrow, OF the signed overflow.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> subtractionOf(machine::MeaningTerm<N> minuend,
+                                                   machine::MeaningTerm<N> subtrahend)
+{
+    namespace meaning = machine::meaning;
+    auto const difference = meaning::sub(minuend, subtrahend);
+    return { .result = difference,
+             .carry = meaning::unsignedLess(minuend, subtrahend),
+             .zero = meaning::equal(minuend, subtrahend),
+             .sign = signOf(difference),
+             .overflow = signOf(meaning::bitAnd(meaning::bitXor(minuend, subtrahend),
+                                                meaning::bitXor(minuend, difference))) };
+}
+
+/// Whether the condition code @p code (ConditionCode's encoding) holds of the flags, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> conditionHolds(machine::MeaningBuilder<N>& build,
+                                                               machine::MeaningTerm<N> code)
+{
+    namespace meaning = machine::meaning;
+    auto const carry = flag(build, Flag::Carry);
+    auto const zero = flag(build, Flag::Zero);
+    auto const sign = flag(build, Flag::Sign);
+    auto const overflow = flag(build, Flag::Overflow);
+    auto const parity = flag(build, Flag::Parity);
+    auto const belowOrEqual = meaning::bitOr(carry, zero);
+    auto const less = meaning::bitXor(sign, overflow);
+    auto const lessOrEqual = meaning::bitOr(zero, less);
+    // Each even code's predicate; its odd neighbour is the complement (inverse()).
+    auto const predicates =
+        std::array { overflow, carry, zero, belowOrEqual, sign, parity, less, lessOrEqual };
+    auto holds = build.constant(0, 1);
+    for (auto const pair: std::views::iota(0U, static_cast<unsigned>(predicates.size())))
+    {
+        auto const even = uint64_t { pair } * 2U;
+        holds = meaning::ifThenElse(
+            meaning::equal(code, build.constant(even, code.width)), predicates[pair], holds);
+        holds = meaning::ifThenElse(meaning::equal(code, build.constant(even + 1, code.width)),
+                                    meaning::bitNot(predicates[pair]),
+                                    holds);
+    }
+    return holds;
+}
+
+/// Per lane of @p laneWidth bits: all ones where @p lhs's and @p rhs's lanes are equal, else zero.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> lanesEqual(machine::MeaningTerm<N> lhs,
+                                                           machine::MeaningTerm<N> rhs,
+                                                           uint8_t laneWidth)
+{
+    namespace meaning = machine::meaning;
+    auto const laneOf = [&](unsigned lane) {
+        auto const high = static_cast<uint8_t>(((lane + 1) * laneWidth) - 1);
+        auto const low = static_cast<uint8_t>(lane * laneWidth);
+        return meaning::signExtend(
+            meaning::equal(meaning::extract(lhs, high, low), meaning::extract(rhs, high, low)), laneWidth);
+    };
+    auto const lanes = static_cast<unsigned>(lhs.width / laneWidth);
+    auto result = laneOf(lanes - 1);
+    for (auto const lane: std::views::iota(0U, lanes - 1) | std::views::reverse)
+        result = meaning::concat(result, laneOf(lane));
+    return result;
+}
+
+/// vpternlog's bitwise function of @p a, @p b and @p c: each result bit the bit of the 8-bit table
+/// @p table at a·4 + b·2 + c of the bits of a, b and c in its place.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> ternaryLogic(machine::MeaningBuilder<N>& build,
+                                                             machine::MeaningTerm<N> a,
+                                                             machine::MeaningTerm<N> b,
+                                                             machine::MeaningTerm<N> c,
+                                                             machine::MeaningTerm<N> table)
+{
+    namespace meaning = machine::meaning;
+    auto const notA = meaning::bitNot(a);
+    auto const notB = meaning::bitNot(b);
+    auto const notC = meaning::bitNot(c);
+    auto result = build.constant(0, a.width);
+    for (auto const row: std::views::iota(0U, 8U))
+    {
+        auto const selected = meaning::signExtend(
+            meaning::extract(table, static_cast<uint8_t>(row), static_cast<uint8_t>(row)), a.width);
+        auto const minterm =
+            meaning::bitAnd(meaning::bitAnd((row & 4U) != 0 ? a : notA, (row & 2U) != 0 ? b : notB),
+                            (row & 1U) != 0 ? c : notC);
+        result = meaning::bitOr(result, meaning::bitAnd(selected, minterm));
+    }
+    return result;
+}
+
+/// The meaning of one instruction form.
+struct InstructionMeaning
+{
+    Mnemonic mnemonic = Mnemonic::Ud2;               ///< The form.
+    std::span<machine::MeaningNode const> nodes;     ///< Its meaning's nodes.
+    std::optional<uint16_t> result;                  ///< The node of what it writes to its first operand.
+    std::array<std::optional<uint16_t>, 4> flags {}; ///< The nodes of the flags it sets, by Flag, CF to OF.
+};
+
+/// A row's meaning, built at build time.
+/// @tparam N The builder's capacity.
+template <std::size_t N>
+struct BuiltInstructionMeaning
+{
+    machine::Meaning<N> meaning;                     ///< Its nodes.
+    std::optional<uint16_t> result;                  ///< The node of its result, if it writes one.
+    std::array<std::optional<uint16_t>, 4> flags {}; ///< The nodes of its flags, if it sets them.
+};
+
+/// Builds a row's meaning with @p build.
+/// @tparam N The builder's capacity.
+/// @param build From a MeaningBuilder<N>& to the row's InstructionTerms.
+/// @return Its meaning.
+template <std::size_t N, typename Build>
+[[nodiscard]] constexpr BuiltInstructionMeaning<N> buildInstructionMeaning(Build build)
+{
+    auto builder = machine::MeaningBuilder<N> {};
+    auto const terms = build(builder);
+    Require(terms.result.has_value() || terms.flags.has_value());
+    auto built = BuiltInstructionMeaning<N> {
+        .meaning = builder.finish(terms.result.has_value() ? *terms.result : terms.flags->carry),
+        .result = terms.result.transform([](auto const& term) { return term.index; }),
+    };
+    if (terms.flags.has_value())
+        built.flags = { terms.flags->carry.index,
+                        terms.flags->zero.index,
+                        terms.flags->sign.index,
+                        terms.flags->overflow.index };
+    return built;
+}
+
+namespace detail
+{
+#define ISOLINE_X86_64_MEANING(Name, Nodes, Build)        \
+    inline constexpr auto Name##InstructionMeaning = [] { \
+        namespace meaning = machine::meaning;             \
+        return buildInstructionMeaning<Nodes>(Build);     \
+    }();
+#include <isoline/compiler/x86_64/Meanings.def>
+#undef ISOLINE_X86_64_MEANING
+} // namespace detail
+
+/// Every instruction form's meaning, one row per row of Meanings.def, keyed by its Mnemonic.
+inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning>({
+#define ISOLINE_X86_64_MEANING(Name, Nodes, Build)             \
+    { .mnemonic = Mnemonic::Name,                              \
+      .nodes = detail::Name##InstructionMeaning.meaning.nodes, \
+      .result = detail::Name##InstructionMeaning.result,       \
+      .flags = detail::Name##InstructionMeaning.flags },
+#include <isoline/compiler/x86_64/Meanings.def>
+#undef ISOLINE_X86_64_MEANING
+});
+
+/// The meaning of @p mnemonic.
+/// @return Its row's; none for a form without one yet.
+[[nodiscard]] constexpr std::optional<InstructionMeaning> meaningOf(Mnemonic mnemonic) noexcept
+{
+    auto const row = std::ranges::find(InstructionMeaningTable, mnemonic, &InstructionMeaning::mnemonic);
+    if (row == InstructionMeaningTable.end())
+        return std::nullopt;
+    return *row;
+}
+
+} // namespace isoline::compiler::x86_64

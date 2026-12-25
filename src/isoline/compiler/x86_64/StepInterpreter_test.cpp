@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <map>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -17,13 +18,16 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/StepInterpreter.hpp>
+#include <isoline/compiler/x86_64/VectorSequences.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
@@ -941,6 +945,65 @@ std::string_view oldEmissionOf(std::string_view name)
     return row->text;
 }
 
+// --- Meanings
+// ------------------------------------------------------------------------------------------------
+
+using isoline::compiler::machine::BitVector;
+using isoline::compiler::x86_64::Flag;
+using isoline::compiler::x86_64::flagVariableOf;
+using isoline::compiler::x86_64::instructionVariableOf;
+using isoline::compiler::x86_64::Mnemonic;
+
+/// Enough variables for an instruction's operands and flags, and an operation's operands and immediates.
+using Variables = std::array<BitVector, 64>;
+
+/// The @p width-bit value @p bits.
+constexpr BitVector bitsOf(uint64_t bits, uint8_t width = 64)
+{
+    return BitVector { .low = bits, .width = width };
+}
+
+/// The machine state a composition of instruction meanings runs on: registers by slot, and the flags.
+struct MeaningState
+{
+    std::map<int, BitVector> slots;    ///< Each slot's value, by its slot's number.
+    std::array<BitVector, 5> flags {}; ///< By Flag.
+};
+
+/// Runs @p mnemonic's meaning on @p sources, its explicit operands' values in its encoding row's order:
+/// writes its result to @p destination's slot of @p state and its flags to @p state's.
+void runMeaning(Mnemonic mnemonic,
+                std::span<BitVector const> sources,
+                int destination,
+                MeaningState& state,
+                std::span<uint8_t const> memory = {})
+{
+    auto const meaning = isoline::compiler::x86_64::meaningOf(mnemonic);
+    REQUIRE(meaning.has_value());
+    auto variables = Variables {};
+    for (auto const position: std::views::iota(std::size_t { 0 }, sources.size()))
+        variables[instructionVariableOf(static_cast<unsigned>(position))] = sources[position];
+    for (auto const flag: std::views::iota(0U, 5U))
+        variables[flagVariableOf(static_cast<Flag>(flag))] = state.flags[flag];
+    if (meaning->result)
+        state.slots[destination] =
+            isoline::compiler::machine::evaluate(meaning->nodes, *meaning->result, variables, memory);
+    for (auto const flag: std::views::iota(0U, 4U))
+        if (auto const node = meaning->flags[flag])
+            state.flags[flag] =
+                isoline::compiler::machine::evaluate(meaning->nodes, *node, variables, memory);
+}
+
+/// splitmix64's next value of @p state.
+uint64_t splitMix(uint64_t& state)
+{
+    state += 0x9E37'79B9'7F4A'7C15U;
+    auto mixed = state;
+    mixed = (mixed ^ (mixed >> 30U)) * 0xBF58'476D'1CE4'E5B9U;
+    mixed = (mixed ^ (mixed >> 27U)) * 0x94D0'49BB'1331'11EBU;
+    return mixed ^ (mixed >> 31U);
+}
+
 } // namespace
 
 TEST_CASE("X86_64Steps.rowsAreWellFormed")
@@ -1036,4 +1099,247 @@ TEST_CASE("X86_64Steps.factsAreReadBeforeTheFirstStep")
     CHECK(names == std::vector<std::string_view> { "Add32RR", "Mov64RR" });
     REQUIRE(bindings.registers[std::to_underlying(Result)].has_value());
     CHECK_FALSE(bindings.address.has_value());
+}
+
+TEST_CASE("X86_64Steps.i8x16NeSequencesHaveItsMeaning")
+{
+    // i8x16.ne's three x86-64 sequences, legacy SSE, VEX and AVX-512, each step's instruction meaning run in
+    // order on 32 vector pairs (half of them differing in a few bytes only): each leaves meaningOf(I8x16Ne)'s
+    // value in the result.
+    using isoline::compiler::x86_64::SequenceSlot;
+    using isoline::compiler::x86_64::VectorEncoding;
+    using isoline::compiler::x86_64::VectorSequence;
+    struct Sequence
+    {
+        std::string_view name;
+        VectorSequence sequence;
+        VectorEncoding encoding;
+    };
+    auto const operation =
+        isoline::compiler::intermediate::meaningOf(isoline::compiler::intermediate::Operation::I8x16Ne);
+    REQUIRE(operation.has_value());
+    for (auto const& [name, sequence, encoding]: std::to_array<Sequence>({
+             { "legacy", VectorSequence::NotEqualBytes, VectorEncoding::Legacy },
+             { "vex", VectorSequence::NotEqualBytes, VectorEncoding::Vex },
+             { "avx-512", VectorSequence::NotEqualBytesAvx512, VectorEncoding::Evex },
+         }))
+    {
+        INFO(name);
+        auto const& row = isoline::compiler::x86_64::VectorSequenceTable[std::to_underlying(sequence)];
+        auto state = uint64_t { 528 };
+        for (auto const vector: std::views::iota(0U, 32U))
+        {
+            auto const lhs = std::array { splitMix(state), splitMix(state) };
+            auto const mask = std::array { splitMix(state), splitMix(state) };
+            auto const rhs = vector % 2 == 0 ? std::array { splitMix(state), splitMix(state) }
+                                             : std::array { lhs[0] ^ (mask[0] & 0x00FF'0000'FF00'00FFU),
+                                                            lhs[1] ^ (mask[1] & 0xFF00'00FF'0000'FF00U) };
+            auto machine = MeaningState {};
+            machine.slots[std::to_underlying(SequenceSlot::Operand0)] = { .low = lhs[0],
+                                                                          .high = lhs[1],
+                                                                          .width = 128 };
+            machine.slots[std::to_underlying(SequenceSlot::Operand1)] = { .low = rhs[0],
+                                                                          .high = rhs[1],
+                                                                          .width = 128 };
+            for (auto const& step: std::span(row.steps).first(row.count))
+            {
+                // VEX takes each legacy form's VEX form; AVX-512 names VEX and EVEX forms itself.
+                auto const form = encoding == VectorEncoding::Vex
+                                      ? *isoline::compiler::x86_64::vexFormOf(step.form)
+                                      : step.form;
+                auto const slots = isoline::compiler::x86_64::encodingRow(form).slots;
+                auto const explicitCount =
+                    static_cast<std::size_t>(std::ranges::count_if(slots, [](auto const& slot) {
+                        return slot.placement == isoline::compiler::x86_64::Placement::Explicit;
+                    }));
+                auto const operands = std::span(step.operands).first(step.count);
+                // A two-address form takes its destination's first source in place: the sequence names the
+                // destination first, then the sources in the form's order. A three-address form's destination
+                // is its first operand, which it only writes.
+                auto const sources = explicitCount < operands.size() ? operands.subspan(1) : operands;
+                auto values = std::vector<BitVector> {};
+                for (auto const position: std::views::iota(std::size_t { 0 }, sources.size()))
+                {
+                    auto const& operand = sources[position];
+                    if (slots[position].role == isoline::compiler::machine::OperandRole::Def)
+                        values.push_back(bitsOf(0, 128));
+                    else if (operand.slot == SequenceSlot::Immediate)
+                        values.push_back(bitsOf(static_cast<uint64_t>(operand.value)));
+                    else
+                        values.push_back(machine.slots.at(std::to_underlying(operand.slot)));
+                }
+                runMeaning(form, values, std::to_underlying(operands[0].slot), machine);
+            }
+            auto variables = Variables {};
+            variables[isoline::compiler::intermediate::operationVariableOf(0)] =
+                machine.slots.at(std::to_underlying(SequenceSlot::Operand0));
+            variables[isoline::compiler::intermediate::operationVariableOf(1)] =
+                machine.slots.at(std::to_underlying(SequenceSlot::Operand1));
+            CHECK(machine.slots.at(std::to_underlying(SequenceSlot::Result))
+                  == isoline::compiler::machine::evaluate(operation->nodes, operation->result, variables));
+        }
+    }
+}
+
+TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
+{
+    // The steps of AddRegisters32 and CheckMemoryIndex, each instruction's meaning run in order under every
+    // combination of the row's facts: the result (and the trap) meaningOf() their operation gives, on edge
+    // values. A Trap step traps where its condition holds of the flags; a clamp's 0 is read from memory.
+    using isoline::compiler::intermediate::ImmediateField;
+    using isoline::compiler::intermediate::Operation;
+    using isoline::compiler::intermediate::operationVariableOf;
+    using isoline::compiler::machine::Slot;
+    using isoline::compiler::machine::StepKind;
+    using isoline::compiler::x86_64::StepRowId;
+    auto const zeros = std::array<uint8_t, 8> {};
+    /// What a row's steps leave: the result's value, or the trap they took.
+    struct Outcome
+    {
+        BitVector result;
+        bool trapped = false;
+    };
+    auto const run = [&](StepRowId rowId,
+                         isoline::compiler::machine::Facts facts,
+                         std::span<uint64_t const> operands,
+                         uint64_t offset) {
+        auto machine = MeaningState {};
+        for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+            machine.slots[static_cast<int>(std::to_underlying(Slot::Operand0) + position)] =
+                bitsOf(operands[position]);
+        auto outcome = Outcome {};
+        auto const addressOf = [&](isoline::compiler::machine::StepOperand const& operand) {
+            auto const index =
+                static_cast<Slot>(operand.b) == Slot::None ? 0 : machine.slots.at(operand.b).low;
+            auto const displacement =
+                isoline::compiler::x86_64::rowSteps::displacementOfValue(operand.value).source == 0 ? 0
+                                                                                                    : offset;
+            return bitsOf(machine.slots.at(operand.a).low
+                          + (index * isoline::compiler::x86_64::rowSteps::scaleOf(operand.value))
+                          + displacement);
+        };
+        for (auto const& step: isoline::compiler::x86_64::stepsOf(rowId))
+        {
+            if (!isoline::compiler::machine::appliesUnder(step, facts))
+                continue;
+            auto const operands = std::span(step.operands).first(step.count);
+            switch (step.kind)
+            {
+                case StepKind::Instruction: {
+                    auto values = std::vector<BitVector> {};
+                    for (auto const& operand: operands)
+                        switch (operand.slot)
+                        {
+                            case Slot::Memory: values.push_back(addressOf(operand)); break;
+                            case Slot::Condition:
+                                values.push_back(bitsOf(static_cast<uint64_t>(operand.value), 8));
+                                break;
+                            case Slot::ClampZero: values.push_back(bitsOf(0)); break;
+                            default:
+                                values.push_back(operand.role == isoline::compiler::machine::Role::Def
+                                                     ? bitsOf(0)
+                                                     : machine.slots.at(std::to_underlying(operand.slot)));
+                        }
+                    runMeaning(static_cast<Mnemonic>(step.form),
+                               values,
+                               std::to_underlying(operands[0].slot == Slot::Condition ? operands[1].slot
+                                                                                      : operands[0].slot),
+                               machine,
+                               zeros);
+                    break;
+                }
+                case StepKind::Trap: {
+                    // The trap's condition, as cmovcc's meaning reads it: the trap taken where it selects 1.
+                    auto probe = machine;
+                    auto const values = std::array { bitsOf(static_cast<uint64_t>(operands[0].value), 8),
+                                                     bitsOf(0),
+                                                     bitsOf(1) };
+                    runMeaning(Mnemonic::Cmovcc64RR, values, -1, probe);
+                    outcome.trapped = outcome.trapped || probe.slots.at(-1).low == 1;
+                    break;
+                }
+                case StepKind::Derive:
+                    REQUIRE(static_cast<isoline::compiler::x86_64::StepProvider>(step.derive)
+                            == isoline::compiler::x86_64::StepProvider::ZeroExtended);
+                    machine.slots[std::to_underlying(operands[0].slot)] =
+                        bitsOf(machine.slots.at(std::to_underlying(operands[1].slot)).low & 0xFFFF'FFFFU);
+                    break;
+                case StepKind::Bind: outcome.result = addressOf(operands[1]); break;
+                default: FAIL("a step kind these rows do not use");
+            }
+        }
+        if (!outcome.trapped && outcome.result.width == 0)
+            outcome.result = machine.slots.at(std::to_underlying(Slot::Result));
+        return outcome;
+    };
+    auto const edges = std::to_array<uint64_t>({ 0,
+                                                 1,
+                                                 0xFFFF'FFFF,
+                                                 0x8000'0000,
+                                                 0x7FFF'FFFF,
+                                                 0xFFFF'FFFF'0000'0010U,
+                                                 0x1'0000'0000U,
+                                                 0xFFFF'FFFF'FFFF'FFFFU });
+    SECTION("i32.add")
+    {
+        auto const operation = isoline::compiler::intermediate::meaningOf(Operation::I32Add);
+        REQUIRE(operation.has_value());
+        for (auto const lhs: edges)
+            for (auto const rhs: edges)
+            {
+                auto variables = Variables {};
+                variables[operationVariableOf(0)] = bitsOf(lhs);
+                variables[operationVariableOf(1)] = bitsOf(rhs);
+                auto const operands = std::array { lhs, rhs };
+                auto const outcome = run(StepRowId::AddRegisters32, {}, operands, 0);
+                auto const expected =
+                    isoline::compiler::machine::evaluate(operation->nodes, operation->result, variables);
+                // lea r32 leaves the sum in the low half and zeroes the high one.
+                CHECK(outcome.result == bitsOf(expected.low));
+            }
+    }
+    SECTION("checkMemoryIndex")
+    {
+        using isoline::compiler::machine::Fact;
+        using isoline::compiler::machine::Facts;
+        auto const operation = isoline::compiler::intermediate::meaningOf(Operation::CheckMemoryIndex);
+        REQUIRE(operation.has_value());
+        REQUIRE(operation->trapsWhen.has_value());
+        constexpr auto Base = uint64_t { 0x10'0000 };
+        for (auto const facts:
+             { Facts {}, Facts { Fact::SpectreGuard }, Facts { Fact::SpectreGuard, Fact::HighHalfZero } })
+            for (auto const index: edges)
+                for (auto const bound: { uint64_t { 0 },
+                                         uint64_t { 1 },
+                                         uint64_t { 0x1'0000 },
+                                         uint64_t { 0x8000'0000 },
+                                         uint64_t { 0x1'0000'0000 } })
+                    for (auto const offset: { uint64_t { 0 }, uint64_t { 16 } })
+                    {
+                        // HighHalfZero is a fact of a register whose high half is zero.
+                        if (facts.contains(Fact::HighHalfZero) && (index >> 32U) != 0)
+                            continue;
+                        INFO("facts " << facts.bits() << " index " << index << " bound " << bound
+                                      << " offset " << offset);
+                        auto variables = Variables {};
+                        variables[operationVariableOf(0)] = bitsOf(index);
+                        variables[operationVariableOf(1)] = bitsOf(Base);
+                        variables[operationVariableOf(2)] = bitsOf(bound);
+                        variables[operationVariableOf(ImmediateField::Offset)] = bitsOf(offset);
+                        auto const operands = std::array { index, Base, bound };
+                        auto const outcome = run(StepRowId::CheckMemoryIndex, facts, operands, offset);
+                        auto const traps = isoline::compiler::machine::evaluate(
+                                               operation->nodes, *operation->trapsWhen, variables)
+                                               .low
+                                           == 1;
+                        CHECK(outcome.trapped == traps);
+                        if (!traps)
+                            CHECK(outcome.result
+                                  == isoline::compiler::machine::evaluate(
+                                      operation->nodes, operation->result, variables));
+                        else if (facts.contains(Fact::SpectreGuard))
+                            CHECK(outcome.result
+                                  == bitsOf(Base + offset)); // the clamped index: base + offset
+                    }
+    }
 }
