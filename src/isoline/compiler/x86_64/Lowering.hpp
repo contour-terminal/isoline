@@ -1816,25 +1816,6 @@ void extendObjectReach(Writer const& writer,
                                                           HeapRegisters const& heap,
                                                           CheckedObject& array);
 
-/// checkArrayIndex's operands.
-struct ArrayIndexCheck
-{
-    HeapRegisters heap {};             ///< The heap's registers.
-    CheckedObject const* array {};     ///< The array, its header checked and its length loaded.
-    machine::VirtualRegister index {}; ///< The index, an I32 (its register's high half unknown).
-    uint64_t elementBytes = 0;         ///< An element's size: 1, 2, 4, 8 or 16.
-    runtime::TrapCode code {};         ///< The trap of an index at or past the length.
-    SpectreGuard spectre {};           ///< Whether the index is clamped to 0 under misspeculation.
-};
-
-/// checkArrayIndex: the index checked against the length of the array, whose header was checked against the
-/// heap's bound (checkedArrayLength()), (check.code), clamped to 0 past it under SpectreGuard::Enabled (cmov
-/// of the function's 0), and the element's end against the heap's bound (D12).
-/// @param writer Where the instructions go.
-/// @param check The check.
-/// @return heapBase + index × elementBytes: the address the element's loadField and storeField take.
-[[nodiscard]] machine::VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check);
-
 /// copyArrayInline's operands (P20b).
 struct ArrayCopyCheck
 {

@@ -169,43 +169,6 @@ VirtualRegister checkedArrayLength(Writer const& writer, HeapRegisters const& he
     return *array.length;
 }
 
-VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check)
-{
-    Require(check.elementBytes == 1 || check.elementBytes == 2 || check.elementBytes == 4
-            || check.elementBytes == 8 || check.elementBytes == 16);
-    auto const& heap = check.heap;
-    auto const& array = *check.array;
-    Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
-    auto const relative = array.relative;
-    auto const length = *array.length;
-    // The index zero-extended: an I32's register may hold anything above bit 31.
-    auto const index = writer.general();
-    writer.emit(Mnemonic::Mov32RR, { writer.def(index), writer.use(check.index) });
-    writer.emit(Mnemonic::Cmp32RR, { writer.use(index), writer.use(length) });
-    trapIf(writer, ConditionCode::AboveOrEqual, check.code);
-    // Past the length only under misspeculation: there the element read is the first (D12).
-    if (check.spectre == SpectreGuard::Enabled)
-        zeroWhere(writer, ConditionCode::AboveOrEqual, index);
-    // A 16-byte element has no scale: its index is shifted instead.
-    auto scale = static_cast<uint8_t>(check.elementBytes);
-    if (check.elementBytes == 16)
-    {
-        writer.emit(Mnemonic::Shl64RI8, { writer.useDef(index), immediate(4) });
-        scale = 1;
-    }
-    // The element's end against the bound too: a length no valid heap holds reaches no byte past it.
-    checkReach(
-        writer,
-        heap,
-        writer.indexed(relative,
-                       index,
-                       scale,
-                       static_cast<int64_t>(garbagecollection::ArrayHeaderBytes + check.elementBytes)));
-    auto const address = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(address), writer.indexed(heap.base, index, scale) });
-    return address;
-}
-
 namespace
 {
     /// The array whose length @p array holds whole against the heap's bound (D12): its header and its

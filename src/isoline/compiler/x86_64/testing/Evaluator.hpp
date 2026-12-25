@@ -186,6 +186,7 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
                 sign = (((a - b) >> 31U) & 1U) != 0;
                 break;
             }
+            case Mnemonic::Cmp32RR:
             case Mnemonic::Cmp32RI8: {
                 auto const a = valueOf(operands[0]) & 0xFFFF'FFFFU;
                 auto const b = valueOf(operands[1]) & 0xFFFF'FFFFU;

@@ -2606,3 +2606,51 @@ TEST_CASE("X86_64Steps.checkTableClampIsTheTrapCondition")
             CHECK((evaluation.valueOf(pointer) == 0) == evaluation.trap.has_value());
         }
 }
+
+TEST_CASE("X86_64Steps.checkArrayIndexClampIsTheTrapCondition")
+{
+    // CheckArrayIndex's clamp (cmovae of the function's 0 into the index) selects exactly where its trap is
+    // taken: its row run on a machine function and evaluated past the trap, for every element width (16 bytes
+    // shifted, WideElement), on indices whose register's high half holds garbage, at and around the length;
+    // the element's address is the heap base itself exactly where the index traps.
+    namespace x64 = isoline::compiler::x86_64;
+    using isoline::runtime::TrapCode;
+    constexpr auto Base = uint64_t { 0x4000'0000 };
+    constexpr auto Relative = uint64_t { 0x100 };
+    for (auto const width:
+         { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 4 }, uint64_t { 8 }, uint64_t { 16 } })
+        for (auto const length: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 10 }, uint64_t { 0xFFFF'FFFF } })
+            for (auto const index: { uint64_t { 0 },
+                                     uint64_t { 9 },
+                                     uint64_t { 10 },
+                                     uint64_t { 0xFFFF'FFFF'0000'0003 },
+                                     uint64_t { 0x0000'0001'FFFF'FFFF },
+                                     uint64_t { 0x7FFF'FFFF } })
+            {
+                INFO("width " << width << " length " << length << " index " << index);
+                auto memory = std::pmr::monotonic_buffer_resource {};
+                auto function = MachineFunction { memory };
+                auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+                auto const writer = x64::Writer { function, block };
+                auto const array = x64::CheckedArrayRegisters { .relative = writer.general(),
+                                                                .length = writer.general(),
+                                                                .base = writer.general(),
+                                                                .bound = writer.general() };
+                auto const reg = writer.general();
+                auto const address = x64::testing::checkArrayIndex(
+                    writer, array, reg, width, TrapCode::ArrayOutOfBounds, SpectreGuard::Enabled);
+                auto const evaluation =
+                    x64::testing::evaluate(function,
+                                           block,
+                                           { { std::to_underlying(array.relative), Relative },
+                                             { std::to_underlying(array.length), length },
+                                             { std::to_underlying(array.base), Base },
+                                             { std::to_underlying(array.bound), ~uint64_t { 0 } },
+                                             { std::to_underlying(reg), index } });
+                CHECK(evaluation.misunderstood == 0);
+                auto const element = index & 0xFFFF'FFFFU;
+                auto const traps = element >= length;
+                CHECK((evaluation.trap == TrapCode::ArrayOutOfBounds) == traps);
+                CHECK(evaluation.valueOf(address) == (traps ? Base : Base + (element * width)));
+            }
+}

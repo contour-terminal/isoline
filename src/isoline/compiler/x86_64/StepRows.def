@@ -578,4 +578,26 @@ ISOLINE_X86_64_STEP_ROW(CheckFunctionReference,
                 Facts { SpectreGuard }),
     instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(Result), clampZero() }, Facts { SpectreGuard }))
 
+// check_array_index(heapBase, array, index) [elementBytes, code] (P20b D12): the array checked against its
+// heap first (its header's reach, its length read, where the block has not); the index zero-extended, `cmp
+// index, length; jae trap`, under SpectreGuard `cmovae index, 0` (the element read past the length only under
+// misspeculation is the first); a 16-byte element's index shifted by 4 (WideElement), as no scale addresses
+// it; the element's end against the heap's bound (`lea end, [relative + index × scale + header + width]; cmp
+// end, bound; ja trap`); then the element's address, heap base + index × scale.
+ISOLINE_X86_64_STEP_ROW(CheckArrayIndex,
+    derive(CheckedArray, { def(General0), def(General1), def(General2), def(General3) }),
+    instruction(Mnemonic::Mov32RR, { def(General4), use(Operand2) }),
+    instruction(Mnemonic::Cmp32RR, { use(General4), use(General1) }),
+    trapIfCode(AboveOrEqual, 1),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General4), clampZero() }, Facts { SpectreGuard }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General4), immediateValue(4) }, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General5), memory(General0, General4, ImmediateScale, displacementOf(0, PlusArrayHeader)) },
+                {}, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General5), memory(General0, General4, 1, displacementOf(0, PlusArrayHeader)) },
+                Facts { WideElement }),
+    instruction(Mnemonic::Cmp64RR, { use(General5), use(General3) }),
+    trapIf(Above, TrapCode::HeapCorrupted),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General4, ImmediateScale, NoDisplacement) }, {}, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General4, 1, NoDisplacement) }, Facts { WideElement }))
+
 // clang-format on

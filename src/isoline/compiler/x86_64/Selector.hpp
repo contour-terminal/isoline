@@ -289,12 +289,11 @@ enum class EmitterKind : uint8_t
     EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
     // Garbage collection (P20b; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
-    HeapBase,        ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
-    LoadField,       ///< loadField: an object's heap-bound check (D12), then the field's load.
-    StoreField,      ///< storeField: an object's heap-bound check (D12), then the field's store.
-    ArrayLength,     ///< arrayLength: the header's heap-bound check, then the length's load.
-    CheckArrayIndex, ///< checkArrayIndex: the index against the length, clamped, the element's bound check.
-    TestCast,        ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
+    HeapBase,    ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
+    LoadField,   ///< loadField: an object's heap-bound check (D12), then the field's load.
+    StoreField,  ///< storeField: an object's heap-bound check (D12), then the field's store.
+    ArrayLength, ///< arrayLength: the header's heap-bound check, then the length's load.
+    TestCast,    ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
     /// allocateStruct and allocateArray: the operands to the host scratch, then the AllocateObject stub.
     AllocateObject,
     /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.

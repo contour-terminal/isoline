@@ -50,6 +50,7 @@ enum class Fact : uint8_t
     /// The guard's trap code names its index as the trap's subject (UndefinedElement, UninitializedElement).
     TrapNamesSubject,
     ReferenceNonNull, ///< The guarded reference is proved not null (intermediate::Nullness::NonNull).
+    WideElement, ///< The array's element is 16 bytes wide, which no scale addresses: the index is shifted.
 };
 
 /// A set of Facts: one bit per Fact.
