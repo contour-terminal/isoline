@@ -5,10 +5,12 @@
 Lowering as data (#528, docs/design/528-lowering-as-data.md) converts every row of both targets' Selection.def to
 the step form, and gives every row a meaning. Three lists say how far that has come:
 
-  [emitter]   rows that still name an emitter written in C++: anything but steps(), nothing() and the step data a
-              target already had (x86-64's vectorSequence, vexSequence, evexSequence and vectorChoice; arm64's
-              sequence).
-  [meaning]   rows whose root operation has no row in intermediate/OperationMeanings.def.
+  [emitter]   rows that still name an emitter written in C++: anything but steps(), nothing(), stubCall() (a stub
+              call by its StubRows.def row, #528's E6) and the step data a target already had (x86-64's
+              vectorSequence, vexSequence, evexSequence and vectorChoice; arm64's sequence).
+  [meaning]   rows whose root operation has no row in intermediate/OperationMeanings.def or the per-stage files it
+              includes (OperationMeaningsSimd.def, …Float.def, …Atomic.def, …Memory.def, …Control.def); any row
+              macro counts, a relaxed operation's ISOLINE_RELAXED_OPERATION_MEANING (one per choice) among them.
   [provider]  the providers of Derive steps that emit code (each target's StepProviders.def rows marked
               EmitsCode): C++ a step calls, which is no data yet.
 
@@ -41,9 +43,9 @@ BASE_REF = "origin/master"
 # Per target: its table, the macro of a row, and the emitters that are data already.
 TARGETS = {
     "x86_64": (pathlib.Path("src/isoline/compiler/x86_64/Selection.def"), "ISOLINE_SELECTION",
-               {"steps", "nothing", "vectorSequence", "vexSequence", "evexSequence", "vectorChoice"}),
+               {"steps", "nothing", "stubCall", "vectorSequence", "vexSequence", "evexSequence", "vectorChoice"}),
     "arm64": (pathlib.Path("src/isoline/compiler/arm64/Selection.def"), "ISOLINE_ARM64_SELECTION",
-              {"steps", "nothing", "sequence"}),
+              {"steps", "nothing", "stubCall", "sequence"}),
 }
 
 # Per target: its table of Derive step providers, and the macro of a row (Name, Effect, "meaning").
@@ -113,9 +115,29 @@ def providersOf(text, macro):
     return providers
 
 
+# An include of another meanings file, by its path under src/.
+INCLUDE = re.compile(r'^\s*#\s*include\s*<(isoline/compiler/intermediate/OperationMeanings[A-Za-z]*\.def)>', re.MULTILINE)
+
+
+def meaningsTextOf(root):
+    """OperationMeanings.def's text under @p root and that of every meanings file it includes, in order; empty
+    where it does not exist."""
+    path = root / MEANINGS
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    parts = [text]
+    for included in INCLUDE.findall(text):
+        includedPath = root / "src" / included
+        if not includedPath.exists():
+            raise SystemExit(f"{MEANINGS}: includes {included}, which does not exist")
+        parts.append(includedPath.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 def computeLists(root):
     """The lists the tables under @p root compute: {section: set of '<target>:<name>'}."""
-    meanings = meaningsOf((root / MEANINGS).read_text(encoding="utf-8")) if (root / MEANINGS).exists() else set()
+    meanings = meaningsOf(meaningsTextOf(root))
     lists = {section: set() for section in SECTIONS}
     for target, (table, macro, data) in TARGETS.items():
         for name, operation, emitter in rowsOf((root / table).read_text(encoding="utf-8"), macro):

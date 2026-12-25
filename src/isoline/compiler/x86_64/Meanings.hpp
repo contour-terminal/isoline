@@ -203,17 +203,11 @@ template <std::size_t N>
                                                            uint8_t laneWidth)
 {
     namespace meaning = machine::meaning;
-    auto const laneOf = [&](unsigned lane) {
-        auto const high = static_cast<uint8_t>(((lane + 1) * laneWidth) - 1);
-        auto const low = static_cast<uint8_t>(lane * laneWidth);
+    return meaning::perLane(lhs.width, laneWidth, [&](unsigned index) {
         return meaning::signExtend(
-            meaning::equal(meaning::extract(lhs, high, low), meaning::extract(rhs, high, low)), laneWidth);
-    };
-    auto const lanes = static_cast<unsigned>(lhs.width / laneWidth);
-    auto result = laneOf(lanes - 1);
-    for (auto const lane: std::views::iota(0U, lanes - 1) | std::views::reverse)
-        result = meaning::concat(result, laneOf(lane));
-    return result;
+            meaning::equal(meaning::lane(lhs, index, laneWidth), meaning::lane(rhs, index, laneWidth)),
+            laneWidth);
+    });
 }
 
 /// vpternlog's bitwise function of @p a, @p b and @p c: each result bit the bit of the 8-bit table

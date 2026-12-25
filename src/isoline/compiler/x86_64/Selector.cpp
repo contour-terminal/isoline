@@ -3027,6 +3027,10 @@ namespace
         void emitVectorChoice(SelectionRow const& row, uint32_t index);
         void emitShuffle(uint32_t index);
         void emitVectorStub(SelectionRow const& row, uint32_t index);
+        /// The stub call of StubRows.def's @p row for the instruction at @p index (#528's E6): its words in
+        /// order (machine::stubWordRegisters()), callStub(), and the instruction's result the stub's value
+        /// where the row says.
+        void emitStubCall(StubRowId row, uint32_t index);
         void emitReturn(uint32_t index);
 
         intermediate::Function const& _function;
@@ -3109,6 +3113,12 @@ namespace
             _writer.trapsStore(std::nullopt);
         if (kind == EmitterKind::Steps)
             emitStepRow(row, index);
+        else if (kind == EmitterKind::StubCall)
+        {
+            // uncovered-begin(stub-row-none-yet)
+            emitStubCall(static_cast<StubRowId>(row.emitter.parameter), index);
+            // uncovered-end(stub-row-none-yet)
+        }
         else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
             emitAggregate(row, index);
         else if (kind <= EmitterKind::CanonicalizeNanVector)
@@ -4209,6 +4219,23 @@ namespace
         define(index,
                shuffleWords(_writer, encoding, lanes, { registerOf(operands[0]), registerOf(operands[1]) }));
     }
+
+    // uncovered-begin(stub-row-none-yet)
+    void FunctionSelection::emitStubCall(StubRowId row, uint32_t index)
+    {
+        auto const& stub = stubRow(row);
+        auto const operands = operandsOf(index);
+        auto const words = machine::stubWordRegisters<VirtualRegister>(
+            stub,
+            immediatesOf(index),
+            [&](uint8_t operand) { return registerOf(operands[operand]); },
+            [&](uint64_t value) { return materializeInteger(_writer, IntegerWidth::Bits64, value); });
+        auto const value = callStub(
+            _writer, _conventions, stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
+        if (stub.result == machine::StubResult::Value)
+            define(index, value);
+    }
+    // uncovered-end(stub-row-none-yet)
 
     /// A vector operation through a stub per 64-bit half (EmitterKind::FusedMultiplyAddStub, SwizzleStub):
     /// fusedMultiplyAddStub() of the row's operation, or swizzleStub().

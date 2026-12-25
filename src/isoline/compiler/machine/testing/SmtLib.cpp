@@ -3,14 +3,19 @@
 
 #include <core/Assert.hpp>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/numerics/NumericKernels.hpp>
 
 namespace isoline::compiler::machine::testing
 {
@@ -43,6 +48,26 @@ namespace
         for (auto const bit: std::views::iota(0U, width) | std::views::reverse)
             text += ((bit >= 64 ? high >> (bit - 64U) : low >> bit) & 1U) != 0 ? '1' : '0';
         return text;
+    }
+
+    /// @return How many of its operand nodes @p node reads.
+    std::size_t operandCountOf(MeaningNode const& node)
+    {
+        switch (node.op)
+        {
+            case MeaningOp::Variable:
+            case MeaningOp::Constant: return 0;
+            case MeaningOp::Not:
+            case MeaningOp::Extract:
+            case MeaningOp::ZeroExtend:
+            case MeaningOp::SignExtend:
+            case MeaningOp::Load: return 1;
+            case MeaningOp::IfThenElse: return 3;
+            case MeaningOp::Apply:
+                return numerics::numericKernelRow(static_cast<numerics::NumericKernel>(node.literal))
+                    .operands;
+            default: return 2;
+        }
     }
 
     /// The printer's recursion over the nodes of one meaning.
@@ -92,6 +117,17 @@ namespace
             return node.literal == 1 ? bytes : std::format("(concat {})", bytes);
         }
 
+        /// An uninterpreted kernel's application: `(isoline.<symbol> operands…)`.
+        [[nodiscard]] std::string apply(MeaningNode const& node) const
+        {
+            auto const& row = numerics::numericKernelRow(static_cast<numerics::NumericKernel>(node.literal));
+            auto text = std::format("(isoline.{}", row.symbol);
+            auto const operands = std::array { node.lhs, node.rhs, node.third };
+            for (auto const operand: std::span(operands).first(row.operands))
+                text += " " + term(operand);
+            return text + ")";
+        }
+
         [[nodiscard]] std::string term(uint16_t index, Context context = Context::BitVector) const
         {
             Require(index < nodes.size());
@@ -138,6 +174,7 @@ namespace
                 case MeaningOp::UnsignedRem: return binary("bvurem", node);
                 case MeaningOp::SignedDiv: return binary("bvsdiv", node);
                 case MeaningOp::SignedRem: return binary("bvsrem", node);
+                case MeaningOp::Apply: return apply(node);
                 case MeaningOp::Equal:
                 case MeaningOp::UnsignedLess:
                 case MeaningOp::SignedLess: break;
@@ -151,6 +188,40 @@ namespace
 std::string smtLibOf(std::span<MeaningNode const> nodes, uint16_t root)
 {
     return Printer { .nodes = nodes }.term(root);
+}
+
+std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t root)
+{
+    // The nodes root reaches: children come before their parents, so one pass down from root marks them all.
+    Require(root < nodes.size());
+    auto reached = std::vector<uint8_t>(std::size_t { root } + 1U, 0);
+    auto applied = std::vector<uint8_t>(numerics::NumericKernelTable.size(), 0);
+    reached[root] = 1;
+    for (auto const index:
+         std::views::iota(std::size_t { 0 }, std::size_t { root } + 1U) | std::views::reverse)
+    {
+        if (reached[index] == 0)
+            continue;
+        auto const& node = nodes[index];
+        if (node.op == MeaningOp::Apply)
+            applied[node.literal] = 1;
+        auto const operands = operandCountOf(node);
+        auto const children = std::array { node.lhs, node.rhs, node.third };
+        for (auto const child: std::span(children).first(operands))
+            if (child < index)
+                reached[child] = 1;
+    }
+    auto text = std::string {};
+    for (auto const& row: numerics::NumericKernelTable)
+    {
+        if (applied[std::to_underlying(row.kernel)] == 0)
+            continue;
+        text += std::format("(declare-fun isoline.{} (", row.symbol);
+        for (auto const operand: std::views::iota(0U, unsigned { row.operands }))
+            text += std::format("{}(_ BitVec {})", operand == 0 ? "" : " ", row.operandBits);
+        text += std::format(") (_ BitVec {}))\n", row.resultBits);
+    }
+    return text;
 }
 
 } // namespace isoline::compiler::machine::testing

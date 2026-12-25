@@ -39,6 +39,7 @@
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/StepInterpreter.hpp>
+#include <isoline/compiler/x86_64/StubRows.hpp>
 #include <isoline/compiler/x86_64/VectorChoices.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 
@@ -311,6 +312,9 @@ enum class EmitterKind : uint8_t
     Unlowered,
     /// A row written as steps (StepRows.def): its parameter is the StepRowId, emitSteps() interprets it.
     Steps,
+    /// A runtime stub's call as data (StubRows.def, #528's E6): its parameter is the StubRowId, whose words
+    /// the selector passes to callStub().
+    StubCall,
 };
 
 /// The lowering sequences a Sequence row emits.
@@ -408,6 +412,12 @@ namespace emitters
     constexpr Emission unlowered(Feature feature) noexcept
     {
         return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
+    }
+
+    /// The stub call of StubRows.def's row @p row.
+    constexpr Emission stubCall(StubRowId row) noexcept
+    {
+        return Emission { .kind = EmitterKind::StubCall, .parameter = std::to_underlying(row) };
     }
 
     /// The steps of StepRows.def's row @p row.

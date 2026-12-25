@@ -7,11 +7,16 @@
 //     ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
 //     ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build)
 //     ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build)
+//     ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)
 //
 // Name   the Operation enumerator.
 // Nodes  the most nodes its meaning builds.
 // Trap   the TrapCode it traps with where its condition holds; an immediate-trapping row (a guard's) traps with
 //        the code its instruction's `trap` immediate names (TrapCodeSource::TrapImmediate).
+// Choice a relaxed operation's choice of numerics/RelaxedResults.hpp (RelaxedChoiceTable's index for its
+//        operator) that the row's meaning computes: one row per choice a target's RelaxedChoices.hpp names, kept
+//        in RelaxedOperationMeaningTable beside the operations' (#528's E11); a relaxed row is not the operation's
+//        meaning, which a deterministic profile's choice is not either.
 // Build  a lambda, in parentheses, from a MeaningBuilder<Nodes>& to its OperationTerms: operationTerms(result),
 //        or for a trapping row trappingTerms(result, condition), the 1-bit condition under which it traps, or
 //        resultlessTerms(condition) for one without a result. Its variables are operationVariableOf() an
@@ -20,7 +25,10 @@
 //        type has its Type in operationTypeVariableOf() its index, and what a meaning reads of the runtime's
 //        records it Loads from the address operationVariableOf() an OperationContext holds.
 //
-// The file has no include guard; each includer defines all three macros.
+// The rows of stages 3 to 7 are in a file of their own each, included at the end: OperationMeaningsSimd.def (#537),
+// …Float.def (#538), …Atomic.def (#539), …Memory.def (#540) and …Control.def (#541).
+//
+// The file has no include guard; each includer defines all four macros.
 
 // i32.add: the sum modulo 2^32.
 ISOLINE_OPERATION_MEANING(I32Add, 3, ([](auto& build) {
@@ -369,17 +377,10 @@ ISOLINE_OPERATION_MEANING(I64MulWideU, 6, ([](auto& build) {
 ISOLINE_OPERATION_MEANING(I8x16Ne, 97, ([](auto& build) {
     auto const lhs = build.variable(operationVariableOf(0), 128);
     auto const rhs = build.variable(operationVariableOf(1), 128);
-    auto const laneOf = [&](unsigned lane) {
-        auto const high = static_cast<uint8_t>((lane * 8) + 7);
-        auto const low = static_cast<uint8_t>(lane * 8);
-        auto const differs =
-            meaning::bitNot(meaning::equal(meaning::extract(lhs, high, low), meaning::extract(rhs, high, low)));
+    return operationTerms(meaning::perLane(128, 8, [&](unsigned lane) {
+        auto const differs = meaning::bitNot(meaning::equal(meaning::lane(lhs, lane, 8), meaning::lane(rhs, lane, 8)));
         return meaning::signExtend(differs, 8);
-    };
-    auto result = laneOf(15);
-    for (auto const lane: std::views::iota(0U, 15U) | std::views::reverse)
-        result = meaning::concat(result, laneOf(lane));
-    return operationTerms(result);
+    }));
 }))
 
 // check_memory_index(index, base, bound) [memory, offset, span]: guardMemoryIndex()'s body, built term by term.
@@ -562,3 +563,10 @@ ISOLINE_OPERATION_MEANING(Select, 8, ([](auto& build) {
                                               build.variable(operationVariableOf(1), 128),
                                               build.variable(operationVariableOf(0), 128)));
 }))
+
+// Stages 3 to 7 of #528, a file each.
+#include <isoline/compiler/intermediate/OperationMeaningsSimd.def>
+#include <isoline/compiler/intermediate/OperationMeaningsFloat.def>
+#include <isoline/compiler/intermediate/OperationMeaningsAtomic.def>
+#include <isoline/compiler/intermediate/OperationMeaningsMemory.def>
+#include <isoline/compiler/intermediate/OperationMeaningsControl.def>

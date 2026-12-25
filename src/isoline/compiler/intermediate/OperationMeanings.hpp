@@ -373,7 +373,10 @@ namespace detail
     ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
 #define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build) \
     ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
+#define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build) \
+    inline constexpr auto Name##Relaxed##Choice##Meaning = buildOperationMeaning<Nodes>(Build);
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_RELAXED_OPERATION_MEANING
 #undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING
@@ -398,12 +401,68 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row)
 #define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build) \
     ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, TrapImmediate)
+#define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_RELAXED_OPERATION_MEANING
 #undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING_ROW
 });
+
+/// The meaning of a relaxed operation under one of its choices (#528's E11): what the operation computes
+/// where a target's lowering takes that choice of numerics/RelaxedResults.hpp, which a target's
+/// RelaxedChoices.hpp names for each of its rows.
+struct RelaxedOperationMeaning
+{
+    OperationMeaning meaning; ///< Its meaning, of its operation.
+    uint8_t choice = 0;       ///< The choice of RelaxedChoiceTable, for its operator, that it computes.
+};
+
+namespace detail
+{
+    /// Every relaxed row of OperationMeanings.def, then an end marker, which RelaxedOperationMeaningTable
+    /// leaves out: a table of no relaxed row yet still has one.
+    inline constexpr auto RelaxedOperationMeaningRows = std::to_array<RelaxedOperationMeaning>({
+#define ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
+#define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build)
+#define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build)
+#define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)                 \
+    { .meaning = { .operation = Operation::Name,                                      \
+                   .nodes = Name##Relaxed##Choice##Meaning.meaning.nodes,             \
+                   .result = Name##Relaxed##Choice##Meaning.result,                   \
+                   .trapsWhen = Name##Relaxed##Choice##Meaning.trapsWhen,             \
+                   .trap = runtime::TrapCode::Unreachable,                            \
+                   .trapSource = TrapCodeSource::Row,                                 \
+                   .secondTrapsWhen = Name##Relaxed##Choice##Meaning.secondTrapsWhen, \
+                   .secondTrap = Name##Relaxed##Choice##Meaning.secondTrap,           \
+                   .clamp = Name##Relaxed##Choice##Meaning.clamp },                   \
+      .choice = Choice },
+#include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_RELAXED_OPERATION_MEANING
+#undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
+#undef ISOLINE_TRAPPING_OPERATION_MEANING
+#undef ISOLINE_OPERATION_MEANING
+        RelaxedOperationMeaning {},
+    });
+} // namespace detail
+
+/// Every relaxed operation's meaning under each choice a row of OperationMeanings.def gives it.
+inline constexpr auto RelaxedOperationMeaningTable =
+    std::span(detail::RelaxedOperationMeaningRows).first(detail::RelaxedOperationMeaningRows.size() - 1);
+
+/// The meaning of the relaxed operation @p operation under its choice @p choice.
+/// @param operation The relaxed operation.
+/// @param choice Its choice of RelaxedChoiceTable.
+/// @return Its meaning; none where no row gives that choice one yet.
+[[nodiscard]] constexpr std::optional<OperationMeaning> relaxedMeaningOf(Operation operation,
+                                                                         uint8_t choice) noexcept
+{
+    for (auto const& row: RelaxedOperationMeaningTable)
+        if (row.meaning.operation == operation && row.choice == choice)
+            return row.meaning;
+    return std::nullopt;
+}
 
 /// The meaning of @p operation.
 /// @param operation The operation.

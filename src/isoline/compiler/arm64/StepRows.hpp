@@ -690,6 +690,9 @@ enum class StepRowId : uint8_t
 #undef ISOLINE_ARM64_STEP_ROW
 };
 
+static_assert(MnemonicCount < machine::RowFormFirstValue && PseudoCount < machine::RowFormFirstValue,
+              "a Mnemonic or Pseudo must not take the values that name a selection row's forms");
+
 /// The most steps one arm64 row has: checkMemory's, by its forms.
 inline constexpr auto MaxRowSteps = std::size_t { 32 };
 

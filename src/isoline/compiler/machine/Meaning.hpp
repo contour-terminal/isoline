@@ -15,12 +15,16 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <vector>
+
+#include <isoline/numerics/NumericKernels.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -56,6 +60,11 @@ enum class MeaningOp : uint8_t
     UnsignedRem,  ///< lhs modulo rhs as unsigned integers; lhs where rhs is 0 (bvurem).
     SignedDiv,    ///< lhs / rhs in two's complement, rounded toward zero, modulo 2^width (bvsdiv).
     SignedRem,    ///< The remainder of SignedDiv, signed as lhs; lhs where rhs is 0 (bvsrem).
+    /// The numeric kernel `literal` names (a numerics::NumericKernel) applied to lhs, rhs and third, as many
+    /// as it takes (1 to 3), uninterpreted (#528's E4): IEEE semantics stay out of the bit-vector theory, so
+    /// a solver sees an uninterpreted function and evaluate() refuses it; evaluateWithKernels() (tests only)
+    /// calls the kernel.
+    Apply,
 };
 
 /// One node of a meaning: an operation, its width and its operands, as indices of other nodes of its table.
@@ -66,8 +75,9 @@ struct MeaningNode
     uint16_t lhs = 0;                   ///< The first operand's node.
     uint16_t rhs = 0;                   ///< The second operand's node.
     uint16_t third = 0;                 ///< The third operand's node (IfThenElse's else).
-    uint64_t literal =
-        0; ///< A Constant's value, a Variable's index, an Extract's hi << 8 | lo, a Load's bytes.
+    /// A Constant's value, a Variable's index, an Extract's hi << 8 | lo, a Load's bytes, an Apply's
+    /// numerics::NumericKernel.
+    uint64_t literal = 0;
 };
 
 /// A value of a meaning: at most 128 bits, the bits above its width zero.
@@ -82,6 +92,16 @@ struct BitVector
 
 /// The widest value a meaning computes: a v128.
 inline constexpr auto MaxMeaningWidth = uint8_t { 128 };
+
+/// What a numeric kernel computes on its operands, for an evaluator that interprets MeaningOp::Apply
+/// (evaluateWithKernels()).
+using KernelEvaluator = BitVector (*)(numerics::NumericKernel, std::span<BitVector const>);
+
+/// @return Whether evaluate() interprets @p op: every operation but Apply, whose kernel it refuses.
+[[nodiscard]] constexpr bool evaluateInterprets(MeaningOp op) noexcept
+{
+    return op != MeaningOp::Apply;
+}
 
 /// A meaning built at build time: its nodes, children before parents, and the node it computes.
 /// @tparam N The number of nodes it may hold.
@@ -383,6 +403,69 @@ namespace meaning
                                          .literal = bytes });
     }
 
+    /// The numeric kernel @p kernel applied to @p operands, uninterpreted (MeaningOp::Apply): each of its
+    /// operand width, as many as it takes; the result of its result width.
+    /// @param kernel The kernel.
+    /// @param first Its first operand.
+    /// @param rest Its other operands, at most two.
+    /// @return Its term.
+    template <std::size_t N, std::same_as<MeaningTerm<N>>... Rest>
+    [[nodiscard]] constexpr MeaningTerm<N> apply(numerics::NumericKernel kernel,
+                                                 MeaningTerm<N> first,
+                                                 Rest... rest)
+    {
+        static_assert(sizeof...(Rest) <= 2, "a numeric kernel takes 1 to 3 operands");
+        auto const& row = numerics::numericKernelRow(kernel);
+        auto const operands = std::array<MeaningTerm<N>, 1 + sizeof...(Rest)> { first, rest... };
+        Require(operands.size() == row.operands);
+        for (auto const& operand: operands)
+            Require(operand.builder == first.builder && operand.width == row.operandBits);
+        auto node = MeaningNode { .op = MeaningOp::Apply,
+                                  .width = row.resultBits,
+                                  .lhs = first.index,
+                                  .literal = std::to_underlying(kernel) };
+        if (operands.size() > 1)
+            node.rhs = operands[1].index;
+        if (operands.size() > 2)
+            node.third = operands[2].index;
+        return first.builder->append(node);
+    }
+
+    /// Lane @p index of @p value, of @p laneBits bits: its bits index × laneBits up.
+    /// @param value A vector, its width a multiple of @p laneBits.
+    /// @param index The lane, 0 the lowest.
+    /// @param laneBits The lane's width.
+    /// @return Its term, @p laneBits wide.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> lane(MeaningTerm<N> value, unsigned index, uint8_t laneBits)
+    {
+        Require(laneBits >= 1 && value.width % laneBits == 0 && index < value.width / laneBits);
+        auto const low = static_cast<uint8_t>(index * laneBits);
+        return extract(value, static_cast<uint8_t>(low + laneBits - 1U), low);
+    }
+
+    /// A vector of @p width bits whose lane i of @p laneBits bits is @p laneOf(i): the lanes concatenated,
+    /// the highest built first.
+    /// @param width The vector's width, a multiple of @p laneBits.
+    /// @param laneBits Each lane's width.
+    /// @param laneOf From a lane's index to its term, @p laneBits wide.
+    /// @return Its term.
+    template <typename LaneOf>
+    [[nodiscard]] constexpr auto perLane(uint8_t width, uint8_t laneBits, LaneOf laneOf)
+    {
+        Require(laneBits >= 1 && width % laneBits == 0);
+        auto const lanes = static_cast<unsigned>(width / laneBits);
+        auto result = laneOf(lanes - 1);
+        Require(result.width == laneBits);
+        for (auto const index: std::views::iota(0U, lanes - 1) | std::views::reverse)
+        {
+            auto const next = laneOf(index);
+            Require(next.width == laneBits);
+            result = concat(result, next);
+        }
+        return result;
+    }
+
     // Derived operations, built of the ones above (#536).
 
     /// clz: the number of zero bits above @p value's highest set bit, its width when it is zero; an
@@ -595,6 +678,8 @@ namespace detail
         std::span<MeaningNode const> nodes;
         std::span<BitVector const> variables;
         std::span<uint8_t const> memory;
+        /// What an Apply node's kernel computes; none for evaluate(), which refuses Apply.
+        KernelEvaluator kernels = nullptr;
         std::vector<std::optional<BitVector>> computed = std::vector<std::optional<BitVector>>(nodes.size());
 
         /// @return The value of node @p index, computed the first time it is reached.
@@ -738,6 +823,21 @@ namespace detail
                         dividedUnsigned(magnitudeOf(lhs), magnitudeOf(at(node.rhs))).remainder;
                     return isNegative(lhs) ? negated(remainder) : remainder;
                 }
+                case MeaningOp::Apply: {
+                    // Uninterpreted: evaluate() has no kernels, so that a meaning applying one is no constant
+                    // expression (and fails this precondition at run time).
+                    Require(kernels != nullptr);
+                    auto const kernel = static_cast<numerics::NumericKernel>(node.literal);
+                    auto const count = numerics::numericKernelRow(kernel).operands;
+                    auto operands = std::array<BitVector, 3> {};
+                    for (auto const [position, operand]: std::array { std::pair { 0U, node.lhs },
+                                                                      std::pair { 1U, node.rhs },
+                                                                      std::pair { 2U, node.third } })
+                        if (position < count)
+                            operands[position] = at(operand);
+                    auto const value = kernels(kernel, std::span<BitVector const>(operands).first(count));
+                    return truncated(value.low, value.high, width);
+                }
             }
             Require(false);
             return {};
@@ -756,7 +856,28 @@ namespace detail
                                            std::span<BitVector const> variables,
                                            std::span<uint8_t const> memory)
 {
-    auto evaluation = detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory };
+    auto evaluation =
+        detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory, .kernels = nullptr };
+    return evaluation.at(root);
+}
+
+/// What a meaning computes on given values of its variables and memory, its Apply nodes by @p kernels: the
+/// runtime evaluator the tests' evaluateWithKernels() builds on (machine/testing/KernelEvaluation.hpp).
+/// @param nodes The meaning's nodes, children before parents.
+/// @param root The node to compute.
+/// @param variables The values of its variables, by index.
+/// @param memory The memory its Load nodes read, from address 0.
+/// @param kernels What each kernel computes.
+/// @return The value of @p root, at its width.
+[[nodiscard]] inline BitVector evaluateApplying(std::span<MeaningNode const> nodes,
+                                                uint16_t root,
+                                                std::span<BitVector const> variables,
+                                                std::span<uint8_t const> memory,
+                                                KernelEvaluator kernels)
+{
+    Require(kernels != nullptr);
+    auto evaluation =
+        detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory, .kernels = kernels };
     return evaluation.at(root);
 }
 

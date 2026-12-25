@@ -112,6 +112,7 @@ ISOLINE_KEYED_TABLE(interpreter::CastBranchTable, "one row per branch on a cast,
 
 // isoline::numerics
 ISOLINE_KEYED_TABLE(numerics::RelaxedChoiceTable, "one row per (relaxed SIMD instruction, choice), a subset of Opcode; an instruction repeats")
+ISOLINE_ENUM_TABLE(numerics::NumericKernelTable, numerics::LastNumericKernel, numerics::NumericKernelRow::kernel)
 
 // isoline::object
 ISOLINE_ENUM_TABLE(object::PayloadErrorTable, object::LastPayloadError, object::PayloadErrorRow::error)

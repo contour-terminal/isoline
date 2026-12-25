@@ -1998,6 +1998,7 @@ namespace
                 case EmitterKind::I31Get:
                 case EmitterKind::ConvertView:
                 case EmitterKind::Unlowered:
+                case EmitterKind::StubCall:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
                     break;
@@ -3256,6 +3257,10 @@ namespace
         /// word, as CallStub's; a failed status to the trap exit.
         /// @return The stub's value.
         [[nodiscard]] VirtualRegister callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words);
+        /// The stub call of StubRows.def's @p row for the instruction at @p index (#528's E6): its words in
+        /// order (machine::stubWordRegisters()), each constant by Pseudo::MoveConstant, callStubOf(), and the
+        /// instruction's result the stub's value where the row says.
+        void emitStubCall(StubRowId row, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
         /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
         /// least: found, its reach extended where needed, or checked here (D12).
@@ -4378,6 +4383,11 @@ namespace
                 emitSequence(static_cast<VectorSequence>(emitter.parameter), index);
                 return;
             case EmitterKind::Steps: emitStepRow(static_cast<StepRowId>(emitter.parameter), index); return;
+            case EmitterKind::StubCall:
+                // uncovered-begin(stub-row-none-yet)
+                emitStubCall(static_cast<StubRowId>(emitter.parameter), index);
+                return;
+                // uncovered-end(stub-row-none-yet)
             case EmitterKind::CanonicalizeNanVector:
                 emitSequence(static_cast<Type>(immediatesOf(index)[0]) == Type::F32
                                  ? VectorSequence::CanonicalizeNanSingles
@@ -4485,6 +4495,29 @@ namespace
         if (_function.instruction(index).results.count != 0)
             define(index, value);
     }
+
+    // uncovered-begin(stub-row-none-yet)
+    void FunctionSelection::emitStubCall(StubRowId row, uint32_t index)
+    {
+        auto const& stub = stubRow(row);
+        auto const operands = operandsOf(index);
+        auto const words = machine::stubWordRegisters<VirtualRegister>(
+            stub,
+            immediatesOf(index),
+            [&](uint8_t operand) { return registerOf(operands[operand]); },
+            [&](uint64_t value) {
+                auto const reg = _writer.create(RegisterClass::General);
+                _writer.emit(Pseudo::MoveConstant,
+                             { _writer.def(reg),
+                               immediate(static_cast<int64_t>(value)),
+                               immediate(std::to_underlying(OperandWidth::X64)) });
+                return reg;
+            });
+        auto const value = callStubOf(stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
+        if (stub.result == machine::StubResult::Value)
+            define(index, value);
+    }
+    // uncovered-end(stub-row-none-yet)
 
     VirtualRegister FunctionSelection::callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words)
     {

@@ -804,6 +804,8 @@ if(ISOLINE_TESTING)
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
     # The SMT-LIB printer of meanings (compiler/machine/testing/SmtLib.hpp): tests and tools only.
     list(APPEND isolineTestSources compiler/machine/testing/SmtLib.cpp)
+    # A meaning's numeric kernels evaluated by numerics (compiler/machine/testing/KernelEvaluation.hpp): tests only.
+    list(APPEND isolineTestSources compiler/machine/testing/KernelEvaluation.cpp)
     # One instruction run, for the instruction meanings' checks against the CPU (compiler/machine/testing/ExecuteOne.hpp).
     list(APPEND isolineTestSources compiler/machine/testing/ExecuteOne.cpp)
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
@@ -1012,6 +1014,7 @@ if(ISOLINE_TESTING)
         "Engine"
         "EnumRows"
         "Exceptions|interpreter"
+        "ExecuteOne"
         "ExecutionContext"
         "Externs"
         "FaultClassification"
