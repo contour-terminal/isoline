@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/machine/testing/SmtLib.hpp>
+
+#include <core/Assert.hpp>
+
+#include <cstdint>
+#include <format>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include <isoline/compiler/machine/Meaning.hpp>
+
+namespace isoline::compiler::machine::testing
+{
+
+namespace
+{
+    /// Where a term stands: a comparison prints as a Bool only where an `ite` tests it.
+    enum class Context : uint8_t
+    {
+        BitVector, ///< A bit-vector operand: a comparison is a 1-bit vector.
+        Condition, ///< An `ite`'s condition: a comparison is a Bool, any other 1-bit term is compared to 1.
+    };
+
+    /// @return The SMT-LIB literal of the low @p width bits of @p low and @p high.
+    std::string literalOf(uint64_t low, uint64_t high, unsigned width)
+    {
+        auto text = std::string {};
+        if (width % 4 == 0)
+        {
+            text = "#x";
+            for (auto const nibble: std::views::iota(0U, width / 4) | std::views::reverse)
+            {
+                auto const bit = nibble * 4;
+                auto const value = bit >= 64 ? (high >> (bit - 64U)) & 0xFU : (low >> bit) & 0xFU;
+                text += "0123456789abcdef"[value];
+            }
+            return text;
+        }
+        text = "#b";
+        for (auto const bit: std::views::iota(0U, width) | std::views::reverse)
+            text += ((bit >= 64 ? high >> (bit - 64U) : low >> bit) & 1U) != 0 ? '1' : '0';
+        return text;
+    }
+
+    /// The printer's recursion over the nodes of one meaning.
+    struct Printer
+    {
+        std::span<MeaningNode const> nodes;
+
+        [[nodiscard]] std::string binary(std::string_view name, MeaningNode const& node) const
+        {
+            return std::format("({} {} {})", name, term(node.lhs), term(node.rhs));
+        }
+
+        [[nodiscard]] std::string comparison(MeaningNode const& node) const
+        {
+            if (node.op == MeaningOp::UnsignedLess)
+                return binary("bvult", node);
+            if (node.op == MeaningOp::SignedLess)
+                return binary("bvslt", node);
+            Require(node.op == MeaningOp::Equal);
+            return binary("=", node);
+        }
+
+        /// A rotate left by @p count, as (x << (n mod w)) | (x >> (w - n mod w)).
+        [[nodiscard]] std::string rotate(MeaningNode const& node,
+                                         std::string_view toward,
+                                         std::string_view back) const
+        {
+            auto const value = term(node.lhs);
+            auto const width = literalOf(node.width, 0, node.width);
+            auto const count = std::format("(bvurem {} {})", term(node.rhs), width);
+            return std::format(
+                "(bvor ({} {} {}) ({} {} (bvsub {} {})))", toward, value, count, back, value, width, count);
+        }
+
+        [[nodiscard]] std::string load(MeaningNode const& node) const
+        {
+            auto const address = term(node.lhs);
+            auto const addressWidth = nodes[node.lhs].width;
+            auto bytes = std::string {};
+            for (auto const byte: std::views::iota(uint64_t { 0 }, node.literal) | std::views::reverse)
+            {
+                auto const at = byte == 0
+                                    ? address
+                                    : std::format("(bvadd {} {})", address, literalOf(byte, 0, addressWidth));
+                bytes += std::format("{}(select mem {})", bytes.empty() ? "" : " ", at);
+            }
+            return node.literal == 1 ? bytes : std::format("(concat {})", bytes);
+        }
+
+        [[nodiscard]] std::string term(uint16_t index, Context context = Context::BitVector) const
+        {
+            Require(index < nodes.size());
+            auto const& node = nodes[index];
+            auto const isComparison = node.op == MeaningOp::Equal || node.op == MeaningOp::UnsignedLess
+                                      || node.op == MeaningOp::SignedLess;
+            if (context == Context::Condition)
+                return isComparison ? comparison(node) : std::format("(= {} #b1)", term(index));
+            if (isComparison)
+                return std::format("(ite {} #b1 #b0)", comparison(node));
+            switch (node.op)
+            {
+                case MeaningOp::Variable: return std::format("v{}", node.literal);
+                case MeaningOp::Constant: return literalOf(node.literal, 0, node.width);
+                case MeaningOp::Add: return binary("bvadd", node);
+                case MeaningOp::Sub: return binary("bvsub", node);
+                case MeaningOp::Mul: return binary("bvmul", node);
+                case MeaningOp::And: return binary("bvand", node);
+                case MeaningOp::Or: return binary("bvor", node);
+                case MeaningOp::Xor: return binary("bvxor", node);
+                case MeaningOp::Not: return std::format("(bvnot {})", term(node.lhs));
+                case MeaningOp::Shl: return binary("bvshl", node);
+                case MeaningOp::Lshr: return binary("bvlshr", node);
+                case MeaningOp::Ashr: return binary("bvashr", node);
+                case MeaningOp::Rotl: return rotate(node, "bvshl", "bvlshr");
+                case MeaningOp::Rotr: return rotate(node, "bvlshr", "bvshl");
+                case MeaningOp::Extract:
+                    return std::format(
+                        "((_ extract {} {}) {})", node.literal >> 8U, node.literal & 0xFFU, term(node.lhs));
+                case MeaningOp::ZeroExtend:
+                    return std::format(
+                        "((_ zero_extend {}) {})", node.width - nodes[node.lhs].width, term(node.lhs));
+                case MeaningOp::SignExtend:
+                    return std::format(
+                        "((_ sign_extend {}) {})", node.width - nodes[node.lhs].width, term(node.lhs));
+                case MeaningOp::Concat: return binary("concat", node);
+                case MeaningOp::IfThenElse:
+                    return std::format("(ite {} {} {})",
+                                       term(node.lhs, Context::Condition),
+                                       term(node.rhs),
+                                       term(node.third));
+                case MeaningOp::Load: return load(node);
+                case MeaningOp::Equal:
+                case MeaningOp::UnsignedLess:
+                case MeaningOp::SignedLess: break;
+            }
+            Require(false);
+            return {};
+        }
+    };
+} // namespace
+
+std::string smtLibOf(std::span<MeaningNode const> nodes, uint16_t root)
+{
+    return Printer { .nodes = nodes }.term(root);
+}
+
+} // namespace isoline::compiler::machine::testing

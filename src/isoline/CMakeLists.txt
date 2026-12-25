@@ -802,6 +802,8 @@ if(ISOLINE_TESTING)
     list(APPEND isolineTestSources garbagecollection/testing/StressCollector.cpp)
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
+    # The SMT-LIB printer of meanings (compiler/machine/testing/SmtLib.hpp): tests and tools only.
+    list(APPEND isolineTestSources compiler/machine/testing/SmtLib.cpp)
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
                                    execution/testing/UnwindProbeCode.cpp
                                    execution/testing/ShadowStackCode.cpp)
@@ -1066,6 +1068,7 @@ if(ISOLINE_TESTING)
         "LoweringRows|interpreter"
         "MachineFunction"
         "MachineVerifier"
+        "Meaning"
         "Memory|interpreter"
         "MemoryAccess"
         "MemoryLayout"

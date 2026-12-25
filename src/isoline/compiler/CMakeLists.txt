@@ -119,6 +119,7 @@ target_sources(isoline_core
             machine/Liveness.hpp
             machine/MachineFunction.hpp
             machine/MachineVerifier.hpp
+            machine/Meaning.hpp
             machine/RegisterRoles.hpp
             machine/Registers.hpp
             machine/ShadowStack.hpp
