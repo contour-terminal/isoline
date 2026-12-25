@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * What the guest takes from the platform instead of WASI: a fixed clock and a trap for abort().
+ * What the guest takes from the platform instead of WASI: a fixed clock, a fixed entropy stream, no
+ * environment and a trap for abort().
  * Each definition here shadows the wasi-libc archive member that would import from
  * wasi_snapshot_preview1; the import section is checked after linking (build-guest.sh).
  */
@@ -40,6 +41,31 @@ time_t time(time_t* out)
     if (out)
         *out = GUEST_EPOCH_SECONDS;
     return GUEST_EPOCH_SECONDS;
+}
+
+/* QuickJS 0.19 seeds Math.random() and its hash seeds from getentropy(), whose archive member imports
+ * random_get: a fixed stream instead (splitmix64 from the epoch), so the guest stays deterministic. */
+int getentropy(void* buffer, size_t length)
+{
+    static uint64_t state = GUEST_EPOCH_SECONDS;
+    unsigned char* bytes = buffer;
+    for (size_t i = 0; i < length; ++i)
+    {
+        state += 0x9E3779B97F4A7C15ULL;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        bytes[i] = (unsigned char) (z ^ (z >> 31));
+    }
+    return 0;
+}
+
+/* No environment: localtime_r() reads TZ through getenv(), whose archive member imports environ_get and
+ * environ_sizes_get (and proc_exit, should they fail). Without TZ, time zones are UTC. */
+char* getenv(char const* name)
+{
+    (void) name;
+    return NULL;
 }
 
 _Noreturn void abort(void)

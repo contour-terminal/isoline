@@ -47,7 +47,7 @@ fi
 wasiSdk="${1:-${WASI_SDK_PATH:-${HOME}/usr/opt/wasi-sdk-35.0-x86_64-linux}}"
 clang="${wasiSdk}/bin/clang"
 # The wasi-sdk release the guests are pinned to; another one is refused, as it would change the guests.
-pinnedClang="clang version 23.1.0-wasi-sdk"
+pinnedClang="clang version 23.1.6-wasi-sdk"
 
 if [[ ! -x "${clang}" ]]; then
     echo "error: no clang at ${clang}; pass the wasi-sdk directory" >&2
@@ -69,8 +69,9 @@ simdFeatures=(-msimd128)
 validateFeatures="mvp,mutable-global,sign-extension,saturating-float-to-int,bulk-memory"
 validateSimdFeatures="${validateFeatures},simd"
 
-common=(--target=wasm32-unknown-unknown -O2 -std=c17 -nostdlib -I "${here}/shim")
-# The kernels keep the compiler's builtins (a struct copy may become memory.copy); the shim is
+common=(--target=wasm32-unknown-unknown -O2 -std=c17 -nostdlib -nostdlibinc -I "${here}/shim")
+# -nostdlibinc: the kernels take clang's own freestanding headers (stdint.h, stddef.h, limits.h); wasi-sdk 35's
+# sysroot headers need a WASI target. The kernels keep the compiler's builtins (a struct copy may become memory.copy); the shim is
 # freestanding, so that its own mem functions are not compiled into calls of themselves. --no-wasm-opt:
 # clang's link otherwise runs whatever wasm-opt is on the PATH over its output, which no pin covers (a
 # binaryen on the PATH changes every guest).

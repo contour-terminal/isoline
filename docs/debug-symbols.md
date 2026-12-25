@@ -321,7 +321,7 @@ it the answer is `TextTooLarge`.
 
 A type of a program or a library is shown by its members, unless a rule says otherwise. Rules are data, never code: a
 file of JSON, which `FormatterRules::read()` reads. `SymbolOptions::formatters` takes those of the person who debugs and
-those of the embedder. They come before the built-in ones, which are for the C++ library (libc++) of wasi-sdk 34:
+those of the embedder. They come before the built-in ones, which are for the C++ library (libc++) of wasi-sdk 35:
 strings, views, spans, arrays, all sequences, maps and sets, `pair`, `tuple`, `optional`, `variant`, `expected`, the smart
 pointers and the adapters. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
 `BuiltInRules::Ignored` in the options they do not count: for another library whose types have the same names.
@@ -471,7 +471,7 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   module gives; a client that has the file passes its sections to `createFrom()`.
 - Programs compiled with `-gsimple-template-names` have types without template arguments, so no rule applies to their
   containers.
-- Rules are for libc++ of wasi-sdk 34. With another library a container is shown by its members.
+- Rules are for libc++ of wasi-sdk 35. With another library a container is shown by its members.
 - DWARF 2 and 3, `.debug_types`, `.debug_frame`, `.debug_names` and `.debug_aranges`, compressed sections, and object
   files before they are linked.
 - Lines of a function whose code another tool rewrote, so that its rows do not fit any more.

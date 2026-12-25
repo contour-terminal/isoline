@@ -13,7 +13,7 @@
 #       import nothing (the benchmark guest contract), and features.txt, the feature list they validate under;
 #       benchmarks/build-guests.sh calls this and pins them
 #
-# (default wasi-sdk: $WASI_SDK_PATH, else ~/usr/opt/wasi-sdk-34.0-x86_64-linux)
+# (default wasi-sdk: $WASI_SDK_PATH, else ~/usr/opt/wasi-sdk-35.0-x86_64-linux)
 #
 # QuickJS needs malloc, the mem and str functions, libm and snprintf, which are taken from wasi-libc's
 # libc.a: a static archive contributes only the members referenced, and src/shim.c shadows every member that
@@ -29,10 +29,10 @@ if [[ "${1:-}" == "--benchmarks" ]]; then
     benchmarks="$(cd "${2:?--benchmarks takes a directory}" && pwd)"
     shift 2
 fi
-wasiSdk="${1:-${WASI_SDK_PATH:-${HOME}/usr/opt/wasi-sdk-34.0-x86_64-linux}}"
+wasiSdk="${1:-${WASI_SDK_PATH:-${HOME}/usr/opt/wasi-sdk-35.0-x86_64-linux}}"
 clang="${wasiSdk}/bin/clang"
 # The wasi-sdk release the guests are pinned to (as benchmarks/build-guests.sh pins it); another is refused.
-pinnedClang="clang version 23.1.0-wasi-sdk"
+pinnedClang="clang version 23.1.6-wasi-sdk"
 
 if [[ ! -x "${clang}" ]]; then
     echo "error: no clang at ${clang}; pass the wasi-sdk directory" >&2

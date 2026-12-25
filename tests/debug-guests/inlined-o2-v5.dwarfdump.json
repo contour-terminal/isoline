@@ -1,15 +1,15 @@
 {
-"tool":"LLVM version 23.1.0-wasi-sdk",
+"tool":"LLVM version 23.1.6-wasi-sdk",
 "units":[
 {"offset":0,"version":5,"addressSize":4,"entries":156}
 ],
 "lines":[
 {"offset":0,"version":5,"files":[
 [0,"/guest/inlined.cpp"],
-[1,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/bits/alltypes.h"],
-[2,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/noeh/c++/v1/cstdint"],
-[3,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/stdint.h"],
-[4,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/bits/stdint.h"]
+[1,"/wasi-sdk/bin/../share/wasi-sysroot/include/bits/alltypes.h"],
+[2,"/wasi-sdk/bin/../share/wasi-sysroot/include/c++/v1/cstdint"],
+[3,"/wasi-sdk/bin/../share/wasi-sysroot/include/stdint.h"],
+[4,"/wasi-sdk/bin/../share/wasi-sysroot/include/bits/stdint.h"]
 ],"rows":[
 [58,0,30,10,"sp"],
 [60,0,29,31,"s"],

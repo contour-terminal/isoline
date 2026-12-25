@@ -17,8 +17,8 @@ descriptors, stack switching).
 
 | toolchain | pin | target | imports of a kernel | runs on Wasmtime 50.0.3 | status |
 |---|---|---|---|---|---|
-| Kotlin/Wasm | 2.4.21 | `kotlinc-wasm -Xwasm-target=wasm-wasi` | `wasi_snapshot_preview1`: `fd_write`, `poll_oneoff`, `random_get` | yes, checksum matched | row |
-| dart2wasm | Dart SDK 3.14.1 | `dart compile wasm --standalone` | nine `dart` host functions (print, strings as `externref`, stack traces); experimental, may change between SDK releases | needs the shim, not yet run | row, once the shim runs it |
+| Kotlin/Wasm | 2.5.0 | `kotlinc-wasm -Xwasm-target=wasm-wasi` | `wasi_snapshot_preview1`: `fd_write`, `poll_oneoff`, `random_get` | yes with 2.4.21, checksum matched; 2.5.0 not run yet | row |
+| dart2wasm | Dart SDK 3.14.5 | `dart compile wasm --standalone` | nine `dart` host functions (print, strings as `externref`, stack traces); experimental, may change between SDK releases | needs the shim, not yet run | row, once the shim runs it |
 | wasm_of_ocaml | none | `--enable wasi` (WASI 0.1, js_of_ocaml ≥ 6.4.0) | WASI 0.1 only, by its documentation | not built | not verified: it needs an opam-built OCaml toolchain and Binaryen, which is no quick build |
 | J2Wasm | none | J2CL's Wasm backend | JavaScript: its JRE implements natives in JavaScript (`jre/java/super-wasm/*.js`), and it has no WASI or standalone mode | not built | not a row: needs JavaScript, is built by Bazel from source only, and exercises custom descriptors |
 

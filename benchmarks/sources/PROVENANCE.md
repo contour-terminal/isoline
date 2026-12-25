@@ -61,8 +61,8 @@ Each kernel is frozen: `benchmarks/guests.lock` pins its SHA-256, and tuning nev
 |---|---|---|
 | BLAKE3's C implementation (`c/blake3.c`, `blake3_dispatch.c`, `blake3_portable.c`, `blake3_sse2.c`) | `blake3.*`, commit 8aa51450 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
 | intgemm (`intgemm/intgemm.cc` and its headers) | `intgemm.*`, commit be305351 | MIT |
-| wasi-libc `libc.a` members of `sightglass-intgemm-simd` and `eh-cxx-expressions`: `dlmalloc`, `sbrk`, `strlen`, `strcmp` (the C++ guest only), `exit`, `_Exit`, `__wasilibc_real` | wasi-sdk 34 | as for the QuickJS guests, below |
-| libc++abi and libunwind (`eh-cxx-expressions`), the exception-enabled builds wasi-sdk 34 ships | wasi-sdk 34 | Apache-2.0 WITH LLVM-exception |
+| wasi-libc `libc.a` members of `sightglass-intgemm-simd` and `eh-cxx-expressions`: `dlmalloc`, `sbrk`, `strlen`, `strcmp` (the C++ guest only), `exit`, `_Exit`, `__wasilibc_real` | wasi-sdk 35 | as for the QuickJS guests, below |
+| libc++abi and libunwind (`eh-cxx-expressions`), the exception-enabled builds wasi-sdk 35 ships | wasi-sdk 35 | Apache-2.0 WITH LLVM-exception |
 
 ## The QuickJS guests
 
@@ -74,11 +74,11 @@ wasi-sdk's `libc.a`.
 
 | part | pin | licence |
 |---|---|---|
-| QuickJS-ng 0.18.0, `quickjs-amalgam.zip` | `scripts/tools.lock` `quickjs.*` (SHA-256 of the release asset) | MIT; its Unicode tables Unicode-3.0 |
+| QuickJS-ng 0.19.0, `quickjs-amalgam.zip` | `scripts/tools.lock` `quickjs.*` (SHA-256 of the release asset) | MIT; its Unicode tables Unicode-3.0 |
 | Octane Richards, `richards.js` | `scripts/tools.lock` `octane.*` (commit 570ad1cc, SHA-256 of the file) | BSD-3-Clause (the V8 project authors, its file header) |
 | Octane Splay, `splay.js` | the same | BSD-3-Clause (the V8 project authors, its file header) |
 | `json.js`, the Octane prelude and driver, `splay-size.js` (Splay at 2000 nodes, not 8000) | `tests/guests/quickjs/benchmarks/` | Apache-2.0 (Isoline's) |
-| wasi-libc `libc.a` members | wasi-sdk 34 (`clang 23.1.0-wasi-sdk`, checked by its version string) | see below |
+| wasi-libc `libc.a` members | wasi-sdk 35 (`clang 23.1.6-wasi-sdk`, checked by its version string) | see below |
 
 `js-splay` runs a modified Splay, as BSD-3-Clause permits: `splay.js` itself is taken unchanged, and
 `splay-size.js`, evaluated after it, sets `kSplayTreeSize` to 2,000 nodes instead of Octane's 8,000. At the
@@ -107,7 +107,7 @@ The `libc.a` members linked (wasm-ld's `--why-extract`, the same for all four gu
 sinks and the `FILE` lock), so they are not linked.
 
 **Follow-up: the `libc.a` pin is weak.** The guests are pinned by their own SHA-256, and wasi-sdk by the
-version string of its clang, but nothing pins `libc.a` itself: a rebuilt or patched wasi-sdk 34 with the same
+version string of its clang, but nothing pins `libc.a` itself: a rebuilt or patched wasi-sdk 35 with the same
 version string would link other members, or other code, silently, until the guests' hashes changed. The fix
 is a `wasi-sdk` row in `scripts/tools.lock`, the release archive by SHA-256, fetched by `fetch-tools.py`, as
 wasm-tools is, so that every build script takes the pinned toolchain rather than one on the machine.

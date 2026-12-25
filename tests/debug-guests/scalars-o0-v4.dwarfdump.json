@@ -1,12 +1,12 @@
 {
-"tool":"LLVM version 23.1.0-wasi-sdk",
+"tool":"LLVM version 23.1.6-wasi-sdk",
 "units":[
 {"offset":0,"version":4,"addressSize":4,"entries":134}
 ],
 "lines":[
 {"offset":0,"version":4,"files":[
 [1,"/guest/scalars.c"],
-[2,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/bits/alltypes.h"],
+[2,"/wasi-sdk/bin/../share/wasi-sysroot/include/bits/alltypes.h"],
 [3,"/wasi-sdk/lib/clang/23/include/__stddef_size_t.h"]
 ],"rows":[
 [56,1,265,0,"s"],

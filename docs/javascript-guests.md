@@ -2,8 +2,8 @@
 
 JavaScript runs on Isoline as a **guest**: a JavaScript engine compiled to WebAssembly, run by Isoline's
 engines like any other core module. Nothing in Isoline knows about JavaScript. The engine is
-[QuickJS-ng](https://github.com/quickjs-ng/quickjs) 0.18.0, whose release amalgamation `scripts/tools.lock`
-pins by SHA-256 (`quickjs.*`), compiled by the pinned wasi-sdk 34 (`clang 23.1.0-wasi-sdk`) into core modules
+[QuickJS-ng](https://github.com/quickjs-ng/quickjs) 0.19.0, whose release amalgamation `scripts/tools.lock`
+pins by SHA-256 (`quickjs.*`), compiled by the pinned wasi-sdk 35 (`clang 23.1.6-wasi-sdk`) into core modules
 that use no WASI.
 
 ## What is tested

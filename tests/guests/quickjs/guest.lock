@@ -1,7 +1,7 @@
 # The QuickJS conformance guest, as tests/guests/quickjs/build-guest.sh built it: quickjs.wasm = <SHA-256>,
 # and quickjs.wasm.features = the wasm-tools feature list it was validated with. The conformance test
 # refuses a guest whose bytes differ. Rebuild with build-guest.sh.
-# compiler = clang version 23.1.0-wasi-sdk (https://github.com/llvm/llvm-project 895aa2c896ada719451be2e3673c83da8ddf1141)
-# quickjs = 0.18.0 (scripts/tools.lock)
-quickjs.wasm = 08b86d17d461eff7dfa183337e18633f94732304b2797efad9b76a94d696275b
+# compiler = clang version 23.1.6-wasi-sdk (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)
+# quickjs = 0.19.0 (scripts/tools.lock)
+quickjs.wasm = 7233d271bf72becea0054d6c90bab2fe6a8fc36e7482de19a236c9c40abe5f53
 quickjs.wasm.features = mvp,mutable-global,sign-extension,saturating-float-to-int,bulk-memory,reference-types

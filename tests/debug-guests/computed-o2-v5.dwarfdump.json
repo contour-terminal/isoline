@@ -1,12 +1,12 @@
 {
-"tool":"LLVM version 23.1.0-wasi-sdk",
+"tool":"LLVM version 23.1.6-wasi-sdk",
 "units":[
 {"offset":0,"version":5,"addressSize":4,"entries":106}
 ],
 "lines":[
 {"offset":0,"version":5,"files":[
 [0,"/guest/computed.c"],
-[1,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/bits/alltypes.h"]
+[1,"/wasi-sdk/bin/../share/wasi-sysroot/include/bits/alltypes.h"]
 ],"rows":[
 [3,0,37,10,"sp"],
 [16,0,38,30,"s"],

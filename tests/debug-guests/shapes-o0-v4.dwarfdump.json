@@ -1,15 +1,15 @@
 {
-"tool":"LLVM version 23.1.0-wasi-sdk",
+"tool":"LLVM version 23.1.6-wasi-sdk",
 "units":[
 {"offset":0,"version":4,"addressSize":4,"entries":391}
 ],
 "lines":[
 {"offset":0,"version":4,"files":[
 [1,"/guest/shapes.cpp"],
-[2,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/bits/alltypes.h"],
-[3,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/noeh/c++/v1/cstdint"],
-[4,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/stdint.h"],
-[5,"/wasi-sdk/bin/../share/wasi-sysroot/include/wasm32-wasip1/bits/stdint.h"],
+[2,"/wasi-sdk/bin/../share/wasi-sysroot/include/bits/alltypes.h"],
+[3,"/wasi-sdk/bin/../share/wasi-sysroot/include/c++/v1/cstdint"],
+[4,"/wasi-sdk/bin/../share/wasi-sysroot/include/stdint.h"],
+[5,"/wasi-sdk/bin/../share/wasi-sysroot/include/bits/stdint.h"],
 [6,"/guest/<stdin>"]
 ],"rows":[
 [57,1,76,0,"s"],
@@ -604,7 +604,7 @@
 {"offset":336,"kind":"argument","function":308,"name":"point","location":{"bytes":"910c","text":"DW_OP_fbreg +12"}},
 {"offset":350,"kind":"argument","function":308,"name":"weight","location":{"bytes":"9108","text":"DW_OP_fbreg +8"}},
 {"offset":364,"kind":"variable","function":308,"name":"product","location":{"bytes":"9104","text":"DW_OP_fbreg +4"}},
-{"offset":379,"kind":"variable","function":null,"name":"count","location":{"bytes":"0360030100","text":"DW_OP_addr 0x10360"}},
+{"offset":379,"kind":"variable","function":null,"name":"count","location":{"bytes":"0318040100","text":"DW_OP_addr 0x10418"}},
 {"offset":597,"kind":"argument","function":569,"name":"left","location":{"bytes":"910c","text":"DW_OP_fbreg +12"}},
 {"offset":611,"kind":"argument","function":569,"name":"right","location":{"bytes":"9108","text":"DW_OP_fbreg +8"}},
 {"offset":654,"kind":"variable","function":626,"name":"point","location":{"bytes":"91c000","text":"DW_OP_fbreg +64"}},
@@ -690,9 +690,9 @@
 {"offset":3718,"kind":"argument","function":3680,"name":"value","location":{"bytes":"9108","text":"DW_OP_fbreg +8"}},
 {"offset":3741,"kind":"variable","function":3680,"name":"doubled","location":{"bytes":"9104","text":"DW_OP_fbreg +4"}},
 {"offset":3779,"kind":"argument","function":3757,"name":"this","location":{"bytes":"910c","text":"DW_OP_fbreg +12"}},
-{"offset":3813,"kind":"variable","function":null,"name":"globalPoint","location":{"bytes":"0328040100","text":"DW_OP_addr 0x10428"}},
-{"offset":3831,"kind":"variable","function":null,"name":"globalPointer","location":{"bytes":"0364030100","text":"DW_OP_addr 0x10364"}},
-{"offset":3854,"kind":"variable","function":null,"name":"globalOperation","location":{"bytes":"0368030100","text":"DW_OP_addr 0x10368"}},
+{"offset":3813,"kind":"variable","function":null,"name":"globalPoint","location":{"bytes":"0330040100","text":"DW_OP_addr 0x10430"}},
+{"offset":3831,"kind":"variable","function":null,"name":"globalPointer","location":{"bytes":"031c040100","text":"DW_OP_addr 0x1041c"}},
+{"offset":3854,"kind":"variable","function":null,"name":"globalOperation","location":{"bytes":"0320040100","text":"DW_OP_addr 0x10420"}},
 {"offset":3893,"kind":"variable","function":null,"name":"lowest","location":{"constant":"9223372036854775808"}},
 {"offset":3927,"kind":"variable","function":null,"name":"__clang_vtable","location":{"bytes":"0310000100","text":"DW_OP_addr 0x10010"}},
 {"offset":3944,"kind":"variable","function":null,"name":"__clang_vtable","location":{"bytes":"0390010100","text":"DW_OP_addr 0x10190"}},
