@@ -209,7 +209,8 @@ class ITarget
     /// What @p machineOpcode asks of each of its operands, by position: their roles, classes, fixed
     /// registers and whether a memory operand will do. An instruction with more operands than rows (a
     /// variadic tail) takes the last row for the rest. A row at an immediate, label, stub or constant
-    /// operand's position is not read.
+    /// operand's position is not read. A pseudo-instruction's are derived from its contract (Contracts.hpp,
+    /// #541's E18) under the host convention: what the allocator and the verifier read of it.
     /// @param machineOpcode An opcode of the target's (Require).
     [[nodiscard]] virtual std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const = 0;
 

@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's pseudo-instruction contracts (#541's E18, machine/Contracts.hpp): one row per Pseudo, in its order,
+// stating what the pseudo reads and writes (its operands, by position), clobbers, calls, how it traps, what it
+// does with the step countdown and the stack, and the records its expansion makes. Instructions.hpp generates
+// PseudoContractTable from the rows and derives PseudoConstraints' operand constraints from it under each host
+// convention (machine::constraintsOf()); a static_assert holds the rows to the Pseudo enum, one per enumerator.
+//
+//     ISOLINE_X86_64_PSEUDO_CONTRACT(Name, (Operands...), Clobbers, Stubs, Traps, Countdown, Stack, (Records...))
+//
+// Name       the Pseudo enumerator.
+// Operands   machine::contract's entries: notRead(), general(role), ofClass(role, class), lowFloat(role),
+//            memory(), fixedTo(role, reg), arguments(convention, files), clobber(), results(convention, files),
+//            result(role, convention, class, index). A convention is InternalRow (WasmInternalConvention),
+//            SafepointRow (a poll's) or HostRow (the host convention of the OS ABI).
+// Clobbers   noClobbers(), or clobbersOf(convention): the registers that convention does not preserve.
+// Stubs      noStubs(), stubOperand(k) (the stub its operand k names), or calls({ stubs... }) of its own.
+// Traps      a machine::ContractTraps enumerator.
+// Countdown  a machine::ContractCountdown enumerator.
+// Stack      a machine::ContractStack enumerator.
+// Records    machine::ContractRecord enumerators: the records its expansion makes.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_PSEUDO_CONTRACT.
+//
+// clang-format off
+
+ISOLINE_X86_64_PSEUDO_CONTRACT(Branch, (general(Use), notRead(), notRead()),
+    noClobbers(), noStubs(), None, None, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(CompareBranch, (notRead(), notRead(), general(Use), general(Use), notRead(), notRead()),
+    noClobbers(), noStubs(), None, None, None, ())
+// ucomiss and ucomisd, legacy forms without a VEX one of the same operands: xmm0 to xmm15 (P5b D26).
+ISOLINE_X86_64_PSEUDO_CONTRACT(FloatCompareBranch,
+    (notRead(), notRead(), lowFloat(Use), lowFloat(Use), notRead(), notRead()),
+    noClobbers(), noStubs(), None, None, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(Switch, (general(Use), general(Early), general(Early), notRead(), notRead(), notRead()),
+    noClobbers(), noStubs(), None, None, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(Return,
+    (result(Use, InternalRow, General, 0), result(Use, InternalRow, General, 1), result(Use, InternalRow, Float, 0),
+     result(Use, InternalRow, Float, 1), notRead()),
+    noClobbers(), noStubs(), None, None, ReleasesFrame, ())
+// A trap site's last operand: the step countdown its trap path stores, when the selection named one
+// (Writer::trapsStore()); a site without it has the row's operands but that one.
+ISOLINE_X86_64_PSEUDO_CONTRACT(Trap, (notRead(), general(Use)),
+    noClobbers(), noStubs(), TrapSite, Stores, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(TrapIf, (notRead(), notRead(), general(Use)),
+    noClobbers(), noStubs(), TrapSite, Stores, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(TrapIfSubject, (notRead(), notRead(), general(Use), general(Use)),
+    noClobbers(), noStubs(), TrapSite, Stores, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(TrapIfPending, (notRead()),
+    noClobbers(), noStubs(), TrapExit, None, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(LoadIncomingGeneral, (general(Def), notRead()),
+    noClobbers(), noStubs(), None, None, ReadsIncoming, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(LoadIncomingFloat, (ofClass(Def, Float), notRead()),
+    noClobbers(), noStubs(), None, None, ReadsIncoming, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(LoadIncomingVector, (ofClass(Def, Float), notRead()),
+    noClobbers(), noStubs(), None, None, ReadsIncoming, ())
+// The polls clobber what a poll's convention does not preserve: none but what its slow path saves itself.
+ISOLINE_X86_64_PSEUDO_CONTRACT(Poll, (general(UseDef), general(Use), notRead(), clobber()),
+    clobbersOf(SafepointRow), calls({ PollSlow }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(PollCountdown, (general(UseDef), notRead(), clobber()),
+    clobbersOf(SafepointRow), calls({ PollSlow }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(PollStored, (notRead(), clobber()),
+    clobbersOf(SafepointRow), calls({ PollSlow }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(CallDirect,
+    (notRead(), notRead(), notRead(), arguments(InternalRow, IntegerThenFloat), clobber(),
+     results(InternalRow, IntegerThenFloat)),
+    clobbersOf(InternalRow), noStubs(), None, Settles, PassesArguments, (Safepoint, ReturnAddress, ExceptionSite))
+ISOLINE_X86_64_PSEUDO_CONTRACT(CallDispatched,
+    (fixedTo(Use, physical(Gpr::R10)), arguments(InternalRow, IntegerThenFloat), clobber(),
+     results(InternalRow, IntegerThenFloat)),
+    clobbersOf(InternalRow), calls({ CallHost, PollSlow, TypedHostFailed }), None, Settles, PassesArguments,
+    (Safepoint, ReturnAddress, ExceptionSite))
+ISOLINE_X86_64_PSEUDO_CONTRACT(CallStub, (notRead(), arguments(HostRow, Integer), clobber(), results(HostRow, Integer)),
+    clobbersOf(HostRow), stubOperand(0), None, Settles, None, (Safepoint, ReturnAddress, ExceptionSite))
+ISOLINE_X86_64_PSEUDO_CONTRACT(RestoreInstanceContext, (general(Use)),
+    noClobbers(), noStubs(), None, None, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(CopyMemory,
+    (notRead(), notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
+     fixedTo(Use, physical(Gpr::Rax)), clobber()),
+    clobbersOf(HostRow), calls({ MemoryCopy }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(SharedCopyMemory,
+    (notRead(), notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
+     fixedTo(Use, physical(Gpr::Rax)), clobber(), fixedTo(Def, physical(Gpr::Rdi)), fixedTo(Def, physical(Gpr::Rsi))),
+    clobbersOf(HostRow), calls({ SharedMemoryCopy }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(FillMemory,
+    (notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
+     fixedTo(Use, physical(Gpr::Rax)), clobber()),
+    clobbersOf(HostRow), calls({ MemoryFill }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(SharedFillMemory,
+    (notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
+     fixedTo(Use, physical(Gpr::Rax)), clobber()),
+    clobbersOf(HostRow), calls({ SharedMemoryFill }), TrapExit, Charges, None, ())
+ISOLINE_X86_64_PSEUDO_CONTRACT(AtomicLoop,
+    (notRead(), notRead(), memory(), general(Use), fixedTo(UseDef, physical(Gpr::Rax)), general(Early)),
+    noClobbers(), noStubs(), None, None, None, (FaultSite))
+ISOLINE_X86_64_PSEUDO_CONTRACT(TailCallDirect,
+    (notRead(), notRead(), notRead(), notRead(), arguments(InternalRow, IntegerThenFloat), clobber()),
+    clobbersOf(InternalRow), noStubs(), None, Settles, ReleasesFrame, ())
+// Its signature's Immediates follow its clobbers: one operand past them, not read, which they all take.
+ISOLINE_X86_64_PSEUDO_CONTRACT(TailCallDispatched,
+    (fixedTo(Use, physical(Gpr::R10)), notRead(), notRead(), arguments(InternalRow, IntegerThenFloat), clobber(),
+     notRead()),
+    clobbersOf(InternalRow), calls({ CallHost, PollSlow, TypedHostFailed }), None, Settles, ReleasesFrame,
+    (Safepoint, ReturnAddress))
+ISOLINE_X86_64_PSEUDO_CONTRACT(Entry, (notRead(), notRead(), notRead()),
+    noClobbers(), calls({ PollSlow }), TrapExit, Charges, BuildsFrame, (UnwindStep))
+ISOLINE_X86_64_PSEUDO_CONTRACT(ThrowExit, (result(Use, HostRow, General, 0)),
+    noClobbers(), noStubs(), TrapExit, None, None, ())
+// movdqu, pxor or pcmpeqd, whose VEX forms have no EVEX one: xmm0 to xmm15 (P5b D26).
+ISOLINE_X86_64_PSEUDO_CONTRACT(LoadVectorConstant, (lowFloat(Def), notRead(), notRead()),
+    noClobbers(), noStubs(), None, None, None, ())

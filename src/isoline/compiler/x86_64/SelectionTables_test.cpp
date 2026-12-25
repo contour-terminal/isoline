@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
@@ -272,10 +273,10 @@ TEST_CASE("X86_64Selector.tableShufflesHaveNoFixedLanes")
 
 TEST_CASE("X86_64Selector.pseudoInstructionConstraints")
 {
-    // Instructions.hpp's constraint spelling, which its tables evaluate at compile time, at run time: a low
+    // The contracts' constraint spelling, which Instructions.hpp's tables evaluate at compile time, at run time: a low
     // Float operand is xmm0 to xmm15's; a tail call's layout has the internal convention's arguments and no
     // result.
-    auto const low = x64::detail::lowFloat(OperandRole::Use);
+    auto const low = isoline::compiler::machine::contract::lowFloat(OperandRole::Use).constraint;
     CHECK(low.role == OperandRole::Use);
     CHECK(low.registerClass == isoline::compiler::machine::RegisterClass::Float);
     CHECK(low.subset == isoline::compiler::machine::RegisterSubset::Low16);

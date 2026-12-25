@@ -23,6 +23,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
@@ -393,25 +394,20 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
         CHECK(std::ranges::equal(std::span { rebuilt.rows }.first(rebuilt.count),
                                  std::span { built.rows }.first(built.count)));
     }
+    // A pseudo-instruction's are derived from its contract (PseudoContracts.def) at compile time; derived again
+    // at run time, they agree.
     using Constraints = x64::PseudoConstraints<x64::SystemVConvention>;
-    auto lead = std::array { x64::detail::NotRead, x64::detail::NotRead, x64::detail::NotRead };
-    auto const direct = x64::detail::callRows<Constraints::DirectLayout.size()>(
-        lead, x64::WasmInternalConvention, x64::detail::Positions::Each, x64::detail::Positions::Each);
-    CHECK(std::ranges::equal(direct, Constraints::CallDirect));
-    // Without argument or result positions, the same call's rows are its leading row and its clobber row.
-    auto const bare = x64::detail::callRows<Constraints::DirectLayout.size()>(
-        lead, x64::WasmInternalConvention, x64::detail::Positions::None, x64::detail::Positions::None);
-    CHECK(bare[0] == lead[0]);
-    CHECK(bare[1] == lead[1]);
-    CHECK(bare[2] == lead[2]);
-    CHECK(bare[3].role == isoline::compiler::machine::OperandRole::Clobber);
-    CHECK(std::ranges::all_of(std::span { bare }.subspan(4), [](auto const& row) {
-        return row == isoline::compiler::machine::OperandConstraint {};
-    }));
-    auto const leadCount = lead.size();
-    CHECK(Constraints::wasmCall(leadCount).size() == Constraints::DirectLayout.size());
-    CHECK(x64::detail::general(isoline::compiler::machine::OperandRole::Use).registerClass
-          == RegisterClass::General);
+    for (auto const index: std::views::iota(std::size_t { 0 }, x64::PseudoCount))
+    {
+        INFO(x64::nameOf(static_cast<x64::Pseudo>(index)));
+        auto const rebuilt =
+            isoline::compiler::machine::constraintsOf(x64::PseudoContractTable[index], x64::SystemVConvention);
+        CHECK(std::ranges::equal(rebuilt.view(), Constraints::Table[index]));
+    }
+    auto const direct = Constraints::Table[std::to_underlying(x64::Pseudo::CallDirect)];
+    CHECK(direct.size() == Constraints::DirectLayout.size());
+    CHECK(direct[Constraints::DirectLayout.clobber()].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(Constraints::wasmCall(3).size() == Constraints::DirectLayout.size());
 }
 
 TEST_CASE("Target.copiesClampFromTheFunctionsZero")

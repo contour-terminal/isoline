@@ -41,6 +41,7 @@ target_sources(isoline_core
             LogicalImmediates.def
             Meanings.def
             Lowering.hpp
+            PseudoContracts.def
             Registers.hpp
             Selection.def
             RelaxedChoices.hpp

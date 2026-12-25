@@ -461,8 +461,8 @@ TEST_CASE("X86Atomics.cmpxchgPinsRax")
         CHECK(constraints[2].fixed == rax.number);
         CHECK(constraints[2].role == isoline::compiler::machine::OperandRole::UseDef);
     }
-    auto const loop = isoline::compiler::x86_64::PseudoConstraints<
-        isoline::compiler::x86_64::SystemVConvention>::AtomicLoop;
+    auto const loop = isoline::compiler::x86_64::PseudoConstraints<isoline::compiler::x86_64::SystemVConvention>::Table
+        [std::to_underlying(isoline::compiler::x86_64::Pseudo::AtomicLoop)];
     CHECK(loop[4].fixed == rax.number);
     CHECK(loop[4].role == isoline::compiler::machine::OperandRole::UseDef);
     CHECK(loop[5].role == isoline::compiler::machine::OperandRole::Early);

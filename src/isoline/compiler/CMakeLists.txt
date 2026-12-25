@@ -116,8 +116,10 @@ target_sources(isoline_core
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
             machine/ContextReload.hpp
+            machine/Contracts.hpp
             machine/ConstantDivision.hpp
             machine/Disassembly.hpp
+            machine/ExpansionSteps.hpp
             machine/FaultSiteLocation.hpp
             machine/FloatMeaning.hpp
             machine/FoldRules.hpp
@@ -166,6 +168,7 @@ target_sources(isoline_core
             x86_64/LoweringVector.hpp
             x86_64/Meanings.def
             x86_64/Meanings.hpp
+            x86_64/PseudoContracts.def
             x86_64/Registers.hpp
             x86_64/RelaxedChoices.hpp
             x86_64/Selection.def

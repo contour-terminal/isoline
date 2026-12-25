@@ -1538,6 +1538,14 @@ target or instruction form is a matter of rows.
   value: the only register it defines. An `EntryOperand` step writes an immediate into an operand of the function's
   `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
   both targets, and x86-64's inline `array.copy` (`CopyArrayInline`) one of a stub call.
+- **Contracts** (#541's E18). Every pseudo-instruction has a row of its target's `PseudoContracts.def`
+  (`machine/Contracts.hpp`): its operands by position (single operands, or runs a convention spells: its argument
+  registers, its result area's pointer, its result registers; and a call's clobber position), the registers it
+  clobbers (a convention's caller-saved set), the stubs it calls, how it traps, what it does with the step
+  countdown and the stack, and the records its expansion makes (fault sites, safepoints, exception sites, return
+  addresses, unwind steps). The allocator's and the verifier's operand constraints are derived from it per host
+  convention at build time (`constraintsOf()`, `DerivedConstraints`): a pseudo's constraints are no table of
+  their own. `Contracts.recordsMatchTheEmitter` holds the records to what the encoders make.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

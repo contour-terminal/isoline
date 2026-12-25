@@ -34,6 +34,7 @@
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
+#include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -2268,14 +2269,13 @@ TEST_CASE("Arm64Selector.argumentsPastEightArriveOnTheStack")
 
 TEST_CASE("Arm64Instructions.callRowsAtRunTime")
 {
-    // The layouts and rows PseudoTable's call rows are built with, derived again at run time: they agree with
-    // the constants.
+    // The layouts PseudoTable's call rows are laid out by, and the rows its contracts derive, derived again at run
+    // time: they agree with the constants.
     namespace arm64 = isoline::compiler::arm64;
     namespace rows = arm64::pseudoRows;
     using isoline::compiler::machine::OperandRole;
     using isoline::compiler::machine::RegisterClass;
-    auto const lead = std::array { arm64::detail::NotRead };
-    auto const layout = rows::wasmCall(lead.size());
+    auto const layout = rows::wasmCall(1);
     CHECK(layout.size() == rows::DirectLayout.size());
     CHECK(rows::StubLayout.results == rows::Host.integerResults.size());
     CHECK(rows::StubLayout.result(0) == rows::StubLayout.clobber() + 1);
@@ -2285,21 +2285,22 @@ TEST_CASE("Arm64Instructions.callRowsAtRunTime")
           == rows::Internal.integerResults.size());
     CHECK_FALSE(
         arm64::resultIndexOf(rows::Internal, arm64::physical(arm64::GeneralRegister::X19)).has_value());
-    auto const direct = arm64::detail::callRows<rows::DirectLayout.size()>(layout, lead, rows::Internal);
-    CHECK(std::ranges::equal(direct, rows::CallDirect));
-    auto const stub = arm64::detail::callRows<rows::StubLayout.size()>(rows::StubLayout, lead, rows::Host);
-    CHECK(std::ranges::equal(stub, rows::CallStub));
-    // A layout without argument positions passes none of its row's argument registers.
-    auto const pollLead = std::array { arm64::detail::general(OperandRole::UseDef),
-                                       arm64::detail::general(OperandRole::Use),
-                                       arm64::detail::NotRead };
-    auto const poll =
-        arm64::detail::callRows<rows::PollLayout.size()>(rows::PollLayout, pollLead, rows::Host);
-    CHECK(std::ranges::equal(poll, rows::Poll));
-    CHECK(arm64::detail::general(OperandRole::Use).registerClass == RegisterClass::General);
-    CHECK(arm64::detail::ofClass(OperandRole::Def, RegisterClass::Float).registerClass
-          == RegisterClass::Float);
-    CHECK(arm64::detail::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).fixed == 8);
+    // Every pseudo-instruction's rows, derived from its contract at run time, are PseudoTable's.
+    for (auto const index: std::views::iota(std::size_t { 0 }, arm64::PseudoCount))
+    {
+        INFO(arm64::PseudoTable[index].name);
+        auto const derived = isoline::compiler::machine::constraintsOf(arm64::PseudoContractTable[index], rows::Host);
+        CHECK(std::ranges::equal(derived.view(), arm64::PseudoTable[index].constraints));
+    }
+    // A layout without argument positions passes none of its row's argument registers: a poll's rows are its
+    // leading ones and its clobber row.
+    auto const poll = arm64::PseudoTable[std::to_underlying(arm64::Pseudo::Poll)].constraints;
+    CHECK(poll.size() == rows::PollLayout.size());
+    CHECK(poll[rows::PollLayout.clobber()].role == OperandRole::Clobber);
+    namespace contract = isoline::compiler::machine::contract;
+    CHECK(contract::general(OperandRole::Use).constraint.registerClass == RegisterClass::General);
+    CHECK(contract::ofClass(OperandRole::Def, RegisterClass::Float).constraint.registerClass == RegisterClass::Float);
+    CHECK(contract::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).constraint.fixed == 8);
     // A tail call's layout is a Wasm call's without its results, which are the caller's.
     auto const tail = rows::wasmTailCall(4);
     CHECK(tail.lead == rows::TailDirectLayout.lead);
