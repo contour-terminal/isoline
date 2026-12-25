@@ -627,11 +627,6 @@ struct CallConventions
                                                           IntegerWidth width,
                                                           uint64_t value);
 
-/// A float of @p bits in a new Float register, through a General one.
-[[nodiscard]] machine::VirtualRegister materializeFloat(Writer const& writer,
-                                                        FloatWidth width,
-                                                        uint64_t bits);
-
 /// The rounding modes of roundss/roundsd, each with precision exceptions suppressed (bit 3) and MXCSR never
 /// consulted (bit 2 clear): nearest-even, floor, ceil, trunc.
 enum class RoundingMode : uint8_t
@@ -641,27 +636,6 @@ enum class RoundingMode : uint8_t
     Ceil = 0b1010,
     Truncate = 0b1011,
 };
-
-/// A trapping truncation (@p row's Saturation Traps): NaN traps InvalidConversionToInteger first, then a
-/// value at or past either bound IntegerOverflow, then the conversion.
-[[nodiscard]] machine::VirtualRegister truncateChecked(Writer const& writer,
-                                                       TruncationRow const& row,
-                                                       machine::VirtualRegister a);
-
-/// A saturating truncation (@p row's Saturation Saturates): the conversion, then cmovs to the bounds and to
-/// 0.
-[[nodiscard]] machine::VirtualRegister truncateSaturating(Writer const& writer,
-                                                          TruncationRow const& row,
-                                                          machine::VirtualRegister a);
-
-/// i32.trunc_f32_s and its kin to an I32: truncateChecked() of an I32 row.
-[[nodiscard]] machine::VirtualRegister truncToI32Checked(Writer const& writer,
-                                                         FloatWidth source,
-                                                         Signedness signedness,
-                                                         machine::VirtualRegister a);
-
-/// i64.trunc_sat_f64_u: truncateSaturating() of its row.
-[[nodiscard]] machine::VirtualRegister truncSatF64ToU64(Writer const& writer, machine::VirtualRegister a);
 
 /// One checkMemory's operands and immediates.
 struct MemoryCheck

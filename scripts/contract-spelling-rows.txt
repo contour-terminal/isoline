@@ -447,9 +447,6 @@ compiler/x86_64/InstructionText.cpp | instructionText | 1 | allocates (std::bad_
 compiler/x86_64/Lowering.cpp | Writer::emit | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | Writer::emitTrap | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | Writer::boundLess | 1 | calls a function that may throw
-compiler/x86_64/Lowering.cpp | truncateChecked | 1 | a throwing interface
-compiler/x86_64/Lowering.cpp | truncateSaturating | 1 | a throwing interface
-compiler/x86_64/Lowering.cpp | truncSatF64ToU64 | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | emitTailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | tailOperandsOf | 2 | a throwing interface
 compiler/x86_64/Lowering.cpp | tailShufflePath | 1 | calls a function that may throw
@@ -483,7 +480,6 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a functi
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 6 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitAggregate | 5 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitConstantStep | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorChoice | 1 | calls a function that may throw

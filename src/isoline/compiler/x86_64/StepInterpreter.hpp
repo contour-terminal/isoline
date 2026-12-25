@@ -19,6 +19,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
@@ -184,13 +185,32 @@ static_assert(machine::isProviderTable(IterationSourceTable, &IterationSourceRow
 /// handwritten code passed: an Immediate operand names one by its `a` 1 and its `value` the enumerator.
 enum class WideConstant : uint8_t
 {
-    Bit31,          ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
-    Bit63,          ///< 1 << 63: i64's minimum.
-    Pairs,          ///< 0x5555'5555'5555'5555: popcnt's every other bit.
-    Nibbles,        ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
-    Bytes,          ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
-    Ones,           ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
-    CanonicalNan64, ///< 0x7FF8'0000'0000'0000: f64's canonical NaN (canonicalizeNan).
+    Bit31,             ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
+    Bit63,             ///< 1 << 63: i64's minimum.
+    Pairs,             ///< 0x5555'5555'5555'5555: popcnt's every other bit.
+    Nibbles,           ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
+    Bytes,             ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
+    Ones,              ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
+    CanonicalNan64,    ///< 0x7FF8'0000'0000'0000: f64's canonical NaN (canonicalizeNan).
+    I32TruncF32SLower, ///< I32TruncF32S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF32SUpper, ///< Its upper bound.
+    I32TruncF32ULower, ///< I32TruncF32U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF32UUpper, ///< Its upper bound.
+    I32TruncF64SLower, ///< I32TruncF64S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF64SUpper, ///< Its upper bound.
+    I32TruncF64ULower, ///< I32TruncF64U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF64UUpper, ///< Its upper bound.
+    I64TruncF32SLower, ///< I64TruncF32S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF32SUpper, ///< Its upper bound.
+    I64TruncF32ULower, ///< I64TruncF32U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF32UUpper, ///< Its upper bound.
+    I64TruncF64SLower, ///< I64TruncF64S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF64SUpper, ///< Its upper bound.
+    I64TruncF64ULower, ///< I64TruncF64U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF64UUpper, ///< Its upper bound.
+    TwoTo63F32,        ///< 2^63 as an f32's bits: an unsigned i64 truncation's split.
+    TwoTo63F64,        ///< 2^63 as an f64's bits.
+    Int64Maximum,      ///< 0x7FFF'FFFF'FFFF'FFFF: a saturating truncation's largest i64.
 };
 
 /// Each WideConstant's value, at its enumerator's index.
@@ -202,6 +222,25 @@ inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
     uint64_t { 0x0F0F'0F0F'0F0F'0F0F },
     uint64_t { 0x0101'0101'0101'0101 },
     uint64_t { 0x7FF8'0000'0000'0000 },
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF32S).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF32S).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF32U).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF32U).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF64S).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF64S).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF64U).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I32TruncF64U).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF32S).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF32S).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF32U).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF32U).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF64S).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF64S).value().upper,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF64U).value().lower,
+    intermediate::truncationBoundsOf(intermediate::Operation::I64TruncF64U).value().upper,
+    uint64_t { 0x5F00'0000 },
+    uint64_t { 0x43E0'0000'0000'0000 },
+    uint64_t { 0x7FFF'FFFF'FFFF'FFFF },
 });
 
 /// The `a` of an Immediate operand whose `value` is a WideConstant.

@@ -64,26 +64,6 @@ namespace
         return width == IntegerWidth::Bits32 ? bits32 : bits64;
     }
 
-    /// The ss or sd form, by @p width.
-    [[nodiscard]] constexpr Mnemonic pick(FloatWidth width, Mnemonic single, Mnemonic doubled) noexcept
-    {
-        return width == FloatWidth::Single ? single : doubled;
-    }
-
-    /// The integer width of a float's bits.
-    [[nodiscard]] constexpr IntegerWidth bitsOf(FloatWidth width) noexcept
-    {
-        return width == FloatWidth::Single ? IntegerWidth::Bits32 : IntegerWidth::Bits64;
-    }
-
-    /// The bits of @p value as a float of @p width (every value used is exact in both).
-    [[nodiscard]] uint64_t floatBits(FloatWidth width, double value) noexcept
-    {
-        if (width == FloatWidth::Single)
-            return std::bit_cast<uint32_t>(static_cast<float>(value));
-        return std::bit_cast<uint64_t>(value);
-    }
-
     /// The byte offset of @p field, as a displacement.
     template <typename Field>
     [[nodiscard]] constexpr int64_t offsetOf(Field field) noexcept
@@ -142,39 +122,6 @@ VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
 
 namespace
 {
-
-    /// A copy of @p a in a new Float register.
-    VirtualRegister copyFloat(Writer const& writer, VirtualRegister a)
-    {
-        auto const copy = writer.vector();
-        writer.emit(Mnemonic::MovapsRR, { writer.def(copy), writer.use(a) });
-        return copy;
-    }
-
-    /// A float of the bits in General @p bits, in a new Float register.
-    VirtualRegister bitsInFloat(Writer const& writer, FloatWidth width, VirtualRegister bits)
-    {
-        auto const value = writer.vector();
-        writer.emit(pick(width, Mnemonic::MovdXR, Mnemonic::MovqXR), { writer.def(value), writer.use(bits) });
-        return value;
-    }
-
-    /// ucomiss/ucomisd @p a, @p b.
-    void compareFloats(Writer const& writer, FloatWidth width, VirtualRegister a, VirtualRegister b)
-    {
-        writer.emit(pick(width, Mnemonic::UcomissRR, Mnemonic::UcomisdRR), { writer.use(a), writer.use(b) });
-    }
-
-    /// cmovcc @p into, @p from at @p width: @p into becomes @p from where @p condition holds.
-    void conditionalMove(Writer const& writer,
-                         IntegerWidth width,
-                         ConditionCode condition,
-                         VirtualRegister into,
-                         VirtualRegister from)
-    {
-        writer.emit(pick(width, Mnemonic::Cmovcc32RR, Mnemonic::Cmovcc64RR),
-                    { conditionOperand(condition), writer.useDef(into), writer.use(from) });
-    }
 
     /// cmovcc @p into, 0 at 64 bits: @p into becomes 0 where @p condition holds, the 0 read from the
     /// function's constant (Writer::clampZero()). A Spectre clamp's select.
@@ -457,133 +404,6 @@ VirtualRegister materializeInteger(Writer const& writer, IntegerWidth width, uin
     else
         writer.emit(Mnemonic::Mov64RI, { writer.def(reg), immediate(static_cast<int64_t>(value)) });
     return reg;
-}
-
-VirtualRegister materializeFloat(Writer const& writer, FloatWidth width, uint64_t bits)
-{
-    return bitsInFloat(writer, width, materializeInteger(writer, bitsOf(width), bits));
-}
-
-namespace
-{
-    /// The open interval @p row's shape converts exactly (intermediate::TruncationBoundTable): the row of its
-    /// trapping twin, of the same source, result and signedness, which a saturating truncation shares.
-    [[nodiscard]] constexpr intermediate::TruncationBoundRow boundsOf(TruncationRow const& row) noexcept
-    {
-        auto bounds = intermediate::TruncationBoundRow {};
-        for (auto const& twin: TruncationTable)
-            if (twin.saturation == Saturation::Traps && twin.source == row.source && twin.result == row.result
-                && twin.signedness == row.signedness)
-                bounds = intermediate::truncationBoundsOf(twin.operation).value_or(bounds);
-        return bounds;
-    }
-
-    static_assert(std::ranges::all_of(TruncationTable,
-                                      [](TruncationRow const& row) {
-                                          return boundsOf(row).operation != intermediate::Operation::Removed;
-                                      }),
-                  "every truncation's shape has a trapping twin with bounds");
-
-    /// cvttss2si/cvttsd2si of @p a at @p width.
-    VirtualRegister convertTruncating(Writer const& writer,
-                                      FloatWidth source,
-                                      IntegerWidth width,
-                                      VirtualRegister a)
-    {
-        auto const result = writer.general();
-        auto const mnemonic = source == FloatWidth::Single
-                                  ? pick(width, Mnemonic::Cvttss2si32, Mnemonic::Cvttss2si64)
-                                  : pick(width, Mnemonic::Cvttsd2si32, Mnemonic::Cvttsd2si64);
-        writer.emit(mnemonic, { writer.def(result), writer.use(a) });
-        return result;
-    }
-
-    /// The conversion of a value in range: signed directly; an unsigned 32-bit one as a signed 64-bit one;
-    /// an unsigned 64-bit one directly below 2^63, else of a − 2^63 with the sign bit flipped back.
-    VirtualRegister convertInRange(Writer const& writer, TruncationRow const& row, VirtualRegister a)
-    {
-        if (row.signedness == Signedness::Signed)
-            return convertTruncating(writer, row.source, row.result, a);
-        if (row.result == IntegerWidth::Bits32)
-            return convertTruncating(writer, row.source, IntegerWidth::Bits64, a);
-        auto const half = materializeFloat(writer, row.source, floatBits(row.source, std::ldexp(1.0, 63)));
-        auto const low = convertTruncating(writer, row.source, IntegerWidth::Bits64, a);
-        auto const reduced = copyFloat(writer, a);
-        writer.emit(pick(row.source, Mnemonic::SubssRR, Mnemonic::SubsdRR),
-                    { writer.useDef(reduced), writer.use(half) });
-        auto const high = convertTruncating(writer, row.source, IntegerWidth::Bits64, reduced);
-        auto const sign = materializeInteger(writer, IntegerWidth::Bits64, uint64_t { 1 } << 63U);
-        writer.emit(Mnemonic::Xor64RR, { writer.useDef(high), writer.use(sign) });
-        compareFloats(writer, row.source, a, half);
-        conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::AboveOrEqual, low, high);
-        return low;
-    }
-} // namespace
-
-VirtualRegister truncateChecked(Writer const& writer, TruncationRow const& row, VirtualRegister a)
-{
-    Require(row.saturation == Saturation::Traps);
-    compareFloats(writer, row.source, a, a);
-    trapIf(writer, ConditionCode::Parity, TrapCode::InvalidConversionToInteger);
-    auto const bounds = boundsOf(row);
-    auto const upper = materializeFloat(writer, row.source, bounds.upper);
-    compareFloats(writer, row.source, a, upper);
-    trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::IntegerOverflow);
-    auto const lower = materializeFloat(writer, row.source, bounds.lower);
-    compareFloats(writer, row.source, a, lower);
-    trapIf(writer, ConditionCode::BelowOrEqual, TrapCode::IntegerOverflow);
-    return convertInRange(writer, row, a);
-}
-
-VirtualRegister truncateSaturating(Writer const& writer, TruncationRow const& row, VirtualRegister a)
-{
-    Require(row.saturation == Saturation::Saturates);
-    auto const result = convertInRange(writer, row, a);
-    auto const upper = materializeFloat(writer, row.source, boundsOf(row).upper);
-    if (row.signedness == Signedness::Signed)
-    {
-        // Past the top: the largest value; NaN: 0 (cvtt gave the smallest, right for the bottom).
-        auto const largest = materializeInteger(
-            writer, row.result, row.result == IntegerWidth::Bits32 ? 0x7fff'ffffU : 0x7fff'ffff'ffff'ffffU);
-        auto const zero = materializeInteger(writer, row.result, 0);
-        compareFloats(writer, row.source, a, upper);
-        conditionalMove(writer, row.result, ConditionCode::AboveOrEqual, result, largest);
-        compareFloats(writer, row.source, a, a);
-        conditionalMove(writer, row.result, ConditionCode::Parity, result, zero);
-        return result;
-    }
-    // Past the top: all ones of the width; below 0 or NaN (CF set by both): 0.
-    auto const largest = row.result == IntegerWidth::Bits32
-                             ? materializeInteger(writer, IntegerWidth::Bits32, 0xffff'ffffU)
-                             : materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
-    auto const zero = materializeInteger(writer, IntegerWidth::Bits64, 0);
-    auto const floatZero = materializeFloat(writer, row.source, 0);
-    compareFloats(writer, row.source, a, upper);
-    conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::AboveOrEqual, result, largest);
-    compareFloats(writer, row.source, a, floatZero);
-    conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, result, zero);
-    return result;
-}
-
-VirtualRegister truncToI32Checked(Writer const& writer,
-                                  FloatWidth source,
-                                  Signedness signedness,
-                                  VirtualRegister a)
-{
-    return truncateChecked(writer,
-                           TruncationRow { .operation = intermediate::Operation::Removed,
-                                           .source = source,
-                                           .result = IntegerWidth::Bits32,
-                                           .signedness = signedness,
-                                           .saturation = Saturation::Traps },
-                           a);
-}
-
-VirtualRegister truncSatF64ToU64(Writer const& writer, VirtualRegister a)
-{
-    auto const row = truncationOf(intermediate::Operation::I64TruncSatF64U);
-    Require(row.has_value());
-    return truncateSaturating(writer, *row, a);
 }
 
 MachineOperand addressOperand(Writer const& writer, GuardedAddress const& address)
