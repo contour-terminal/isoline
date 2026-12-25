@@ -98,10 +98,10 @@ rust-std-wasm32-wasip1.sha256.aarch64-macos = 7a506aa6fcc8ed4308780fc412ba5713eb
 rust-std-wasm32-wasip1.sha256.x86_64-windows = 7a506aa6fcc8ed4308780fc412ba5713eb1c97bf5b1e940eaa2cf1f70299c777
 
 # The preview-1 reactor adapter `wasm-tools component new --adapt` componentizes the clock extension with: Wasmtime
-# 51.0.0's, the release the component suites are imported from (source.component-wasmtime below). A bare module, no
+# 52.0.1's, the release the component suites are imported from (source.component-wasmtime below). A bare module, no
 # archive, the same for every host. The SHA-256 is the digest GitHub reports for the release asset, verified by
-# scripts/fetch-tools.py on 2026-11-28.
-wasi-preview1-adapter.version = 51.0.0
+# download on 2026-12-25.
+wasi-preview1-adapter.version = 52.0.1
 wasi-preview1-adapter.url = https://github.com/bytecodealliance/wasmtime/releases/download/v{version}/{archive}
 wasi-preview1-adapter.archive.x86_64-linux = wasi_snapshot_preview1.reactor.wasm
 wasi-preview1-adapter.archive.aarch64-linux = wasi_snapshot_preview1.reactor.wasm
@@ -111,10 +111,10 @@ wasi-preview1-adapter.executable.x86_64-linux = wasi_snapshot_preview1.reactor.w
 wasi-preview1-adapter.executable.aarch64-linux = wasi_snapshot_preview1.reactor.wasm
 wasi-preview1-adapter.executable.aarch64-macos = wasi_snapshot_preview1.reactor.wasm
 wasi-preview1-adapter.executable.x86_64-windows = wasi_snapshot_preview1.reactor.wasm
-wasi-preview1-adapter.sha256.x86_64-linux = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
-wasi-preview1-adapter.sha256.aarch64-linux = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
-wasi-preview1-adapter.sha256.aarch64-macos = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
-wasi-preview1-adapter.sha256.x86_64-windows = a5b12003abaa6d23bdac26146cccb4c7e85ef51d0fc6f8a202529fe812149da5
+wasi-preview1-adapter.sha256.x86_64-linux = 9032d5cc47f31ddeeba5bea0ec40586e2757ff80a04c3e4f6deca95f7b93d57f
+wasi-preview1-adapter.sha256.aarch64-linux = 9032d5cc47f31ddeeba5bea0ec40586e2757ff80a04c3e4f6deca95f7b93d57f
+wasi-preview1-adapter.sha256.aarch64-macos = 9032d5cc47f31ddeeba5bea0ec40586e2757ff80a04c3e4f6deca95f7b93d57f
+wasi-preview1-adapter.sha256.x86_64-windows = 9032d5cc47f31ddeeba5bea0ec40586e2757ff80a04c3e4f6deca95f7b93d57f
 
 # The Contour commit whose bundled clock extension (extensions/bundled/clock) clock.wasm is built from, and the
 # repository it is fetched from: the head of feature/out-of-process-extension-host on 2026-11-28. What is built is
@@ -169,7 +169,7 @@ llvm-lint.sha256.x86_64-linux = df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa30
 
 # The differential harness's oracle (tests/differential/WasmtimeOracle.hpp): it runs import-free modules
 # whose exports take and return numbers, and its results and traps are compared with Isoline's.
-wasmtime.version = 50.0.3
+wasmtime.version = 52.0.1
 wasmtime.url = https://github.com/bytecodealliance/wasmtime/releases/download/v{version}/{archive}
 wasmtime.archive.x86_64-linux = wasmtime-v{version}-x86_64-linux.tar.xz
 wasmtime.archive.aarch64-linux = wasmtime-v{version}-aarch64-linux.tar.xz
@@ -179,10 +179,10 @@ wasmtime.executable.x86_64-linux = wasmtime-v{version}-x86_64-linux/wasmtime
 wasmtime.executable.aarch64-linux = wasmtime-v{version}-aarch64-linux/wasmtime
 wasmtime.executable.aarch64-macos = wasmtime-v{version}-aarch64-macos/wasmtime
 wasmtime.executable.x86_64-windows = wasmtime-v{version}-x86_64-windows/wasmtime.exe
-wasmtime.sha256.x86_64-linux = c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476
-wasmtime.sha256.aarch64-linux = c6aabff1e38536c05b0cb90d60a6a93770f3c49bacd5f7881653bc2c41263268
-wasmtime.sha256.aarch64-macos = b16fc3c60341fb20b85adb3ba04549eeb3e99b9e56a6d317a142584c07a505d4
-wasmtime.sha256.x86_64-windows = d1e3fbca4af955381104065afc5147770a58d02abb768cba547909c8bf0b455a
+wasmtime.sha256.x86_64-linux = d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b
+wasmtime.sha256.aarch64-linux = 58149ae79333e859908004dfeeac34648bf47b69a82e255a7971693365f829ca
+wasmtime.sha256.aarch64-macos = 3b4db97627b6f58737f9fda994a861a49a38044382eaf357625233361fa57ef3
+wasmtime.sha256.x86_64-windows = 7dd398f6c5347d5f0b421fb13c3805ee0e1c08198d2fc499cdcedb539bb986c6
 
 # P5b's performance baseline (D20): this release with every P5b feature on, added to the `wasmtime` runner row of
 # scripts/benchmark.py (P5's like-for-like Production flags). 50.0.3 enables all six by default; the cells name them
@@ -228,7 +228,7 @@ sde.sha256.x86_64-linux = 94e97d623fec54385686e1e7ba65ebc9941748c05ee45142394833
 # wasm-c-api example goldens (scripts/cross-check-wasm-c-api-goldens.py, P17a D11). A library, not a tool:
 # `executable` names the static library the runner links. Each SHA-256 equals the digest GitHub reports for the
 # release asset.
-wasmtime-c-api.version = 50.0.3
+wasmtime-c-api.version = 52.0.1
 wasmtime-c-api.url = https://github.com/bytecodealliance/wasmtime/releases/download/v{version}/{archive}
 wasmtime-c-api.archive.x86_64-linux = wasmtime-v{version}-x86_64-linux-c-api.tar.xz
 wasmtime-c-api.archive.aarch64-linux = wasmtime-v{version}-aarch64-linux-c-api.tar.xz
@@ -238,10 +238,10 @@ wasmtime-c-api.executable.x86_64-linux = wasmtime-v{version}-x86_64-linux-c-api/
 wasmtime-c-api.executable.aarch64-linux = wasmtime-v{version}-aarch64-linux-c-api/lib/libwasmtime.a
 wasmtime-c-api.executable.aarch64-macos = wasmtime-v{version}-aarch64-macos-c-api/lib/libwasmtime.a
 wasmtime-c-api.executable.x86_64-windows = wasmtime-v{version}-x86_64-windows-c-api/lib/wasmtime.lib
-wasmtime-c-api.sha256.x86_64-linux = e46e022c3bf91494510199ed897639681cc02929636b8d690bc67612f52b344c
-wasmtime-c-api.sha256.aarch64-linux = 9e4c3efb75ffc85939bbe13bd2d901f278624d7dc25bce08d8ffd9ce73c497e4
-wasmtime-c-api.sha256.aarch64-macos = 17d1bbcb9679cf22a5c948857e1b72e69da8b5360bf7dcbaffdc1e730f615226
-wasmtime-c-api.sha256.x86_64-windows = b00badf321957e9f0031bbc91980c93a2fda1fc59da17b314f09dd71b5b095df
+wasmtime-c-api.sha256.x86_64-linux = a700878350b2bd6ac51396504acb7c5ef89817dd8e72f9e8a7be5888396c65e2
+wasmtime-c-api.sha256.aarch64-linux = 5d4362d027f65428c39c2b79fd1f59c757770efdff33dacd6e419c56efad6bc3
+wasmtime-c-api.sha256.aarch64-macos = 225fea0c00601820a3e6a61a6cc1ad7556c48c4aaab18058901470aaf2524fbf
+wasmtime-c-api.sha256.x86_64-windows = 18fea985003c81a45cbd63d705d0009f53ec01675dce560dc8701db0ff020c02
 
 # The WAMR the benchmarks compare with: Contour's pin (cmake/ContourThirdParties.cmake), built from source
 # with Contour's patches, so it is a source archive rather than a tool: no `wamr.version` row, which would
@@ -354,9 +354,9 @@ source.component-wasm-tools.repository = https://github.com/bytecodealliance/was
 source.component-wasm-tools.commit = 7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32
 source.component-wasm-tools.tests = tests/cli/component-model
 source.component-wasm-tools.features-from = run-line
-# Wasmtime 51.0.0.
+# Wasmtime 52.0.1.
 source.component-wasmtime.repository = https://github.com/bytecodealliance/wasmtime
-source.component-wasmtime.commit = 32656dc4873fcec5c8662aa937bd01acda3b2e85
+source.component-wasmtime.commit = f2806c6e85233af950703a0b7df4a804458563ed
 source.component-wasmtime.tests = tests/misc_testsuite/component-model
 source.component-wasmtime.features-from = directives
 
