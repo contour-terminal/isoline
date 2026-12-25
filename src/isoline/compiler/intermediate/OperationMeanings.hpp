@@ -572,6 +572,58 @@ template <std::size_t N>
     return meaning::apply(add, meaning::apply(multiply, factor, b), c);
 }
 
+/// One relaxed truncation's form (numerics/RelaxedResults.hpp's relaxed_trunc): what its two choices share.
+struct RelaxedTruncation
+{
+    numerics::NumericKernel saturating; ///< Choice 0: trunc_sat, a vector kernel.
+    Operation bounds;                   ///< The checked scalar truncation whose open interval converts.
+    uint8_t laneBits;                   ///< Its float lanes: 32 (f32x4, four), 64 (f64x2, two, the rest 0).
+    uint32_t indefinite;                ///< Choice 1's lane for a NaN or out of range: [O]'s indefinite.
+};
+
+/// Choice @p choice (0 or 1) of the relaxed truncation @p form of @p operand: choice 0 its saturating
+/// truncation; choice 1 that truncation in each lane whose float lies inside the open interval of the
+/// TruncationBoundTable row of @p form's bounds, else its indefinite (cvttps2dq's 0x80000000, vcvttps2udq's
+/// 0xFFFFFFFF), a NaN's included. An f64x2 form's upper two lanes are 0 either way. Bit for bit.
+/// @return Its term.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> relaxedTruncationOf(RelaxedTruncation const& form,
+                                                                    uint8_t choice,
+                                                                    machine::MeaningTerm<N> operand)
+{
+    namespace meaning = machine::meaning;
+    Require(choice <= 1);
+    auto const saturated = meaning::apply(form.saturating, operand);
+    if (choice == 0)
+        return saturated;
+    auto const bounds = truncationBoundsOf(form.bounds);
+    Require(bounds.has_value());
+    auto const converted = 128U / form.laneBits;
+    return meaning::perLane(128, 32, [&](unsigned index) {
+        auto const lane = meaning::lane(saturated, index, 32);
+        if (index >= converted)
+            return lane;
+        auto const value = meaning::lane(operand, index, form.laneBits);
+        return meaning::ifThenElse(meaning::isInsideOpenInterval(value, bounds->lower, bounds->upper),
+                                   lane,
+                                   operand.builder->constant(form.indefinite, 32));
+    });
+}
+
+/// The relaxed truncations' forms, of i32x4.relaxed_trunc_f32x4_s, _f32x4_u, _f64x2_s_zero and _f64x2_u_zero.
+inline constexpr auto RelaxedTruncationF32x4S = RelaxedTruncation {
+    numerics::NumericKernel::I32x4TruncSatF32x4S, Operation::I32TruncF32S, 32, 0x8000'0000
+};
+inline constexpr auto RelaxedTruncationF32x4U = RelaxedTruncation {
+    numerics::NumericKernel::I32x4TruncSatF32x4U, Operation::I32TruncF32U, 32, 0xFFFF'FFFF
+};
+inline constexpr auto RelaxedTruncationF64x2SZero = RelaxedTruncation {
+    numerics::NumericKernel::I32x4TruncSatF64x2SZero, Operation::I32TruncF64S, 64, 0x8000'0000
+};
+inline constexpr auto RelaxedTruncationF64x2UZero = RelaxedTruncation {
+    numerics::NumericKernel::I32x4TruncSatF64x2UZero, Operation::I32TruncF64U, 64, 0xFFFF'FFFF
+};
+
 // Memory effects and orders (#528's E7, #539, #540): what the memory, atomic, table, global and heap
 // operations write, and the order an atomic access gives.
 

@@ -54,8 +54,11 @@ std::optional<OperationMeaning> integerMeaningOf(SelectionRow const& row)
     if (testing::isIntegerVectorOperation(row.root))
         return meaningOf(row.root);
     auto const opcode = testing::relaxedOpcodeOfProduction(row.root);
-    if (!opcode || nameOf(row.root).starts_with("f32") || nameOf(row.root).starts_with("f64"))
-        return std::nullopt; // a float operator's: Arm64Steps.floatRowsComputeTheirOperationsMeaning's
+    // A float operator's or a relaxed truncation's: Arm64Steps.floatRowsComputeTheirOperationsMeaning's.
+    auto const name = nameOf(row.root);
+    if (!opcode || name.starts_with("f32") || name.starts_with("f64") || name.contains("_f32")
+        || name.contains("_f64"))
+        return std::nullopt;
     auto const& choices = isoline::compiler::arm64::Arm64RelaxedChoiceTable;
     auto const choice =
         std::ranges::find(choices, *opcode, &isoline::compiler::arm64::RelaxedChoiceOfRow::opcode);
