@@ -31,7 +31,6 @@ arm64:CheckArrayIndex
 arm64:CheckFunctionReference
 arm64:CheckMemory
 arm64:CheckMemoryContained
-arm64:CheckMemoryIndex
 arm64:CheckTable
 arm64:ClampAddress
 arm64:ConvertView
@@ -190,7 +189,6 @@ arm64:I16x8Sub
 arm64:I16x8SubSatS
 arm64:I16x8SubSatU
 arm64:I31Get
-arm64:I32Add
 arm64:I32AddImmediate
 arm64:I32AddMultiply
 arm64:I32AddShifted
@@ -522,7 +520,6 @@ x86_64:CheckArrayIndex
 x86_64:CheckFunctionReference
 x86_64:CheckMemory
 x86_64:CheckMemoryContained
-x86_64:CheckMemoryIndex
 x86_64:CheckTable
 x86_64:ClampAddress
 x86_64:ConvertView
@@ -622,7 +619,6 @@ x86_64:FusedNegatedMultiplyAddF64x2
 x86_64:GuardAddress
 x86_64:HeapBase
 x86_64:I31Get
-x86_64:I32Add
 x86_64:I32AddImmediate
 x86_64:I32AddMemory
 x86_64:I32AddOfAdd
@@ -701,7 +697,6 @@ x86_64:I32WrapI64
 x86_64:I32Xor
 x86_64:I32XorImmediate
 x86_64:I32XorMemory
-x86_64:I64Add
 x86_64:I64Add128
 x86_64:I64Add128Immediate
 x86_64:I64AddImmediate
