@@ -486,10 +486,11 @@ void Writer::emitTrap(Pseudo pseudo, std::initializer_list<MachineOperand> opera
 VirtualRegister materializeInteger(Writer const& writer, IntegerWidth width, uint64_t value)
 {
     auto const reg = writer.general();
-    if (width == IntegerWidth::Bits32 || value <= std::numeric_limits<uint32_t>::max())
-        writer.emit(Mnemonic::Mov32RI,
-                    { writer.def(reg),
-                      immediate(static_cast<int64_t>(value & std::numeric_limits<uint32_t>::max())) });
+    auto const bits = width == IntegerWidth::Bits32 ? value & std::numeric_limits<uint32_t>::max() : value;
+    // The register holds bits from here on, which the allocator may emit again rather than spill.
+    writer.function().noteRegisterConstant(reg, bits);
+    if (bits <= std::numeric_limits<uint32_t>::max())
+        writer.emit(Mnemonic::Mov32RI, { writer.def(reg), immediate(static_cast<int64_t>(bits)) });
     else if (auto const signedValue = static_cast<int64_t>(value);
              signedValue >= std::numeric_limits<int32_t>::min() && signedValue < 0)
         writer.emit(Mnemonic::Mov64RI32, { writer.def(reg), immediate(signedValue) });
@@ -3965,7 +3966,11 @@ void emitHostAdapter(Assembler& assembler,
     emit(Mnemonic::Mov64RM, { gpr(registerOf(lead)), at(HostAdapterRecord, CallableAt) });
     emit(Mnemonic::Lea64RM,
          { gpr(registerOf(lead + 1)), at(Gpr::R15, offsetOf(ExecutionStateField::TypedHostFrame)) });
-    emit(Mnemonic::Call64M, { at(HostAdapterRecord, ThunkAt) });
+    // The thunk through a register, never `call [r11 + thunk]`: a call through memory is microcoded on Zen 5
+    // (six ops, about two cycles more than a load and a call through a register), on every typed host call.
+    // rax is no argument register of either host convention, and the thunk is not variadic.
+    emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(HostAdapterRecord, ThunkAt) });
+    emit(Mnemonic::Call64R, { gpr(Gpr::Rax) });
     // The outcome in rax (the status) and rdx (the value).
     if (lead != 0)
     {

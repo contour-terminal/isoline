@@ -760,8 +760,16 @@ and one that deletes a registered table's row, which must fail.
 
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
+- `c/detail/ComponentValues.hpp`: `Rows`, EnumErrorRows<component::canonical::ValueErrorCode>'s member, the C codes of a refused value step; rowsAreComplete() checks it
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
 - `c/Cache.cpp`: `DriveErrorTexts`, indexed by DriveError (c/detail/SynchronousDrive.hpp); what CACHE_STORAGE says of a drive that gave up, read by the file's driveError() alone
+- `c/ComponentStore.cpp`: `ComponentCallFailureRows`, indexed by component::api::ComponentCallFailure; how each failed component call reaches C (a trap or an error, and its code), read by the file's endOfCall() alone
+- `c/AsyncCall.cpp`: `TickRows`, indexed by component::api::TickResult; the C constant of each turn's result, read by the file's isoline_component_store_tick() alone
+- `c/AsyncCall.cpp`: `RunOutcomeRows`, indexed by component::api::RunOutcome; the C constant of each outcome, read by the file's isoline_component_store_run_until() alone
+- `c/Wasi.cpp`: `CommandEndRows`, indexed by wasi::CommandEnd; the C constant and exit status of each end, read by the file's isoline_wasi_run_command() alone
+- `c/AsyncCall.cpp`: `CallStateRows`, indexed by component::api::PendingState; the C constant of each call state, read by the file's isoline_call_state() alone
+- `c/ComponentStreams.cpp`: `StreamProgressRows`, indexed by component::api::Progress; the C constant of each answer of a stream callback, read by the file's callbacks alone
+- `c/ComponentStreams.cpp`: `StreamFinishRows`, indexed by component::api::Finish; the C constant a stream callback is asked with, read by the file's callbacks alone
 - `interpreter/AggregateOperations.hpp`: `kinds`, CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own
 - `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone

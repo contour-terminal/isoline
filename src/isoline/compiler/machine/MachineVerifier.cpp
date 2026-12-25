@@ -123,16 +123,28 @@ namespace
         return {};
     }
 
-    /// Whether every register the allocator's moves name lies in the target's file (inFile()). Unpolled: only
-    /// verifyAllocatedMachineFunction() runs it, which no compile cancels.
+    /// Whether every register the allocator's moves name lies in the target's file (inFile()), and every
+    /// constant they name is a word-wide General source among the function's registerConstants(). Unpolled:
+    /// only verifyAllocatedMachineFunction() runs it, which no compile cancels.
     [[nodiscard]] Checked movesStayInTheFile(MachineFunction const& function, ITarget const& target)
     {
+        auto const isConstant = [](Location const& location) {
+            return location.kind == LocationKind::Constant;
+        };
+        auto const isWellFormedConstant = [&](Location const& location) {
+            return location.registerClass == RegisterClass::General && location.width == ValueWidth::Word
+                   && location.index < function.registerConstants().size();
+        };
         for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
             for (auto const& move: function.movesBefore(index))
+            {
+                if (isConstant(move.to) || (isConstant(move.from) && !isWellFormedConstant(move.from)))
+                    return broken();
                 for (auto const& location: { move.from, move.to })
                     if (location.kind == LocationKind::Register
                         && !inFile(location.physicalRegister(), target))
                         return broken();
+            }
         return {};
     }
 

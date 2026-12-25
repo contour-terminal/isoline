@@ -10,15 +10,15 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, clang-format and the documentation site; the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
-| **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64`, `emscripten` |
+| **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64`, `emscripten` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | deferred | `ci:freebsd` | none |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
-| `coverage` | Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
+| `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
@@ -31,6 +31,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
 | `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `vendor/*Windows*`, `vendor/*windows*`, `vendor/*Win32*`, `vendor/*win32*`, `vendor/*Msvc*`, `vendor/*msvc*`, `vendor/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*` |
 | `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
+| `emscripten` | the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node | not yet measured | full | `ci:emscripten` | `src/isoline/binary/*`, `cmake/Isoline*`, `CMakePresets.json` |
 <!-- groups-table:end -->
 
 The quick lane aims for a verdict in about 20 minutes. That keeps a fleet of agents landing changes
@@ -63,6 +64,7 @@ and the runners stay free for the other pull requests' runs.
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
   - Linux arm64, the arm64 qemu smoke test, s390x
+  - the module model alone with Emscripten (the `emscripten` group), unless a label or a path rule enables it
   - the AVX-512 kernel tiers under Intel SDE
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64
@@ -85,7 +87,7 @@ current (docs/project-board.md).
 ## Job groups
 
 A **job group** is jobs that run together or not at all: those of about 45 minutes or more, or on scarce runners
-(macOS Intel, Windows arm64), measured on the full runs above. Each is a row of `GROUPS` in
+(macOS Intel, Windows arm64), measured on the full runs above, and `emscripten`, a short one for its path rules. Each is a row of `GROUPS` in
 `scripts/ci-plan.py`, with:
 - **a tier.** The full lane runs every full-tier group, the nightly lane every full- and nightly-tier group. A
   nightly-tier group runs on a pull request only through its own label: neither `ci:full` nor a path rule ever

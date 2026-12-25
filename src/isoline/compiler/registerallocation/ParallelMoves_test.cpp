@@ -289,3 +289,28 @@ TEST_CASE("ParallelMoves.longCyclesAreLinear")
     CHECK(scratchMoves(sequential) == 2);
     CHECK(sequential.front().from.samePlace(slot(8)));
 }
+
+TEST_CASE("ParallelMoves.constantSourcesReadNothing")
+{
+    // A constant the allocator emits again (LocationKind::Constant) is read from no place: its move into a
+    // register runs after the move that reads that register's value, never saves anything, and a cycle beside
+    // it still goes through the scratch slot once.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const constant = Location::constant(0);
+    auto const moves = std::to_array({ Move { .from = constant, .to = general(0) },
+                                       Move { .from = general(0), .to = general(3) },
+                                       Move { .from = general(1), .to = general(2) },
+                                       Move { .from = general(2), .to = general(1) },
+                                       Move { .from = Location::constant(1), .to = slot(8) } });
+    auto const sequential = sequentializeParallelMoves(moves, Scratch, memory);
+    CHECK(sequential.size() == 6);
+    CHECK(hasTheParallelEffect(moves, sequential));
+    CHECK(scratchMoves(sequential) == 2);
+    auto const position = [&](Move const& wanted) {
+        return std::ranges::find(sequential, wanted) - sequential.begin();
+    };
+    CHECK(position(Move { .from = general(0), .to = general(3) })
+          < position(Move { .from = constant, .to = general(0) }));
+    CHECK(std::ranges::none_of(sequential,
+                               [](Move const& move) { return move.to.kind == LocationKind::Constant; }));
+}

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <iterator>
 #include <optional>
@@ -29,6 +30,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineUse.hpp>
+#include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -1019,4 +1021,57 @@ TEST_CASE("BenchmarkGuests.guestCallTimingWarmsUpBeforeEitherTimedRun", "[benchm
     });
     CHECK(runs == std::vector<uint32_t> { 100, 100, 1'000 });
     CHECK(measured.checksum == 1'000U);
+}
+
+TEST_CASE("BenchmarkGuests.nestedCallsModuleValidates", "[benchmark]")
+{
+    // The nested-call benchmark's guest (#416, milestone 2): its import, NestedHops, calls down back, at
+    // depth 1 and at the deep kinds' depth, so that run(n) returns its hop count, n × depth: 1'000 calls of
+    // run's make 1'000 hops at depth 1 and 32'000 at depth 32, each one call of the import.
+    auto const depth = GENERATE(uint32_t { 1 }, isoline::benchmarks::NestedCallsDeepDepth);
+    CAPTURE(depth);
+    auto const engine =
+        isoline::api::Engine { EngineConfig { .engine = isoline::api::ExecutionEngine::Reference } };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto const module = engine.load(std::as_bytes(std::span { isoline::benchmarks::NestedCallsModule }));
+    REQUIRE(module.has_value());
+    auto hops = isoline::benchmarks::NestedHops { depth };
+    auto calls = uint32_t { 0 };
+    auto down = std::optional<isoline::api::Function> {};
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        std::string { isoline::benchmarks::NestedCallsImportModule },
+        std::string { isoline::benchmarks::NestedCallsImportName },
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        isoline::api::makeHostFunction([&](isoline::api::HostContext& context,
+                                           std::span<isoline::api::Value const> arguments,
+                                           std::span<isoline::api::Value> results) noexcept
+                                           -> std::expected<void, isoline::runtime::Abrupt> {
+            ++calls;
+            auto failure = std::optional<isoline::runtime::Abrupt> {};
+            auto const value = hops(std::get<isoline::api::I32>(arguments[0]).bits, [&](uint32_t k) {
+                auto const argument = std::array { isoline::api::Value { isoline::api::I32 { k } } };
+                auto result = std::array { isoline::api::Value { isoline::api::I32 {} } };
+                if (auto invoked = context.invoke(down->address(), argument, result); !invoked)
+                    failure = invoked.error();
+                return std::get<isoline::api::I32>(result[0]).bits;
+            });
+            if (failure)
+                return std::unexpected { *failure };
+            results[0] = isoline::api::I32 { value };
+            return {};
+        }));
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    down = instance->function(isoline::benchmarks::NestedCallsDownExport);
+    REQUIRE(down.has_value());
+    auto const run = instance->typed<uint32_t(uint32_t)>(isoline::benchmarks::NestedCallsRunExport);
+    REQUIRE(run.has_value());
+    CHECK(run->call(store, 1'000) == 1'000 * depth);
+    CHECK(calls == 1'000 * depth);
+    CHECK(run->call(store, 0) == 0U);
+    CHECK(calls == 1'000 * depth);
+    CHECK(isoline::benchmarks::isNestedHopCount(3'000'000, depth));
+    CHECK_FALSE(isoline::benchmarks::isNestedHopCount((1'000 * depth) + depth, depth));
 }

@@ -25,7 +25,10 @@
 /* After export.h, which gives wasm.h's WASM_API_EXTERN the C API's annotation. */
 #include <wasm.h>
 
+#include <isoline/c/async.h>
 #include <isoline/c/cache.h>
+#include <isoline/c/component.h>
+#include <isoline/c/component_value.h>
 #include <isoline/c/engine.h>
 #include <isoline/c/extern.h>
 #include <isoline/c/func.h>
@@ -33,3 +36,4 @@
 #include <isoline/c/module.h>
 #include <isoline/c/store.h>
 #include <isoline/c/val.h>
+#include <isoline/c/wasi.h>

@@ -207,13 +207,14 @@ class TypedCall<R(Args...)>
         return R { OnlyResult::fromHost(returned) };
     }
 
-    /// The entry as the C function it is.
+    /// The entry as the C function it is, in a register for the call that follows (execution::inRegister()).
     template <typename Returned>
-    [[nodiscard]] auto entryAs() const noexcept
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE auto entryAs() const noexcept
     {
         using Entry =
             Returned (*)(compiler::TypedEntryRecord const*, typename detail::TypedValue<Args>::Host...);
-        return reinterpret_cast<Entry>(reinterpret_cast<std::uintptr_t>(_target->entry));
+        return execution::inRegister(
+            reinterpret_cast<Entry>(reinterpret_cast<std::uintptr_t>(_target->entry)));
     }
 
     /// Store::call(), the arguments and results through values.

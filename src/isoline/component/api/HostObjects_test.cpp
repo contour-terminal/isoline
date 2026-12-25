@@ -79,6 +79,18 @@ struct TestState final: IEmbedderState
     int calls = 0; ///< How many make calls saw it.
 };
 
+/// An embedder state of another embedder's, wrapping a TestState as the C API's wraps a WASI context.
+class WrappingState final: public IEmbedderState
+{
+  public:
+    explicit WrappingState(std::unique_ptr<TestState> wrapped) noexcept: _wrapped { std::move(wrapped) } {}
+
+    [[nodiscard]] IEmbedderState* wrapped() noexcept override { return _wrapped.get(); }
+
+  private:
+    std::unique_ptr<TestState> _wrapped;
+};
+
 /// A guest that drives the host's `r` by handle index: make(v) -> handle, peek(handle), consume(handle)
 /// (moving the own to the host), drop(handle).
 constexpr auto Guest = std::string_view { R"((component
@@ -111,7 +123,8 @@ constexpr auto Guest = std::string_view { R"((component
 /// A store of Guest whose `r` is an object-backed type of Counter objects.
 struct Rig
 {
-    explicit Rig(ComponentLimits const& limits = {}):
+    explicit Rig(ComponentLimits const& limits = {},
+                 std::unique_ptr<IEmbedderState> state = std::make_unique<TestState>()):
         component { harness.load(isoline::component::runtime::testing::componentOfText(Guest)) }
     {
         require(linker.defineResource("r", type));
@@ -147,10 +160,8 @@ struct Rig
                 released.push_back(std::move(*taken));
                 return value;
             });
-        store = std::make_unique<ComponentStore>(harness.engine,
-                                                 harness.allocator,
-                                                 ComponentConfig { .limits = limits },
-                                                 std::make_unique<TestState>());
+        store = std::make_unique<ComponentStore>(
+            harness.engine, harness.allocator, ComponentConfig { .limits = limits }, std::move(state));
         instance = instanceOf(store->instantiate(component, linker));
     }
 
@@ -221,6 +232,15 @@ TEST_CASE("HostObjects.dropDestroysOnce")
     CHECK(rig.type.objects()->size() == 0);
     // A host resource type that is not object-backed has no objects.
     CHECK(rig.store->object(HostResourceType { "plain", nullptr }, rep) == nullptr);
+}
+
+TEST_CASE("HostObjects.wrappedStateFound")
+{
+    auto state = std::make_unique<TestState>();
+    auto const* const wrapped = state.get();
+    auto rig = Rig { ComponentLimits {}, std::make_unique<WrappingState>(std::move(state)) };
+    static_cast<void>(handleOf(rig.call<uint32_t(uint32_t)>("make", 5)));
+    CHECK(wrapped->calls == 1);
 }
 
 TEST_CASE("HostObjects.wrongTypeIsNull")

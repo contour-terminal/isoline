@@ -17,9 +17,14 @@ list(FILTER isolineWasiHttpHeaders INCLUDE REGEX "/generated/http/")
 
 add_library(isoline_wasi STATIC)
 add_library(isoline::wasi ALIAS isoline_wasi)
+# A finished blocking pool runs the work submitted to it on the submitting thread (BlockingExecutor.cpp,
+# runInline): a switch site (scripts/check-thread-local.py's SWITCH_SITES), never inlined.
+set_property(SOURCE BlockingExecutor.cpp APPEND PROPERTY COMPILE_DEFINITIONS "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 target_sources(isoline_wasi
     PRIVATE
+        BlockingExecutor.cpp
         CallRecorder.cpp
+        CommandRun.cpp
         NativeWasiServices.cpp
         StandardStreams.cpp
         StoreThread.cpp
@@ -50,7 +55,9 @@ target_sources(isoline_wasi
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            BlockingExecutor.hpp
             CallRecorder.hpp
+            CommandRun.hpp
             Grants.hpp
             HostBytes.hpp
             HostFailures.hpp

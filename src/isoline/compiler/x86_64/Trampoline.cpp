@@ -219,10 +219,20 @@ namespace
                                .frameBytes = roundUp(functionSlot + WordBytes) };
     }
 
+    /// Who reads the shadow-stack pointer into a frame buildTrampolineFrame() built.
+    enum class SlotSave : uint8_t
+    {
+        Deferred, ///< The typed entry, once its execution state says whether to (saveShadowStackPointer()).
+        Now,      ///< The frame itself, unconditionally: the entry trampoline's.
+    };
+
     /// Builds the entry trampoline's frame, which a typed entry's is too, so that one trap exit leaves both:
-    /// the host's registers of @p saves, and the shadow-stack pointer in the lowest word, where
-    /// entryStackPointer will point. Writes no argument register of either host convention.
-    void buildTrampolineFrame(Assembler& assembler, machine::CodeBuffer& buffer, HostSaves const& saves)
+    /// the host's registers of @p saves, and, where @p save says Now, the shadow-stack pointer in the lowest
+    /// word, where entryStackPointer will point. Writes no argument register of either host convention.
+    void buildTrampolineFrame(Assembler& assembler,
+                              machine::CodeBuffer& buffer,
+                              HostSaves const& saves,
+                              SlotSave save)
     {
         auto const floatArea = saves.floatAreaBytes();
         auto const pushed = WordBytes * static_cast<int64_t>(saves.general.size());
@@ -257,6 +267,8 @@ namespace
             buffer.recordUnwind(
                 UnwindOperation::SaveXmm128, std::to_underlying(reg), static_cast<uint32_t>(offset));
         }
+        if (save == SlotSave::Deferred)
+            return;
         // The shadow-stack pointer, read once into the frame's slot, which entryStackPointer will point at
         // (no push or allocation follows): 0 where shadow stacks are off, where rdsspq is a NOP
         // (ShadowStack.hpp). Its store goes through rsp, never through r15, which is still the caller's. rax
@@ -266,6 +278,30 @@ namespace
         assembler.emit(
             Mnemonic::Mov64MR,
             { at(Gpr::Rsp, static_cast<int64_t>(machine::SavedShadowStackPointerOffset)), gpr(Gpr::Rax) });
+    }
+
+    /// A typed entry's read of the shadow-stack pointer into the slot buildTrampolineFrame() left it
+    /// (SlotSave::Deferred), once r15 holds the execution state: the trampoline's save, its rdsspq skipped
+    /// where the state says the process runs on no shadow stack (compiler::ShadowStackSave::Skipped), whose
+    /// slot then holds the 0 rdsspq would have read. rdsspq is microcoded on Zen 5 even where shadow stacks
+    /// are off, about two cycles of every typed call; the compare is one load of a line the entry's caller
+    /// just wrote. rax is no argument register of either host convention, so no parameter is lost.
+    void saveShadowStackPointer(Assembler& assembler)
+    {
+        static_assert(std::to_underlying(ShadowStackSave::Skipped) == 0 && sizeof(ShadowStackSave) == 1,
+                      "the entry compares the save's byte with 0");
+        auto const rax = gpr(Gpr::Rax);
+        auto const skipped = assembler.label();
+        assembler.emit(Mnemonic::Xor32RR, { rax, rax });
+        assembler.emit(
+            Mnemonic::Cmp8MI,
+            { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::ShadowStackSave).offset)),
+              immediate(0) });
+        assembler.jumpTo(skipped, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Rdsspq, { rax });
+        assembler.bind(skipped);
+        assembler.emit(Mnemonic::Mov64MR,
+                       { at(Gpr::Rsp, static_cast<int64_t>(machine::SavedShadowStackPointerOffset)), rax });
     }
 
     /// Records where a fault resumes, @p resume, and where the trap exit resets rsp to, the frame's bottom,
@@ -307,7 +343,7 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     auto const saves = hostSavesOf(host, memory);
     auto const floatArea = saves.floatAreaBytes();
     auto const pushed = WordBytes * static_cast<int64_t>(saves.general.size());
-    buildTrampolineFrame(assembler, buffer, saves);
+    buildTrampolineFrame(assembler, buffer, saves, SlotSave::Now);
     // The parameters, where the host convention passed them: a register, or the caller's stack above the
     // return address and the saved rbp.
     auto const parameters = std::pmr::vector<Type>(EntryParameterTargets.size(), Type::Pointer, &memory);
@@ -752,13 +788,15 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     // Where the record is kept in KeptRecord across the call, the entry's exit gives the host its own back.
     auto const keepsRecord = direct && layout->result == TypedEntryResult::Cells;
     auto const area = direct ? int64_t { 0 } : static_cast<int64_t>(layout->areaBytes);
-    buildTrampolineFrame(assembler, buffer, saves);
-    // The record out of the argument registers, then the pinned registers from it.
+    buildTrampolineFrame(assembler, buffer, saves, SlotSave::Deferred);
+    // The record out of the argument registers, then the pinned registers from it, then the shadow-stack
+    // pointer as the state says, before anything can leave through the trap exit.
     auto const* record = std::get_if<PhysicalRegister>(layout->host.locations.data());
     Require(record != nullptr);
     emit(Mnemonic::Mov64RR, { gpr(EntryRecord), operandOf(*record) });
     emit(Mnemonic::Mov64RM, { gpr(Gpr::R15), recordAt(offsetof(TypedEntryRecord, state)) });
     emit(Mnemonic::Mov64RM, { gpr(Gpr::R14), recordAt(offsetof(TypedEntryRecord, context)) });
+    saveShadowStackPointer(assembler);
     auto const resume = assembler.label();
     recordEntry(assembler, resume, EntryFunction);
     auto const frame = TypedEntryArea { .layout = &*layout, .below = pushed + floatArea + area };

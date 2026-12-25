@@ -30,13 +30,18 @@ if(NOT TARGET core::base)
     # core-cpp finds or, with CORE_CPP_FETCH_DEPS, fetches through its own CPM row, built SYSTEM and with its
     # own warning set: never Isoline's -Werror or clang-tidy.
     set(CORE_CPP_WITH_TEXT ON)
+    if(ISOLINE_BINARY_ONLY)
+        # The module model needs core::base alone.
+        set(CORE_CPP_WITH_TEXT OFF)
+        set(CORE_CPP_INSTALL OFF)
+    endif()
     set(CORE_CPP_WITH_SYSTEMD OFF)
     set(CORE_CPP_FETCH_DEPS ${ISOLINE_FETCH_DEPS})
     # libunicode (0.10.0, for core::text) is a first-party Contour library that few distributions package
     # (Fedora does not): as Catch2 below, a default build fetches it through core-cpp's own CPM row when
     # find_package() does not find it, whatever ISOLINE_FETCH_DEPS says. The pin stays core-cpp's. Only
     # libunicode turns fetching on: core-cpp's other rows Isoline needs (Threads, OpenSSL) are never fetched.
-    if(NOT CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
+    if(CORE_CPP_WITH_TEXT AND NOT CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
         find_package(libunicode 0.10.0 QUIET)
         if(NOT libunicode_FOUND)
             message(STATUS "[isoline] libunicode: find_package(libunicode 0.10.0) did not find it; "
@@ -46,7 +51,7 @@ if(NOT TARGET core::base)
     endif()
     # A fetched libunicode generates its tables from Unicode data its configure downloads from www.unicode.org;
     # the copy scripts/fetch-tools.py pinned and cached is handed to it instead (cmake/IsolineUnicodeData.cmake).
-    if(CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
+    if(CORE_CPP_WITH_TEXT AND CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
         include(IsolineUnicodeData)
         isoline_use_pinned_unicode_data()
     endif()
@@ -55,10 +60,17 @@ if(NOT TARGET core::base)
     if(CORE_CPP_FETCH_DEPS)
         isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
     endif()
+    # The imported targets core-cpp's dependency rows find (Threads, OpenSSL in a TLS build) are made
+    # global: the shared C library's PIC twins (cmake/IsolinePicTwins.cmake), declared in src/isoline/c,
+    # link what core-cpp's libraries link, and an imported target is otherwise visible in the directory
+    # that found it alone. Isoline then finds none of core-cpp's dependencies a second time.
+    set(_isolineFindPackageTargetsGlobal "${CMAKE_FIND_PACKAGE_TARGETS_GLOBAL}")
+    set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL ON)
     # EXCLUDE_FROM_ALL builds only the core-cpp targets Isoline links; SYSTEM keeps its headers out
     # of Isoline's warning set.
     add_subdirectory("${PROJECT_SOURCE_DIR}/vendor/core-cpp" "${PROJECT_BINARY_DIR}/vendor/core-cpp"
                      SYSTEM EXCLUDE_FROM_ALL)
+    set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL "${_isolineFindPackageTargetsGlobal}")
     file(STRINGS "${PROJECT_SOURCE_DIR}/vendor/core-cpp/MANIFEST" _isolineCoreCppRef REGEX "^# ref ")
     string(REPLACE "# ref " "" _isolineCoreCppRef "${_isolineCoreCppRef}")
     message(STATUS "[isoline] core-cpp: vendored ${_isolineCoreCppRef} (vendor/core-cpp)")

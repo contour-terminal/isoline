@@ -24,7 +24,7 @@ include_guard(GLOBAL)
 set(ISOLINE_BUILD_IDENTITY_EXCLUSIONS
     "tests|a test exercises the engine, and is never linked into it|_test[.](cpp|cmake)$"
     "test-support|test helpers are linked into test binaries alone|(^|/)testing/"
-    "build-description|the build's flags are excluded on purpose (I9), and what a CMakeLists.txt lists is hashed through its targets|(^|/)CMakeLists[.]txt$"
+    "build-description|the build's flags are excluded on purpose (I9), and what a CMakeLists.txt or a Sources.cmake lists is hashed through its targets|(^|/)(CMakeLists[.]txt|Sources[.]cmake)$"
     "configure-template|a template is hashed through what it generates, which the identity lists with its target|[.]in$"
     "module-interface|a module interface unit re-exports a header set whose files are hashed, and compiles none of the engine's code|[.]cppm$"
     "reflection-checks|the reflection checks, built where reflection is native, read the libraries' headers and are linked into nothing|^src/isoline/meta/reflection/"
