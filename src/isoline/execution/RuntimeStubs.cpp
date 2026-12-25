@@ -892,7 +892,8 @@ std::expected<void, runtime::Abrupt> reenterChecked(ExecutionState& state,
         // Counted as the embedder's host call it is, so that an exception the call back throws is pinned
         // (HostContext::pinBorrowed()).
         auto const counted = runtime::HostCallCount { store };
-        auto host = runtime::HostContext { store, *call.record().executor, context->moduleInstance, &borrowed };
+        auto host =
+            runtime::HostContext { store, *call.record().executor, context->moduleInstance, &borrowed };
         return host.invoke(function, args, results);
     });
 }
