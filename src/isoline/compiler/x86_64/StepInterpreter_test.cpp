@@ -1844,3 +1844,11 @@ TEST_CASE("X86_64Steps.immediateFormsEmitTheOldCode")
          { "binaryImmediate", "multiplyImmediate", "shiftImmediate", "rotateImmediate", "addImmediate" })
         checkIntegerFamily(family);
 }
+
+TEST_CASE("X86_64Steps.compareEmitsTheOldCode")
+{
+    // The integer comparisons of two registers and of a register and a constant (imm8 at its edges, imm32
+    // past them), and the zero tests: cmp or test, setcc, movzx.
+    for (auto const family: { "compare", "compareImmediate" })
+        checkIntegerFamily(family);
+}
