@@ -98,8 +98,11 @@ unchanged, so every rare case keeps today's behaviour:
 | The host's floating-point control register holds the IEEE defaults | otherwise it must be switched and restored |
 | No argument is a reference | a reference must be checked against the store |
 
-Nested calls (a host function calling back into the guest) stay on the checked path here. Project 2 takes them up,
-since they arise from guest-to-host calls.
+Nested calls (a host function calling back into the guest) are refused by this lane. A re-entry callable's call back
+(`TypedCall::call(ReentryContext&, …)`) takes a second one, the **re-entry lane** (typed-host-functions.md, "Milestone
+2: nested calls"), which runs the same generated entry on the budget the calling compiled code still holds, and carries
+the depth, the stack floor and the roots over from the invocation around it instead of starting them. A call back it
+refuses, and every other nested call, takes the checked call, unchanged.
 
 **The main thread on macOS and FreeBSD.** macOS maps the main thread's whole stack when the process starts, and
 `pthread_get_stacksize_np()` keeps answering that size whatever `RLIMIT_STACK` becomes, so the checked call already
