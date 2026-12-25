@@ -2035,14 +2035,11 @@ namespace
                 case EmitterKind::LogicalImmediate:
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
-                case EmitterKind::Multiply:
                 case EmitterKind::CarryChain:
                 case EmitterKind::WideProduct:
                 case EmitterKind::ShiftImmediate:
                 case EmitterKind::RotateLeft:
                 case EmitterKind::RotateImmediate:
-                case EmitterKind::Move:
-                case EmitterKind::Extend:
                 case EmitterKind::Divide:
                 case EmitterKind::Remainder:
                 case EmitterKind::DivideByConstant:
@@ -3904,13 +3901,6 @@ namespace
                 return;
             case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
             case EmitterKind::MultiplyAccumulate: emitMultiplyAccumulate(index, emitter, operands); return;
-            case EmitterKind::Multiply:
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[0]),
-                               use(operands[1]),
-                               zeroRegister(machine::OperandRole::Use) });
-                return;
             case EmitterKind::CarryChain: emitCarryChain(index, emitter, operands); return;
             case EmitterKind::WideProduct: {
                 // Both factors are read again by the high half's instruction, so the low result's register
@@ -3963,19 +3953,6 @@ namespace
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)), use(operands[0]), _writer.use(negated) });
             }
-                return;
-            case EmitterKind::Move:
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               zeroRegister(machine::OperandRole::Use),
-                               use(operands[0]) });
-                return;
-            case EmitterKind::Extend:
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[0]),
-                               immediate(0),
-                               immediate(emitter.parameter) });
                 return;
             case EmitterKind::Divide:
             case EmitterKind::Remainder: {

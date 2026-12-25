@@ -469,7 +469,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::WideProduct: return { { form }, { alternate } };
         case EmitterKind::PopulationCount:
             return { { form }, { "CntEightBytes" }, { "AddvEightBytes" }, { "FmovWS" } };
-        case EmitterKind::Multiply: return { { form } };
         case EmitterKind::Divide: return { { "TrapIfZero" }, { form } };
         case EmitterKind::Remainder: return { { "TrapIfZero" }, { form }, { alternate } };
         case EmitterKind::DivideByConstant:
@@ -762,7 +761,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
                 emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
         case EmitterKind::VectorShiftImmediate:
             return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
-        case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
         case EmitterKind::Divide:
             return emitters::divide(
                 emitter.form, static_cast<isoline::compiler::arm64::DivisionOverflow>(emitter.parameter));

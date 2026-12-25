@@ -214,15 +214,12 @@ enum class EmitterKind : uint8_t
     LogicalImmediate,    ///< A register and a bit mask: form.
     ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
     MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
-    Multiply,            ///< madd (form) with the zero register as its addend.
     CarryChain,          ///< adds or subs (form) of the low halves, adc or sbc (alternate) of the high.
     WideProduct,         ///< madd (form) of the zero register, then umulh or smulh (alternate).
     ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
     RotateLeft,          ///< The amount negated, then a rotate right (form).
     RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
                          ///< parameter's direction (rotl by k is ror by (width − k) mod width).
-    Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
-    Extend,              ///< A bitfield move (form) of bits 0 … parameter.
     Divide,    ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
     Remainder, ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
     /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
@@ -452,12 +449,6 @@ namespace emitters
                           .parameter = static_cast<uint8_t>(direction) };
     }
 
-    /// An Extend of bitfield move @p form, of bits 0 … @p topBit.
-    constexpr Emission extend(Mnemonic form, uint8_t topBit) noexcept
-    {
-        return Emission { .kind = EmitterKind::Extend, .form = form, .parameter = topBit };
-    }
-
     /// A Divide by @p form (sdiv or udiv), checking @p overflow.
     constexpr Emission divide(Mnemonic form, DivisionOverflow overflow) noexcept
     {
@@ -678,18 +669,22 @@ inline constexpr auto AlwaysWWrittenI32Operations = std::to_array<intermediate::
     intermediate::Operation::I32WrapI64,
 });
 
-static_assert(std::ranges::all_of(
-                  SelectionTable,
-                  [](SelectionRow const& row) {
-                      return row.root != intermediate::Operation::I32WrapI64
-                             || (row.emitter.kind == EmitterKind::Move && row.emitter.form == Mnemonic::OrrW)
-                             || (row.pattern == Pattern::NarrowI64Operand
-                                 && row.emitter.kind == EmitterKind::Steps
-                                 && stepRow(static_cast<StepRowId>(row.emitter.parameter)).used().front().kind
-                                        == machine::StepKind::Bind);
-                  }),
-              "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move, or keep an operand "
-              "known below 2^32 in its register");
+static_assert(
+    std::ranges::all_of(SelectionTable,
+                        [](SelectionRow const& row) {
+                            if (row.root != intermediate::Operation::I32WrapI64)
+                                return true;
+                            if (row.emitter.kind != EmitterKind::Steps)
+                                return false;
+                            auto const& first =
+                                stepRow(static_cast<StepRowId>(row.emitter.parameter)).used().front();
+                            return (first.kind == machine::StepKind::Instruction
+                                    && first.form == std::to_underlying(Mnemonic::OrrW))
+                                   || (row.pattern == Pattern::NarrowI64Operand
+                                       && first.kind == machine::StepKind::Bind);
+                        }),
+    "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move, or keep an operand "
+    "known below 2^32 in its register");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics

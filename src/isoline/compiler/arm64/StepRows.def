@@ -44,3 +44,38 @@ ISOLINE_ARM64_STEP_ROW(I64Const, constant({ def(Result), immediateOf(0, Immediat
 ISOLINE_ARM64_STEP_ROW(I32WrapI64Narrow, bind({ def(Result), use(Operand0) }))
 ISOLINE_ARM64_STEP_ROW(I64ExtendZeroExtendedI32U, bind({ def(Result), use(Operand0) }))
 
+// One instruction of the operands' registers.
+ISOLINE_ARM64_STEP_ROW(I32Clz, instruction(ClzW, { def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I32Sub, instruction(SubW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32Mul, instruction(MaddW, { def(Result), use(Operand0), use(Operand1), use(Zero) }))
+ISOLINE_ARM64_STEP_ROW(I32And, instruction(AndW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32Or, instruction(OrrW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32Xor, instruction(EorW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32Shl, instruction(LslvW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32ShrS, instruction(AsrvW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32ShrU, instruction(LsrvW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I32Rotr, instruction(RorvW, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Clz, instruction(ClzX, { def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I64Add, instruction(AddX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Sub, instruction(SubX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Mul, instruction(MaddX, { def(Result), use(Operand0), use(Operand1), use(Zero) }))
+ISOLINE_ARM64_STEP_ROW(I64And, instruction(AndX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Or, instruction(OrrX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Xor, instruction(EorX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Shl, instruction(LslvX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64ShrS, instruction(AsrvX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64ShrU, instruction(LsrvX, { def(Result), use(Operand0), use(Operand1) }))
+ISOLINE_ARM64_STEP_ROW(I64Rotr, instruction(RorvX, { def(Result), use(Operand0), use(Operand1) }))
+
+// A move of the low word (orr w, wzr, w), which zero-extends it.
+ISOLINE_ARM64_STEP_ROW(I32WrapI64, instruction(OrrW, { def(Result), use(Zero), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I64ExtendI32U, instruction(OrrW, { def(Result), use(Zero), use(Operand0) }))
+
+// A sign extension from the top bit k: sbfm #0, #k.
+ISOLINE_ARM64_STEP_ROW(I64ExtendI32S, instruction(SbfmX, { def(Result), use(Operand0), imm(0), imm(31) }))
+ISOLINE_ARM64_STEP_ROW(I32Extend8S, instruction(SbfmW, { def(Result), use(Operand0), imm(0), imm(7) }))
+ISOLINE_ARM64_STEP_ROW(I32Extend16S, instruction(SbfmW, { def(Result), use(Operand0), imm(0), imm(15) }))
+ISOLINE_ARM64_STEP_ROW(I64Extend8S, instruction(SbfmX, { def(Result), use(Operand0), imm(0), imm(7) }))
+ISOLINE_ARM64_STEP_ROW(I64Extend16S, instruction(SbfmX, { def(Result), use(Operand0), imm(0), imm(15) }))
+ISOLINE_ARM64_STEP_ROW(I64Extend32S, instruction(SbfmX, { def(Result), use(Operand0), imm(0), imm(31) }))
+
