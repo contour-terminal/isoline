@@ -1257,6 +1257,27 @@ constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
     { isoline::compiler::x86_64::Sequence::CanonicalizeNan, "float minima, maxima and signs" },
 });
 
+/// A row of StepRows.def that was a lowering sequence until it became steps (#536), and the weight probe that
+/// measures it: a selection's code grows past its opcode's look as the sequence's did.
+struct StepRowProbe
+{
+    isoline::compiler::x86_64::StepRowId row; ///< The row.
+    std::string_view probe;                   ///< The name of the probe whose piece lowers to it.
+};
+
+/// The step rows of the sequences that became steps, each with its sequence's probe; a probe's piece reaches
+/// the width it computes (all of them at least one).
+constexpr auto StepRowProbes = std::to_array<StepRowProbe>({
+    { isoline::compiler::x86_64::StepRowId::ClzBaseline32, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::StepRowId::CtzBaseline64, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::StepRowId::DivSigned64, "trapping conversions and divisions" },
+    { isoline::compiler::x86_64::StepRowId::RemSigned32, "signed remainders and unsigned divisions" },
+    { isoline::compiler::x86_64::StepRowId::DivUnsigned64, "signed remainders and unsigned divisions" },
+    { isoline::compiler::x86_64::StepRowId::RemUnsigned32, "remainders and saturating conversions" },
+    { isoline::compiler::x86_64::StepRowId::DivUnsignedConst, "unsigned divisions by constants" },
+    { isoline::compiler::x86_64::StepRowId::RemUnsignedConst, "unsigned divisions by constants" },
+});
+
 /// Whether SequenceProbes holds one row per Sequence, at its enumerator's index.
 [[nodiscard]] consteval bool sequenceProbesAreComplete() noexcept
 {
@@ -1388,25 +1409,24 @@ constexpr auto ProbeCopies = std::to_array<std::size_t>({ 0, 1, 2, 3 });
 
 TEST_CASE("Hostile.everyWeightProbeReachesItsSequences")
 {
-    // The probe a lowering sequence names (SequenceProbes) selects it, once per copy of its piece: a second
-    // and a third copy each add the sequence's selections, as many as the second did, in Production or in
-    // Deterministic mode (where CanonicalizeNan is). A probe that lowered otherwise, on a CPU feature or a
-    // pattern of its own, would measure some other code; one whose copies the passes remove (a result
-    // nothing reads) would measure one copy's code against all copies' units.
+    // The probe a lowering sequence names (SequenceProbes), or a step row that was one (StepRowProbes),
+    // selects it, once per copy of its piece: a second and a third copy each add the sequence's selections,
+    // as many as the second did, in Production or in Deterministic mode (where CanonicalizeNan is). A probe
+    // that lowered otherwise, on a CPU feature or a pattern of its own, would measure some other code; one
+    // whose copies the passes remove (a result nothing reads) would measure one copy's code against all
+    // copies' units.
     using isoline::compiler::x86_64::EmitterKind;
     using isoline::compiler::x86_64::SelectionTable;
-    for (auto const& row: SequenceProbes)
-    {
-        INFO(row.probe);
-        auto const probe = std::ranges::find(weightProbes(), row.probe, &WeightProbe::name);
+    auto const checkReaches = [](std::string_view probeName, EmitterKind kind, uint16_t parameter) {
+        INFO(probeName);
+        auto const probe = std::ranges::find(weightProbes(), probeName, &WeightProbe::name);
         REQUIRE(probe != weightProbes().end());
         auto sequenceHits = std::array<uint64_t, ProbeCopies.size()> {};
         for (auto const [index, copies]: core::views::enumerate(ProbeCopies))
         {
             auto const hits = selectionHitsOf(*probe, copies);
             for (auto const& selection: SelectionTable)
-                if (selection.emitter.kind == EmitterKind::Sequence
-                    && selection.emitter.parameter == std::to_underlying(row.sequence))
+                if (selection.emitter.kind == kind && selection.emitter.parameter == parameter)
                     sequenceHits[index] += hits[static_cast<std::size_t>(selection.row)];
         }
         auto const perCopy = sequenceHits[2] - sequenceHits[1];
@@ -1414,6 +1434,13 @@ TEST_CASE("Hostile.everyWeightProbeReachesItsSequences")
         CHECK(sequenceHits[1] - sequenceHits[0] >= perCopy);
         for (auto const copy: std::views::iota(std::size_t { 3 }, ProbeCopies.size()))
             CHECK(sequenceHits[copy] - sequenceHits[copy - 1] == perCopy);
+    };
+    for (auto const& row: SequenceProbes)
+        checkReaches(row.probe, EmitterKind::Sequence, std::to_underlying(row.sequence));
+    for (auto const& row: StepRowProbes)
+    {
+        INFO(isoline::compiler::x86_64::StepRowTable[std::to_underlying(row.row)].name);
+        checkReaches(row.probe, EmitterKind::Steps, std::to_underlying(row.row));
     }
 }
 
@@ -1481,11 +1508,16 @@ TEST_CASE("Hostile.everyLoweringSequenceHasAWeightProbe")
     // A lowering sequence nothing measures would reserve as its opcodes' class, Plain by default, whatever it
     // costs: each names a probe of the weight column (SequenceProbes, complete by its static_assert), and the
     // probe is there.
+    auto probes = std::vector<std::string_view> {};
     for (auto const& row: SequenceProbes)
+        probes.push_back(row.probe);
+    for (auto const& row: StepRowProbes)
+        probes.push_back(row.probe);
+    for (auto const name: probes)
     {
-        INFO(row.probe);
+        INFO(name);
         CHECK(std::ranges::any_of(weightProbes(),
-                                  [&](WeightProbe const& probe) { return probe.name == row.probe; }));
+                                  [&](WeightProbe const& probe) { return probe.name == name; }));
     }
 }
 
