@@ -3026,7 +3026,7 @@ namespace
         }
         void emitVectorChoice(SelectionRow const& row, uint32_t index);
         void emitShuffle(uint32_t index);
-        void emitVectorStub(SelectionRow const& row, uint32_t index);
+        void emitFusedMultiplyAddStub(SelectionRow const& row, uint32_t index);
         /// The stub call of StubRows.def's @p row for the instruction at @p index (#528's E6): its words in
         /// order (machine::stubWordRegisters()), callStub(), and the instruction's result the stub's value
         /// where the row says.
@@ -3114,11 +3114,7 @@ namespace
         if (kind == EmitterKind::Steps)
             emitStepRow(row, index);
         else if (kind == EmitterKind::StubCall)
-        {
-            // uncovered-begin(stub-row-none-yet)
             emitStubCall(static_cast<StubRowId>(row.emitter.parameter), index);
-            // uncovered-end(stub-row-none-yet)
-        }
         else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
             emitAggregate(row, index);
         else if (kind <= EmitterKind::CanonicalizeNanVector)
@@ -3501,8 +3497,7 @@ namespace
         {
             case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::SwizzleStub:
-            case EmitterKind::FusedMultiplyAddStub: emitVectorStub(row, index); return;
+            case EmitterKind::FusedMultiplyAddStub: emitFusedMultiplyAddStub(row, index); return;
             case EmitterKind::Load: {
                 auto const size = static_cast<uint8_t>(immediates[1]);
                 auto const extension = static_cast<intermediate::Extension>(immediates[2]);
@@ -4210,43 +4205,62 @@ namespace
                shuffleWords(_writer, encoding, lanes, { registerOf(operands[0]), registerOf(operands[1]) }));
     }
 
-    // uncovered-begin(stub-row-none-yet)
     void FunctionSelection::emitStubCall(StubRowId row, uint32_t index)
     {
         auto const& stub = stubRow(row);
         auto const operands = operandsOf(index);
-        auto const words = machine::stubWordRegisters<VirtualRegister>(
-            stub,
-            immediatesOf(index),
-            [&](uint8_t operand) { return registerOf(operands[operand]); },
-            [&](uint64_t value) { return materializeInteger(_writer, IntegerWidth::Bits64, value); });
-        auto const value = callStub(
-            _writer, _conventions, stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
-        if (stub.result == machine::StubResult::Value)
-            define(index, value);
-    }
-    // uncovered-end(stub-row-none-yet)
-
-    /// A vector operation through a stub per 64-bit half (EmitterKind::FusedMultiplyAddStub, SwizzleStub):
-    /// fusedMultiplyAddStub() of the row's operation, or swizzleStub().
-    void FunctionSelection::emitVectorStub(SelectionRow const& row, uint32_t index)
-    {
-        auto const operands = operandsOf(index);
-        auto const encoding = vectorEncodingFor(_features);
-        if (row.emitter.kind == EmitterKind::FusedMultiplyAddStub)
+        auto const immediates = immediatesOf(index);
+        auto const operandRegister = [&](uint8_t operand) {
+            return registerOf(operands[operand]);
+        };
+        auto const materialize = [&](uint64_t value) {
+            return materializeInteger(_writer, IntegerWidth::Bits64, value);
+        };
+        if (stub.result != machine::StubResult::Halves)
         {
-            define(index,
-                   fusedMultiplyAddStub(
-                       _writer,
-                       _conventions,
-                       encoding,
-                       static_cast<FusedMultiplyAddOperation>(row.emitter.parameter),
-                       { registerOf(operands[0]), registerOf(operands[1]), registerOf(operands[2]) }));
+            auto const words =
+                machine::stubWordRegisters<VirtualRegister>(stub, immediates, operandRegister, materialize);
+            auto const value = callStub(
+                _writer, _conventions, stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
+            if (stub.result == machine::StubResult::Value)
+                define(index, value);
             return;
         }
-        define(
-            index,
-            swizzleStub(_writer, _conventions, encoding, registerOf(operands[0]), registerOf(operands[1])));
+        // Each v128 operand a word names split into its halves, in the order the words first name them; then
+        // a call per half, and its two values joined.
+        auto halves = std::array<std::array<VirtualRegister, 2>, StubRowOperands> {};
+        auto split = std::array<bool, StubRowOperands> {};
+        for (auto const& word: stub.used())
+            if (machine::isHalfWord(word.kind) && !std::exchange(split[word.index], true))
+                halves[word.index] = vectorHalvesOf(_writer, operandRegister(word.index));
+        auto results = std::array<VirtualRegister, 2> {};
+        for (auto const half: { uint8_t { 0 }, uint8_t { 1 } })
+        {
+            auto const words = machine::stubWordRegistersOf<VirtualRegister>(
+                stub,
+                half,
+                immediates,
+                operandRegister,
+                [&](uint8_t operand, uint8_t which) { return halves[operand][which]; },
+                materialize);
+            results[half] = callStub(
+                _writer, _conventions, stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
+        }
+        define(index, joinedHalves(_writer, vectorEncodingFor(_features), results));
+    }
+
+    /// A relaxed fused multiply-add below the FMA tier (EmitterKind::FusedMultiplyAddStub):
+    /// fusedMultiplyAddStub() of the row's operation.
+    void FunctionSelection::emitFusedMultiplyAddStub(SelectionRow const& row, uint32_t index)
+    {
+        auto const operands = operandsOf(index);
+        define(index,
+               fusedMultiplyAddStub(
+                   _writer,
+                   _conventions,
+                   vectorEncodingFor(_features),
+                   static_cast<FusedMultiplyAddOperation>(row.emitter.parameter),
+                   { registerOf(operands[0]), registerOf(operands[1]), registerOf(operands[2]) }));
     }
 } // namespace
 

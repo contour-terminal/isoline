@@ -328,9 +328,6 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    /// i8x16.swizzle without SSSE3, which has no byte permutation: the VectorSwizzle stub per 64-bit half of
-    /// the indices (D10: an SSE2 fallback may be a stub).
-    SwizzleStub,
     /// A relaxed fused multiply-add below the FMA tier (P5b D14, ruled 2026-12-11): the
     /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
     FusedMultiplyAddStub,

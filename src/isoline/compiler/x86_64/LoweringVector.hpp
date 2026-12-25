@@ -44,6 +44,19 @@ namespace isoline::compiler::x86_64
                                                     ShuffleLanes const& lanes,
                                                     std::array<machine::VirtualRegister, 2> operands);
 
+/// The two 64-bit halves of @p vector in General registers, the low first: movq, and movq of pshufd's high
+/// half (a StubResult::Halves stub row's words).
+/// @return The low half's register, then the high half's.
+[[nodiscard]] std::array<machine::VirtualRegister, 2> vectorHalvesOf(Writer const& writer,
+                                                                     machine::VirtualRegister vector);
+
+/// The v128 of @p halves, the low first: movq of each, and punpcklqdq (its VEX form in @p encoding's), as a
+/// StubResult::Halves stub row's result is made.
+/// @return The vector.
+[[nodiscard]] machine::VirtualRegister joinedHalves(Writer const& writer,
+                                                    VectorEncoding encoding,
+                                                    std::array<machine::VirtualRegister, 2> halves);
+
 /// The relaxed fused multiply-add @p operation of @p operands (a, b and c) through the VectorFusedMultiplyAdd
 /// stub, one call per 64-bit half: each operand's half into a General register (movq; pshufd of the high
 /// half first), the stub of the operation and the three halves, and the result's two halves joined (movq,
@@ -54,15 +67,6 @@ namespace isoline::compiler::x86_64
                                                             VectorEncoding encoding,
                                                             FusedMultiplyAddOperation operation,
                                                             std::array<machine::VirtualRegister, 3> operands);
-
-/// i8x16.swizzle of @p vector by @p indices through the VectorSwizzle stub, one call per 64-bit half of the
-/// indices, each given the vector's two halves; the result's halves joined as fusedMultiplyAddStub()'s.
-/// @return The result.
-[[nodiscard]] machine::VirtualRegister swizzleStub(Writer const& writer,
-                                                   CallConventions const& conventions,
-                                                   VectorEncoding encoding,
-                                                   machine::VirtualRegister vector,
-                                                   machine::VirtualRegister indices);
 
 /// An operation of a bitwise tree that one vpternlogd computes (P5b Decision D23's ternary-logic fusion):
 /// Wasm's bitwise v128 operations.

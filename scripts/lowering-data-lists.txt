@@ -482,9 +482,6 @@ x86_64:I64TruncSatF32S
 x86_64:I64TruncSatF32U
 x86_64:I64TruncSatF64S
 x86_64:I64TruncSatF64U
-x86_64:I8x16RelaxedSwizzle
-x86_64:I8x16RelaxedSwizzleProduction
-x86_64:I8x16Swizzle
 x86_64:InterruptFlagAddress
 x86_64:Jump
 x86_64:LeaveFrame

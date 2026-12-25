@@ -30,7 +30,23 @@ enum class StubWordKind : uint8_t
     Operand,   ///< The instruction's operand `index`, its register as it is.
     Immediate, ///< The instruction's immediate `index`, materialized.
     Constant,  ///< The constant `value`, materialized.
+    /// The low 64-bit half of the instruction's v128 operand `index`, in a General register: a word of a
+    /// StubResult::Halves row only.
+    OperandLow,
+    /// The high 64-bit half of the instruction's v128 operand `index`, in a General register: a word of a
+    /// StubResult::Halves row only.
+    OperandHigh,
+    /// The half of the instruction's v128 operand `index` the call is for, in a General register: its low
+    /// half in the first call, its high half in the second; a word of a StubResult::Halves row only.
+    OperandHalf,
 };
+
+/// @return Whether a word of @p kind passes a 64-bit half of a v128 operand.
+[[nodiscard]] constexpr bool isHalfWord(StubWordKind kind) noexcept
+{
+    return kind == StubWordKind::OperandLow || kind == StubWordKind::OperandHigh
+           || kind == StubWordKind::OperandHalf;
+}
 
 /// One word a stub call passes.
 struct StubWord
@@ -45,6 +61,10 @@ enum class StubResult : uint8_t
 {
     None,  ///< Nothing: the instruction has no result.
     Value, ///< The instruction's result.
+    /// The instruction's v128 result, made one 64-bit half per call: the stub is called twice, for the low
+    /// half and then the high one, after every v128 operand a word names was split into its halves (in the
+    /// order the words first name them), and the two values are joined (D10's SSE2 fallback by a stub).
+    Halves,
 };
 
 /// The most words one stub call passes.
@@ -93,6 +113,24 @@ namespace stubWords
     {
         return { .kind = StubWordKind::Constant, .value = value };
     }
+
+    /// The low half of the instruction's v128 operand @p index.
+    [[nodiscard]] constexpr StubWord operandLow(uint8_t index) noexcept
+    {
+        return { .kind = StubWordKind::OperandLow, .index = index };
+    }
+
+    /// The high half of the instruction's v128 operand @p index.
+    [[nodiscard]] constexpr StubWord operandHigh(uint8_t index) noexcept
+    {
+        return { .kind = StubWordKind::OperandHigh, .index = index };
+    }
+
+    /// The half of the instruction's v128 operand @p index the call is for.
+    [[nodiscard]] constexpr StubWord operandHalf(uint8_t index) noexcept
+    {
+        return { .kind = StubWordKind::OperandHalf, .index = index };
+    }
 } // namespace stubWords
 
 /// The row @p name: a call of @p stub passing @p words, its parameter @p parameter, its value @p result.
@@ -111,7 +149,8 @@ namespace stubWords
 }
 
 /// @return Whether @p row is well formed: at most MaxStubWords words, each operand and immediate index one of
-///         the at most @p operands operands and @p immediates immediates an instruction has.
+///         the at most @p operands operands and @p immediates immediates an instruction has, and a half word
+///         in a StubResult::Halves row only.
 [[nodiscard]] constexpr bool isWellFormed(StubCallRow const& row,
                                           std::size_t operands,
                                           std::size_t immediates) noexcept
@@ -120,7 +159,9 @@ namespace stubWords
         return false;
     for (auto const& word: row.used())
     {
-        if (word.kind == StubWordKind::Operand && word.index >= operands)
+        if (isHalfWord(word.kind) && row.result != StubResult::Halves)
+            return false;
+        if ((word.kind == StubWordKind::Operand || isHalfWord(word.kind)) && word.index >= operands)
             return false;
         if (word.kind == StubWordKind::Immediate && word.index >= immediates)
             return false;
@@ -128,8 +169,50 @@ namespace stubWords
     return true;
 }
 
-/// The registers of @p row's words, in order: an Operand's by @p operandRegister, every other word's value
-/// materialized by @p materialize, each at its word's turn, so that the Writer calls follow the row.
+/// The registers of @p row's words for its call @p half, in order: an Operand's by @p operandRegister, a half
+/// word's by @p halfRegister, every other word's value materialized by @p materialize, each at its word's
+/// turn, so that the Writer calls follow the row.
+/// @tparam Register The target's register type.
+/// @param row The row.
+/// @param half The call: 0, or 1 for a StubResult::Halves row's second.
+/// @param immediates The instruction's immediates.
+/// @param operandRegister From an operand's index to its register.
+/// @param halfRegister From an operand's index and a half (0 the low, 1 the high) to the register that holds
+///        that half of it.
+/// @param materialize From a 64-bit value to a new register holding it.
+/// @return The words' registers; the first row.count of them.
+template <typename Register, typename OperandRegister, typename HalfRegister, typename Materialize>
+[[nodiscard]] std::array<Register, MaxStubWords> stubWordRegistersOf(StubCallRow const& row,
+                                                                     uint8_t half,
+                                                                     std::span<uint64_t const> immediates,
+                                                                     OperandRegister operandRegister,
+                                                                     HalfRegister halfRegister,
+                                                                     Materialize materialize)
+{
+    auto registers = std::array<Register, MaxStubWords> {};
+    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { row.count }))
+    {
+        auto const& word = row.words[position];
+        switch (word.kind)
+        {
+            case StubWordKind::Operand: registers[position] = operandRegister(word.index); break;
+            case StubWordKind::Parameter: registers[position] = materialize(row.parameter); break;
+            case StubWordKind::Immediate: registers[position] = materialize(immediates[word.index]); break;
+            case StubWordKind::Constant: registers[position] = materialize(word.value); break;
+            case StubWordKind::OperandLow:
+                registers[position] = halfRegister(word.index, uint8_t { 0 });
+                break;
+            case StubWordKind::OperandHigh:
+                registers[position] = halfRegister(word.index, uint8_t { 1 });
+                break;
+            case StubWordKind::OperandHalf: registers[position] = halfRegister(word.index, half); break;
+        }
+    }
+    return registers;
+}
+
+/// The registers of @p row's words, in order, for a row of no half word (isWellFormed() keeps them to
+/// StubResult::Halves rows): stubWordRegistersOf() of its one call.
 /// @tparam Register The target's register type.
 /// @param row The row.
 /// @param immediates The instruction's immediates.
@@ -142,19 +225,14 @@ template <typename Register, typename OperandRegister, typename Materialize>
                                                                    OperandRegister operandRegister,
                                                                    Materialize materialize)
 {
-    auto registers = std::array<Register, MaxStubWords> {};
-    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { row.count }))
-    {
-        auto const& word = row.words[position];
-        switch (word.kind)
-        {
-            case StubWordKind::Operand: registers[position] = operandRegister(word.index); break;
-            case StubWordKind::Parameter: registers[position] = materialize(row.parameter); break;
-            case StubWordKind::Immediate: registers[position] = materialize(immediates[word.index]); break;
-            case StubWordKind::Constant: registers[position] = materialize(word.value); break;
-        }
-    }
-    return registers;
+    // A row of no half word never asks for a half: the operand's own register stands in, unreached.
+    return stubWordRegistersOf<Register>(
+        row,
+        uint8_t { 0 },
+        immediates,
+        operandRegister,
+        [&](uint8_t operand, uint8_t) { return operandRegister(operand); },
+        materialize);
 }
 
 } // namespace isoline::compiler::machine

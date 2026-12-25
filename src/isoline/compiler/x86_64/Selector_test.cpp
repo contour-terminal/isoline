@@ -2344,6 +2344,7 @@ std::vector<Emission> emissionsAtRunTime()
     using namespace isoline::compiler::x86_64::emitters;
     using isoline::compiler::x86_64::EmitterKind;
     using isoline::compiler::x86_64::StepRowId;
+    using isoline::compiler::x86_64::StubRowId;
     using enum isoline::compiler::x86_64::EmitterKind;
     using enum isoline::compiler::x86_64::ConditionCode;
     using enum isoline::compiler::x86_64::Sequence;

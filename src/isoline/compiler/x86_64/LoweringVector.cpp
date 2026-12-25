@@ -134,42 +134,38 @@ VirtualRegister shuffleWords(Writer const& writer,
     return result;
 }
 
+std::array<VirtualRegister, 2> vectorHalvesOf(Writer const& writer, VirtualRegister vector)
+{
+    auto const low = writer.general();
+    writer.emit(Mnemonic::MovqRX, { writer.def(low), writer.use(vector) });
+    auto const shuffled = writer.wide();
+    writer.emit(Mnemonic::PshufdRRI, { writer.def(shuffled), writer.use(vector), immediate(0xEE) });
+    auto const high = writer.general();
+    writer.emit(Mnemonic::MovqRX, { writer.def(high), writer.use(shuffled) });
+    return { low, high };
+}
+
+VirtualRegister joinedHalves(Writer const& writer,
+                             VectorEncoding encoding,
+                             std::array<VirtualRegister, 2> halves)
+{
+    auto const low = writer.wide();
+    writer.emit(Mnemonic::MovqXR, { writer.def(low), writer.use(halves[0]) });
+    auto const high = writer.wide();
+    writer.emit(Mnemonic::MovqXR, { writer.def(high), writer.use(halves[1]) });
+    auto const result = writer.wide();
+    if (encoding == VectorEncoding::Legacy)
+    {
+        writer.emit(Mnemonic::MovapsRR, { writer.def(result), writer.use(low) });
+        writer.emit(Mnemonic::PunpcklqdqRR, { writer.useDef(result), writer.use(high) });
+    }
+    else
+        writer.emit(Mnemonic::VpunpcklqdqRRR, { writer.def(result), writer.use(low), writer.use(high) });
+    return result;
+}
+
 namespace
 {
-    /// The two 64-bit halves of @p vector in General registers, the low first: movq, and movq of pshufd's
-    /// high half.
-    [[nodiscard]] std::array<VirtualRegister, 2> halvesOf(Writer const& writer, VirtualRegister vector)
-    {
-        auto const low = writer.general();
-        writer.emit(Mnemonic::MovqRX, { writer.def(low), writer.use(vector) });
-        auto const shuffled = writer.wide();
-        writer.emit(Mnemonic::PshufdRRI, { writer.def(shuffled), writer.use(vector), immediate(0xEE) });
-        auto const high = writer.general();
-        writer.emit(Mnemonic::MovqRX, { writer.def(high), writer.use(shuffled) });
-        return { low, high };
-    }
-
-    /// The vector of halves @p halves, the low first: movq of each, punpcklqdq (its VEX form in @p
-    /// encoding's).
-    [[nodiscard]] VirtualRegister joined(Writer const& writer,
-                                         VectorEncoding encoding,
-                                         std::array<VirtualRegister, 2> halves)
-    {
-        auto const low = writer.wide();
-        writer.emit(Mnemonic::MovqXR, { writer.def(low), writer.use(halves[0]) });
-        auto const high = writer.wide();
-        writer.emit(Mnemonic::MovqXR, { writer.def(high), writer.use(halves[1]) });
-        auto const result = writer.wide();
-        if (encoding == VectorEncoding::Legacy)
-        {
-            writer.emit(Mnemonic::MovapsRR, { writer.def(result), writer.use(low) });
-            writer.emit(Mnemonic::PunpcklqdqRR, { writer.useDef(result), writer.use(high) });
-        }
-        else
-            writer.emit(Mnemonic::VpunpcklqdqRRR, { writer.def(result), writer.use(low), writer.use(high) });
-        return result;
-    }
-
     /// The vector of @p stub called once per 64-bit half, the low first, on the words @p wordsOf gives for
     /// that half (a callable of the half's index), joined back (D10's SSE2 fallback by a stub).
     template <typename WordsOf>
@@ -182,7 +178,7 @@ namespace
         auto results = std::array<VirtualRegister, 2> {};
         for (auto const half: { std::size_t { 0 }, std::size_t { 1 } })
             results[half] = callStub(writer, conventions, stub, wordsOf(half));
-        return joined(writer, encoding, results);
+        return joinedHalves(writer, encoding, results);
     }
 } // namespace
 
@@ -192,28 +188,15 @@ VirtualRegister fusedMultiplyAddStub(Writer const& writer,
                                      FusedMultiplyAddOperation operation,
                                      std::array<VirtualRegister, 3> operands)
 {
-    auto const a = halvesOf(writer, operands[0]);
-    auto const b = halvesOf(writer, operands[1]);
-    auto const c = halvesOf(writer, operands[2]);
+    auto const a = vectorHalvesOf(writer, operands[0]);
+    auto const b = vectorHalvesOf(writer, operands[1]);
+    auto const c = vectorHalvesOf(writer, operands[2]);
     return stubPerHalf(
         writer, conventions, encoding, RuntimeStub::VectorFusedMultiplyAdd, [&](std::size_t half) {
             auto const selected =
                 materializeInteger(writer, IntegerWidth::Bits32, std::to_underlying(operation));
             return std::array { selected, a[half], b[half], c[half] };
         });
-}
-
-VirtualRegister swizzleStub(Writer const& writer,
-                            CallConventions const& conventions,
-                            VectorEncoding encoding,
-                            VirtualRegister vector,
-                            VirtualRegister indices)
-{
-    auto const bytes = halvesOf(writer, vector);
-    auto const selectors = halvesOf(writer, indices);
-    return stubPerHalf(writer, conventions, encoding, RuntimeStub::VectorSwizzle, [&](std::size_t half) {
-        return std::array { bytes[0], bytes[1], selectors[half] };
-    });
 }
 
 } // namespace isoline::compiler::x86_64

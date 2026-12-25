@@ -11,14 +11,23 @@
 // Name       the StubRowId enumerator.
 // Stub       the RuntimeStub it calls.
 // Parameter  what a parameter() word passes: an operation's code (FloatRoundOperation, …), else 0.
-// Result     None, or Value: the stub's value is the instruction's result.
+// Result     None; Value: the stub's value is the instruction's result; or Halves: the stub is called per
+//            64-bit half of the instruction's v128 result, the low then the high, and its two values joined
+//            (vectorHalvesOf() of each v128 operand a word names first, joinedHalves() of the values).
 // words      at most machine::MaxStubWords, spelled with namespace machine::stubWords: parameter(),
-//            operand(k) (the instruction's operand k, its register), immediate(k) (its immediate k) and
-//            constant(value).
+//            operand(k) (the instruction's operand k, its register), immediate(k) (its immediate k),
+//            constant(value), and in a Halves row operandLow(k), operandHigh(k) (a half of the v128 operand k)
+//            and operandHalf(k) (the half of operand k the call is for).
 //
-// No row yet: stages 4, 6 and 7 move the stub calls written in C++ here (roundingStub, fusedMultiplyAddStub,
-// SwizzleStub, AllocateObject, BulkArray).
+// Stages 4, 6 and 7 move the other stub calls written in C++ here (roundingStub, fusedMultiplyAddStub,
+// AllocateObject, BulkArray).
 //
 // The file has no include guard; each includer defines ISOLINE_X86_64_STUB_ROW.
 //
 // clang-format off
+
+// i8x16.swizzle without SSSE3, which has no byte permutation (D10: an SSE2 fallback may be a stub): the
+// VectorSwizzle stub per 64-bit half of the indices (operand 1), each call given the vector's (operand 0) two
+// halves and that half of the indices; i8x16.relaxed_swizzle's rows of both modes too, which compute the
+// deterministic profile there.
+ISOLINE_X86_64_STUB_ROW(Swizzle, VectorSwizzle, 0, Halves, operandLow(0), operandHigh(0), operandHalf(1))

@@ -439,3 +439,47 @@ TEST_CASE("Steps.stubCallWordsFollowTheRow")
     CHECK(calls == std::vector<uint64_t> { 7, 101, 9, 42 });
     CHECK(registers == std::array<uint64_t, MaxStubWords> { 7, 101, 9, 42 });
 }
+
+TEST_CASE("Steps.stubCallHalfWordsNameTheCallsHalf")
+{
+    // A StubResult::Halves row (#537's swizzle): operandLow and operandHigh name the same half in both calls,
+    // operandHalf the call's own; a half word in a row of any other result is refused.
+    using isoline::compiler::RuntimeStub;
+    using isoline::compiler::machine::isHalfWord;
+    using isoline::compiler::machine::MaxStubWords;
+    using isoline::compiler::machine::stubCallRowOf;
+    using isoline::compiler::machine::StubResult;
+    using isoline::compiler::machine::StubWordKind;
+    using isoline::compiler::machine::stubWordRegistersOf;
+    namespace stubWords = isoline::compiler::machine::stubWords;
+    constexpr auto Row = stubCallRowOf("Halves",
+                                       RuntimeStub::VectorSwizzle,
+                                       0,
+                                       StubResult::Halves,
+                                       { stubWords::operandLow(0),
+                                         stubWords::operandHigh(0),
+                                         stubWords::operandHalf(1),
+                                         stubWords::constant(5) });
+    STATIC_REQUIRE(isWellFormed(Row, 2, 0));
+    STATIC_REQUIRE_FALSE(isWellFormed(Row, 1, 0));
+    STATIC_REQUIRE_FALSE(isWellFormed(
+        stubCallRowOf(
+            "Whole", RuntimeStub::VectorSwizzle, 0, StubResult::Value, { stubWords::operandHalf(0) }),
+        2,
+        0));
+    STATIC_REQUIRE(isHalfWord(StubWordKind::OperandHalf) && !isHalfWord(StubWordKind::Operand));
+    // A half's register is 10 × operand + half; a materialized constant's its value.
+    auto const halfRegister = [](uint8_t operand, uint8_t half) {
+        return uint64_t { (10U * operand) + half };
+    };
+    auto const operandRegister = [](uint8_t operand) {
+        return uint64_t { 100U + operand };
+    };
+    auto const materialize = [](uint64_t value) {
+        return value;
+    };
+    CHECK(stubWordRegistersOf<uint64_t>(Row, 0, {}, operandRegister, halfRegister, materialize)
+          == std::array<uint64_t, MaxStubWords> { 0, 1, 10, 5 });
+    CHECK(stubWordRegistersOf<uint64_t>(Row, 1, {}, operandRegister, halfRegister, materialize)
+          == std::array<uint64_t, MaxStubWords> { 0, 1, 11, 5 });
+}
