@@ -340,7 +340,8 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] Running& outermostOf(runtime::ExecutionContext const& context) noexcept
     {
         auto const found = std::ranges::find(_running, &context, &Running::context);
-        ISOLINE_PRECONDITION(found != _running.end());
+        auto const none = _running.end();
+        ISOLINE_PRECONDITION(found != none);
         return *found;
     }
 
@@ -373,7 +374,8 @@ class Debugger::Hook final: public runtime::IDebugHook
     {
         auto newestFirst = _running | std::views::reverse;
         auto const found = std::ranges::find(newestFirst, &invocation, &Running::invocation);
-        ISOLINE_PRECONDITION(found != newestFirst.end());
+        auto const none = newestFirst.end();
+        ISOLINE_PRECONDITION(found != none);
         return *found;
     }
 
