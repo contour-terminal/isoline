@@ -46,3 +46,6 @@ ISOLINE_ARM64_STEP_PROVIDER(ArrayLength, EmitsCode,
     "A checked array's length (checkedArray()), its header's reach checked and its length loaded once a block.")
 ISOLINE_ARM64_STEP_PROVIDER(ArrayRelative, EmitsCode,
     "A checked array's offset less the active half's start (checkedArray()).")
+ISOLINE_ARM64_STEP_PROVIDER(GuardedBase, EmitsNothing,
+    "The base register of the guarded address its operand (an earlier guard's result) holds: the memory's base, "
+    "which an access of the address reads.")

@@ -74,7 +74,28 @@ struct StepInputs
     Mnemonic alternate = Mnemonic::Brk;
     /// The selection row's lane bits, the width ImmediateTransform::LaneAmount reads; 0 for a row of none.
     uint8_t laneBits = 0;
+    /// The selector's values of the instruction (SelectedValue), which ImmediateSource::Selected reads: none
+    /// for a row that reads none.
+    std::span<uint64_t const> selected = {};
 };
+
+/// A Steps row's forms out of a FormTable (emitters::steps(row, FormTable)).
+struct TableForms
+{
+    Mnemonic form = Mnemonic::Brk;      ///< The main form (machine::rowForm()).
+    Mnemonic alternate = Mnemonic::Brk; ///< The alternate (machine::rowAlternate()); Brk for none.
+};
+
+/// The forms @p table gives an instruction of @p immediates: an atomic's by its width (immediate 1) and, for
+/// a read-modify-write, its operation (immediate 2).
+/// @param table The selection row's table (not FormTable::None).
+/// @param immediates The instruction's immediates.
+/// @return Its forms.
+[[nodiscard]] TableForms tableFormsOf(FormTable table, std::span<uint64_t const> immediates) noexcept;
+
+/// @return Whether the read-modify-write @p operation transforms its operand before its FEAT_LSE form takes
+/// it (Fact::OperandTransformed).
+[[nodiscard]] bool transformsItsOperand(binary::AtomicOperation operation) noexcept;
 
 /// The most results a row binds: a wide arithmetic's two halves.
 inline constexpr auto MaxStepResults = std::size_t { 2 };

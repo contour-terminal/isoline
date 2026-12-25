@@ -8,12 +8,6 @@
 arm64:AllocateArray
 arm64:AllocateStruct
 arm64:ArrayLength
-arm64:AtomicCompareExchange
-arm64:AtomicCompareExchangeLse
-arm64:AtomicLoad
-arm64:AtomicReadModifyWrite
-arm64:AtomicReadModifyWriteLse
-arm64:AtomicStore
 arm64:Branch
 arm64:BranchBitTest
 arm64:BranchCompare
@@ -31,7 +25,6 @@ arm64:CopyArrayInline
 arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
-arm64:Fence
 arm64:HeapBase
 arm64:I31Get
 arm64:InterruptFlagAddress

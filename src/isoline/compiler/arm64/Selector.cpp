@@ -1939,11 +1939,6 @@ namespace
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
-                case EmitterKind::AtomicLoad:
-                case EmitterKind::AtomicStore:
-                case EmitterKind::AtomicReadModifyWrite:
-                case EmitterKind::AtomicCompareExchange:
-                case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
@@ -2532,30 +2527,6 @@ namespace
             return start;
         }
 
-        /// The atomic access of the instruction at @p index: its start in a register, and its width (its size
-        /// immediate). A checkMemory's pointer starts where startOf() says; a guard-page guard's address
-        /// (IndexedAddress) at base + uxtw(index) + offset, summed into a register, as an atomic takes [Xn]
-        /// alone, and the access may fault there.
-        [[nodiscard]] AtomicAccess atomicAccessOf(uint32_t index)
-        {
-            auto const pointer = operandsOf(index)[0];
-            auto const immediates = immediatesOf(index);
-            auto const& indexed = _indexed[std::to_underlying(pointer)];
-            if (!indexed)
-                return AtomicAccess { .address = startOf(pointer), .bytes = immediates[1] };
-            auto const sum = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::AddExtendedX,
-                         { _writer.def(sum),
-                           _writer.use(indexed->base),
-                           _writer.use(indexed->index),
-                           immediate(UnsignedExtendWord) });
-            return AtomicAccess { .address =
-                                      indexed->offset == 0 ? sum : addConstant(_writer, sum, indexed->offset),
-                                  .bytes = immediates[1],
-                                  .faultMode = FaultMode::MayFault,
-                                  .memory = static_cast<uint32_t>(immediates[0]) };
-        }
-
         /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
         /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index). A
         /// bias past ldur's and stur's reach (a check widened over a window of accesses, up to
@@ -2725,6 +2696,35 @@ namespace
                                                            : machine::Facts {};
         }
 
+        /// An atomic's address: a guard-page address (OperandGuarded), its offset 0 or an add immediate; else
+        /// a pointer whose bias is 0.
+        [[nodiscard]] machine::Facts accessAddressFactsOf(uint32_t index) const
+        {
+            auto const pointer = operandsOf(index)[0];
+            auto const& indexed = _indexed[std::to_underlying(pointer)];
+            if (!indexed.has_value())
+                return pointerBiasOf(pointer) == 0 ? machine::Facts { machine::Fact::PointerBiasIsZero }
+                                                   : machine::Facts {};
+            auto facts = machine::Facts { machine::Fact::OperandGuarded };
+            if (indexed->offset == 0)
+                facts = facts.with(machine::Fact::GuardedOffsetIsZero);
+            if (auto const encoded = indexed->offset <= Int64Maximum
+                                         ? encodeArithmeticImmediate(static_cast<int64_t>(indexed->offset))
+                                         : std::nullopt;
+                encoded && encoded->sign == ImmediateSign::AsIs)
+                facts = facts.with(machine::Fact::GuardedOffsetEncodes);
+            return facts;
+        }
+
+        /// An atomic read-modify-write's operation (immediate 2) transforms its operand for its FEAT_LSE
+        /// form.
+        [[nodiscard]] machine::Facts operandTransformFactsOf(uint32_t index) const
+        {
+            return transformsItsOperand(static_cast<binary::AtomicOperation>(immediatesOf(index)[2]))
+                       ? machine::Facts { machine::Fact::OperandTransformed }
+                       : machine::Facts {};
+        }
+
         /// A test earlier ruled the reference out as null.
         [[nodiscard]] machine::Facts nonNullFactsOf(uint32_t index) const
         {
@@ -2887,6 +2887,13 @@ namespace
                   .holds = &FunctionSelection::highHalfSideFactsOf },
                 { .facts = machine::Facts { machine::Fact::LanesAreDoubles },
                   .holds = &FunctionSelection::laneTypeFactsOf },
+                { .facts = machine::Facts { machine::Fact::OperandGuarded,
+                                            machine::Fact::PointerBiasIsZero,
+                                            machine::Fact::GuardedOffsetIsZero,
+                                            machine::Fact::GuardedOffsetEncodes },
+                  .holds = &FunctionSelection::accessAddressFactsOf },
+                { .facts = machine::Facts { machine::Fact::OperandTransformed },
+                  .holds = &FunctionSelection::operandTransformFactsOf },
             });
 
             static_assert(
@@ -2935,6 +2942,7 @@ namespace
                     return *widened;
                 }
                 case Derivation::GuardedIndex:
+                case Derivation::GuardedBase:
                 case Derivation::Reserved:
                 case Derivation::SameAs: break;
             }
@@ -3025,7 +3033,9 @@ namespace
                 auto const at = static_cast<std::size_t>(position);
                 // Only the operands a step reads as registers: a folded constant has none, nor an operand
                 // whose instruction the row folds.
-                if ((named.operandRegisters & (1U << at)) != 0 && !isFoldedValue(operand))
+                // Nor a guard-page address, which has none: its base and index (OperandGuarded).
+                if ((named.operandRegisters & (1U << at)) != 0 && !isFoldedValue(operand)
+                    && !_indexed[std::to_underlying(operand)].has_value())
                     registers[at] = registerOf(operand);
                 constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 guarded[at] = _indexed[std::to_underlying(operand)];
@@ -3052,6 +3062,19 @@ namespace
                         static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 }
             }
+            // What an atomic's address is made of, where its row names it (OperandGuarded): the guard-page
+            // address's offset, or the pointer's bias.
+            auto selected = std::array<uint64_t, SelectedValueCount> {};
+            if (named.named.intersects(machine::Facts { machine::Fact::OperandGuarded }))
+            {
+                if (auto const& indexed = _indexed[std::to_underlying(operands[0])]; indexed.has_value())
+                    selected[std::to_underlying(SelectedValue::GuardedOffset)] = indexed->offset;
+                else
+                    selected[std::to_underlying(SelectedValue::PointerBias)] = pointerBiasOf(operands[0]);
+            }
+            auto const forms = emitter.forms == FormTable::None
+                                   ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
+                                   : tableFormsOf(emitter.forms, immediatesOf(index));
             auto providers = InstructionProviders { *this, index };
             return emitSteps(_writer,
                              steps,
@@ -3068,9 +3091,10 @@ namespace
                                                                           : std::optional { _function.typeOf(
                                                                                 operands[0]) },
                                           .providers = &providers,
-                                          .form = emitter.form,
-                                          .alternate = emitter.alternate,
-                                          .laneBits = emitter.lanes });
+                                          .form = forms.form,
+                                          .alternate = forms.alternate,
+                                          .laneBits = emitter.lanes,
+                                          .selected = selected });
         }
 
         /// The steps of the Steps row of @p emitter for the instruction at @p index (emitStepsOf()), then its
@@ -4035,27 +4059,6 @@ namespace
                                  layoutOf(field).size));
             }
                 return;
-            case EmitterKind::AtomicLoad: atomicLoad(_writer, atomicAccessOf(index), resultOf(index)); return;
-            case EmitterKind::AtomicStore:
-                atomicStore(_writer, atomicAccessOf(index), registerOf(operands[1]));
-                return;
-            case EmitterKind::AtomicReadModifyWrite:
-                atomicReadModifyWrite(_writer,
-                                      atomicAccessOf(index),
-                                      static_cast<binary::AtomicOperation>(immediatesOf(index)[2]),
-                                      static_cast<AtomicInstructions>(emitter.parameter),
-                                      registerOf(operands[1]),
-                                      resultOf(index));
-                return;
-            case EmitterKind::AtomicCompareExchange:
-                atomicCompareExchange(_writer,
-                                      atomicAccessOf(index),
-                                      static_cast<AtomicInstructions>(emitter.parameter),
-                                      registerOf(operands[1]),
-                                      registerOf(operands[2]),
-                                      resultOf(index));
-                return;
-            case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
             case EmitterKind::SharedMemorySize: {
                 // A sequentially consistent read of the length the shared memory's view embeds (P21 D4):
                 // ldar of its address.

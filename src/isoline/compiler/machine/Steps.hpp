@@ -139,10 +139,21 @@ enum class Fact : uint8_t
     CastToConcreteType, ///< The cast is to a defined type, not to an abstract heap.
     CastToFunction,     ///< The defined type is a function's: its referent's TypeId is a dispatch row's.
     CastAcceptsNull,    ///< The cast's reference type is nullable: a null passes.
+    /// The instruction's address (its operand 0) is a guard-page address an earlier guard bound, its base,
+    /// index and offset, rather than a register: each access of it may fault (arm64's atomics, #539).
+    OperandGuarded,
+    /// The pointer the instruction accesses starts where it points: its bias, which its check added, is 0 (an
+    /// InBoundsAddress's).
+    PointerBiasIsZero,
+    GuardedOffsetIsZero,  ///< The guard-page address's offset is 0.
+    GuardedOffsetEncodes, ///< The guard-page address's offset encodes as an add immediate as it is.
+    /// The instruction's operand is transformed before its form takes it (arm64's LSE sub and and: the
+    /// operand negated, complemented).
+    OperandTransformed,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::CastAcceptsNull;
+inline constexpr auto LastFact = Fact::OperandTransformed;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -623,8 +634,8 @@ struct StepOperand
     int32_t value = 0;
 };
 
-/// The most operands a step takes.
-inline constexpr auto MaxStepOperands = std::size_t { 5 };
+/// The most operands a step takes: six, arm64's exclusive loops' pseudo-instructions' (#539).
+inline constexpr auto MaxStepOperands = std::size_t { 6 };
 
 /// One step of a row: what it emits, over which slots, under which facts.
 struct Step

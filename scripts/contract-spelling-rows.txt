@@ -294,8 +294,8 @@ compiler/arm64/Hardening.cpp | verifyEmittedHardening | 2 | allocates (std::bad_
 compiler/arm64/Hardening.cpp | verifyTailBranches | 1 | a throwing interface
 compiler/arm64/Immediates.cpp | synthesizeConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Lowering.cpp | Writer::emitTrap | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAtomics.cpp | expandReadModifyWrite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAtomics.cpp | expandCompareExchange | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAtomics.cpp | expansionOperandOf | 3 | a throwing interface
+compiler/arm64/LoweringAtomics.cpp | expansionFormOf | 3 | a throwing interface
 compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | CellCursor::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::callUnwindingStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -359,7 +359,7 @@ compiler/arm64/StepInterpreter.cpp | StepEmission::StepEmission | 2 | allocates 
 compiler/arm64/StepInterpreter.cpp | StepEmission::emit | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::registerOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::created | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/StepInterpreter.cpp | StepEmission::operandOf | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/StepInterpreter.cpp | StepEmission::operandOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::conditionOf | 2 | a throwing interface
 compiler/arm64/StepInterpreter.cpp | StepEmission::bind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 5 | allocates (std::bad_alloc reaches the P17 boundary)

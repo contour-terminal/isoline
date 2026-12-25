@@ -1189,3 +1189,76 @@ ISOLINE_ARM64_STEP_ROW(HighHalf,
     rowForm({ def(Vector0), use(Folded0) }).unless(HighHalfSecond),
     rowForm({ def(Vector0), use(Folded1) }).when(HighHalfSecond),
     rowAlternate({ def(Result), use(Vector0) }))
+
+// Atomics (#539). Every atomic addresses [Xn] alone, made first (ISOLINE_ARM64_ATOMIC_ADDRESS, into General4):
+// - of a guard-page address (OperandGuarded: an earlier guard's base and index, Derivation::GuardedBase and
+//   GuardedIndex), base + uxtw(index), plus its offset (SelectedValue::GuardedOffset) by an add immediate where it
+//   encodes, else from a constant's register made after the sum's; each instruction reaching it is a fault site
+//   (faultSiteAt()), which may fault in the guard pages;
+// - else the pointer its checkMemory left, less the check's bias (SelectedValue::PointerBias, at least the access's
+//   width) by a sub immediate, or the pointer itself where the bias is 0 (an InBoundsAddress's).
+// The forms are the access width's (immediate 1) and a read-modify-write's operation's (immediate 2), out of
+// AtomicWidthTable and AtomicOperationTable (FormTable): ldar zero-extends what it reads, stlr writes the low bytes.
+#define ISOLINE_ARM64_ATOMIC_ADDRESS \
+    derive(Derivation::GuardedBase, { def(General1), valueOf(Operand0) }).when(OperandGuarded), \
+    derive(Derivation::GuardedIndex, { def(General2), valueOf(Operand0) }).when(OperandGuarded), \
+    instruction(AddExtendedX, { def(General0), use(General1), use(General2), imm(UnsignedExtendWord) }).when(OperandGuarded), \
+    derive(Derivation::SameAs, { def(General4), valueOf(General0) }).when(OperandGuarded, GuardedOffsetIsZero), \
+    instruction(AddImmediateX, { def(General4), use(General0), selectedOf(SelectedValue::GuardedOffset, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::GuardedOffset, ImmediateTransform::ArithmeticImmediateShift) }).when(OperandGuarded, GuardedOffsetEncodes).unless(GuardedOffsetIsZero), \
+    reserve(General4).when(OperandGuarded).unless(GuardedOffsetIsZero, GuardedOffsetEncodes), \
+    pseudo(Pseudo::MoveConstant, { def(General3), selectedOf(SelectedValue::GuardedOffset), imm(X64) }).when(OperandGuarded).unless(GuardedOffsetIsZero, GuardedOffsetEncodes), \
+    instruction(AddX, { def(General4), use(General0), use(General3) }).when(OperandGuarded).unless(GuardedOffsetIsZero, GuardedOffsetEncodes), \
+    derive(Derivation::SameAs, { def(General4), valueOf(Operand0) }).when(PointerBiasIsZero).unless(OperandGuarded), \
+    instruction(SubImmediateX, { def(General4), use(Operand0), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediateShift) }).unless(OperandGuarded, PointerBiasIsZero)
+
+// atomic_load: ldar of the width (FormTable::AtomicAcquireLoad) into the result.
+ISOLINE_ARM64_STEP_ROW(AtomicLoad,
+    ISOLINE_ARM64_ATOMIC_ADDRESS,
+    rowForm({ def(Result), faultSiteAt(General4) }).when(OperandGuarded),
+    rowForm({ def(Result), memoryAtOffset(General4, 0) }).unless(OperandGuarded))
+
+// atomic_store: stlr of the value's (operand 1) low bytes (FormTable::AtomicReleaseStore).
+ISOLINE_ARM64_STEP_ROW(AtomicStore,
+    ISOLINE_ARM64_ATOMIC_ADDRESS,
+    rowForm({ use(Operand1), faultSiteAt(General4) }).when(OperandGuarded),
+    rowForm({ use(Operand1), memoryAtOffset(General4, 0) }).unless(OperandGuarded),
+    noResult())
+
+// atomic_read_modify_write under FEAT_LSE: the operation's form of the width (FormTable::AtomicReadModifyWrite), of
+// the operand (operand 1), or of what its transform makes of it from the zero register where it has one
+// (OperandTransformed: sub's negation, and's complement, at the operand's width; the low bytes a narrow form takes
+// are the full-width result's). The result's register is made before the transform's.
+ISOLINE_ARM64_STEP_ROW(AtomicReadModifyWriteLse,
+    ISOLINE_ARM64_ATOMIC_ADDRESS,
+    reserve(Result),
+    rowAlternate({ def(General5), use(Zero), use(Operand1) }).when(OperandTransformed),
+    derive(Derivation::SameAs, { def(General5), valueOf(Operand1) }).unless(OperandTransformed),
+    rowForm({ use(General5), def(Result), faultSiteAt(General4) }).when(OperandGuarded),
+    rowForm({ use(General5), def(Result), memoryAtOffset(General4, 0) }).unless(OperandGuarded))
+
+// atomic_read_modify_write as an LL/SC loop: Pseudo::ExclusiveReadModifyWrite of the operation (immediate 2) and the
+// width (immediate 1), its result an early clobber, expanded after allocation (ExclusiveLoopTable).
+ISOLINE_ARM64_STEP_ROW(AtomicReadModifyWrite,
+    ISOLINE_ARM64_ATOMIC_ADDRESS,
+    pseudo(Pseudo::ExclusiveReadModifyWrite, { early(Result), use(General4), use(Operand1), immediateOf(2), immediateOf(1), faultSiteAt(General4) }).when(OperandGuarded),
+    pseudo(Pseudo::ExclusiveReadModifyWrite, { early(Result), use(General4), use(Operand1), immediateOf(2), immediateOf(1), memoryAtOffset(General4, 0) }).unless(OperandGuarded))
+
+// atomic_compare_exchange under FEAT_LSE: casal of the width (FormTable::AtomicCompareAndSwap) compares memory with
+// its first register's low bytes and leaves in it what memory held: a copy of the expected value (operand 1, mov as
+// orr from xzr), which becomes the result; the replacement is operand 2.
+ISOLINE_ARM64_STEP_ROW(AtomicCompareExchangeLse,
+    ISOLINE_ARM64_ATOMIC_ADDRESS,
+    instruction(OrrX, { def(Result), use(Zero), use(Operand1) }),
+    rowForm({ useDef(Result), use(Operand2), faultSiteAt(General4) }).when(OperandGuarded),
+    rowForm({ useDef(Result), use(Operand2), memoryAtOffset(General4, 0) }).unless(OperandGuarded))
+
+// atomic_compare_exchange as an LL/SC loop: Pseudo::ExclusiveCompareExchange of the width (immediate 1).
+ISOLINE_ARM64_STEP_ROW(AtomicCompareExchange,
+    ISOLINE_ARM64_ATOMIC_ADDRESS,
+    pseudo(Pseudo::ExclusiveCompareExchange, { early(Result), use(General4), use(Operand1), use(Operand2), immediateOf(1), faultSiteAt(General4) }).when(OperandGuarded),
+    pseudo(Pseudo::ExclusiveCompareExchange, { early(Result), use(General4), use(Operand1), use(Operand2), immediateOf(1), memoryAtOffset(General4, 0) }).unless(OperandGuarded))
+
+#undef ISOLINE_ARM64_ATOMIC_ADDRESS
+
+// atomic.fence: dmb ish.
+ISOLINE_ARM64_STEP_ROW(Fence, instruction(DmbIsh, {}), noResult())

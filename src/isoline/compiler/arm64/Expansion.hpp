@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -27,6 +28,7 @@
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 
@@ -301,11 +303,23 @@ void allocateStack(IAssembler& assembler,
                    UnwindRecording recording);
 
 /// Expands an LL/SC loop's pseudo-instruction, Pseudo::ExclusiveReadModifyWrite or
-/// Pseudo::ExclusiveCompareExchange, its operands allocated (LoweringAtomics.cpp): nothing but the loop's own
-/// instructions between its ldaxr and its stlxr, x16 and w17 its own registers.
+/// Pseudo::ExclusiveCompareExchange, its operands allocated (LoweringAtomics.cpp): its ExclusiveLoopTable
+/// row's steps (ExpansionRows.hpp), nothing but the loop's own instructions between its ldaxr and its stlxr,
+/// x16 and w17 its own registers.
 void expandExclusiveLoop(IAssembler& assembler,
                          Pseudo pseudo,
                          std::span<machine::MachineOperand const> operands);
+
+/// Emits the post-allocation steps @p steps (#528's E8, machine/ExpansionSteps.hpp), each in order, its
+/// labels made where a step first names them.
+/// @param assembler Where they are emitted.
+/// @param steps A well-formed body (machine::isWellFormedExpansion()).
+/// @param operandOf The machine operand of each step operand.
+/// @param formOf The Mnemonic of each step's form (a table form resolved).
+void expandSteps(IAssembler& assembler,
+                 std::span<machine::ExpansionStep const> steps,
+                 std::function<machine::MachineOperand(machine::ExpansionOperand const&)> const& operandOf,
+                 std::function<Mnemonic(uint16_t)> const& formOf);
 
 /// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
 /// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The

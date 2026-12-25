@@ -305,6 +305,40 @@ enum class ImmediateSource : uint8_t
     Immediate,       ///< The IR instruction's immediate `a`.
     OperandConstant, ///< The constant its operand `a` holds (FoldedConstantBase on: the folded
                      ///< instruction's).
+    Selected,        ///< The selector's value `a` of the instruction (SelectedValue).
+};
+
+/// A value the selector computes of an instruction, which an InstructionImmediate of
+/// ImmediateSource::Selected reads (StepInputs::selected): what its address is made of, known to the
+/// selector, not the IR instruction.
+enum class SelectedValue : uint8_t
+{
+    PointerBias,   ///< The bias its pointer's check added: at least the access's width; 0 for an
+                   ///< InBoundsAddress.
+    GuardedOffset, ///< The offset of the guard-page address its operand 0 is (OperandGuarded).
+};
+
+/// How many SelectedValues there are.
+inline constexpr auto SelectedValueCount =
+    std::size_t { std::to_underlying(SelectedValue::GuardedOffset) + 1U };
+
+/// A Memory operand that is a fault site (stepRows::faultSiteAt()): set in its `value`, the access may fault
+/// in the guard pages, and names the memory of the instruction's immediate 0 (its ImmediateField::Memory) and
+/// the block's trap countdown, as a guard-page access's operand does.
+inline constexpr auto FaultSiteMemory = int32_t { 1 } << 29;
+
+/// Where a Steps row's main and alternate forms come from where the selection row names a table rather than
+/// forms of its own (emitters::steps(row, FormTable), tableFormsOf()): chosen by the instruction's
+/// immediates.
+enum class FormTable : uint8_t
+{
+    None,                 ///< The selection row's own forms.
+    AtomicAcquireLoad,    ///< The access width's ldar (AtomicWidthTable, immediate 1).
+    AtomicReleaseStore,   ///< Its stlr.
+    AtomicCompareAndSwap, ///< Its casal.
+    /// The operation's FEAT_LSE form at the width (AtomicOperationTable, immediates 2 and 1), the operand's
+    /// transform its alternate (OperandTransformed).
+    AtomicReadModifyWrite,
 };
 
 /// The value of @p value under @p transform, at @p bits (32 or 64).
@@ -406,7 +440,12 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::ScalarIsFloat,
                                                        machine::Fact::ImmediateIsZero,
                                                        machine::Fact::HighHalfSecond,
-                                                       machine::Fact::LanesAreDoubles };
+                                                       machine::Fact::LanesAreDoubles,
+                                                       machine::Fact::OperandGuarded,
+                                                       machine::Fact::PointerBiasIsZero,
+                                                       machine::Fact::GuardedOffsetIsZero,
+                                                       machine::Fact::GuardedOffsetEncodes,
+                                                       machine::Fact::OperandTransformed };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -671,6 +710,27 @@ namespace stepRows
                  .a = which,
                  .b = std::to_underlying(transform),
                  .value = std::to_underlying(ImmediateSource::Immediate) };
+    }
+
+    /// The selector's value @p which of the instruction (SelectedValue), under @p transform.
+    constexpr machine::StepOperand selectedOf(
+        SelectedValue which, ImmediateTransform transform = ImmediateTransform::AsIs) noexcept
+    {
+        return { .slot = machine::Slot::InstructionImmediate,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(which),
+                 .b = std::to_underlying(transform),
+                 .value = std::to_underlying(ImmediateSource::Selected) };
+    }
+
+    /// The memory operand [@p base], a fault site (FaultSiteMemory): an access of a guard-page address.
+    constexpr machine::StepOperand faultSiteAt(machine::Slot base) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(machine::Slot::None),
+                 .value = FaultSiteMemory };
     }
 
     /// The trap code the IR instruction carries as its immediate @p which: a Trap step's second operand

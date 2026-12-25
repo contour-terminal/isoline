@@ -4,6 +4,7 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
@@ -13,6 +14,7 @@
 
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -163,10 +165,10 @@ namespace
                 case Slot::Condition: return machine::Immediate { .value = conditionOf(operand) };
                 case Slot::InstructionImmediate: {
                     auto const transform = static_cast<ImmediateTransform>(operand.b);
-                    auto const values =
-                        static_cast<ImmediateSource>(operand.value) == ImmediateSource::OperandConstant
-                            ? _inputs.constants
-                            : _inputs.immediates;
+                    auto const source = static_cast<ImmediateSource>(operand.value);
+                    auto const values = source == ImmediateSource::OperandConstant ? _inputs.constants
+                                        : source == ImmediateSource::Selected      ? _inputs.selected
+                                                                                   : _inputs.immediates;
                     Require(operand.a < values.size());
                     if (readsTwoImmediates(transform))
                     {
@@ -197,6 +199,18 @@ namespace
                     // [base, #displacement]: a constant (memoryAtOffset()), or an immediate of the
                     // instruction (memoryAt()).
                     Require(static_cast<Slot>(operand.b) == Slot::None);
+                    if ((operand.value & FaultSiteMemory) != 0)
+                    {
+                        // [base], a fault site: the memory the instruction's immediate 0 names, the block's
+                        // countdown (Writer::trapCountdownName()), as a guard-page access's.
+                        Require(!_inputs.immediates.empty());
+                        auto memory = std::get<machine::MemoryOperand>(
+                            _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use)));
+                        memory.faultMode = FaultMode::MayFault;
+                        memory.memory = static_cast<uint32_t>(_inputs.immediates[0]);
+                        memory.countdown = _writer.trapCountdownName();
+                        return memory;
+                    }
                     auto displacement = static_cast<int64_t>(operand.value);
                     if ((operand.value & DisplacementFromImmediate) != 0)
                     {
@@ -279,11 +293,13 @@ namespace
                 return;
             }
             Require(step.count == 2 && step.operands[0].role == Role::Def
-                    && static_cast<Derivation>(step.derive) == Derivation::GuardedIndex);
+                    && (derivation == Derivation::GuardedIndex || derivation == Derivation::GuardedBase));
             auto const operand = static_cast<std::size_t>(std::to_underlying(step.operands[1].slot)
                                                           - std::to_underlying(Slot::Operand0));
             Require(operand < _inputs.guarded.size() && _inputs.guarded[operand].has_value());
-            _bindings.registers[std::to_underlying(step.operands[0].slot)] = _inputs.guarded[operand]->index;
+            _bindings.registers[std::to_underlying(step.operands[0].slot)] =
+                derivation == Derivation::GuardedBase ? _inputs.guarded[operand]->base
+                                                      : _inputs.guarded[operand]->index;
         }
 
         /// A Bind step: the result as the guarded address of its base, its index and its offset, or the
@@ -317,6 +333,33 @@ namespace
             32; ///< The width of its operands (else its result), which an immediate's transform reads.
     };
 } // namespace
+
+TableForms tableFormsOf(FormTable table, std::span<uint64_t const> immediates) noexcept
+{
+    ISOLINE_PRECONDITION(immediates.size() > 1);
+    auto const& width = atomicWidthForms(immediates[1]);
+    switch (table)
+    {
+        case FormTable::AtomicAcquireLoad: return { .form = width.acquireLoad };
+        case FormTable::AtomicReleaseStore: return { .form = width.releaseStore };
+        case FormTable::AtomicCompareAndSwap: return { .form = width.compareAndSwap };
+        case FormTable::AtomicReadModifyWrite: {
+            ISOLINE_PRECONDITION(immediates.size() > 2);
+            auto const& row = atomicOperationForms(static_cast<binary::AtomicOperation>(immediates[2]));
+            auto const isDoubleword = width.registers == OperandWidth::X64 ? 1U : 0U;
+            return { .form = row.lse[static_cast<std::size_t>(std::countr_zero(immediates[1]))],
+                     .alternate = row.lseTransform ? (*row.lseTransform)[isDoubleword] : Mnemonic::Brk };
+        }
+        case FormTable::None: break;
+    }
+    ISOLINE_INVARIANT(false); // a row of its own forms reads no table
+    return {};
+}
+
+bool transformsItsOperand(binary::AtomicOperation operation) noexcept
+{
+    return atomicOperationForms(operation).lseTransform.has_value();
+}
 
 StepBindings emitSteps(Writer const& writer,
                        std::span<machine::Step const> steps,

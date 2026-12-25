@@ -51,7 +51,6 @@ using isoline::binary::testing::i32Const;
 using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::compiler::CompileErrorCode;
-using isoline::compiler::arm64::AtomicInstructions;
 using isoline::compiler::arm64::ConditionCode;
 using isoline::compiler::arm64::EmitterKind;
 using isoline::compiler::arm64::encodingRow;
@@ -550,18 +549,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
         case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::AtomicLoad: return { { "LdarB", "LdarH", "LdarW", "LdarX" } };
-        case EmitterKind::AtomicStore: return { { "StlrB", "StlrH", "StlrW", "StlrX" } };
-        case EmitterKind::AtomicReadModifyWrite:
-            if (static_cast<AtomicInstructions>(emitter.parameter) == AtomicInstructions::Exclusive)
-                return { { "ExclusiveReadModifyWrite" } };
-            return { { "LdaddalB", "LdaddalH", "LdaddalW", "LdaddalX", "LdclralB", "LdclralH", "LdclralW",
-                       "LdclralX", "LdsetalB", "LdsetalH", "LdsetalW", "LdsetalX", "LdeoralB", "LdeoralH",
-                       "LdeoralW", "LdeoralX", "SwpalB",   "SwpalH",   "SwpalW",   "SwpalX" } };
-        case EmitterKind::AtomicCompareExchange:
-            if (static_cast<AtomicInstructions>(emitter.parameter) == AtomicInstructions::Exclusive)
-                return { { "ExclusiveCompareExchange" } };
-            return { { "CasalB", "CasalH", "CasalW", "CasalX" } };
         case EmitterKind::SharedMemorySize: return { { "AddImmediateX" }, { "LdarX" } };
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
@@ -614,8 +601,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadGlobal:
         case EmitterKind::StoreGlobal:
         case EmitterKind::CallIndirect:
-        case EmitterKind::AtomicLoad:
-        case EmitterKind::AtomicStore:
         case EmitterKind::SharedMemorySize:
         case EmitterKind::Switch:
         case EmitterKind::Return:
@@ -642,14 +627,13 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::I31Get:
         case EmitterKind::ConvertView: return emitters::special(emitter.kind);
         case EmitterKind::Steps:
+            if (emitter.forms != isoline::compiler::arm64::FormTable::None)
+                return emitters::steps(static_cast<StepRowId>(emitter.parameter), emitter.forms);
             return emitter.form == Mnemonic::Brk ? emitters::steps(static_cast<StepRowId>(emitter.parameter))
                                                  : emitters::steps(static_cast<StepRowId>(emitter.parameter),
                                                                    emitter.form,
                                                                    emitter.alternate,
                                                                    emitter.lanes);
-        case EmitterKind::AtomicReadModifyWrite:
-        case EmitterKind::AtomicCompareExchange:
-            return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
         case EmitterKind::Unlowered:
             return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
         case EmitterKind::Load:

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <initializer_list>
@@ -39,7 +40,6 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
-#include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
@@ -65,7 +65,6 @@
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 namespace arm64 = isoline::compiler::arm64;
-using arm64::AtomicInstructions;
 using arm64::EmitterKind;
 using arm64::GeneralRegister;
 using arm64::Mnemonic;
@@ -124,6 +123,60 @@ namespace
 {
     return MachineOperand { isoline::compiler::machine::MemoryOperand {
         .base = RegisterName::of(arm64::physical(base)) } };
+}
+
+/// The hex text of @p bytes.
+[[nodiscard]] std::string hexOf(std::span<uint8_t const> bytes)
+{
+    auto text = std::string {};
+    for (auto const byte: bytes)
+        text += std::format("{:02x}", byte);
+    return text;
+}
+
+/// Each LL/SC loop the expansion makes, by its operation (or compare-exchange) and width, with two register
+/// assignments, as hex: what expandExclusiveLoop() emitted before its body became ExpansionSteps (#539).
+[[nodiscard]] std::vector<std::string> exclusiveLoopTexts()
+{
+    using isoline::binary::AtomicOperation;
+    auto texts = std::vector<std::string> {};
+    struct Assignment
+    {
+        GeneralRegister result;
+        GeneralRegister address;
+        GeneralRegister first;
+        GeneralRegister second;
+    };
+    for (auto const assignment:
+         { Assignment { GeneralRegister::X0, GeneralRegister::X1, GeneralRegister::X2, GeneralRegister::X3 },
+           Assignment {
+               GeneralRegister::X9, GeneralRegister::X20, GeneralRegister::X5, GeneralRegister::X11 } })
+    {
+        for (auto const bytes: { 1, 2, 4, 8 })
+        {
+            for (auto const operation: { AtomicOperation::Add,
+                                         AtomicOperation::Sub,
+                                         AtomicOperation::And,
+                                         AtomicOperation::Or,
+                                         AtomicOperation::Xor,
+                                         AtomicOperation::Exchange })
+                texts.push_back(hexOf(loopOf(Pseudo::ExclusiveReadModifyWrite,
+                                             { general(assignment.result),
+                                               general(assignment.address),
+                                               general(assignment.first),
+                                               immediate(std::to_underlying(operation)),
+                                               immediate(bytes),
+                                               addressIn(assignment.address) })));
+            texts.push_back(hexOf(loopOf(Pseudo::ExclusiveCompareExchange,
+                                         { general(assignment.result),
+                                           general(assignment.address),
+                                           general(assignment.first),
+                                           general(assignment.second),
+                                           immediate(bytes),
+                                           addressIn(assignment.address) })));
+        }
+    }
+    return texts;
 }
 
 /// The word of @p mnemonic with @p operands.
@@ -353,6 +406,83 @@ struct PollCounts
 
 } // namespace
 
+TEST_CASE("Arm64Expansion.exclusiveLoopBodyEmitsTheOldBytes")
+{
+    // Printed from expandExclusiveLoop() before its loops became ExpansionSteps: per assignment, per width
+    // (1, 2, 4, 8), add, sub, and, or, xor, exchange, then the compare-exchange.
+    constexpr auto OldBytes = std::to_array<std::string_view>({
+        "20fc5f081000020b30fc1108b1ffff35",
+        "20fc5f081000024b30fc1108b1ffff35",
+        "20fc5f081000020a30fc1108b1ffff35",
+        "20fc5f081000022a30fc1108b1ffff35",
+        "20fc5f081000024a30fc1108b1ffff35",
+        "20fc5f0822fc1108d1ffff35",
+        "501c005320fc5f081f00106b600000545f3f03d50300001423fc110851ffff35",
+        "20fc5f481000020b30fc1148b1ffff35",
+        "20fc5f481000024b30fc1148b1ffff35",
+        "20fc5f481000020a30fc1148b1ffff35",
+        "20fc5f481000022a30fc1148b1ffff35",
+        "20fc5f481000024a30fc1148b1ffff35",
+        "20fc5f4822fc1148d1ffff35",
+        "503c005320fc5f481f00106b600000545f3f03d50300001423fc114851ffff35",
+        "20fc5f881000020b30fc1188b1ffff35",
+        "20fc5f881000024b30fc1188b1ffff35",
+        "20fc5f881000020a30fc1188b1ffff35",
+        "20fc5f881000022a30fc1188b1ffff35",
+        "20fc5f881000024a30fc1188b1ffff35",
+        "20fc5f8822fc1188d1ffff35",
+        "20fc5f881f00026b600000545f3f03d50300001423fc118851ffff35",
+        "20fc5fc81000028b30fc11c8b1ffff35",
+        "20fc5fc8100002cb30fc11c8b1ffff35",
+        "20fc5fc81000028a30fc11c8b1ffff35",
+        "20fc5fc8100002aa30fc11c8b1ffff35",
+        "20fc5fc8100002ca30fc11c8b1ffff35",
+        "20fc5fc822fc11c8d1ffff35",
+        "20fc5fc81f0002eb600000545f3f03d50300001423fc11c851ffff35",
+        "89fe5f083001050b90fe1108b1ffff35",
+        "89fe5f083001054b90fe1108b1ffff35",
+        "89fe5f083001050a90fe1108b1ffff35",
+        "89fe5f083001052a90fe1108b1ffff35",
+        "89fe5f083001054a90fe1108b1ffff35",
+        "89fe5f0885fe1108d1ffff35",
+        "b01c005389fe5f083f01106b600000545f3f03d5030000148bfe110851ffff35",
+        "89fe5f483001050b90fe1148b1ffff35",
+        "89fe5f483001054b90fe1148b1ffff35",
+        "89fe5f483001050a90fe1148b1ffff35",
+        "89fe5f483001052a90fe1148b1ffff35",
+        "89fe5f483001054a90fe1148b1ffff35",
+        "89fe5f4885fe1148d1ffff35",
+        "b03c005389fe5f483f01106b600000545f3f03d5030000148bfe114851ffff35",
+        "89fe5f883001050b90fe1188b1ffff35",
+        "89fe5f883001054b90fe1188b1ffff35",
+        "89fe5f883001050a90fe1188b1ffff35",
+        "89fe5f883001052a90fe1188b1ffff35",
+        "89fe5f883001054a90fe1188b1ffff35",
+        "89fe5f8885fe1188d1ffff35",
+        "89fe5f883f01056b600000545f3f03d5030000148bfe118851ffff35",
+        "89fe5fc83001058b90fe11c8b1ffff35",
+        "89fe5fc8300105cb90fe11c8b1ffff35",
+        "89fe5fc83001058a90fe11c8b1ffff35",
+        "89fe5fc8300105aa90fe11c8b1ffff35",
+        "89fe5fc8300105ca90fe11c8b1ffff35",
+        "89fe5fc885fe11c8d1ffff35",
+        "89fe5fc83f0105eb600000545f3f03d5030000148bfe11c851ffff35",
+    });
+    auto const texts = exclusiveLoopTexts();
+    if (auto const* path = std::getenv("ISOLINE_DUMP_EXCLUSIVE_LOOPS"); path != nullptr)
+    {
+        auto file = std::ofstream { path };
+        for (auto const& text: texts)
+            file << text << '\n';
+    }
+    REQUIRE(texts.size() == OldBytes.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, texts.size()))
+    {
+        INFO(index);
+        CHECK(texts[index] == OldBytes[index]);
+    }
+}
+
 TEST_CASE("Arm64Atomics.everyRowEncodesAsLlvmMc")
 {
     // Every atomic row is in the cached agreement with llvm-mc (tests/encoding/arm64.golden, which
@@ -459,18 +589,18 @@ TEST_CASE("Arm64Atomics.lseRowsNeedLse")
     auto lseRows = 0;
     for (auto const& row: arm64::SelectionTable)
     {
-        if (row.emitter.kind != EmitterKind::AtomicReadModifyWrite
-            && row.emitter.kind != EmitterKind::AtomicCompareExchange)
+        if (row.root != isoline::compiler::intermediate::Operation::AtomicReadModifyWrite
+            && row.root != isoline::compiler::intermediate::Operation::AtomicCompareExchange)
             continue;
         INFO(row.name);
-        auto const instructions = static_cast<AtomicInstructions>(row.emitter.parameter);
-        if (instructions == AtomicInstructions::LargeSystemExtensions)
+        if (row.requirement == lse)
         {
             ++lseRows;
-            CHECK(row.requirement == lse);
             auto const& next = arm64::SelectionTable[std::to_underlying(row.row) + 1];
             CHECK(next.root == row.root);
-            CHECK(static_cast<AtomicInstructions>(next.emitter.parameter) == AtomicInstructions::Exclusive);
+            CHECK(next.requirement == CpuFeatures {});
+            CHECK(next.emitter.forms == arm64::FormTable::None);
+            CHECK(row.emitter.forms != arm64::FormTable::None);
         }
         else
             CHECK(row.requirement == CpuFeatures {});

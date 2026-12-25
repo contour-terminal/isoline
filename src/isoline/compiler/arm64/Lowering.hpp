@@ -70,7 +70,6 @@
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
-#include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
@@ -1484,27 +1483,6 @@ struct AtomicAccess
 
 /// @p result read from @p access by ldar, zero-extended.
 void atomicLoad(Writer const& writer, AtomicAccess const& access, machine::VirtualRegister result);
-
-/// @p value's low bytes written to @p access by stlr.
-void atomicStore(Writer const& writer, AtomicAccess const& access, machine::VirtualRegister value);
-
-/// @p operation of @p value on @p access, @p result what it held: FEAT_LSE's form or the LL/SC loop's
-/// pseudo-instruction, as @p instructions says.
-void atomicReadModifyWrite(Writer const& writer,
-                           AtomicAccess const& access,
-                           binary::AtomicOperation operation,
-                           AtomicInstructions instructions,
-                           machine::VirtualRegister value,
-                           machine::VirtualRegister result);
-
-/// @p replacement written to @p access where it holds @p expected (wrapped to the width), @p result what it
-/// held: casal or the LL/SC loop's pseudo-instruction, as @p instructions says.
-void atomicCompareExchange(Writer const& writer,
-                           AtomicAccess const& access,
-                           AtomicInstructions instructions,
-                           machine::VirtualRegister expected,
-                           machine::VirtualRegister replacement,
-                           machine::VirtualRegister result);
 
 /// Where verifyExclusivePairs() found an exclusive pair broken.
 struct ExclusivePairFailure

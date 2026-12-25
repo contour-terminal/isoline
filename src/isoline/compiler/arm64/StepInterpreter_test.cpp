@@ -22,7 +22,9 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
@@ -522,10 +524,30 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
         if (selection.emitter.kind != isoline::compiler::arm64::EmitterKind::Steps)
             continue;
         INFO(selection.name);
-        for (auto const& step:
-             isoline::compiler::arm64::stepRow(static_cast<StepRowId>(selection.emitter.parameter)).used())
-            if (step.kind == StepKind::Instruction && machine::isRowForm(step.form))
-                checkRoles(step, isoline::compiler::arm64::formOf(step, selection.emitter));
+        // A row of a form table (an atomic's) in each form its table gives: every width, every operation.
+        auto emitters = std::vector { selection.emitter };
+        if (selection.emitter.forms != isoline::compiler::arm64::FormTable::None)
+        {
+            emitters.clear();
+            for (auto const bytes: { 1U, 2U, 4U, 8U })
+                for (auto const operation: std::views::iota(
+                         uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Add) },
+                         uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Exchange) } + 1))
+                {
+                    auto const immediates = std::to_array<uint64_t>({ 0, bytes, operation });
+                    auto const forms =
+                        isoline::compiler::arm64::tableFormsOf(selection.emitter.forms, immediates);
+                    emitters.push_back(isoline::compiler::arm64::Emission { .form = forms.form,
+                                                                            .alternate = forms.alternate });
+                }
+        }
+        for (auto const& emitter: emitters)
+            for (auto const& step:
+                 isoline::compiler::arm64::stepRow(static_cast<StepRowId>(selection.emitter.parameter))
+                     .used())
+                if (step.kind == StepKind::Instruction && machine::isRowForm(step.form)
+                    && machine::resolveRowForm(step.form, emitter.form, emitter.alternate) != Mnemonic::Brk)
+                    checkRoles(step, isoline::compiler::arm64::formOf(step, emitter));
     }
     // A shuffle shape's row in the form of each pattern of the shape (ShuffleShapeTable), tbl of two's next
     // register besides: its operand after the explicit ones, a Use.
@@ -9774,6 +9796,1258 @@ B ?3
 )" },
 });
 
+/// Whether an atomics case is selected with FEAT_LSE.
+enum class Lse : uint8_t
+{
+    No,
+    Yes,
+};
+
+/// How an atomics case's memory is bounds-checked.
+enum class Layout : uint8_t
+{
+    Explicit,     ///< Explicit checks.
+    GuardPages,   ///< The guard pages of a 4 GiB reservation.
+    KnownMinimum, ///< Explicit checks, the passes run and the memories' minimums known.
+};
+
+/// An atomics case's selection: threads on, @p WithLse, @p MemoryLayout.
+template <Lse WithLse, Layout MemoryLayout>
+SelectionOptions atomicOptions()
+{
+    auto options = SelectionOptions { .frame = testing::FrameRewrite::None };
+    if (WithLse == Lse::Yes)
+        options.features = machine::CpuFeatures {}.with(machine::CpuFeature::Lse);
+    options.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    if (MemoryLayout == Layout::GuardPages)
+    {
+        options.translation.guardLayout =
+            isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                             .guardBytes = uint64_t { 32 } << 20 };
+        options.optimization = testing::Optimization::Passes;
+    }
+    if (MemoryLayout == Layout::KnownMinimum)
+    {
+        options.optimization = testing::Optimization::Passes;
+        options.minimums = testing::MemoryMinimums::Declared;
+    }
+    return options;
+}
+
+/// Atomics (#539): acquire loads, release stores, LSE and exclusive read-modify-writes and compare-exchanges,
+/// the fence; explicit bounds and guard pages.
+constexpr auto Atomics = std::to_array<OldCode>({
+    { "i32.atomic.load",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg6:d pg32:u vg1:u
+AddImmediateX vg5:d vg6:u #4 #0
+SubsX pg32:d vg5:u vg4:u
+TrapIf #8 #4
+AddX vg7:d vg3:u vg5:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #4 #0
+LdarW vg10:d [vg9,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #3 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return vg10:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.load8_u offset=16",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i64) (i64.atomic.load8_u offset=16 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg6:d pg32:u vg1:u
+AddImmediateX vg5:d vg6:u #17 #0
+SubsX pg32:d vg5:u vg4:u
+TrapIf #8 #4
+AddX vg7:d vg3:u vg5:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #1 #0
+LdarB vg10:d [vg9,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #3 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return vg10:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.store",
+      SelectionRowId::AtomicStore,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (i32.atomic.store (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #4 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+StlrW vg2:u [vg10,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #5 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.store16 offset=2",
+      SelectionRowId::AtomicStore,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (i64.atomic.store16 offset=2 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #4 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #2 #0
+StlrH vg2:u [vg10,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #5 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "atomic.fence",
+      SelectionRowId::Fence,
+      R"((module (memory 1 1 shared) (func (param i32) (atomic.fence))))",
+      R"(Entry #1 #1 #2
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+DmbIsh
+LdpX vg5:d vg6:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg7:d vg6:u #1 #0
+AddImmediateX vg8:d vg5:u #2 #0
+StpX vg8:u vg7:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.load LSE",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg6:d pg32:u vg1:u
+AddImmediateX vg5:d vg6:u #4 #0
+SubsX pg32:d vg5:u vg4:u
+TrapIf #8 #4
+AddX vg7:d vg3:u vg5:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #4 #0
+LdarW vg10:d [vg9,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #3 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return vg10:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.load8_u offset=16 LSE",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i64) (i64.atomic.load8_u offset=16 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+OrrW vg6:d pg32:u vg1:u
+AddImmediateX vg5:d vg6:u #17 #0
+SubsX pg32:d vg5:u vg4:u
+TrapIf #8 #4
+AddX vg7:d vg3:u vg5:u
+CselX vg8:d vg7:u pg32:u #9
+SubImmediateX vg9:d vg8:u #1 #0
+LdarB vg10:d [vg9,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #3 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return vg10:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.store LSE",
+      SelectionRowId::AtomicStore,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (i32.atomic.store (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #4 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+StlrW vg2:u [vg10,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #5 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.store16 offset=2 LSE",
+      SelectionRowId::AtomicStore,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (i64.atomic.store16 offset=2 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #4 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #2 #0
+StlrH vg2:u [vg10,-,s1,x0,f0,c-,0]
+LdpX vg11:d vg12:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg13:d vg12:u #1 #0
+AddImmediateX vg14:d vg11:u #5 #0
+StpX vg14:u vg13:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "atomic.fence LSE",
+      SelectionRowId::Fence,
+      R"((module (memory 1 1 shared) (func (param i32) (atomic.fence))))",
+      R"(Entry #1 #1 #2
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg3:d vg4:d [vg2,-,s1,x0,f0,c-,0]
+DmbIsh
+LdpX vg5:d vg6:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg7:d vg6:u #1 #0
+AddImmediateX vg8:d vg5:u #2 #0
+StpX vg8:u vg7:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.rmw.add",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw.add offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #8 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg2:u #2 #4 [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.rmw.sub",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw.sub offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #8 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg2:u #3 #4 [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.rmw.and",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw.and offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AddImmediateW vg6:d vg1:u #4 #0
+AndsImmediateW pg32:d vg6:u #7
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #12 #0
+SubsX pg32:d vg7:u vg5:u
+TrapIf #8 #4
+AddX vg9:d vg4:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #8 #0
+ExclusiveReadModifyWrite vg12:e vg11:u vg2:u #4 #8 [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #5 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.rmw8.or_u",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw8.or_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #5 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #1 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg2:u #5 #1 [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.rmw16.xor_u",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw16.xor_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #6 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #2 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg2:u #6 #2 [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.rmw.xchg",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw.xchg offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AddImmediateW vg6:d vg1:u #4 #0
+AndsImmediateW pg32:d vg6:u #7
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #12 #0
+SubsX pg32:d vg7:u vg5:u
+TrapIf #8 #4
+AddX vg9:d vg4:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #8 #0
+ExclusiveReadModifyWrite vg12:e vg11:u vg2:u #7 #8 [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #5 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.rmw8.sub_u",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw8.sub_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #5 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #1 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg2:u #3 #1 [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.rmw32.and_u",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw32.and_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #8 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg2:u #4 #4 [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.rmw.add LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw.add offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #8 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+LdaddalW vg2:u vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.rmw.sub LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw.sub offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #8 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+SubW vg12:d pg32:u vg2:u
+LdaddalW vg12:u vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #5 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.rmw.and LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw.and offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AddImmediateW vg6:d vg1:u #4 #0
+AndsImmediateW pg32:d vg6:u #7
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #12 #0
+SubsX pg32:d vg7:u vg5:u
+TrapIf #8 #4
+AddX vg9:d vg4:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #8 #0
+OrnX vg13:d pg32:u vg2:u
+LdclralX vg13:u vg12:d [vg11,-,s1,x0,f0,c-,0]
+LdpX vg14:d vg15:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg16:d vg15:u #1 #0
+AddImmediateX vg17:d vg14:u #5 #0
+StpX vg17:u vg16:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.rmw8.or_u LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw8.or_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #5 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #1 #0
+LdsetalB vg2:u vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.rmw16.xor_u LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw16.xor_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #6 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #2 #0
+LdeoralH vg2:u vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdpX vg12:d vg13:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg14:d vg13:u #1 #0
+AddImmediateX vg15:d vg12:u #5 #0
+StpX vg15:u vg14:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.rmw.xchg LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw.xchg offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AddImmediateW vg6:d vg1:u #4 #0
+AndsImmediateW pg32:d vg6:u #7
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #12 #0
+SubsX pg32:d vg7:u vg5:u
+TrapIf #8 #4
+AddX vg9:d vg4:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #8 #0
+SwpalX vg2:u vg12:d [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #5 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.rmw8.sub_u LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw8.sub_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #5 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #1 #0
+SubW vg12:d pg32:u vg2:u
+LdaddalB vg12:u vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #5 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.rmw32.and_u LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (result i64) (i64.atomic.rmw32.and_u offset=4 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg4:d vg5:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg7:d pg32:u vg1:u
+AddImmediateX vg6:d vg7:u #8 #0
+SubsX pg32:d vg6:u vg5:u
+TrapIf #8 #4
+AddX vg8:d vg4:u vg6:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+OrnW vg12:d pg32:u vg2:u
+LdclralW vg12:u vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #5 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg11:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.rmw.cmpxchg",
+      SelectionRowId::AtomicCompareExchange,
+      R"((module (memory 1 1 shared) (func (param i32 i32 i32) (result i32) (i32.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #4 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #4 #0
+ExclusiveCompareExchange vg12:e vg11:u vg2:u vg3:u #4 [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.rmw.cmpxchg",
+      SelectionRowId::AtomicCompareExchange,
+      R"((module (memory 1 1 shared) (func (param i32 i64 i64) (result i64) (i64.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #7
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #8 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #8 #0
+ExclusiveCompareExchange vg12:e vg11:u vg2:u vg3:u #8 [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i64.atomic.rmw8.cmpxchg_u",
+      SelectionRowId::AtomicCompareExchange,
+      R"((module (memory 1 1 shared) (func (param i32 i64 i64) (result i64) (i64.atomic.rmw8.cmpxchg_u (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #1 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #1 #0
+ExclusiveCompareExchange vg12:e vg11:u vg2:u vg3:u #1 [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.rmw16.cmpxchg_u",
+      SelectionRowId::AtomicCompareExchange,
+      R"((module (memory 1 1 shared) (func (param i32 i32 i32) (result i32) (i32.atomic.rmw16.cmpxchg_u (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #2 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #2 #0
+ExclusiveCompareExchange vg12:e vg11:u vg2:u vg3:u #2 [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::Explicit> },
+    { "i32.atomic.rmw.cmpxchg LSE",
+      SelectionRowId::AtomicCompareExchangeLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32 i32) (result i32) (i32.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #4 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #4 #0
+OrrX vg12:d pg32:u vg2:u
+CasalW vg12:ud vg3:u [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.rmw.cmpxchg LSE",
+      SelectionRowId::AtomicCompareExchangeLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64 i64) (result i64) (i64.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #7
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #8 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #8 #0
+OrrX vg12:d pg32:u vg2:u
+CasalX vg12:ud vg3:u [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i64.atomic.rmw8.cmpxchg_u LSE",
+      SelectionRowId::AtomicCompareExchangeLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64 i64) (result i64) (i64.atomic.rmw8.cmpxchg_u (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #1 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #1 #0
+OrrX vg12:d pg32:u vg2:u
+CasalB vg12:ud vg3:u [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.rmw16.cmpxchg_u LSE",
+      SelectionRowId::AtomicCompareExchangeLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32 i32) (result i32) (i32.atomic.rmw16.cmpxchg_u (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+LdrX vg4:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [vg4,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg8:d pg32:u vg1:u
+AddImmediateX vg7:d vg8:u #2 #0
+SubsX pg32:d vg7:u vg6:u
+TrapIf #8 #4
+AddX vg9:d vg5:u vg7:u
+CselX vg10:d vg9:u pg32:u #9
+SubImmediateX vg11:d vg10:u #2 #0
+OrrX vg12:d pg32:u vg2:u
+CasalH vg12:ud vg3:u [vg11,-,s1,x0,f0,c-,0]
+LdpX vg13:d vg14:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg15:d vg14:u #1 #0
+AddImmediateX vg16:d vg13:u #7 #0
+StpX vg16:u vg15:u [pg28,-,s1,x0,f0,c-,16]
+Return vg12:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::Explicit> },
+    { "i32.atomic.load offset=0, guard pages",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=0 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+AddExtendedX vg3:d vg2:u vg0:u #2
+LdarW vg4:d [vg3,-,s1,x0,f1,c-,0]
+LdpX vg5:d vg6:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg7:d vg6:u #1 #0
+AddImmediateX vg8:d vg5:u #3 #0
+StpX vg8:u vg7:u [pg28,-,s1,x0,f0,c-,16]
+Return vg4:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i32.atomic.load offset=8, guard pages",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=8 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #8 #0
+LdarW vg5:d [vg4,-,s1,x0,f1,c-,0]
+LdpX vg6:d vg7:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg8:d vg7:u #1 #0
+AddImmediateX vg9:d vg6:u #3 #0
+StpX vg9:u vg8:u [pg28,-,s1,x0,f0,c-,16]
+Return vg5:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i32.atomic.load offset=4097, guard pages",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=4097 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AddImmediateW vg3:d vg0:u #1 #0
+AndsImmediateW pg32:d vg3:u #3
+TrapIf #1 #18
+AddExtendedX vg4:d vg2:u vg0:u #2
+MoveConstant vg6:d #4097 #1
+AddX vg5:d vg4:u vg6:u
+LdarW vg7:d [vg5,-,s1,x0,f1,c-,0]
+LdpX vg8:d vg9:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg10:d vg9:u #1 #0
+AddImmediateX vg11:d vg8:u #3 #0
+StpX vg11:u vg10:u [pg28,-,s1,x0,f0,c-,16]
+Return vg7:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i32.atomic.load offset=65536, guard pages",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=65536 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #1
+LdarW vg5:d [vg4,-,s1,x0,f1,c-,0]
+LdpX vg6:d vg7:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg8:d vg7:u #1 #0
+AddImmediateX vg9:d vg6:u #3 #0
+StpX vg9:u vg8:u [pg28,-,s1,x0,f0,c-,16]
+Return vg5:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i64.atomic.store offset=8, guard pages",
+      SelectionRowId::AtomicStore,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (i64.atomic.store offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #7
+TrapIf #1 #18
+AddExtendedX vg4:d vg3:u vg0:u #2
+AddImmediateX vg5:d vg4:u #8 #0
+StlrX vg1:u [vg5,-,s1,x0,f1,c-,0]
+LdpX vg6:d vg7:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg8:d vg7:u #1 #0
+AddImmediateX vg9:d vg6:u #5 #0
+StpX vg9:u vg8:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i32.atomic.rmw.sub offset=4097, guard pages",
+      SelectionRowId::AtomicReadModifyWrite,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw.sub offset=4097 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+AddImmediateW vg4:d vg0:u #1 #0
+AndsImmediateW pg32:d vg4:u #3
+TrapIf #1 #18
+AddExtendedX vg5:d vg3:u vg0:u #2
+MoveConstant vg7:d #4097 #1
+AddX vg6:d vg5:u vg7:u
+ExclusiveReadModifyWrite vg8:e vg6:u vg1:u #3 #4 [vg6,-,s1,x0,f1,c-,0]
+LdpX vg9:d vg10:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg11:d vg10:u #1 #0
+AddImmediateX vg12:d vg9:u #5 #0
+StpX vg12:u vg11:u [pg28,-,s1,x0,f0,c-,16]
+Return vg8:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i64.atomic.rmw.cmpxchg, guard pages",
+      SelectionRowId::AtomicCompareExchange,
+      R"((module (memory 1 1 shared) (func (param i32 i64 i64) (result i64) (i64.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #7
+TrapIf #1 #18
+AddExtendedX vg5:d vg4:u vg0:u #2
+ExclusiveCompareExchange vg6:e vg5:u vg1:u vg2:u #8 [vg5,-,s1,x0,f1,c-,0]
+LdpX vg7:d vg8:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg9:d vg8:u #1 #0
+AddImmediateX vg10:d vg7:u #7 #0
+StpX vg10:u vg9:u [pg28,-,s1,x0,f0,c-,16]
+Return vg6:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::GuardPages> },
+    { "i32.atomic.load offset=0, guard pages LSE",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=0 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+AddExtendedX vg3:d vg2:u vg0:u #2
+LdarW vg4:d [vg3,-,s1,x0,f1,c-,0]
+LdpX vg5:d vg6:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg7:d vg6:u #1 #0
+AddImmediateX vg8:d vg5:u #3 #0
+StpX vg8:u vg7:u [pg28,-,s1,x0,f0,c-,16]
+Return vg4:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i32.atomic.load offset=8, guard pages LSE",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=8 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #8 #0
+LdarW vg5:d [vg4,-,s1,x0,f1,c-,0]
+LdpX vg6:d vg7:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg8:d vg7:u #1 #0
+AddImmediateX vg9:d vg6:u #3 #0
+StpX vg9:u vg8:u [pg28,-,s1,x0,f0,c-,16]
+Return vg5:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i32.atomic.load offset=4097, guard pages LSE",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=4097 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AddImmediateW vg3:d vg0:u #1 #0
+AndsImmediateW pg32:d vg3:u #3
+TrapIf #1 #18
+AddExtendedX vg4:d vg2:u vg0:u #2
+MoveConstant vg6:d #4097 #1
+AddX vg5:d vg4:u vg6:u
+LdarW vg7:d [vg5,-,s1,x0,f1,c-,0]
+LdpX vg8:d vg9:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg10:d vg9:u #1 #0
+AddImmediateX vg11:d vg8:u #3 #0
+StpX vg11:u vg10:u [pg28,-,s1,x0,f0,c-,16]
+Return vg7:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i32.atomic.load offset=65536, guard pages LSE",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=65536 (local.get 0)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+AddExtendedX vg3:d vg2:u vg0:u #2
+AddImmediateX vg4:d vg3:u #16 #1
+LdarW vg5:d [vg4,-,s1,x0,f1,c-,0]
+LdpX vg6:d vg7:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg8:d vg7:u #1 #0
+AddImmediateX vg9:d vg6:u #3 #0
+StpX vg9:u vg8:u [pg28,-,s1,x0,f0,c-,16]
+Return vg5:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i64.atomic.store offset=8, guard pages LSE",
+      SelectionRowId::AtomicStore,
+      R"((module (memory 1 1 shared) (func (param i32 i64) (i64.atomic.store offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #7
+TrapIf #1 #18
+AddExtendedX vg4:d vg3:u vg0:u #2
+AddImmediateX vg5:d vg4:u #8 #0
+StlrX vg1:u [vg5,-,s1,x0,f1,c-,0]
+LdpX vg6:d vg7:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg8:d vg7:u #1 #0
+AddImmediateX vg9:d vg6:u #5 #0
+StpX vg9:u vg8:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i32.atomic.rmw.sub offset=4097, guard pages LSE",
+      SelectionRowId::AtomicReadModifyWriteLse,
+      R"((module (memory 1 1 shared) (func (param i32 i32) (result i32) (i32.atomic.rmw.sub offset=4097 (local.get 0) (local.get 1)))))",
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+LdrX vg2:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+AddImmediateW vg4:d vg0:u #1 #0
+AndsImmediateW pg32:d vg4:u #3
+TrapIf #1 #18
+AddExtendedX vg5:d vg3:u vg0:u #2
+MoveConstant vg7:d #4097 #1
+AddX vg6:d vg5:u vg7:u
+SubW vg9:d pg32:u vg1:u
+LdaddalW vg9:u vg8:d [vg6,-,s1,x0,f1,c-,0]
+LdpX vg10:d vg11:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg12:d vg11:u #1 #0
+AddImmediateX vg13:d vg10:u #5 #0
+StpX vg13:u vg12:u [pg28,-,s1,x0,f0,c-,16]
+Return vg8:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i64.atomic.rmw.cmpxchg, guard pages LSE",
+      SelectionRowId::AtomicCompareExchangeLse,
+      R"((module (memory 1 1 shared) (func (param i32 i64 i64) (result i64) (i64.atomic.rmw.cmpxchg (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+LdrX vg3:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,0]
+AndsImmediateW pg32:d vg0:u #7
+TrapIf #1 #18
+AddExtendedX vg5:d vg4:u vg0:u #2
+OrrX vg6:d pg32:u vg1:u
+CasalX vg6:ud vg2:u [vg5,-,s1,x0,f1,c-,0]
+LdpX vg7:d vg8:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg9:d vg8:u #1 #0
+AddImmediateX vg10:d vg7:u #7 #0
+StpX vg10:u vg9:u [pg28,-,s1,x0,f0,c-,16]
+Return vg6:u #0 #0 #0
+)",
+      &atomicOptions<Lse::Yes, Layout::GuardPages> },
+    { "i32.atomic.load of a constant address",
+      SelectionRowId::AtomicLoad,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=8 (i32.const 16)))))",
+      R"(Entry #1 #1 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+AddImmediateX vg3:d vg2:u #24 #0
+LdarW vg4:d [vg3,-,s1,x0,f0,c-,0]
+LdpX vg5:d vg6:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg7:d vg6:u #1 #0
+AddImmediateX vg8:d vg5:u #3 #0
+StpX vg8:u vg7:u [pg28,-,s1,x0,f0,c-,16]
+Return vg4:u #0 #0 #0
+)",
+      &atomicOptions<Lse::No, Layout::KnownMinimum> },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -10066,6 +11340,7 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
             {
                 case arm64::Derivation::Reserved: return reserve(General0).step;
                 case arm64::Derivation::GuardedIndex:
+                case arm64::Derivation::GuardedBase:
                 case arm64::Derivation::SameAs:
                     return derive(provider.derivation, { def(General0), use(Operand0) }).step;
                 default: return derive(provider.derivation, { def(General0) }).step;
@@ -10087,6 +11362,11 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
         CHECK(providers.asked
               == (isSelectors ? std::vector { provider.derivation } : std::vector<arm64::Derivation> {}));
     }
+}
+
+TEST_CASE("Arm64Steps.atomicsEmitTheOldCode")
+{
+    checkOldCode(Atomics);
 }
 
 TEST_CASE("Arm64Steps.singleStepRowsEmitAsTheLoopDoes")

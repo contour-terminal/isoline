@@ -134,7 +134,7 @@ constexpr auto TooManyFactsRow = std::array {
 };
 
 constexpr auto TooManyOperandsRow = std::array {
-    Step { .kind = StepKind::Copy, .count = 6 },
+    Step { .kind = StepKind::Copy, .count = 7 },
 };
 
 constexpr auto TooManyStepsRow = [] {

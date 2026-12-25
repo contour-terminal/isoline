@@ -38,7 +38,6 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
-#include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/ShufflePatterns.hpp>
@@ -311,14 +310,7 @@ enum class EmitterKind : uint8_t
     StoreGlobal,       ///< A global's cell written.
     CallIndirect,      ///< A call through loadTableRow's or checkFunctionReference's row
                        ///< (Pseudo::CallDispatched).
-    AtomicLoad,        ///< atomicLoad(): ldar.
-    AtomicStore,       ///< atomicStore(): stlr.
-    /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.
-    AtomicReadModifyWrite,
-    /// atomicCompareExchange() by the parameter's AtomicInstructions: casal, or the LL/SC loop.
-    AtomicCompareExchange,
-    Fence,            ///< dmb ish (form).
-    SharedMemorySize, ///< A shared memory's length, ldar of its view's bytes.
+    SharedMemorySize,  ///< A shared memory's length, ldar of its view's bytes.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,
@@ -394,8 +386,10 @@ struct Emission
     EmitterKind kind = EmitterKind::Nothing; ///< The emitter.
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
-    uint8_t parameter = 0;                   ///< An AccessAddress, an AtomicInstructions or a StepRowId.
+    uint8_t parameter = 0;                   ///< An AccessAddress or a StepRowId.
     uint8_t lanes = 0; ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
+    /// Where a Steps row's forms come from, by the instruction's immediates, if not `form` and `alternate`.
+    FormTable forms = FormTable::None;
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -470,10 +464,11 @@ namespace emitters
                           .lanes = lanes };
     }
 
-    /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
-    constexpr Emission atomic(EmitterKind kind, AtomicInstructions instructions) noexcept
+    /// The steps of the row @p row, its row forms out of @p table by the instruction's immediates
+    /// (tableFormsOf()).
+    constexpr Emission steps(StepRowId row, FormTable table) noexcept
     {
-        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(instructions) };
+        return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row), .forms = table };
     }
 
     /// A memory access of @p kind (Load or Store), addressed as @p address says.
@@ -599,7 +594,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using namespace emitters;                                                \
                        using enum EmitterKind;                                                  \
                        using enum ConditionCode;                                                \
-                       using enum AtomicInstructions;                                           \
                        return rowEmitter;                                                       \
                    }() },
 #include <isoline/compiler/arm64/Selection.def>
