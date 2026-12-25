@@ -1852,3 +1852,10 @@ TEST_CASE("X86_64Steps.compareEmitsTheOldCode")
     for (auto const family: { "compare", "compareImmediate" })
         checkIntegerFamily(family);
 }
+
+TEST_CASE("X86_64Steps.unaryEmitsTheOldCode")
+{
+    // lzcnt, tzcnt and popcnt at both widths, i32.wrap_i64 and the extensions: the row's form into a General
+    // register of its own.
+    checkIntegerFamily("unary");
+}
