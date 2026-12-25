@@ -38,4 +38,12 @@ BitVector evaluateWithKernels(std::span<MeaningNode const> nodes,
     return evaluateApplying(nodes, root, variables, {}, &applied);
 }
 
+BitVector evaluateWithKernels(std::span<MeaningNode const> nodes,
+                              uint16_t root,
+                              std::span<BitVector const> variables,
+                              std::span<uint8_t const> memory)
+{
+    return evaluateApplying(nodes, root, variables, memory, &applied);
+}
+
 } // namespace isoline::compiler::machine::testing
