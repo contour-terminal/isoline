@@ -54,6 +54,9 @@ enum class Fact : uint8_t
     AccessIsByte,  ///< The access is one byte wide: always aligned.
     OffsetAligned, ///< The static offset is a multiple of the access's span: the index alone decides
                    ///< alignment.
+    /// The instruction a row folds is its first operand, not its second (arm64's shifted-register and
+    /// multiply-accumulate forms of a commuting root).
+    FirstOperandFolded,
     DivisorIsOne = ShiftIsZero, ///< arm64's synonym, until the reconciliation (#536).
 };
 
@@ -172,7 +175,9 @@ enum class Slot : uint8_t
     /// The guarded address the instruction's operand `a` is, folded into its accesses (Fact::AddressFolded),
     /// moved on by the displacement `value` names as a Memory operand's does.
     OperandAddress,
-    None, ///< No value: an unused operand, or a Memory operand without an index.
+    Folded0, ///< The first operand of the instruction the row folds, a register defined on entry.
+    Folded1, ///< Its second operand.
+    None,    ///< No value: an unused operand, or a Memory operand without an index.
 };
 
 /// The number of Slot enumerators.

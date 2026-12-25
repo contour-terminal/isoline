@@ -204,8 +204,6 @@ enum class EmitterKind : uint8_t
     FloatCompare,       ///< fcmp (form), then cset of condition.
     Unary,              ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
     Binary,             ///< Three registers: form.
-    ShiftedRegister,    ///< A register and the folded shift's operand, shifted: form.
-    MultiplyAccumulate, ///< The folded mul's operands and the other operand: form (madd, msub).
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
