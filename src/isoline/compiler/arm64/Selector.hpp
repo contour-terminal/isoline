@@ -245,7 +245,6 @@ enum class EmitterKind : uint8_t
     StoreGlobal,            ///< A global's cell written.
     CallIndirect,           ///< A call through loadTableRow's or checkFunctionReference's row
                             ///< (Pseudo::CallDispatched).
-    CheckAlignment,         ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
     AtomicLoad,             ///< atomicLoad(): ldar.
     AtomicStore,            ///< atomicStore(): stlr.
     /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.

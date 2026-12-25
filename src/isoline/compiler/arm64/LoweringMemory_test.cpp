@@ -1663,3 +1663,44 @@ TEST_CASE("Arm64Simd.clampCoversTheElementAddress")
         CHECK(reached);
     }
 }
+
+TEST_CASE("Arm64Memory.checkAlignmentRowTrapsWhereMisaligned")
+{
+    // The CheckAlignment row's steps (StepRows.def), evaluated: UnalignedAtomic exactly where index + offset
+    // is no multiple of the span, whatever the index register's high half holds; a span of 1 never traps.
+    for (auto const span: { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 4 }, uint64_t { 8 } })
+        for (auto const offset: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 6 }, uint64_t { 0xFFFF'FFFD } })
+            for (auto const index:
+                 { uint64_t { 0 }, uint64_t { 3 }, uint64_t { 8 }, uint64_t { 0xFFFF'FFFF'0000'0002 } })
+            {
+                INFO("span " << span << " offset " << offset << " index " << index);
+                auto scratch = Scratch {};
+                auto const input = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+                auto facts = isoline::compiler::machine::Facts {};
+                if (span == 1)
+                    facts = facts.with(isoline::compiler::machine::Fact::SpanIsOne);
+                if (arm64::alignmentRemainder(offset, span) == 0)
+                    facts = facts.with(isoline::compiler::machine::Fact::OffsetAlignedToSpan);
+                auto const operands = std::array { std::optional { input } };
+                auto const immediates = std::array { uint64_t { 0 }, offset, span };
+                std::ignore = arm64::emitSteps(
+                    scratch.writer,
+                    arm64::stepRow(arm64::StepRowId::CheckAlignment).used(),
+                    facts,
+                    arm64::StepInputs { .operands = operands,
+                                        .immediates = immediates,
+                                        .constants = {},
+                                        .folded = {},
+                                        .foldedOperation = std::nullopt,
+                                        .foldedCondition = std::nullopt,
+                                        .guarded = {},
+                                        .resultType = isoline::compiler::intermediate::Type::I32 });
+                auto const evaluation =
+                    evaluate(scratch.function, scratch.block, { { std::to_underlying(input), index } });
+                CHECK(evaluation.misunderstood == 0);
+                auto const misaligned = (index + offset) % span != 0;
+                CHECK(evaluation.trap.has_value() == misaligned);
+                if (misaligned)
+                    CHECK(evaluation.trap == TrapCode::UnalignedAtomic);
+            }
+}

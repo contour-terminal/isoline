@@ -3022,6 +3022,129 @@ Return vg4:u #0 #0 #0
       &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
 });
 
+/// The alignment checks of atomic accesses: offsets whose low bits the span keeps and does not, spans of 1
+/// to 8.
+constexpr auto AlignmentChecks = std::to_array<OldCode>({
+    { "an aligned offset",
+      SelectionRowId::CheckAlignment,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=8 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AndsImmediateW pg32:d vg0:u #3
+TrapIf #1 #18
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #12 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg7:d vg6:u #4 #0
+LdarW vg8:d [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "an offset of low bits the span keeps",
+      SelectionRowId::CheckAlignment,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=6 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddImmediateW vg1:d vg0:u #2 #0
+AndsImmediateW pg32:d vg1:u #3
+TrapIf #1 #18
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #10 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #4 #0
+LdarW vg9:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "a doubleword's",
+      SelectionRowId::CheckAlignment,
+      R"((module (memory 1 1 shared) (func (param i32) (result i64) (i64.atomic.load offset=12 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddImmediateW vg1:d vg0:u #4 #0
+AndsImmediateW pg32:d vg1:u #7
+TrapIf #1 #18
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #20 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #8 #0
+LdarX vg9:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "a halfword's",
+      SelectionRowId::CheckAlignment,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load16_u offset=1 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddImmediateW vg1:d vg0:u #1 #0
+AndsImmediateW pg32:d vg1:u #1
+TrapIf #1 #18
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #3 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SubImmediateX vg8:d vg7:u #2 #0
+LdarH vg9:d [vg8,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "a byte's",
+      SelectionRowId::CheckAlignment,
+      R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load8_u offset=3 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg7:d vg6:u #1 #0
+LdarB vg8:d [vg7,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+    { "of a 64-bit memory",
+      SelectionRowId::CheckAlignment,
+      R"((module (memory i64 1 1 shared) (func (param i64) (result i32) (i32.atomic.rmw.add offset=5 (local.get 0) (i32.const 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg1:d #1 #0
+AddImmediateW vg2:d vg0:u #1 #0
+AndsImmediateW pg32:d vg2:u #3
+TrapIf #1 #18
+MoveConstant vg6:d #9 #1
+AddsX vg5:d vg0:u vg6:u
+CsinvX vg7:d vg5:u pg32:u #3
+SubsX pg32:d vg7:u vg4:u
+TrapIf #8 #4
+AddX vg8:d vg3:u vg7:u
+CselX vg9:d vg8:u pg32:u #9
+SubImmediateX vg10:d vg9:u #4 #0
+ExclusiveReadModifyWrite vg11:e vg10:u vg1:u #2 #4 [vg10,-,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -3082,4 +3205,9 @@ TEST_CASE("Arm64Steps.selectsEmitTheOldCode")
 TEST_CASE("Arm64Steps.guardAddressesEmitTheOldCode")
 {
     checkOldCode(GuardAddresses);
+}
+
+TEST_CASE("Arm64Steps.alignmentChecksEmitTheOldCode")
+{
+    checkOldCode(AlignmentChecks);
 }

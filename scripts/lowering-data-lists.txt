@@ -26,7 +26,6 @@ arm64:CallStub
 arm64:CanonicalizeNan
 arm64:CanonicalizeNanVector
 arm64:CaughtValue
-arm64:CheckAlignment
 arm64:CheckArrayIndex
 arm64:CheckFunctionReference
 arm64:CheckMemory

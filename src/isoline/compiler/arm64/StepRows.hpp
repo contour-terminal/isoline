@@ -57,7 +57,18 @@ enum class ImmediateTransform : uint8_t
     // operand's fields (foldedShiftImmediate()).
     FoldedShiftType,   ///< Its shift field: lsl 0, lsr 1, asr 2, ror 3.
     FoldedShiftAmount, ///< Its amount field: the constant modulo the width, negated for a rotl.
+    AlignmentMask,     ///< Immediate `a`, a span (a power of two), less 1: the low bits an aligned address
+                       ///< clears.
+    /// Immediate `a`, an offset, modulo immediate `a` + 1, the span after it (alignmentRemainder()).
+    AlignmentRemainder,
 };
+
+/// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
+/// width, whose low bits an X index shares ((index + offset) mod span is (index + offset mod span) mod span).
+[[nodiscard]] constexpr uint64_t alignmentRemainder(uint64_t offset, uint64_t span) noexcept
+{
+    return offset & (span - 1);
+}
 
 /// Which roots a shift folds into as a shifted-register operand.
 enum class ShiftRoots : uint8_t
@@ -235,6 +246,8 @@ enum class ImmediateSource : uint8_t
         }
         case ImmediateTransform::FoldedShiftType:
         case ImmediateTransform::FoldedShiftAmount: return 0; // foldedShiftImmediate(), of the folded shift
+        case ImmediateTransform::AlignmentMask: return static_cast<int64_t>(value - 1);
+        case ImmediateTransform::AlignmentRemainder: return 0; // alignmentRemainder(), of two immediates
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -254,7 +267,8 @@ inline constexpr auto ComputedFacts = machine::Facts {
     machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier, machine::Fact::ImmediateEncodes,
     machine::Fact::DivisionByShift,    machine::Fact::DivisionAddsBack,   machine::Fact::DivisorIsOne,
     machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,       machine::Fact::ResultIsFloat,
-    machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,       machine::Fact::OffsetEncodes
+    machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,       machine::Fact::OffsetEncodes,
+    machine::Fact::SpanIsOne,          machine::Fact::OffsetAlignedToSpan
 };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
@@ -320,6 +334,7 @@ namespace stepRows
     inline constexpr auto OutOfBoundsMemoryAccess = runtime::TrapCode::OutOfBoundsMemoryAccess; ///< Its code.
     inline constexpr auto IntegerDivideByZero = runtime::TrapCode::IntegerDivideByZero;         ///< Its code.
     inline constexpr auto IntegerOverflow = runtime::TrapCode::IntegerOverflow;                 ///< Its code.
+    inline constexpr auto UnalignedAtomic = runtime::TrapCode::UnalignedAtomic;                 ///< Its code.
 
     // The widths a pseudo-instruction's width operand names.
     inline constexpr auto W32 = static_cast<int64_t>(std::to_underlying(OperandWidth::W32)); ///< 32 bits.
@@ -457,6 +472,12 @@ namespace stepRows
     constexpr RowStep bind(std::initializer_list<machine::StepOperand> operands) noexcept
     {
         return stepOf(machine::StepKind::Bind, 0, operands);
+    }
+
+    /// The result of an instruction that has none: bound to no register (a row must bind its result).
+    constexpr RowStep noResult() noexcept
+    {
+        return bind({ def(Result) });
     }
 
     /// The value of @p slot, which a Derive step reads without reading its register.
