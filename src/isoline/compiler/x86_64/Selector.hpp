@@ -33,6 +33,7 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
@@ -122,6 +123,46 @@ enum class Pattern : uint8_t
 
 /// The last Pattern enumerator.
 inline constexpr auto LastPattern = Pattern::CheckedOnlyFrame;
+
+/// The most nodes a pattern's guarantee builds.
+inline constexpr auto PatternGuaranteeNodes = std::size_t { 8 };
+
+/// What a pattern guarantees of the operands of an instruction it matches (#536), as a 1-bit meaning:
+/// variable k is operand k's value, as the operation's meaning reads it
+/// (intermediate::operationVariableOf(k)).
+using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
+
+/// What @p pattern guarantees of the operands of an instruction it matches, as far as a meaning over their
+/// values states it: RhsConst32's immediate fits a sign-extended 32-bit one, RhsNonZeroConst's divisor is
+/// nonzero, HighRhsConst8's fourth operand fits a sign-extended 8-bit immediate.
+/// @param pattern The pattern.
+/// @param type The type of the instruction's first operand, which RhsConst32 reads its constant at (an I32
+///             operation's any constant fits, its form 32 bits wide), and of RhsNonZeroConst's divisor.
+/// @return The guarantee; none for a pattern that guarantees nothing of its operands' values.
+[[nodiscard]] constexpr std::optional<PatternGuarantee> guaranteeOf(Pattern pattern, intermediate::Type type)
+{
+    namespace meaning = machine::meaning;
+    auto build = machine::MeaningBuilder<PatternGuaranteeNodes> {};
+    auto const isI32 = type == intermediate::Type::I32;
+    auto const fitsSignExtended = [&](uint16_t operand, uint8_t bits) {
+        auto const value = build.variable(operand, 64);
+        return meaning::equal(
+            meaning::signExtend(meaning::extract(value, static_cast<uint8_t>(bits - 1U), 0), 64), value);
+    };
+    switch (pattern)
+    {
+        case Pattern::RhsConst32:
+            if (isI32)
+                return build.finish(build.constant(1, 1));
+            return build.finish(fitsSignExtended(1, 32));
+        case Pattern::RhsNonZeroConst: {
+            auto const divisor = build.variable(1, isI32 ? 32 : 64);
+            return build.finish(meaning::bitNot(meaning::equal(divisor, build.constant(0, divisor.width))));
+        }
+        case Pattern::HighRhsConst8: return build.finish(fitsSignExtended(3, 8));
+        default: return std::nullopt;
+    }
+}
 
 /// A rotate pattern's shifts (P5b Decision D23): or(shl(x, c), shr_u(x, width − c)) is a rotate left by c.
 struct VectorRotateRow

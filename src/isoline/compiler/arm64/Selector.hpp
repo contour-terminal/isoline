@@ -49,6 +49,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
@@ -110,6 +111,70 @@ enum class Pattern : uint8_t
 
 /// The last Pattern enumerator.
 inline constexpr auto LastPattern = Pattern::NarrowI64Operand;
+
+/// The most nodes a pattern's guarantee builds: a logical immediate's, which counts a 64-bit value's bits.
+inline constexpr auto PatternGuaranteeNodes = std::size_t { 320 };
+
+/// What a pattern guarantees of the operands of an instruction it matches (#536), as a 1-bit meaning:
+/// variable k is operand k's value, as the operation's meaning reads it
+/// (intermediate::operationVariableOf(k)).
+using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
+
+/// What @p pattern guarantees of the operands of an instruction it matches, as far as a meaning over their
+/// values states it: RhsArithmeticImmediate's constant, sign-extended, or its negation, is a 12-bit
+/// immediate, shifted by 12 or not; RhsLogicalImmediate's is a bit mask a logical instruction encodes,
+/// nonzero, not all ones, and of a run of ones, rotated, in each element of 2, 4, …, the width bits that
+/// repeats it; RhsNonZeroConstant's divisor is nonzero; ZeroSecondHigh's fourth operand is 0.
+/// @param pattern The pattern.
+/// @param type The instruction's type, the width its constant is read at.
+/// @return The guarantee; none for a pattern that guarantees nothing of its operands' values.
+[[nodiscard]] constexpr std::optional<PatternGuarantee> guaranteeOf(Pattern pattern, intermediate::Type type)
+{
+    namespace meaning = machine::meaning;
+    auto build = machine::MeaningBuilder<PatternGuaranteeNodes> {};
+    auto const width = type == intermediate::Type::I32 ? uint8_t { 32 } : uint8_t { 64 };
+    auto const constant = [&](uint64_t value, uint8_t bits) {
+        return build.constant(value, bits);
+    };
+    switch (pattern)
+    {
+        case Pattern::RhsArithmeticImmediate: {
+            auto const value = meaning::signExtend(build.variable(1, width), 64);
+            auto const isImmediate12 = [&](auto magnitude) {
+                auto const unshifted = meaning::bitAnd(magnitude, constant(~uint64_t { 0xFFF }, 64));
+                auto const shifted = meaning::bitAnd(magnitude, constant(~uint64_t { 0xFF'F000 }, 64));
+                return meaning::bitOr(meaning::equal(unshifted, constant(0, 64)),
+                                      meaning::equal(shifted, constant(0, 64)));
+            };
+            return build.finish(
+                meaning::bitOr(isImmediate12(value), isImmediate12(meaning::sub(constant(0, 64), value))));
+        }
+        case Pattern::RhsLogicalImmediate: {
+            // A value that repeats with period e has a run of ones in each element of e bits exactly where it
+            // changes from bit to bit (rotated by one) twice per element, and not where it does more often.
+            auto const value = build.variable(1, width);
+            auto const changes =
+                meaning::setBits(meaning::bitXor(value, meaning::rotr(value, constant(1, width))));
+            auto encodes = constant(0, 1);
+            for (auto const element:
+                 std::array<uint8_t, 6> { 2, 4, 8, 16, 32, 64 }
+                     | std::views::filter([width](uint8_t bits) { return bits <= width; }))
+            {
+                auto const repeats = meaning::equal(value, meaning::rotr(value, constant(element, width)));
+                auto const oneRun = meaning::equal(changes, constant(2U * width / element, width));
+                encodes = meaning::bitOr(encodes, meaning::bitAnd(repeats, oneRun));
+            }
+            return build.finish(encodes);
+        }
+        case Pattern::RhsNonZeroConstant: {
+            auto const divisor = build.variable(1, width);
+            return build.finish(meaning::bitNot(meaning::equal(divisor, constant(0, width))));
+        }
+        case Pattern::ZeroSecondHigh:
+            return build.finish(meaning::equal(build.variable(3, 64), constant(0, 64)));
+        default: return std::nullopt;
+    }
+}
 
 /// The I32 operations every row of which writes a W register (Selection.def), so that their result's
 /// upper half is zero: Arm's rule that a write to a W register zeroes bits 63:32 of its X register. A memory
