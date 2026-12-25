@@ -345,7 +345,7 @@ enum class EmitterKind : uint8_t
                 ///< extension.
     LaneLoad,   ///< loadLane: the vector copied, then ld1 of one lane at the address.
     LaneStore,  ///< storeLane: st1 of one lane at the address.
-    Shuffle,    ///< i8x16.shuffle by ShufflePatternTable's cheapest match (P5b Decision D12).
+    Shuffle,    ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
     HeapBase,    ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
     LoadField,   ///< loadField: an object's heap-bound check (D12), then the field's load.
@@ -473,6 +473,13 @@ namespace emitters
     constexpr Emission stubCall(StubRowId row) noexcept
     {
         return Emission { .kind = EmitterKind::StubCall, .parameter = std::to_underlying(row) };
+    }
+
+    /// i8x16.shuffle by ShufflePatternTable's cheapest row (selectShuffle()), each shape the row of
+    /// StepRows.def its ShuffleShapeTable row names, in the pattern's form (#537).
+    constexpr Emission shufflePattern() noexcept
+    {
+        return Emission { .kind = EmitterKind::Shuffle };
     }
 
     /// The steps of @p row (StepRows.def).

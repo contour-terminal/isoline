@@ -323,6 +323,13 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
                         variables[position] = BitVector { .low = input.vectors[floats][0],
                                                           .high = input.vectors[floats][1],
                                                           .width = 128 };
+                        // A table of two registers reads the next one too, unnamed: the meaning's operand
+                        // after the explicit ones (TblTwoRegisters).
+                        if (slot.view == isoline::compiler::arm64::RegisterView::TableOfTwo)
+                            variables[encoding.slots.size()] =
+                                BitVector { .low = input.vectors[floats + 1][0],
+                                            .high = input.vectors[floats + 1][1],
+                                            .width = 128 };
                         operands.emplace_back(RegisterOperand {
                             .name = RegisterName::of(
                                 physical(static_cast<isoline::compiler::arm64::FloatRegister>(floats))) });

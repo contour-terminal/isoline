@@ -189,6 +189,48 @@ bool composes(EmitterKind kind)
     return kind == EmitterKind::SwappedBinary || kind == EmitterKind::Steps;
 }
 
+/// The lane sets Arm64Sequences.shuffleComposesItsOperationsMeaning samples: each ShufflePatterns.def
+/// generator's lanes at both operand orders, an insert of each width, and random lanes of the first operand,
+/// of the second and of both, a fifth, a fifth and the rest of 40.
+std::vector<isoline::compiler::arm64::ShuffleLanes> shuffleSamples()
+{
+    namespace arm64 = isoline::compiler::arm64;
+    using arm64::ShuffleLanes;
+    auto samples = std::vector<ShuffleLanes> {};
+    for (auto const& row: arm64::ShufflePatternTable)
+        for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
+        {
+            auto const parameter = static_cast<uint8_t>(((static_cast<unsigned>(row.pattern) * 5U) + first)
+                                                        % arm64::detail::parametersOf(row));
+            if (auto const lanes =
+                    arm64::detail::lanesOf(row, first, static_cast<uint8_t>(1U - first), parameter))
+                samples.push_back(*lanes);
+        }
+    for (auto const size: { std::size_t { 1 }, std::size_t { 2 }, std::size_t { 4 } })
+    {
+        // The first operand's lanes but lane 1, the second operand's lane 2.
+        auto lanes = ShuffleLanes {};
+        for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+            lanes[byte] = static_cast<uint8_t>(byte);
+        for (auto const byte: std::views::iota(std::size_t { 0 }, size))
+            lanes[size + byte] = static_cast<uint8_t>(16 + (2 * size) + byte);
+        samples.push_back(lanes);
+    }
+    auto state = uint64_t { 0x537 };
+    for (auto const index: std::views::iota(0U, 40U))
+    {
+        // The first operand's lanes (0 … 15), the second's (16 … 31), or both's (0 … 31).
+        auto const base = index % 5 == 1 ? 16U : 0U;
+        auto const range = index % 5 >= 2 ? 32U : 16U;
+        auto lanes = ShuffleLanes {};
+        for (auto& lane: lanes)
+            lane = static_cast<uint8_t>(
+                base + (isoline::compiler::intermediate::testing::splitMix(state) % range));
+        samples.push_back(lanes);
+    }
+    return samples;
+}
+
 } // namespace
 
 TEST_CASE("Arm64Sequences.everyIntegerSimdRowHasItsOperationsMeaning")
@@ -212,7 +254,8 @@ TEST_CASE("Arm64Sequences.everyIntegerSimdRowHasItsOperationsMeaning")
         {
             auto operands = std::array<BitVector, 3> {};
             for (auto const position: std::views::iota(0U, 3U))
-                operands[position] = bitsOf(vectors[(index + (position * 7)) % vectors.size()]);
+                operands[position] =
+                    bitsOf(vectors[(index + (std::size_t { position } * 7)) % vectors.size()]);
             // A scalar operand: an I32's register holds junk above its low half; a shift's count is an edge
             // one.
             auto const junk =
@@ -256,4 +299,97 @@ TEST_CASE("Arm64Sequences.everyIntegerSimdRowHasItsOperationsMeaning")
     CAPTURE(rows, sequences);
     CHECK(rows > 160);
     CHECK(sequences > 35);
+}
+
+TEST_CASE("Arm64Sequences.shuffleComposesItsOperationsMeaning")
+{
+    // i8x16.shuffle: the cheapest pattern of each sampled lane set (selectShuffle()), its shape's steps
+    // (ShuffleShapeTable) in the pattern's form, of the match's operands and immediates
+    // (shuffleImmediatesOf(): a table's indices a pool constant), each instruction's meaning composed in
+    // order, held to i8x16.shuffle's meaning on 32 vectors per lane set: each ShufflePatterns.def generator's
+    // lanes at both operand orders, an insert of each width, and random lanes of both operands and of each
+    // one (tbl of one and of two).
+    namespace arm64 = isoline::compiler::arm64;
+    using arm64::ShufflePatternTable;
+    using isoline::compiler::machine::StepKind;
+    auto const meaning =
+        isoline::compiler::intermediate::meaningOf(isoline::compiler::intermediate::Operation::Shuffle);
+    REQUIRE(meaning.has_value());
+    REQUIRE(meaning->result.has_value());
+    auto const samples = shuffleSamples();
+    auto const vectors = isoline::compiler::intermediate::testing::simdTestVectors(32, 5373);
+    auto shapes = std::array<unsigned, std::to_underlying(arm64::ShuffleShape::TableTwo) + 1U> {};
+    auto failures = 0U;
+    for (auto const& lanes: samples)
+    {
+        auto const match = arm64::selectShuffle(lanes);
+        auto const& pattern = ShufflePatternTable[std::to_underlying(match.pattern)];
+        ++shapes[std::to_underlying(pattern.shape)];
+        auto const steps = arm64::stepRow(arm64::shuffleShapeRow(pattern.shape).stepRow).used();
+        auto const immediates = arm64::shuffleImmediatesOf(match, lanes);
+        auto const emitter = arm64::Emission { .form = pattern.form };
+        auto indices = BitVector { .width = 128 };
+        for (auto const byte: std::views::iota(0U, 16U))
+            (byte < 8 ? indices.low : indices.high) |= uint64_t { lanes[byte] } << (8U * (byte % 8U));
+        for (auto const index: std::views::iota(std::size_t { 0 }, vectors.size()))
+        {
+            auto const operands =
+                std::array { bitsOf(vectors[index]), bitsOf(vectors[(index + 7) % vectors.size()]) };
+            auto variables = std::array<BitVector, 64> {};
+            variables[operationVariableOf(0)] = operands[0];
+            variables[operationVariableOf(1)] = operands[1];
+            variables[operationVariableOf(isoline::compiler::intermediate::ImmediateField::ShuffleLane)] =
+                indices;
+            auto const expected =
+                isoline::compiler::machine::evaluate(meaning->nodes, *meaning->result, variables);
+            auto machine = Machine {};
+            machine.slots[std::to_underlying(Slot::Operand0)] = operands[match.first];
+            machine.slots[std::to_underlying(Slot::Operand1)] = operands[match.second];
+            machine.slots[std::to_underlying(Slot::Operand2)] = operands[0];
+            machine.slots[std::to_underlying(Slot::Operand3)] = operands[1];
+            auto const operandOf = [&](isoline::compiler::machine::StepOperand const& operand) {
+                if (operand.slot == Slot::InstructionImmediate)
+                    return RunOperand { .value = immediates[operand.a] };
+                return RunOperand { .slot = operand.slot };
+            };
+            for (auto const& step: steps)
+            {
+                if (step.kind == StepKind::Derive)
+                    continue; // reserve(): a register made early, which computes nothing
+                if (step.kind == StepKind::Pseudo)
+                {
+                    // The table's indices, a pool constant (Pseudo::LoadVectorConstant): its two words.
+                    REQUIRE(step.form == std::to_underlying(arm64::Pseudo::LoadVectorConstant));
+                    machine.slots[std::to_underlying(step.operands[0].slot)] =
+                        BitVector { .low = operandOf(step.operands[1]).value,
+                                    .high = operandOf(step.operands[2]).value,
+                                    .width = 128 };
+                    continue;
+                }
+                REQUIRE(step.kind == StepKind::Instruction);
+                auto runOperands = std::vector<RunOperand> {};
+                for (auto const& operand: std::span(step.operands).first(step.count))
+                    runOperands.push_back(operandOf(operand));
+                run(arm64::formOf(step, emitter), runOperands, machine);
+            }
+            auto const actual = machine.slots[std::to_underlying(Slot::Result)];
+            if (actual != expected && failures++ < 3)
+            {
+                CAPTURE(lanes,
+                        std::to_underlying(match.pattern),
+                        actual.low,
+                        actual.high,
+                        expected.low,
+                        expected.high);
+                CHECK(actual == expected);
+            }
+        }
+    }
+    CHECK(failures == 0);
+    // Every shape was composed.
+    for (auto const [shape, count]: core::views::enumerate(shapes))
+    {
+        CAPTURE(shape);
+        CHECK(count > 0);
+    }
 }

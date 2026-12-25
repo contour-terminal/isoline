@@ -35,6 +35,7 @@
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
@@ -260,6 +261,122 @@ void checkOldCode(std::span<OldCode const> cases, SelectionOptions const& option
     }
 }
 
+/// The module of i8x16.shuffle of @p lanes of its two parameters, or of its first and @p second.
+std::string shuffleModuleOf(isoline::compiler::arm64::ShuffleLanes const& lanes,
+                            std::string_view second = "(local.get 1)")
+{
+    auto text = std::string { "(module (func (param v128 v128) (result v128) (i8x16.shuffle" };
+    for (auto const lane: lanes)
+        text += std::format(" {}", lane);
+    return text + std::format(" (local.get 0) {})))", second);
+}
+
+/// The module of i8x16.shuffle of @p outer lanes (each below 16) of a shuffle of @p inner lanes of its two
+/// parameters, and of its first parameter: a ShuffleOfShuffle where the two composed are cheaper.
+std::string nestedShuffleModuleOf(isoline::compiler::arm64::ShuffleLanes const& outer,
+                                  isoline::compiler::arm64::ShuffleLanes const& inner)
+{
+    auto text = std::string { "(module (func (param v128 v128) (result v128) (i8x16.shuffle" };
+    for (auto const lane: outer)
+        text += std::format(" {}", lane);
+    text += " (i8x16.shuffle";
+    for (auto const lane: inner)
+        text += std::format(" {}", lane);
+    return text + " (local.get 0) (local.get 1)) (local.get 0))))";
+}
+
+/// One shuffle case: its module and the row it selects.
+struct ShuffleCase
+{
+    std::string wat;    ///< The module.
+    SelectionRowId row; ///< The row it selects (Shuffle, or ShuffleOfShuffle where it composes two).
+};
+
+/// The shuffle cases (#537): each generator row of ShufflePatterns.def at both operand orders and a parameter
+/// of its own; each insert row; 40 random lanes of both operands (a fixed seed), 8 of the first's, 8 of the
+/// second's, 2 of a constant second; 6 shuffles of shuffles, 5 composed and 1 not.
+std::vector<ShuffleCase> const& shuffleCases()
+{
+    static auto const cases = [] {
+        namespace arm64 = isoline::compiler::arm64;
+        using arm64::ShuffleLanes;
+        using arm64::ShufflePatternTable;
+        using arm64::ShuffleShape;
+        auto result = std::vector<ShuffleCase> {};
+        for (auto const& row: ShufflePatternTable)
+        {
+            auto const index = static_cast<std::size_t>(row.pattern);
+            for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
+            {
+                auto const parameter =
+                    static_cast<uint8_t>(((index * 37U) + 0x1BU + first) % arm64::detail::parametersOf(row));
+                if (auto const lanes =
+                        arm64::detail::lanesOf(row, first, static_cast<uint8_t>(1U - first), parameter))
+                    result.push_back({ shuffleModuleOf(*lanes), SelectionRowId::Shuffle });
+            }
+            if (row.shape != ShuffleShape::Insert)
+                continue;
+            // The first operand's lanes but one, a lane of the other operand, both orders.
+            auto const size = std::size_t { row.laneBytes };
+            auto const count = 16 / size;
+            for (auto const first: { std::size_t { 0 }, std::size_t { 1 } })
+            {
+                auto lanes = ShuffleLanes {};
+                for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+                    lanes[byte] = static_cast<uint8_t>((first * 16) + byte);
+                auto const written = (index + first) % count;
+                auto const source = ((index * 3) + 1) % count;
+                for (auto const byte: std::views::iota(std::size_t { 0 }, size))
+                    lanes[(written * size) + byte] =
+                        static_cast<uint8_t>(((1 - first) * 16) + (source * size) + byte);
+                result.push_back({ shuffleModuleOf(lanes), SelectionRowId::Shuffle });
+            }
+        }
+        auto state = uint64_t { 0x537 };
+        auto const randomLanes = [&](unsigned bound, unsigned base) {
+            auto lanes = ShuffleLanes {};
+            for (auto& lane: lanes)
+                lane = static_cast<uint8_t>(
+                    base + (isoline::compiler::intermediate::testing::splitMix(state) % bound));
+            return lanes;
+        };
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 40U))
+            result.push_back({ shuffleModuleOf(randomLanes(32, 0)), SelectionRowId::Shuffle });
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 8U))
+            result.push_back({ shuffleModuleOf(randomLanes(16, 0)), SelectionRowId::Shuffle });
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 8U))
+            result.push_back({ shuffleModuleOf(randomLanes(16, 16)), SelectionRowId::Shuffle });
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 2U))
+            result.push_back({ shuffleModuleOf(randomLanes(32, 0), "(v128.const i32x4 1 2 3 4)"),
+                               SelectionRowId::Shuffle });
+        // Shuffles of shuffles: a table of one register of a table of two, and a rev64 of one, compose into
+        // one table; a zip1 under an ext stays two (Arm64Simd's "a composition costlier …").
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 3U))
+        {
+            auto const inner = randomLanes(32, 0);
+            result.push_back(
+                { nestedShuffleModuleOf(randomLanes(16, 0), inner), SelectionRowId::ShuffleOfShuffle });
+        }
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 2U))
+            result.push_back({ nestedShuffleModuleOf({ 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8 },
+                                                     randomLanes(32, 0)),
+                               SelectionRowId::ShuffleOfShuffle });
+        result.push_back({ nestedShuffleModuleOf({ 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7 },
+                                                 { 0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23 }),
+                           SelectionRowId::Shuffle });
+        return result;
+    }();
+    return cases;
+}
+
+/// A shuffle case's module and the function the C++ emitter printed of it.
+using OldEmission = std::pair<std::string_view, std::string_view>;
+
+/// The code each shuffle case selected before #537 (shuffleCases()), printed by the C++ emitter it replaced.
+constexpr auto OldShuffleEmissions = std::to_array<OldEmission>({
+#include <isoline/compiler/arm64/testing/OldShuffleEmissions.inc>
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.i32AddEmitsTheOldAdd")
@@ -409,6 +526,29 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
              isoline::compiler::arm64::stepRow(static_cast<StepRowId>(selection.emitter.parameter)).used())
             if (step.kind == StepKind::Instruction && machine::isRowForm(step.form))
                 checkRoles(step, isoline::compiler::arm64::formOf(step, selection.emitter));
+    }
+    // A shuffle shape's row in the form of each pattern of the shape (ShuffleShapeTable), tbl of two's next
+    // register besides: its operand after the explicit ones, a Use.
+    for (auto const& pattern: isoline::compiler::arm64::ShufflePatternTable)
+    {
+        auto const emitter = isoline::compiler::arm64::Emission { .form = pattern.form };
+        for (auto const& step: isoline::compiler::arm64::stepRow(
+                                   isoline::compiler::arm64::shuffleShapeRow(pattern.shape).stepRow)
+                                   .used())
+        {
+            if (step.kind != StepKind::Instruction || !machine::isRowForm(step.form))
+                continue;
+            auto const form = isoline::compiler::arm64::formOf(step, emitter);
+            auto const& slots = encodingRow(form).slots;
+            auto const implicit = std::ranges::count_if(slots, [](auto const& slot) {
+                return slot.view == isoline::compiler::arm64::RegisterView::TableOfTwo;
+            });
+            auto named = step;
+            named.count = static_cast<uint8_t>(step.count - implicit);
+            checkRoles(named, form);
+            for (auto const& operand: std::span { step.operands }.subspan(named.count, implicit))
+                CHECK(operand.role == machine::Role::Use);
+        }
     }
     // A row that reads a temporary no step defined is refused.
     using namespace isoline::compiler::arm64::stepRows;
@@ -7672,6 +7812,25 @@ TEST_CASE("Arm64Steps.csscRowsEmitTheOldCode")
 TEST_CASE("Arm64Steps.vectorInstructionsEmitTheOldCode")
 {
     checkOldCode(VectorInstructions);
+}
+
+TEST_CASE("Arm64Steps.shuffleEmitsTheOldCode")
+{
+    // Every shuffle case (shuffleCases(): each pattern's generator, each insert, random lanes of both
+    // operands, of each one and of a constant, shuffles of shuffles composed and not) selects its row and
+    // emits what the C++ emitter before #537 emitted, register for register
+    // (testing/OldShuffleEmissions.inc).
+    REQUIRE(shuffleCases().size() == OldShuffleEmissions.size());
+    for (auto const& shuffle: shuffleCases())
+    {
+        INFO(shuffle.wat);
+        auto const old =
+            std::ranges::find(OldShuffleEmissions, std::string_view { shuffle.wat }, &OldEmission::first);
+        REQUIRE(old != OldShuffleEmissions.end());
+        auto const selected = testing::selectOf(testing::bytesOf(shuffle.wat), SelectionOptions {});
+        CHECK(selected->statistics.hitsOf(shuffle.row) >= 1);
+        CHECK(textOf(*selected->function) == old->second);
+    }
 }
 
 TEST_CASE("Arm64Steps.sharedRowsTakeTheFastPath")

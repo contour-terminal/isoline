@@ -14,8 +14,10 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/StepRows.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -269,6 +271,80 @@ namespace detail
             cost = row.cost;
         }
     return best;
+}
+
+/// The indices a shape's tbl reads from a pool constant: none, or each lane less the first byte index of the
+/// table it reads.
+enum class ShuffleIndices : uint8_t
+{
+    None,    ///< No table: the shape's instruction computes its lanes itself.
+    OfFirst, ///< tbl of one register: each lane less its operand's first byte index (16 for the second).
+    OfBoth,  ///< tbl of two registers: each lane as it is, 0 … 31 across the pair.
+};
+
+/// How a shape is emitted (#537): the row of StepRows.def of its instructions, and the indices it reads.
+struct ShuffleShapeRow
+{
+    ShuffleShape shape;     ///< The shape; equal to its index.
+    StepRowId stepRow;      ///< Its steps, in the pattern's form (the row form).
+    ShuffleIndices indices; ///< Its table's indices, immediates 2 and 3 (shuffleImmediatesOf()).
+};
+
+/// Every shape's emission, in ShuffleShape order.
+inline constexpr auto ShuffleShapeTable = std::to_array<ShuffleShapeRow>({
+    { ShuffleShape::Copy, StepRowId::ShuffleCopy, ShuffleIndices::None },
+    { ShuffleShape::Dup, StepRowId::ShuffleDup, ShuffleIndices::None },
+    { ShuffleShape::Zip1, StepRowId::ShufflePair, ShuffleIndices::None },
+    { ShuffleShape::Zip2, StepRowId::ShufflePair, ShuffleIndices::None },
+    { ShuffleShape::Uzp1, StepRowId::ShufflePair, ShuffleIndices::None },
+    { ShuffleShape::Uzp2, StepRowId::ShufflePair, ShuffleIndices::None },
+    { ShuffleShape::Trn1, StepRowId::ShufflePair, ShuffleIndices::None },
+    { ShuffleShape::Trn2, StepRowId::ShufflePair, ShuffleIndices::None },
+    { ShuffleShape::Ext, StepRowId::ShuffleExt, ShuffleIndices::None },
+    { ShuffleShape::Rev16, StepRowId::ShuffleReverse, ShuffleIndices::None },
+    { ShuffleShape::Rev32, StepRowId::ShuffleReverse, ShuffleIndices::None },
+    { ShuffleShape::Rev64, StepRowId::ShuffleReverse, ShuffleIndices::None },
+    { ShuffleShape::Insert, StepRowId::ShuffleInsert, ShuffleIndices::None },
+    { ShuffleShape::TableOne, StepRowId::ShuffleTableOne, ShuffleIndices::OfFirst },
+    { ShuffleShape::TableTwo, StepRowId::ShuffleTableTwo, ShuffleIndices::OfBoth },
+});
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, ShuffleShapeTable.size()))
+            if (static_cast<std::size_t>(ShuffleShapeTable[index].shape) != index)
+                return false;
+        return ShuffleShapeTable.back().shape == ShuffleShape::TableTwo;
+    }(),
+    "ShuffleShapeTable must hold one row per ShuffleShape, at the index of its enumerator");
+
+/// The emission of @p shape.
+/// @return Its ShuffleShapeTable row.
+[[nodiscard]] constexpr ShuffleShapeRow const& shuffleShapeRow(ShuffleShape shape) noexcept
+{
+    return ShuffleShapeTable[std::to_underlying(shape)];
+}
+
+/// The immediates of a shuffle's step row (ShuffleShapeTable) for @p match of @p lanes: 0 its parameter, 1 an
+/// insert's source lane, 2 and 3 its table's indices (ShuffleIndices), the low and the high doubleword, byte
+/// i lane i; zero where its shape reads no table.
+/// @param match The match selectShuffle() chose.
+/// @param lanes The shuffle's indices, each below 32.
+/// @return The four immediates.
+[[nodiscard]] constexpr std::array<uint64_t, 4> shuffleImmediatesOf(ShuffleMatch const& match,
+                                                                    ShuffleLanes const& lanes) noexcept
+{
+    auto immediates = std::array<uint64_t, 4> { match.parameter, match.sourceLane, 0, 0 };
+    auto const indices =
+        shuffleShapeRow(ShufflePatternTable[std::to_underlying(match.pattern)].shape).indices;
+    if (indices == ShuffleIndices::None)
+        return immediates;
+    auto const less =
+        indices == ShuffleIndices::OfFirst ? static_cast<uint8_t>(match.first * 16) : uint8_t { 0 };
+    for (auto const position: std::views::iota(std::size_t { 0 }, lanes.size()))
+        immediates[2 + (position / 8)] |=
+            uint64_t { static_cast<uint8_t>(lanes[position] - less) } << (8 * (position % 8));
+    return immediates;
 }
 
 } // namespace isoline::compiler::arm64
