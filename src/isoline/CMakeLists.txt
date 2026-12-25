@@ -15,6 +15,8 @@ else()
 endif()
 configure_file(Inline.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/Inline.hpp" @ONLY)
 
+# isolineBinarySources and isolineBinaryHeaders: the module model, which ISOLINE_BINARY_ONLY builds alone.
+include(binary/Sources.cmake)
 add_library(isoline_core STATIC)
 
 # The target this build's code runs on, chosen here from the compiler's target architecture (its
@@ -509,13 +511,7 @@ target_sources(isoline_core
         api/Store.cpp
         api/Roots.cpp
         api/Aggregates.cpp
-        binary/BranchHints.cpp
-        binary/ByteReader.cpp
-        binary/Decoder.cpp
-        binary/Encoder.cpp
-        binary/NameSection.cpp
-        binary/Opcode.cpp
-        binary/TypeCanon.cpp
+        ${isolineBinarySources}
         garbagecollection/Collector.cpp
         garbagecollection/CopyingCollector.cpp
         garbagecollection/Heap.cpp
@@ -579,24 +575,7 @@ target_sources(isoline_core
             api/Roots.hpp
             api/Aggregates.hpp
             api/Types.hpp
-            binary/BodyUnits.hpp
-            binary/BranchHints.hpp
-            binary/ByteReader.hpp
-            binary/ByteWriter.hpp
-            binary/DecodeError.hpp
-            binary/DecodeLimits.hpp
-            binary/AtomicAccess.hpp
-            binary/MemoryAccess.hpp
-            binary/Decoder.hpp
-            binary/Encoder.hpp
-            binary/Encodings.hpp
-            binary/Module.hpp
-            binary/NameSection.hpp
-            binary/Opcode.hpp
-            binary/OpcodeNames.hpp
-            binary/Opcodes.def
-            binary/TypeCanon.hpp
-            binary/Types.hpp
+            ${isolineBinaryHeaders}
             garbagecollection/CollectionPoll.hpp
             garbagecollection/Collector.hpp
             garbagecollection/CopyingCollector.hpp

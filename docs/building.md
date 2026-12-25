@@ -61,6 +61,18 @@ leaves core-cpp out of the identity instead, and cached objects then survive a c
 From a Linux host, Isoline also cross-compiles for Windows (clang-cl, tests under wine) and arm64
 (clang, tests under qemu); see [docs/cross-compiling.md](cross-compiling.md).
 
+## The module model alone
+
+With `-DISOLINE_BINARY_ONLY=ON` the build has one library, `isoline::binary`: the module model
+(`isoline/binary/Module.hpp`) with its decoder, its encoder and the name section. It links nothing but `core::base`, so
+it builds where no engine does, such as with Emscripten. It is for a program that makes or reads modules and lets
+something else run them, for example a compiler inside a web page. There are no engines, tools, C API or install rules
+in such a build, and it cannot be combined with the full library in one: there the same sources are part of
+`isoline::core`.
+
+The preset `emscripten-binary` builds it as WebAssembly, with Emscripten 7.0.5 in CI, and runs its tests in node. It
+finds the toolchain by the environment variable `EMSDK`, which `emsdk_env.sh` sets.
+
 ## As a C++ module
 
 With `-DISOLINE_MODULES=ON` (CMake 4.3 or newer, a Ninja generator for the installed package), or one of

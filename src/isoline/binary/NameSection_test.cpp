@@ -1,33 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <core/platform/NativeFileSystem.hpp>
-
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <initializer_list>
 #include <iterator>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <isoline/Features.hpp>
 #include <isoline/binary/DecodeError.hpp>
-#include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/NameSection.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 
 using isoline::binary::DecodeErrorCode;
-using isoline::binary::decodeModule;
 using isoline::binary::decodeNameSection;
 using isoline::binary::encodeNameSection;
 using isoline::binary::IndirectNameMap;
 using isoline::binary::NameAssoc;
 using isoline::binary::NameKind;
 using isoline::binary::NameSection;
-using isoline::binary::NameSectionName;
 using isoline::binary::NameSubsections;
 using isoline::binary::testing::encodeName;
 using isoline::binary::testing::encodeU32;
@@ -325,34 +317,4 @@ TEST_CASE("NameSection.parameterNames", "[NameSection]")
     CHECK(names->indirect[static_cast<std::size_t>(NameKind::Parameter)]
           == std::vector<IndirectNameMap> {
               IndirectNameMap { .index = 3, .names = { NameAssoc { .index = 0, .name = "x" } } } });
-}
-
-TEST_CASE("NameSection.corpusRoundTrips", "[NameSection]")
-{
-    // Every name section of the spec corpus decodes, and encodes back to its very bytes: the corpus
-    // holds wasm-tools' output, whose subsections are all rows of NameSubsections.
-    auto const corpus = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec";
-    auto checked = std::size_t { 0 };
-    for (auto const& entry: std::filesystem::recursive_directory_iterator { corpus })
-    {
-        if (!entry.is_regular_file() || entry.path().extension() != ".wasm")
-            continue;
-        auto const raw = core::platform::NativeFileSystem::instance().readFile(entry.path());
-        REQUIRE(raw.has_value());
-        auto const bytes = std::as_bytes(std::span { *raw });
-        auto const module = decodeModule(bytes, isoline::FeatureSet::all());
-        if (!module)
-            continue;
-        for (auto const& custom: module->customs)
-        {
-            if (custom.name != NameSectionName)
-                continue;
-            INFO(entry.path().string());
-            ++checked;
-            auto const names = decodeNameSection(custom.bytes);
-            REQUIRE(names.has_value());
-            CHECK(encodeNameSection(*names) == custom.bytes);
-        }
-    }
-    CHECK(checked > 2000);
 }

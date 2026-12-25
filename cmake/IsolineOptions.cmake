@@ -18,6 +18,10 @@ if(ISOLINE_TEST_CPU_FEATURE_CAP AND NOT ISOLINE_TESTING)
     message(FATAL_ERROR "ISOLINE_TEST_CPU_FEATURE_CAP needs ISOLINE_TESTING: the CPU feature cap is the tests' "
                         "alone, and a build without them must not read ISOLINE_CPU_FEATURE_CAP.")
 endif()
+isoline_option(ISOLINE_BINARY_ONLY
+               "Build only the module model with its decoder and encoder (isoline::binary), without engines; for platforms \
+these do not support, such as Emscripten"
+               OFF)
 isoline_option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
 isoline_option(ISOLINE_CLANG_TIDY "Run clang-tidy on Isoline's own targets as part of the build" OFF)
 isoline_option(ISOLINE_COVERAGE "Instrument Isoline's own targets for source-based coverage (Clang)" OFF)

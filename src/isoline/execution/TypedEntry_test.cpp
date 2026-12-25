@@ -27,6 +27,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SentinelThunk.hpp>
 #include <isoline/execution/testing/TypedEntryCalls.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/runtime/Value.hpp>
 
 using isoline::compiler::PendingKind;
@@ -284,4 +285,48 @@ TEST_CASE("TypedEntry.aReferenceOrAWideSignatureHasNone")
     CHECK(offsets[3] != 0);
     CHECK((*code)->compiled().callTargets
           == std::vector { (*code)->compiled().trampolineOffset, offsets[3] });
+}
+
+TEST_CASE("TypedEntry.trapsAndReturnsUnderEitherShadowStackSave")
+{
+    // x86-64's entries read the shadow-stack pointer only where the state says Read: a trap 300 frames deep
+    // leaves through the trap exit, whose unwind pops what the slot says (nothing for the 0 a Skipped entry
+    // stores), and the next call returns. Skipped only where the process runs on no shadow stack, as an
+    // executor sets it (execution::shadowStackSaveOf()): on one, its trap exit would leave the shadow stack
+    // unbalanced, which ends the process at the next ret.
+    if (!hostRunsCompiledCode()
+        || !isoline::execution::testing::hostRuns(isoline::compiler::machine::Architecture::X64))
+        SKIP("the shadow-stack save is x86-64's");
+    auto const instance = CompiledInstance::create(moduleOf(R"((module
+  (func $deep (param i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
+      (else unreachable)))
+  (func (export "run") (param i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (call $deep (local.get 0)))
+      (else (i32.const 7))))))"),
+                                                   typedEntryConfig());
+    REQUIRE(instance.has_value());
+    auto saves = std::vector { isoline::compiler::ShadowStackSave::Read };
+    if (isoline::platform::makeSystemShadowStackStatus()->enforcement()
+        == isoline::platform::ShadowStackEnforcement::Off)
+        saves.push_back(isoline::compiler::ShadowStackSave::Skipped);
+    using Entry = uint64_t (*)(TypedEntryRecord const*, uint64_t);
+    auto const entry = reinterpret_cast<Entry>(reinterpret_cast<std::uintptr_t>(typedEntryOf(**instance, 1)));
+    REQUIRE(entry != nullptr);
+    for (auto const save: saves)
+    {
+        CAPTURE(std::to_underlying(save));
+        withTypedEntryRecord(**instance, 1, {}, [&](TypedEntryRecord const& record, auto& state) {
+            state.shadowStackSave = save;
+            static_cast<void>(entry(&record, 300));
+            CHECK(state.pending.kind == PendingKind::Trap);
+        });
+        withTypedEntryRecord(**instance, 1, {}, [&](TypedEntryRecord const& record, auto& state) {
+            state.shadowStackSave = save;
+            CHECK(entry(&record, 0) == 7);
+            CHECK(state.pending.kind == PendingKind::None);
+        });
+    }
 }

@@ -2052,6 +2052,70 @@ TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
         == Names { "Mov64RR", "Mov64RM", "Mov64MR", "Push64M", "Pop64M", "MovapsRR", "MovsdRM", "MovsdMR" });
 }
 
+TEST_CASE("Lowering.constantMovesEmitTheirConstant")
+{
+    // A spilled constant the allocator emits again (LocationKind::Constant): into a register as
+    // materializeInteger() writes it, the shortest mov that holds it and never an xor, which would clobber
+    // the flags a gap move keeps; into a slot as one 64-bit store of a sign-extended immediate where that
+    // reaches it, else as its two halves.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::RegisterClass;
+    auto harness = EncodeHarness {};
+    auto const constants = std::to_array<uint64_t>(
+        { 0, 0xFFFF'FFFF, 0xFFFF'FFFF'FFFF'FFFE, 0x1'0000'0002, 5, 0xFFFF'FFFF'FFFF'FFFE, 0x8000'0000 });
+    for (auto const bits: constants)
+        harness.function.noteRegisterConstant(harness.function.createVirtualRegister(RegisterClass::General),
+                                              bits);
+    auto const rax = Location::of(x64::physical(x64::Gpr::Rax));
+    auto const r9 = Location::of(x64::physical(x64::Gpr::R9));
+    auto const slot8 = Location::slot(RegisterClass::General, 8);
+    auto const moves = std::to_array({ Move { .from = Location::constant(0), .to = rax },
+                                       Move { .from = Location::constant(1), .to = r9 },
+                                       Move { .from = Location::constant(2), .to = rax },
+                                       Move { .from = Location::constant(3), .to = rax },
+                                       Move { .from = Location::constant(4), .to = slot8 },
+                                       Move { .from = Location::constant(5), .to = slot8 },
+                                       Move { .from = Location::constant(6), .to = slot8 } });
+    auto const instruction =
+        harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), ReturnOperands);
+    harness.function.setMovesBefore(instruction, moves);
+    auto const result = x64::encodeFunction(harness.function,
+                                            FrameLayout { .totalBytes = 48, .spillBytes = 24 },
+                                            systemV(),
+                                            x64::VectorEncoding::Legacy,
+                                            harness.labels,
+                                            harness.buffer,
+                                            running,
+                                            &harness.trace,
+                                            harness.memory);
+    REQUIRE(result.has_value());
+    auto const names = harness.names();
+    INFO(joined(names));
+    CHECK(findRun(names,
+                  Names { "Mov32RI",
+                          "Mov32RI",
+                          "Mov64RI32",
+                          "Mov64RI",
+                          "Mov64MI32",
+                          "Mov64MI32",
+                          "Mov32MI",
+                          "Mov32MI" })
+              .has_value());
+    auto const bytes = std::vector<uint8_t>(harness.buffer.bytes().begin(), harness.buffer.bytes().end());
+    auto const expected = std::to_array<uint8_t>({
+        0xB8, 0x00, 0x00, 0x00, 0x00,                               // mov eax, 0
+        0x41, 0xB9, 0xFF, 0xFF, 0xFF, 0xFF,                         // mov r9d, 0xffffffff
+        0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF,                   // mov rax, -2
+        0x48, 0xB8, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // movabs rax, 0x100000002
+        0x48, 0xC7, 0x44, 0x24, 0x08, 0x05, 0x00, 0x00, 0x00,       // mov qword [rsp+8], 5
+        0x48, 0xC7, 0x44, 0x24, 0x08, 0xFE, 0xFF, 0xFF, 0xFF,       // mov qword [rsp+8], -2
+        0xC7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00, 0x80,             // mov dword [rsp+8], 0x80000000
+        0xC7, 0x44, 0x24, 0x0C, 0x00, 0x00, 0x00, 0x00,             // mov dword [rsp+12], 0
+    });
+    CHECK(!std::ranges::search(bytes, expected).empty());
+}
+
 TEST_CASE("Lowering.swapOfAVectorAndAFloatKeepsTheVectorWhole")
 {
     // The parallel moves {v128 in A → B, f64 in B → A}, a cycle the allocator breaks through its scratch slot
