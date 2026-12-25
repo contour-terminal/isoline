@@ -291,19 +291,19 @@ wamr.gc.options = WAMR_BUILD_GC 1
 # The toolchains of the GC toolchain guests (benchmarks/sources/gc/PROVENANCE.md), pinned as sources the way
 # WAMR is: with no `.version` row, which would make fetch-tools.py fetch them, and it keeps the mode of a
 # zip's executable only, where both SDKs run further executables of their own. Each archive's SHA-256 was
-# checked against its publisher's digest on 2026-11-30: GitHub's for the Kotlin compiler, Maven Central's
+# checked against its publisher's digest on 2026-12-25: GitHub's for the Kotlin compiler, Maven Central's
 # SHA-1 for the klib, Google's .sha256sum for the Dart SDK.
 # Kotlin/Wasm, target wasm-wasi: the JVM compiler (kotlinc/bin/kotlinc-wasm; it needs a JDK) and the
 # wasm-wasi standard library it links.
-kotlin.release = 2.4.21
+kotlin.release = 2.5.0
 kotlin.compiler.url = https://github.com/JetBrains/kotlin/releases/download/v{release}/kotlin-compiler-{release}.zip
-kotlin.compiler.sha256 = 7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
+kotlin.compiler.sha256 = eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
 kotlin.stdlib.url = https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-wasi/{release}/kotlin-stdlib-wasm-wasi-{release}.klib
-kotlin.stdlib.sha256 = abd951acd75aeef2a08f01b3b0437afa04ba05a3b7eecf44748ab2f80a2e6bf8
+kotlin.stdlib.sha256 = f33fe2f825d61f403e4c7a004d84169ab8df7199249cb9ee660d3c5eab6cc63f
 # dart2wasm, `dart compile wasm --standalone` (dart-sdk/bin/dart), for x86-64 Linux.
-dart.release = 3.14.1
+dart.release = 3.14.5
 dart.sdk.url = https://storage.googleapis.com/dart-archive/channels/stable/release/{release}/sdk/dartsdk-linux-x64-release.zip
-dart.sdk.sha256 = 759bed01e0aeb50e1a0b0a19474ba5c80c6087ce1d37b3214e475c81a44430e8
+dart.sdk.sha256 = a3adc63537fd9b84a3cc53bd3efff002f9360afb73ca9da6c43e1295e1b1051c
 
 # The spec suites scripts/import-spec-tests.py imports, one source per name that tests/spec/files.txt
 # rows start with: `source.<name>.repository` and the `source.<name>.commit` imported.
