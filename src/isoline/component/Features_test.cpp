@@ -35,7 +35,8 @@ TEST_CASE("Features.tableCoversEveryEnumerator")
           == ComponentFeatureSet::defaults()
                  .with(ComponentFeature::Map)
                  .with(ComponentFeature::Implements)
-                 .with(ComponentFeature::Async));
+                 .with(ComponentFeature::Async)
+                 .with(ComponentFeature::Threading));
     for (auto const& row: ComponentFeatureTable)
         CHECK_FALSE(ComponentFeatureSet::defaults().contains(row.feature));
 }

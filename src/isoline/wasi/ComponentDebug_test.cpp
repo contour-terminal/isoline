@@ -95,11 +95,7 @@ namespace
     {
         explicit Command(interpreter::Dispatch dispatch):
             guest { dispatch, { .traps = debug::StopOnTrap::Yes }, StopText::NewestFrame },
-            // wasi-sdk 35's wasip3 libc keeps its thread state in context slot 1, a cooperative thread's
-            // (🧵), which WASI 0.3.3 requires and WASI 0.3.0-0.3.2's feature set does not admit.
-            config { .features = component::ComponentFeatureSet::wasi03().with(
-                         component::ComponentFeature::Threading),
-                     .debugger = &guest.debugger },
+            config { .debugger = &guest.debugger },
             component { guest.load(std::as_bytes(std::span { commandBytes() }), config) }
         {
         }

@@ -2474,10 +2474,16 @@ enum AsyncLibraryFunction : uint8_t
                                                              .result = result } };
 }
 
-/// The features the async canonical definitions validate under: WASI 0.3's.
+/// The features the async canonical definitions validate under: WASI 0.3.0 to 0.3.2's (async, map and
+/// implements), without the cooperative threading (🧵) that wasi03() takes from 0.3.3, so that the thread
+/// built-ins' gate is still tested.
 [[nodiscard]] ComponentFeatureSet asyncFeatures()
 {
-    return ComponentFeatureSet::wasi03();
+    using isoline::component::ComponentFeature;
+    return ComponentFeatureSet::defaults()
+        .with(ComponentFeature::Async)
+        .with(ComponentFeature::Map)
+        .with(ComponentFeature::Implements);
 }
 
 /// WASI 0.3's features without async (map and implements alone): the set the async gate refuses under,

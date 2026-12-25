@@ -182,14 +182,16 @@ class ComponentFeatureSet
     /// @return The empty set.
     [[nodiscard]] static constexpr ComponentFeatureSet defaults() noexcept { return ComponentFeatureSet {}; }
 
-    /// What WASI adopted up to 0.3.2: map, implements (which gates external-id too) and async.
-    /// @return The set of exactly those three features.
+    /// What WASI adopted up to 0.3.3: map, implements (which gates external-id too), async, and from 0.3.3
+    /// cooperative threading (🧵, WASI v0.3.3's release notes; 🧵② stays out).
+    /// @return The set of exactly those four features.
     [[nodiscard]] static constexpr ComponentFeatureSet wasi03() noexcept
     {
         return defaults()
             .with(ComponentFeature::Async)
             .with(ComponentFeature::Map)
-            .with(ComponentFeature::Implements);
+            .with(ComponentFeature::Implements)
+            .with(ComponentFeature::Threading);
     }
 
     /// This set with one more feature on.
