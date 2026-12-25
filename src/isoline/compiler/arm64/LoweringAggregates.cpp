@@ -266,45 +266,6 @@ VirtualRegister checkedArrayLength(Writer const& writer, HeapRegisters const& he
     return *array.length;
 }
 
-VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check)
-{
-    Require(std::has_single_bit(check.elementBytes) && check.elementBytes <= 16);
-    auto const& heap = check.heap;
-    auto const shift = std::countr_zero(check.elementBytes);
-    auto const& array = *check.array;
-    Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
-    auto const relative = array.relative;
-    auto const length = *array.length;
-    // The index's low 32 bits against the length: an I32's register may hold anything above them.
-    writer.emit(Mnemonic::SubsW,
-                { zeroRegister(machine::OperandRole::Def), writer.use(check.index), writer.use(length) });
-    trapIf(writer, ConditionCode::CarrySet, check.code);
-    // The index the element's address is formed from, zero-extended by its W write: past the length only
-    // under misspeculation, where csel leaves 0, the first element (D12), and csdb under
-    // SpeculationBarrier::AfterClamp keeps every later instruction off a value speculated ahead of it.
-    auto const index = writer.create(RegisterClass::General);
-    if (check.spectre == SpectreGuard::Enabled)
-    {
-        writer.emit(Mnemonic::CselW,
-                    { writer.def(index),
-                      writer.use(check.index),
-                      zeroRegister(machine::OperandRole::Use),
-                      conditionOperand(ConditionCode::CarryClear) });
-        if (check.barrier == SpeculationBarrier::AfterClamp)
-            writer.emit(Mnemonic::Csdb, {});
-    }
-    else
-        writer.emit(Mnemonic::OrrW,
-                    { writer.def(index), zeroRegister(machine::OperandRole::Use), writer.use(check.index) });
-    // The element's end against the bound too: a length no valid heap holds reaches no byte past it.
-    checkEnd(writer,
-             heap,
-             addConstant(writer,
-                         addShifted(writer, relative, index, shift),
-                         garbagecollection::ArrayHeaderBytes + check.elementBytes));
-    return addShifted(writer, heap.base, index, shift);
-}
-
 namespace
 {
     /// The I32 in @p value zero-extended into a register of its own: its W write.

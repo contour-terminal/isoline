@@ -25,6 +25,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -71,6 +72,9 @@ enum class ImmediateTransform : uint8_t
     StaticEnd,      ///< The end itself.
     StaticEnd12,    ///< Its 12-bit field as an add immediate (encodeArithmeticImmediate()).
     StaticEndShift, ///< That immediate's shift: 1 for lsl #12, else 0.
+    // An array's element of immediate `a` bytes (a power of two, at most 16).
+    ElementShift, ///< log2 of its bytes: the index shifted to its offset.
+    ElementEnd,   ///< The array's header and the element: where element 0 ends, an add immediate.
     /// Immediate `a` as it is, a runtime::TrapCode the instruction carries: a Trap step whose second operand
     /// it is takes its code from it rather than from its own `trap` (carriesItsTrapCode()).
     TrapCode,
@@ -118,6 +122,9 @@ enum class ImmediateTransform : uint8_t
         return encoded->immediate12;
     return encoded->shift == ImmediateShift::Lsl12 ? 1 : 0;
 }
+
+static_assert(garbagecollection::ArrayHeaderBytes + 16 <= 0xFFF,
+              "ImmediateTransform::ElementEnd is an add immediate of 12 bits, unshifted");
 
 /// Which roots a shift folds into as a shifted-register operand.
 enum class ShiftRoots : uint8_t
@@ -262,6 +269,11 @@ enum class Derivation : uint8_t
     /// A 32-bit memory check's index zero-extended (Fact::IndexWidened): the register a W write defined, or
     /// the widening the block's checks of it share, made by its first.
     WidenedIndex,
+    // The GC heap's registers (heapOf()) and a checked array's (checkedArray()), which this block shares.
+    HeapBase,      ///< The heap's base.
+    HeapBound,     ///< The heap's bound.
+    ArrayLength,   ///< The array's length, loaded once.
+    ArrayRelative, ///< The array's offset less the active half's start.
 };
 
 /// Where a Memory operand's displacement comes from (stepRows::memoryAt(), memoryAtOffset()): set in its
@@ -320,6 +332,9 @@ enum class ImmediateSource : uint8_t
         case ImmediateTransform::StaticEnd12:
         case ImmediateTransform::StaticEndShift: return 0; // pairedImmediate(), of two immediates
         case ImmediateTransform::TrapCode: return static_cast<int64_t>(value);
+        case ImmediateTransform::ElementShift: return std::countr_zero(value);
+        case ImmediateTransform::ElementEnd:
+            return static_cast<int64_t>(garbagecollection::ArrayHeaderBytes + value);
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -410,6 +425,7 @@ namespace stepRows
     inline constexpr auto IntegerDivideByZero = runtime::TrapCode::IntegerDivideByZero;         ///< Its code.
     inline constexpr auto IntegerOverflow = runtime::TrapCode::IntegerOverflow;                 ///< Its code.
     inline constexpr auto UnalignedAtomic = runtime::TrapCode::UnalignedAtomic;                 ///< Its code.
+    inline constexpr auto HeapCorrupted = runtime::TrapCode::HeapCorrupted;                     ///< Its code.
 
     /// A table slot's index shifted to its offset: log2 of RefSlotBytes.
     inline constexpr auto RefSlotShift = static_cast<int64_t>(std::countr_zero(RefSlotBytes));

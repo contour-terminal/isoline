@@ -272,6 +272,24 @@ class Evaluator
             case Mnemonic::CselX:
                 write(operands[0], holds(operands[3]) ? valueOf(operands[1]) : valueOf(operands[2]));
                 return;
+            case Mnemonic::CselW:
+                write(operands[0],
+                      (holds(operands[3]) ? valueOf(operands[1]) : valueOf(operands[2])) & 0xFFFF'FFFFU);
+                return;
+            case Mnemonic::SubsW: {
+                // Of the low words, zero-extended: C where no borrow, V where the signed difference
+                // overflows.
+                auto const left = valueOf(operands[1]) & 0xFFFF'FFFFU;
+                auto const right = valueOf(operands[2]) & 0xFFFF'FFFFU;
+                auto const result = (left - right) & 0xFFFF'FFFFU;
+                write(operands[0], result);
+                _flags =
+                    EvaluatedFlags { .isNegative = (result >> 31U) != 0,
+                                     .isZero = result == 0,
+                                     .hasCarry = left >= right,
+                                     .hasOverflow = ((((left ^ right) & (left ^ result)) >> 31U) & 1U) != 0 };
+            }
+                return;
             case Mnemonic::CsinvX:
                 write(operands[0], holds(operands[3]) ? valueOf(operands[1]) : ~valueOf(operands[2]));
                 return;

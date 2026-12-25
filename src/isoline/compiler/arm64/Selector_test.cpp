@@ -681,7 +681,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadField:
         case EmitterKind::StoreField:
         case EmitterKind::ArrayLength:
-        case EmitterKind::CheckArrayIndex:
         case EmitterKind::TestCast:
         case EmitterKind::AllocateObject:
         case EmitterKind::ReserveObject:

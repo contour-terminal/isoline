@@ -568,3 +568,27 @@ ISOLINE_ARM64_STEP_ROW(CheckMemory,
     instruction(CselX, { def(General4), use(General3), use(Zero), cond(LowerOrSame) }).when(SpectreGuard).unless(IndexClamp, AddressFolded),
     instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier).unless(IndexClamp, AddressFolded),
     bind({ def(Result), use(General4) }).when(SpectreGuard).unless(IndexClamp, AddressFolded))
+
+// checkArrayIndex: the index (operand 2, its low word) below the array's length, else the trap the instruction
+// carries (immediate 1); the index the element's address is formed from is then zero-extended by its W write, a
+// csel lo leaving 0 (the first element) past the length under SpectreGuard::Enabled, then csdb under
+// SpeculationBarrier, else a W move; the element's end, relative + (index << shift) + header + bytes (immediate 0,
+// the element's bytes), against the heap's bound too, HeapCorrupted past it (a length no valid heap holds reaches
+// no byte past it); the result the element's address, base + (index << shift). The heap's registers and the
+// array's are the block's (the selector's: Derivation::HeapBase, HeapBound, ArrayLength, ArrayRelative).
+ISOLINE_ARM64_STEP_ROW(CheckArrayIndex,
+    derive(Derivation::HeapBase, { def(General0) }),
+    derive(Derivation::HeapBound, { def(General1) }),
+    derive(Derivation::ArrayLength, { def(General2) }),
+    derive(Derivation::ArrayRelative, { def(General3) }),
+    instruction(SubsW, { def(Zero), use(Operand2), use(General2) }),
+    trap(Pseudo::TrapIf, { cond(CarrySet), trapCodeOf(1) }),
+    instruction(CselW, { def(General4), use(Operand2), use(Zero), cond(CarryClear) }).when(SpectreGuard),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    instruction(OrrW, { def(General4), use(Zero), use(Operand2) }).unless(SpectreGuard),
+    instruction(AddShiftedX, { def(General5), use(General3), use(General4), imm(0), immediateOf(0, ImmediateTransform::ElementShift) }),
+    instruction(AddImmediateX, { def(General6), use(General5), immediateOf(0, ImmediateTransform::ElementEnd), imm(0) }),
+    instruction(SubsX, { def(Zero), use(General6), use(General1) }),
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }),
+    instruction(AddShiftedX, { def(General7), use(General0), use(General4), imm(0), immediateOf(0, ImmediateTransform::ElementShift) }),
+    bind({ def(Result), use(General7) }))
