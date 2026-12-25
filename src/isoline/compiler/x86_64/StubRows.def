@@ -22,7 +22,9 @@
 //            and operandHalf(k) (the half of operand k the call is for); operandBits(k), the bits of the float
 //            operand k, moved to a General register (movd or movq) before the words are made.
 //
-// Stages 6 and 7 move the other stub calls written in C++ here (AllocateObject, BulkArray).
+// OperandCount (operandCount()) passes how many operands the instruction has. A stub of
+// machine::ScratchOperandStubs is passed the instruction's operands through the host scratch first, one cell
+// each (P20b D18). Stage 7 moves the other stub calls written in C++ here.
 //
 // The file has no include guard; each includer defines ISOLINE_X86_64_STUB_ROW.
 //
@@ -52,3 +54,26 @@ ISOLINE_X86_64_STUB_ROW(FusedMultiplyAddF32x4, VectorFusedMultiplyAdd, std::to_u
 ISOLINE_X86_64_STUB_ROW(FusedNegatedMultiplyAddF32x4, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F32x4Nmadd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))
 ISOLINE_X86_64_STUB_ROW(FusedMultiplyAddF64x2, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F64x2Madd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))
 ISOLINE_X86_64_STUB_ROW(FusedNegatedMultiplyAddF64x2, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F64x2Nmadd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))
+
+// The GC's allocations (#540): the AllocateObject stub, given the allocation's opcode (the row's parameter, a
+// binary::Opcode), its type (immediate 0) and its b, after the operands crossed the host scratch (D18); its
+// value is the object's Ref. The instruction chooses its row among those that follow the row its selection
+// row names (the selector's StubChoice): struct.new, or struct.new_default where it takes no operands (a
+// struct of no fields is either alike); an array's by its ArraySource (immediate 1), in
+// GcSelection.hpp's ArraySourceOpcodeTable's order, its b the segment (immediate 2) or array.new_fixed's
+// count of operands.
+ISOLINE_X86_64_STUB_ROW(AllocateStructNew, AllocateObject, std::to_underlying(binary::Opcode::StructNew), Value, parameter(), immediate(0), constant(0))
+ISOLINE_X86_64_STUB_ROW(AllocateStructNewDefault, AllocateObject, std::to_underlying(binary::Opcode::StructNewDefault), Value, parameter(), immediate(0), constant(0))
+ISOLINE_X86_64_STUB_ROW(AllocateArrayNewDefault, AllocateObject, std::to_underlying(binary::Opcode::ArrayNewDefault), Value, parameter(), immediate(0), immediate(2))
+ISOLINE_X86_64_STUB_ROW(AllocateArrayNew, AllocateObject, std::to_underlying(binary::Opcode::ArrayNew), Value, parameter(), immediate(0), immediate(2))
+ISOLINE_X86_64_STUB_ROW(AllocateArrayNewFixed, AllocateObject, std::to_underlying(binary::Opcode::ArrayNewFixed), Value, parameter(), immediate(0), operandCount())
+ISOLINE_X86_64_STUB_ROW(AllocateArrayNewData, AllocateObject, std::to_underlying(binary::Opcode::ArrayNewData), Value, parameter(), immediate(0), immediate(2))
+ISOLINE_X86_64_STUB_ROW(AllocateArrayNewElem, AllocateObject, std::to_underlying(binary::Opcode::ArrayNewElem), Value, parameter(), immediate(0), immediate(2))
+
+// The GC's bulk array operations (#540): the BulkArray stub, given the operation's opcode (the row's
+// parameter), its a and b (immediates 1 and 2), after the operands crossed the host scratch (D18). The
+// instruction chooses its row by its BulkArrayKind (immediate 0), in BulkArrayOpcodeTable's order.
+ISOLINE_X86_64_STUB_ROW(BulkArrayFill, BulkArray, std::to_underlying(binary::Opcode::ArrayFill), None, parameter(), immediate(1), immediate(2))
+ISOLINE_X86_64_STUB_ROW(BulkArrayCopy, BulkArray, std::to_underlying(binary::Opcode::ArrayCopy), None, parameter(), immediate(1), immediate(2))
+ISOLINE_X86_64_STUB_ROW(BulkArrayInitData, BulkArray, std::to_underlying(binary::Opcode::ArrayInitData), None, parameter(), immediate(1), immediate(2))
+ISOLINE_X86_64_STUB_ROW(BulkArrayInitElem, BulkArray, std::to_underlying(binary::Opcode::ArrayInitElem), None, parameter(), immediate(1), immediate(2))

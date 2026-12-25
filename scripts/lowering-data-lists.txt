@@ -82,11 +82,8 @@ arm64:TrapCountdown
 arm64:TrapIf
 arm64:TrapIfCompare
 arm64:TypeId
-x86_64:AllocateArray
-x86_64:AllocateStruct
 x86_64:Branch
 x86_64:BranchCompare
-x86_64:BulkArray
 x86_64:Call
 x86_64:CallImport
 x86_64:CallIndirect

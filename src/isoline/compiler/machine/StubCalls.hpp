@@ -43,6 +43,9 @@ enum class StubWordKind : uint8_t
     /// target moves every float operand a word names so before the words are made, in the order the words
     /// first name them, and its operandRegister then gives that register.
     OperandBits,
+    /// How many operands the instruction has, its safepoint's roots left out, materialized (#540:
+    /// array.new_fixed's count of elements).
+    OperandCount,
 };
 
 /// @return Whether a word of @p kind passes a 64-bit half of a v128 operand.
@@ -144,6 +147,12 @@ namespace stubWords
     {
         return { .kind = StubWordKind::OperandBits, .index = index };
     }
+
+    /// How many operands the instruction has.
+    [[nodiscard]] constexpr StubWord operandCount() noexcept
+    {
+        return { .kind = StubWordKind::OperandCount };
+    }
 } // namespace stubWords
 
 /// The row @p name: a call of @p stub passing @p words, its parameter @p parameter, its value @p result.
@@ -195,6 +204,7 @@ namespace stubWords
 /// @param halfRegister From an operand's index and a half (0 the low, 1 the high) to the register that holds
 ///        that half of it.
 /// @param materialize From a 64-bit value to a new register holding it.
+/// @param operands How many operands the instruction has, which an OperandCount word passes.
 /// @return The words' registers; the first row.count of them.
 template <typename Register, typename OperandRegister, typename HalfRegister, typename Materialize>
 [[nodiscard]] std::array<Register, MaxStubWords> stubWordRegistersOf(StubCallRow const& row,
@@ -202,7 +212,8 @@ template <typename Register, typename OperandRegister, typename HalfRegister, ty
                                                                      std::span<uint64_t const> immediates,
                                                                      OperandRegister operandRegister,
                                                                      HalfRegister halfRegister,
-                                                                     Materialize materialize)
+                                                                     Materialize materialize,
+                                                                     std::size_t operands = 0)
 {
     auto registers = std::array<Register, MaxStubWords> {};
     for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { row.count }))
@@ -223,6 +234,7 @@ template <typename Register, typename OperandRegister, typename HalfRegister, ty
             case StubWordKind::OperandHalf: registers[position] = halfRegister(word.index, half); break;
             // The target moved the operand's bits to a General register before the words.
             case StubWordKind::OperandBits: registers[position] = operandRegister(word.index); break;
+            case StubWordKind::OperandCount: registers[position] = materialize(uint64_t { operands }); break;
         }
     }
     return registers;
@@ -235,12 +247,14 @@ template <typename Register, typename OperandRegister, typename HalfRegister, ty
 /// @param immediates The instruction's immediates.
 /// @param operandRegister From an operand's index to its register.
 /// @param materialize From a 64-bit value to a new register holding it.
+/// @param operands How many operands the instruction has, which an OperandCount word passes.
 /// @return The words' registers; the first row.count of them.
 template <typename Register, typename OperandRegister, typename Materialize>
 [[nodiscard]] std::array<Register, MaxStubWords> stubWordRegisters(StubCallRow const& row,
                                                                    std::span<uint64_t const> immediates,
                                                                    OperandRegister operandRegister,
-                                                                   Materialize materialize)
+                                                                   Materialize materialize,
+                                                                   std::size_t operands = 0)
 {
     // A row of no half word never asks for a half: the operand's own register stands in, unreached.
     return stubWordRegistersOf<Register>(
@@ -249,7 +263,21 @@ template <typename Register, typename OperandRegister, typename Materialize>
         immediates,
         operandRegister,
         [&](uint8_t operand, uint8_t) { return operandRegister(operand); },
-        materialize);
+        materialize,
+        operands);
+}
+
+/// The stubs whose instruction's operands cross the host scratch before the words are made, one
+/// runtime::RawValue cell each, in order, as a throw's payload does (P20b D18): the stub roots them while it
+/// runs, so that an allocation's collection rewrites them in place.
+inline constexpr auto ScratchOperandStubs =
+    std::to_array({ RuntimeStub::AllocateObject, RuntimeStub::BulkArray });
+
+/// Whether a call of @p stub passes the instruction's operands through the host scratch
+/// (ScratchOperandStubs).
+[[nodiscard]] constexpr bool passesOperandsInScratch(RuntimeStub stub) noexcept
+{
+    return std::ranges::any_of(ScratchOperandStubs, [stub](RuntimeStub row) { return row == stub; });
 }
 
 } // namespace isoline::compiler::machine

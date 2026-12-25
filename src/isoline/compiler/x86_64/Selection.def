@@ -343,8 +343,8 @@ ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                   
 // (D12), allocations and bulk operations through their stubs, casts by a kind mask or the supertype display.
 // writeBarrier is BarrierKind::None's: nothing.
 ISOLINE_SELECTION(HeapBase,          HeapBase,          Any,               Baseline, 4,  steps(StepRowId::HeapBase))
-ISOLINE_SELECTION(AllocateStruct,    AllocateStruct,    Any,               Baseline, 12, special(AllocateObject))
-ISOLINE_SELECTION(AllocateArray,     AllocateArray,     Any,               Baseline, 12, special(AllocateObject))
+ISOLINE_SELECTION(AllocateStruct,    AllocateStruct,    Any,               Baseline, 12, stubCall(StubRowId::AllocateStructNew))
+ISOLINE_SELECTION(AllocateArray,     AllocateArray,     Any,               Baseline, 12, stubCall(StubRowId::AllocateArrayNewDefault))
 ISOLINE_SELECTION(ReserveObject,     ReserveObject,     Any,               Baseline, 24, special(ReserveObject))
 ISOLINE_SELECTION(ReserveArray,      ReserveArray,      Any,               Baseline, 28, special(ReserveObject))
 ISOLINE_SELECTION(LoadField,         LoadField,         Any,               Baseline, 8,  steps(StepRowId::LoadField))
@@ -353,7 +353,7 @@ ISOLINE_SELECTION(WriteBarrier,      WriteBarrier,      Any,               Basel
 ISOLINE_SELECTION(ArrayLength,       ArrayLength,       Any,               Baseline, 7,  steps(StepRowId::ArrayLength))
 ISOLINE_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,               Baseline, 16, steps(StepRowId::CheckArrayIndex))
 ISOLINE_SELECTION(TestCast,          TestCast,          Any,               Baseline, 20, special(TestCast))
-ISOLINE_SELECTION(BulkArray,         BulkArray,         Any,               Baseline, 12, special(BulkArray))
+ISOLINE_SELECTION(BulkArray,         BulkArray,         Any,               Baseline, 12, stubCall(StubRowId::BulkArrayFill))
 ISOLINE_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,               Baseline, 48, special(CopyArrayInline))
 ISOLINE_SELECTION(RefEq,             RefEq,             Any,               Baseline, 6,  steps(StepRowId::RefEq))
 ISOLINE_SELECTION(RefI31,            RefI31,            Any,               Baseline, 4,  steps(StepRowId::RefI31))
