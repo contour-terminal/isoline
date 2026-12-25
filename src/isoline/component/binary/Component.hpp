@@ -739,6 +739,18 @@ inline constexpr auto DefinedValueTypeTable = std::to_array<DefinedValueTypeRow>
 static_assert(DefinedValueTypeTable.size() + 1 == std::variant_size_v<DefinedValueType>,
               "DefinedValueTypeTable holds one row per compound DefinedValueType alternative");
 
+/// One row of ShapelessDefinedValueTypes: a gated defvaltype's byte, which the AST has no shape for.
+struct ShapelessDefinedValueTypeRow
+{
+    uint8_t byte;          ///< Its byte in `defvaltype`.
+    ComponentFeature gate; ///< The feature that introduced it, refused at decode (decodeAdmits()).
+};
+
+/// Every gated defvaltype of Binary.md the AST has no shape for: refused at its byte.
+inline constexpr auto ShapelessDefinedValueTypes = std::to_array<ShapelessDefinedValueTypeRow>({
+    { .byte = 0x62, .gate = ComponentFeature::Union },
+});
+
 /// Whether a function may be called synchronously only, or also asynchronously.
 enum class Asyncness : uint8_t
 {

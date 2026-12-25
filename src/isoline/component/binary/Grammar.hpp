@@ -182,6 +182,10 @@ inline constexpr auto CoreOuterAliasTarget = uint8_t { 0x01 };
 /// The bytes of `<T>?`: absent, or present and followed by a T.
 inline constexpr auto Absent = uint8_t { 0x00 };
 inline constexpr auto Present = uint8_t { 0x01 };
+/// The zero byte a built-in's reserved immediate is (Binary.md: thread.yield, waitable-set.wait, ...).
+inline constexpr auto ZeroByte = uint8_t { 0x00 };
+/// The reserved immediate's 0x01: `cancellable`, until component-model#716 made it a zero byte.
+inline constexpr auto FormerCancellable = uint8_t { 0x01 };
 
 /// The bytes of `resultlist`: one result type, or none (0x01 0x00).
 inline constexpr auto OneResult = uint8_t { 0x00 };

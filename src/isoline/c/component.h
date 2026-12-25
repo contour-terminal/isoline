@@ -28,8 +28,8 @@ typedef uint32_t isoline_component_feature_t;
 
 /**
  * The gated features of the component model, in stable numbers; isoline_component_feature_name() gives each
- * its name as wasm-tools' --features flag spells it. Options start with WASI 0.3's: async, map and
- * implements.
+ * its name as wasm-tools' --features flag spells it, an empty one for a gate wasm-tools has no flag for.
+ * Options start with WASI 0.3's: async, map and implements.
  */
 enum isoline_component_feature_enum
 {
@@ -48,6 +48,7 @@ enum isoline_component_feature_enum
     ISOLINE_COMPONENT_FEATURE_MEMORY64 = 13,                  /**< 64-bit memories in the canonical ABI. */
     ISOLINE_COMPONENT_FEATURE_GETTERS_SETTERS = 14,           /**< Getters and setters. */
     ISOLINE_COMPONENT_FEATURE_FORWARD = 15,                   /**< Forwarded built-ins. */
+    ISOLINE_COMPONENT_FEATURE_UNION = 16,                     /**< Union types; wasm-tools has no flag yet. */
 };
 
 /** A cap of the component model: one of the ISOLINE_COMPONENT_LIMIT_ constants. */

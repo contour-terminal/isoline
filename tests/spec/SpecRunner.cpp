@@ -1092,7 +1092,8 @@ namespace
             auto const text = std::string_view { name.begin(), name.end() };
             auto const row = std::ranges::find(
                 component::ComponentFeatureTable, text, &component::ComponentFeatureRow::name);
-            if (row == component::ComponentFeatureTable.end())
+            // A gate wasm-tools has no flag for has no name, and no empty name selects it.
+            if (text.empty() || row == component::ComponentFeatureTable.end())
                 return std::unexpected { std::format("no component feature named '{}'", text) };
             features = features.with(row->feature);
         }

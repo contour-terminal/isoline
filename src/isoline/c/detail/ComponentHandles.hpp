@@ -56,6 +56,7 @@ inline constexpr auto CComponentFeatureRows = std::to_array<CComponentFeatureRow
     { ISOLINE_COMPONENT_FEATURE_MEMORY64, component::ComponentFeature::Memory64 },
     { ISOLINE_COMPONENT_FEATURE_GETTERS_SETTERS, component::ComponentFeature::GettersSetters },
     { ISOLINE_COMPONENT_FEATURE_FORWARD, component::ComponentFeature::Forward },
+    { ISOLINE_COMPONENT_FEATURE_UNION, component::ComponentFeature::Union },
 });
 static_assert(meta::rowsAtEnumeratorIndex<component::LastComponentFeature>(CComponentFeatureRows,
                                                                            &CComponentFeatureRow::feature),

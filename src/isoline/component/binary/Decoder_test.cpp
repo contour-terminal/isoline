@@ -544,6 +544,19 @@ TEST_CASE("Decoder.startAndValuesRefused")
           == DecodeError { DecodeErrorCode::FeatureDisabled, 14, std::nullopt, ComponentFeature::Values });
 }
 
+TEST_CASE("Decoder.unionRefused")
+{
+    // 💍 (component-model 96da1d4): a union type, `0x62 vec(<labelvaltype>)`, which the AST has no shape for,
+    // is an unknown byte outside its feature, as wasm-tools 1.264 and binary.wast have it, and refused by its
+    // gate within it.
+    auto const component = oneOf(7, bytesOf({ 0x62, 0x01, 0x01, 'a', 0x7F }));
+    CHECK(specMessage(errorOf(component)) == "invalid leading byte (0x62) for component defined type");
+    auto const error = errorOf(component, ComponentFeatureSet::wasi03().with(ComponentFeature::Union));
+    CHECK(error
+          == DecodeError { DecodeErrorCode::FeatureDisabled, 11, std::nullopt, ComponentFeature::Union });
+    CHECK(specMessage(error) == "requires the component model union feature (💍)");
+}
+
 TEST_CASE("Decoder.deepNestingIsRefused")
 {
     // Built iteratively and decoded on the decoder's own stack of frames: no stack overflow.
@@ -1012,11 +1025,19 @@ TEST_CASE("Decoder.canonTableSortedAndComplete")
     CHECK(messageOf(oneOf(8, bytesOf({ 0x01, 0x00, 0x00, 0x01, 0x0A })))
           == "invalid leading byte (0xa) for canonical option");
 
-    // The reserved byte and the booleans, in binary.wast's words.
-    CHECK(messageOf(oneOf(8, bytesOf({ 0x0C, 0x01 }))) == "non-zero reserved byte");
-    CHECK(messageOf(oneOf(8, bytesOf({ 0x0C, 0x02 }))) == "invalid boolean value");
-    CHECK(messageOf(oneOf(8, bytesOf({ 0x20, 0x01, 0x00 }))) == "non-zero reserved byte");
-    CHECK(messageOf(oneOf(8, bytesOf({ 0x20, 0x02, 0x00 }))) == "invalid boolean value");
+    // The reserved byte, a zero byte since `cancellable` went (component-model#716), and the booleans, in
+    // wasm-tools 1.264's words; 0x01, the `cancellable` that was, is told apart.
+    CHECK(
+        messageOf(oneOf(8, bytesOf({ 0x0C, 0x01 })))
+        == "invalid leading byte (0x1) for zero byte; this was historically accepted as `cancellable` until "
+           "WebAssembly/component-model#716");
+    CHECK(messageOf(oneOf(8, bytesOf({ 0x0C, 0x02 }))) == "invalid leading byte (0x2) for zero byte");
+    CHECK(messageOf(oneOf(8, bytesOf({ 0x20, 0x01, 0x00 })))
+              .starts_with("invalid leading byte (0x1) for zero byte"));
+    CHECK(messageOf(oneOf(8, bytesOf({ 0x20, 0xFF, 0x00 }))) == "invalid leading byte (0xff) for zero byte");
+    for (auto const opcode: { 0x21, 0x29, 0x2A, 0x2B, 0x2C, 0x2D })
+        CHECK(messageOf(oneOf(8, bytesOf({ static_cast<uint8_t>(opcode), 0x02, 0x00 })))
+              == "invalid leading byte (0x2) for zero byte");
     CHECK(messageOf(oneOf(8, bytesOf({ 0x06, 0x02 }))) == "invalid boolean value");
     CHECK(canonOf(bytesOf({ 0x06, 0x01 })).immediates == std::vector<uint32_t> { 1 });
     CHECK(canonOf(bytesOf({ 0x0A, 0x7F, 0x05 })).immediates

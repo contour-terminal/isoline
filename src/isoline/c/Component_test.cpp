@@ -179,7 +179,8 @@ TEST_CASE("Component.keyRowsAreTheTables", "[c-api][component]")
     // Every gated feature and every cap has a key, numbered from 1 in enumerator order, named by its table.
     CHECK(std::string_view { isoline_component_feature_name(ISOLINE_COMPONENT_FEATURE_ASYNC) } == "cm-async");
     CHECK(isoline_component_feature_name(0) == nullptr);
-    CHECK(isoline_component_feature_name(ISOLINE_COMPONENT_FEATURE_FORWARD + 1) == nullptr);
+    CHECK(std::string_view { isoline_component_feature_name(ISOLINE_COMPONENT_FEATURE_UNION) }.empty());
+    CHECK(isoline_component_feature_name(ISOLINE_COMPONENT_FEATURE_UNION + 1) == nullptr);
     CHECK(std::string_view { isoline_component_limit_name(ISOLINE_COMPONENT_LIMIT_COMPONENT_BYTES) }
           == "maxComponentBytes");
     CHECK(isoline_component_limit_name(ISOLINE_COMPONENT_LIMIT_FIBER_STACK_BYTES + 1) == nullptr);

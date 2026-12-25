@@ -18,7 +18,7 @@ using isoline::component::validationAdmits;
 TEST_CASE("Features.tableCoversEveryEnumerator")
 {
     CHECK(ComponentFeatureTable.size() == ComponentFeatureCount);
-    CHECK(ComponentFeatureCount == 15);
+    CHECK(ComponentFeatureCount == 16);
     auto index = std::size_t { 0 };
     auto names = std::set<std::string_view> {};
     for (auto const& row: ComponentFeatureTable)
@@ -43,7 +43,8 @@ TEST_CASE("Features.tableCoversEveryEnumerator")
 TEST_CASE("Features.namesAreWasmToolsFlags")
 {
     // Every feature is one of wasm-tools 1.264.0's `--features` flags (wasmparser 0.264.0
-    // src/features.rs, component model rows, kebab-cased), so a suite's features map one to one.
+    // src/features.rs, component model rows, kebab-cased), so a suite's features map one to one; a gate
+    // wasm-tools has no flag for yet, 💍, has no name.
     auto const flags = std::set<std::string_view> {
         "cm-async",
         "cm-async-stackful",
@@ -64,8 +65,8 @@ TEST_CASE("Features.namesAreWasmToolsFlags")
     };
     for (auto const& row: ComponentFeatureTable)
     {
-        INFO(row.name);
-        CHECK(flags.contains(row.name));
+        INFO(row.gate);
+        CHECK((flags.contains(row.name) || (row.name.empty() && row.feature == ComponentFeature::Union)));
     }
 }
 
@@ -94,6 +95,7 @@ TEST_CASE("Features.p11Support")
         CHECK(row.p11 == expected);
     }
     CHECK(ComponentFeatureTable[static_cast<std::size_t>(ComponentFeature::Values)].gate == "🪙");
+    CHECK(ComponentFeatureTable[static_cast<std::size_t>(ComponentFeature::Union)].gate == "💍");
     CHECK(ComponentFeatureTable[static_cast<std::size_t>(ComponentFeature::Implements)].refusal
           == "the `cm-implements` feature is not active");
 }

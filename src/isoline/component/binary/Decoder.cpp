@@ -1387,7 +1387,16 @@ namespace
         }
         auto const row = std::ranges::find(DefinedValueTypeTable, *byte, &DefinedValueTypeRow::byte);
         if (row == DefinedValueTypeTable.end())
+        {
+            auto const shapeless =
+                std::ranges::find(ShapelessDefinedValueTypes, *byte, &ShapelessDefinedValueTypeRow::byte);
+            // Outside its feature the byte is unknown, as wasm-tools 1.264 (and binary.wast) has it; within
+            // it, the gate Isoline does not implement yet is named.
+            if (shapeless != ShapelessDefinedValueTypes.end() && _features.contains(shapeless->gate))
+                if (auto admitted = admit(shapeless->gate, offset); !admitted)
+                    return std::unexpected { admitted.error() };
             return std::unexpected { DecodeError { DecodeErrorCode::InvalidDefinedType, offset, *byte } };
+        }
         auto const decoder =
             DefinedValueTypeDecoders[static_cast<std::size_t>(row - DefinedValueTypeTable.begin())];
         return (this->*decoder)(reader).transform(
@@ -1697,12 +1706,19 @@ namespace
                     [&](bool isShared) { definition.immediates.push_back(isShared ? 1 : 0); });
             case Immediate::Reserved: break;
         }
-        auto const reserved = boolean(reader);
+        auto const reserved = u8(reader);
         if (!reserved)
             return std::unexpected { reserved.error() };
-        if (*reserved)
-            return std::unexpected { DecodeError { DecodeErrorCode::NonZeroReservedByte, offset } };
-        return {};
+        switch (*reserved)
+        {
+            case ZeroByte: return {};
+            case FormerCancellable:
+                return std::unexpected { DecodeError {
+                    DecodeErrorCode::CancellableByte, offset, *reserved } };
+            default:
+                return std::unexpected { DecodeError {
+                    DecodeErrorCode::InvalidZeroByte, offset, *reserved } };
+        }
     }
 
     Result<CanonDefinition> ComponentDecoder::canon(Reader& reader)

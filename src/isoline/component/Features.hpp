@@ -9,8 +9,8 @@
 namespace isoline::component
 {
 
-/// A gated feature of the component model: a production or rule the Explainer marks with an emoji
-/// ("Gated Features", design/mvp/Explainer.md at the pinned revision f78ac03c).
+/// A gated feature of the component model: a production or rule the text format's explainer marks with an
+/// emoji ("Gated Features", design/mvp/Text.md at the pinned revision 5a1a972d).
 ///
 /// The enumerators are the rows of ComponentFeatureTable, in the same order; adding a gate is adding
 /// an enumerator here and a row there.
@@ -31,10 +31,11 @@ enum class ComponentFeature : uint8_t
     Memory64,
     GettersSetters,
     Forward,
+    Union,
 };
 
 /// The last ComponentFeature enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastComponentFeature = ComponentFeature::Forward;
+inline constexpr auto LastComponentFeature = ComponentFeature::Union;
 
 /// The number of ComponentFeature enumerators, as LastComponentFeature counts them.
 inline constexpr auto ComponentFeatureCount = static_cast<std::size_t>(LastComponentFeature) + 1;
@@ -57,7 +58,7 @@ struct ComponentFeatureRow
 {
     ComponentFeature feature; ///< The feature this row describes; equal to the row's index.
     std::string_view gate;    ///< The Explainer's emoji for it.
-    std::string_view name;    ///< Its name, as wasm-tools' `--features` flag spells it.
+    std::string_view name;    ///< Its name, as wasm-tools' `--features` flag spells it; empty if it has none.
     Implementation p11;       ///< How far Isoline implements it, as of P11.
     /// The text a refusal of one of its forms reports, wasm-tools' own where it has one.
     std::string_view refusal;
@@ -69,8 +70,8 @@ struct ComponentFeatureRow
 /// gating external-id too, as wasm-tools has no feature of its own for it (wasmparser 0.263.0
 /// src/validator/component.rs:4785-4790). P12 adds fixed-length lists and 64-bit component memories
 /// (P12 D16), and the asynchronous half: async, its stackful form, threading, the more async built-ins and
-/// forward (P12 D16); every other gate is refused. Every name is a flag of wasmparser 0.263.0's
-/// src/features.rs.
+/// forward (P12 D16); every other gate is refused. Every name is a flag of wasmparser 0.264.0's
+/// src/features.rs, but 💍's, which wasm-tools does not know yet.
 inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>({
     { .feature = ComponentFeature::Async,
       .gate = "🔀",
@@ -147,6 +148,13 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
       .name = "cm-forward",
       .p11 = Implementation::Implemented,
       .refusal = "requires the component model forward feature" },
+    // Union types (component-model 96da1d4), refused at their `defvaltype` byte: wasm-tools 1.264.0 has no
+    // flag for them, so the refusal is Isoline's own words.
+    { .feature = ComponentFeature::Union,
+      .gate = "💍",
+      .name = "",
+      .p11 = Implementation::Refused,
+      .refusal = "requires the component model union feature" },
 });
 
 static_assert(

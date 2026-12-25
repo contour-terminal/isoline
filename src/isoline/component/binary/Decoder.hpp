@@ -83,7 +83,8 @@ enum class DecodeErrorCode : uint8_t
     InvalidCanonSort,
     InvalidCanonOption,
     InvalidBooleanValue,
-    NonZeroReservedByte,
+    InvalidZeroByte,
+    CancellableByte,
     CoreModuleRefused,
 };
 
@@ -115,7 +116,7 @@ struct DecodeErrorRow
 
 /// Every decode error, one row per DecodeErrorCode enumerator, in enumerator order.
 ///
-/// The texts are wasm-tools 1.263.0's (wasmparser 0.263.0), which the component model's
+/// The texts are wasm-tools 1.264.0's (wasmparser 0.264.0), which the component model's
 /// `test/binary/binary.wast` and wasm-tools' own `.wast` tests expect: their `assert_malformed` and
 /// `assert_invalid` match the expected text against the reported message. Isoline's own wording
 /// marks the cases wasm-tools reports differently or not at all.
@@ -254,10 +255,17 @@ inline constexpr auto DecodeErrorMessages = std::to_array<DecodeErrorRow>({
     { .code = DecodeErrorCode::InvalidCanonOption,
       .text = "canonical option",
       .detail = DecodeErrorDetail::LeadingByte },
-    // `async?`, `sh?` and the reserved byte read as a boolean; the texts are the component model's
-    // test/binary/binary.wast's, whose reserved byte was the boolean `cancellable` once.
+    // `async?` and `sh?`, read as a boolean.
     { .code = DecodeErrorCode::InvalidBooleanValue, .text = "invalid boolean value" },
-    { .code = DecodeErrorCode::NonZeroReservedByte, .text = "non-zero reserved byte" },
+    // The reserved byte of thread.yield, waitable-set.wait and the like, a zero byte since the boolean
+    // `cancellable` it was went (component-model#716); 0x01, a `cancellable` that was, in words of its own.
+    { .code = DecodeErrorCode::InvalidZeroByte,
+      .text = "zero byte",
+      .detail = DecodeErrorDetail::LeadingByte },
+    { .code = DecodeErrorCode::CancellableByte,
+      .text =
+          "zero byte; this was historically accepted as `cancellable` until WebAssembly/component-model#716",
+      .detail = DecodeErrorDetail::LeadingByte },
     // Isoline's own, from canonicalizeComponent(): the ICoreModuleCanonicalizer refused the embedded
     // core module at the error's offset.
     { .code = DecodeErrorCode::CoreModuleRefused, .text = "core module refused by its canonicalizer" },
