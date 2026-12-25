@@ -2513,3 +2513,51 @@ B1:
 constants:
 register constants:
 )text" },
+    // The AVX tier's selects of V128s, not captured: select's C++ emitter was gone before this tier was tested.
+    // Derived from vectorSelect()'s VEX branch at 1865b20d5^ (each three-address step its VexFormTable form, def
+    // left right, one register each), and equal to the legacy entries with each copy and two-address form so
+    // replaced.
+    { "select v128 avx",
+      R"text(B0:
+  entry #1 #2 #7
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  Mov64RR v2:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Test32RR v2:use v2:use
+  Setcc8R #5 v4:def
+  Movzx32R8 v5:def v4:use
+  Neg32R v5:usedef
+  MovdXR v6:def v5:use
+  PshufdRRI v7:def v6:use #0
+  VpandRRR v8:def v7:use v0:use
+  VpandnRRR v9:def v7:use v1:use
+  VporRRR v10:def v8:use v9:use
+  return #0 #0 v10:use #0 #0
+constants:
+register constants:
+)text" },
+    { "select v128 by lt_u 5 avx",
+      R"text(B0:
+  entry #1 #2 #8
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  Mov64RR v2:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Cmp32RI8 v2:use #5
+  Setcc8R #2 v4:def
+  Movzx32R8 v5:def v4:use
+  Neg32R v5:usedef
+  MovdXR v6:def v5:use
+  PshufdRRI v7:def v6:use #0
+  VpandRRR v8:def v7:use v0:use
+  VpandnRRR v9:def v7:use v1:use
+  VporRRR v10:def v8:use v9:use
+  return #0 #0 v10:use #0 #0
+constants:
+register constants:
+)text" },

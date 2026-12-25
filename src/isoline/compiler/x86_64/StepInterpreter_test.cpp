@@ -1433,6 +1433,7 @@ enum class Tier : uint8_t
 {
     Baseline, ///< None: every operation's baseline row.
     Every,    ///< AllFeatures: the rows gated on LZCNT, BMI1, BMI2 and POPCNT.
+    Avx,      ///< AllFeatures and AVX: the vector forms VEX's three-address ones (VexEncoding).
 };
 
 /// One integer instruction whose row a case selects: a function of two (or three) parameters returning it.
@@ -1811,11 +1812,12 @@ std::vector<IntegerCase> integerCases()
           Baseline,
           false,
           true });
-    // Selects of two V128s: the condition's mask, pand, pandn and por, in the legacy encoding and in VEX's.
+    // Selects of two V128s: the condition's mask, pand, pandn and por, in the legacy encoding (Baseline, and
+    // AllFeatures, which has no AVX) and in VEX's (Avx).
     constexpr auto v128 = uint8_t { 0x7B };
-    for (auto const tier: { Baseline, Every })
+    for (auto const tier: { Baseline, Every, Avx })
     {
-        auto const tierName = tier == Baseline ? "legacy" : "vex";
+        auto const tierName = tier == Baseline ? "legacy" : (tier == Every ? "vex" : "avx");
         add({ "select",
               std::format("select v128 {}", tierName),
               Select,
@@ -1924,6 +1926,8 @@ SelectionOptions optionsOf(IntegerCase const& integer)
     auto options = SelectionOptions {};
     if (integer.tier == Tier::Every)
         options.features = AllFeatures;
+    if (integer.tier == Tier::Avx)
+        options.features = AllFeatures.with(isoline::compiler::machine::CpuFeature::Avx);
     return options;
 }
 
