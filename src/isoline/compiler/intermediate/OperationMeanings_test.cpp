@@ -177,7 +177,7 @@ TEST_CASE("OperationMeanings.checkMemoryIndexAgreesWithGuards")
 
 TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
 {
-    CHECK_FALSE(meaningOf(Operation::F32Add).has_value());
+    CHECK_FALSE(meaningOf(Operation::Call).has_value());
     CHECK_FALSE(meaningOf(Operation::Removed).has_value());
 }
 
@@ -185,8 +185,8 @@ TEST_CASE("OperationMeanings.relaxedRowsAreKeptApart")
 {
     // ISOLINE_RELAXED_OPERATION_MEANING (#528's E11) rows go to RelaxedOperationMeaningTable, one per
     // (operation, choice), never to OperationMeaningTable: a production operation's meaning is a target's
-    // choice's (#537). The operator's deterministic operation has an ordinary meaning, the text's profile,
-    // and no relaxed row.
+    // choice's (#537), as is a relaxed float operation's (#538). The operator's deterministic operation has
+    // an ordinary meaning, the text's profile, and no relaxed row.
     using isoline::compiler::intermediate::relaxedMeaningOf;
     using isoline::compiler::intermediate::RelaxedOperationMeaningTable;
     STATIC_REQUIRE_FALSE(RelaxedOperationMeaningTable.empty());

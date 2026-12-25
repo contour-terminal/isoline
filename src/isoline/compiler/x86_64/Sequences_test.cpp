@@ -52,14 +52,15 @@ std::optional<OperationMeaning> integerMeaningOf(SelectionRow const& row)
     using namespace isoline::compiler::intermediate;
     if (testing::isIntegerVectorOperation(row.root))
         return meaningOf(row.root);
-    if (!testing::relaxedOpcodeOfProduction(row.root))
-        return std::nullopt;
+    if (!testing::relaxedOpcodeOfProduction(row.root) || nameOf(row.root).starts_with("f32")
+        || nameOf(row.root).starts_with("f64"))
+        return std::nullopt; // a float operator's: X86_64Steps.floatSequencesComputeTheirOperationsMeaning's
     auto const& choices = isoline::compiler::x86_64::X64RelaxedChoiceTable;
     auto const choice =
         std::ranges::find(choices, row.row, &isoline::compiler::x86_64::RelaxedChoiceOfRow::row);
     if (choice == choices.end())
         return std::nullopt;
-    return relaxedMeaningOf(row.root, choice->choice); // none for a float operator's: stage 4's
+    return relaxedMeaningOf(row.root, choice->choice);
 }
 
 /// Whether @p pattern is a fusion's (P5b D23), whose sequence computes its pattern, not its root: held by

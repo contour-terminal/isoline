@@ -119,6 +119,7 @@ target_sources(isoline_core
             machine/ConstantDivision.hpp
             machine/Disassembly.hpp
             machine/FaultSiteLocation.hpp
+            machine/FloatMeaning.hpp
             machine/FoldRules.hpp
             machine/FrameRule.hpp
             machine/HostAdapterTable.hpp
