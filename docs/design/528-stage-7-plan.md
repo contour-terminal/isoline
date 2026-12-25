@@ -34,7 +34,12 @@ instruction for one operation, pseudo or routine is an island; `[expansion]` and
 
 **Counts** were taken 2026-12-25 at `feat/537-simd-floats` `e084bd51e` (stages 1–4), the x86-64 stage 5+6 head
 `e4f7635f7` (`isoline-539`) and the arm64 one `13cea115a` (`isoline-539a`). Stage 7 starts on the branch where 5 and
-6 are merged (one PR for stages 1–7); recount there first (Task F0).
+6 are merged (one PR for stages 1–7); recount there first (Task F0). **Recounted** by F0 on the merge (arm64's
+stages 5+6 rebased onto x86-64's, F1 and F2): the inventory below is the merge's. Each target's operations that the
+other's stage 6 gave a meaning lost their `[meaning]` line (`LoadVector`, `LoadLane`, `StoreLane` on x86-64;
+`ReserveObject`, `ReserveArray`, `TestCast` on arm64), and arm64's exclusive loops left `[expansion]` as rows of
+`arm64/ExpansionRows.def`: `[emitter]` 36 + 36, `[meaning]` 41 + 41, `[provider]` 6 + 9, `[expansion]` 29 + 25,
+`[routine]` 5 + 5 (x86-64 + arm64).
 
 ## Global Constraints
 
@@ -68,7 +73,7 @@ instruction for one operation, pseudo or routine is an island; `[expansion]` and
 
 ## Inventory (what is left)
 
-**x86-64** (`isoline-539`): `[emitter]` 36, `[meaning]` 49, `[provider]` 6.
+**x86-64** (the merge): `[emitter]` 36, `[meaning]` 41, `[provider]` 6, `[expansion]` 29, `[routine]` 5.
 
 - Stage 7 rows: `LoadContext`, `StoreContext`, `TrapCountdown`, `CountdownPastEntry`, `InterruptFlagAddress`, `Poll`,
   `PollCountdown`, `PollStored`, `PollStoredAtEntry`, `EnterFrame`, `EnterFrameAtEntry`, `LeaveFrame`, `Call`,
@@ -77,8 +82,8 @@ instruction for one operation, pseudo or routine is an island; `[expansion]` and
   `ReturnCallIndirect`, `ReturnCallReference`, `Throw`, `ThrowReference`, `Trap`, `CaughtValue`; meaning only:
   `Removed`, `LeaveCheckedFrame`.
 - Stage 6 residue: `CopyArrayInline` (emitter + meaning: calls `CopyElements` between its checks);
-  `AllocateStruct`, `AllocateArray`, `BulkArray` (meaning: stub-call rows); `LoadVector`, `LoadVectorSsse3`,
-  `LoadVectorSse41`, `LoadVectorAvx2`, `LoadLane`, `LoadLaneSse41`, `StoreLane`, `StoreLaneSse41` (meaning). Stage 5
+  `AllocateStruct`, `AllocateArray`, `BulkArray` (meaning: stub-call rows). The vector accesses' meanings came with
+  arm64's stage 6 (`OperationMeaningsMemory.def`'s `LoadVector`, `LoadLane`, `StoreLane`). Stage 5
   residue: `Pseudo::AtomicLoop` (`atomicLoop()`, C++ after allocation).
 - C++ to delete: `Selector.cpp` `emitState`/control cases, `emitReturn`, `emitCaughtValue`, `emitThrow`,
   `copyMemory`; `Lowering.cpp` `chargeFrame`, `releaseFrame`, `emitCall`, `callThroughRow`, `callDirect`,
@@ -93,13 +98,13 @@ instruction for one operation, pseudo or routine is an island; `[expansion]` and
   (`emitEntryTrampoline`, `emitEntryAdapter`, `emitTypedEntry`, `emitHostAdapter`, `buildTrampolineFrame`,
   `emitShadowStackUnwind`, `moveArgumentsInRegisters`, `passArgumentsThroughArea`, `storeResultCells`).
 
-**arm64** (`isoline-539a`): `[emitter]` 42, `[meaning]` 44, `[provider]` 9.
+**arm64** (the merge): `[emitter]` 36, `[meaning]` 41, `[provider]` 9, `[expansion]` 25, `[routine]` 5.
 
 - Stage 7 rows: as x86-64's without bulk memory, plus `BranchBitTest`, `BranchZeroTest`, `BranchFloatCompare`
   (`Jump` is `of(Jump, B)` and `Branch` `pair(Branch, CbnzW, B)`, still listed); meaning only: `Removed`,
   `LeaveCheckedFrame`, `LeaveFrameIntoTailCall`. 34 emitter rows, 37 meaning rows.
-- Stage 6 residue, if stage 6 does not finish them: `AllocateStruct`, `AllocateArray`, `ReserveObject`,
-  `ReserveArray`, `TestCast`, `BulkArray`, `CopyArrayInline`, `ConvertView`.
+- Stage 6 residue: `TestCast` (emitter; its meaning is x86-64's stage 6's), `CopyArrayInline` (emitter +
+  meaning), `AllocateStruct`, `AllocateArray`, `BulkArray` (meaning: stub-call rows).
 - C++ to delete: `Selector.cpp` (`emitLoadContext`, `emitEntry`, `emitTrapIf`, `emitPoll`, `emitTailCall`,
   `emitCall`, `emitCaughtValue`, `emitThrow`, `emitReturn`); `LoweringFrame.cpp` (`prologue`, `entryPoll`,
   `entryCharge`, `nativeStackCheck`, `buildFrame`, `reloadContext`, `releaseBody`, `leaveFrame`, `poll`,
@@ -266,12 +271,11 @@ Each L-task is done once per target (`Lnx`, `Lna`), commits `refactor(<target>):
 (3) convert selection rows, expansions, contracts, meanings, delete the C++, (4) gate: unit tests of the family, the
 goldens named, `[emitter]`/`[meaning]`/`[expansion]` shrunk. Compile time is measured at L3, L4 and the end.
 
-### Task L0: Stage 6 residue (arm64 lane only, if F0 found any)
+### Task L0: Stage 6 residue (F0 found it)
 
-`AllocateStruct`, `AllocateArray`, `ReserveObject`, `ReserveArray`, `TestCast`, `BulkArray`, `CopyArrayInline`,
-`ConvertView` with E16 where a stub is called. Tests `Arm64Steps.<family>EmitsTheOldCode`. x86-64's vector-memory
-meanings (`LoadVector*`, `LoadLane*`, `StoreLane*`) go to the x86-64 lane's L0: `OperationMeaningsMemory.def` rows,
-`X86_64Meanings.vectorMemoryAgreesWithTheCpu`.
+arm64: `TestCast` as steps; `CopyArrayInline` as steps with E16 where a stub is called (both lanes). x86-64:
+`CopyArrayInline` (E16's pilot, F3). Tests `<Target>Steps.<family>EmitsTheOldCode`. The meanings of
+`AllocateStruct`, `AllocateArray`, `BulkArray` and `CopyArrayInline`, shared by both targets, are E19's (F4).
 
 ### Task L1: Control flow and traps
 
