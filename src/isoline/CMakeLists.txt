@@ -1141,6 +1141,7 @@ if(ISOLINE_TESTING)
         "SlotCopies"
         "SmallStackThread"
         "SpillSlots"
+        "Steps"
         "StableVector"
         "StackBounds"
         "StorageTypes"
