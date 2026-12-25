@@ -66,6 +66,12 @@ struct OperationMeaning
     std::optional<uint16_t> secondTrapsWhen;
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
     ClampRule clamp = ClampRule::None; ///< Where its lowering selects under SpectreGuard::Enabled.
+    /// The node of what it gives where it clamps (its pointer 0, or the address of an index 0); none where it
+    /// clamps nothing.
+    std::optional<uint16_t> clampedResult;
+    /// The 1-bit node of where it clamps, of a ClampRule::OwnCondition guard; none for any other, which
+    /// clamps where trapsWhen holds or nowhere.
+    std::optional<uint16_t> clampWhen;
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
@@ -109,6 +115,9 @@ enum class OperationContext : uint8_t
 {
     InstanceContext, ///< The instance's context (InstanceContextField).
     ExecutionState,  ///< The store's execution state (ExecutionStateField).
+    /// No record: the memory's declared minimum in bytes (minimumBytesOf()), 0 where unknown, which a memory
+    /// check's clamp form reads (memoryClampOf()).
+    MemoryMinimum,
 };
 
 /// The variable of an operation's meaning that holds the address @p context names, 64 bits: after the
@@ -131,6 +140,8 @@ struct OperationTerms
     std::optional<machine::MeaningTerm<N>> secondTrapsWhen; ///< The 1-bit second trap condition, if any.
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
     ClampRule clamp = ClampRule::None; ///< Where its lowering selects under SpectreGuard::Enabled.
+    std::optional<machine::MeaningTerm<N>> clampedResult {}; ///< What it gives where it clamps, if it does.
+    std::optional<machine::MeaningTerm<N>> clampWhen {}; ///< The 1-bit condition of an OwnCondition clamp.
 };
 
 /// The terms of a row that never traps.
@@ -194,25 +205,37 @@ template <std::size_t N>
              .clamp = ClampRule::None };
 }
 
-/// The terms @p terms of a guard whose lowering selects exactly where its trap condition holds.
+/// The terms @p terms of a guard whose lowering selects exactly where its trap condition holds, giving
+/// @p clampedResult there: the guard's clamp is part of its meaning, bit for bit (#536).
 /// @param terms A guard's terms, which trap.
+/// @param clampedResult What it gives where it clamps, at its result's width.
 /// @return The same terms, clamped on their trap condition (ClampRule::OnTrapCondition).
 template <std::size_t N>
-[[nodiscard]] constexpr OperationTerms<N> clampedOnTrap(OperationTerms<N> terms)
+[[nodiscard]] constexpr OperationTerms<N> clampedOnTrap(OperationTerms<N> terms,
+                                                        machine::MeaningTerm<N> clampedResult)
 {
-    Require(terms.trapsWhen.has_value());
+    Require(terms.trapsWhen.has_value() && terms.result.has_value()
+            && terms.result->width == clampedResult.width);
     terms.clamp = ClampRule::OnTrapCondition;
+    terms.clampedResult = clampedResult;
     return terms;
 }
 
-/// The terms @p terms of a guard whose lowering selects under a condition of its own
-/// (ClampRule::OwnCondition).
+/// The terms @p terms of a guard whose lowering selects where @p clampWhen holds, a condition of its own
+/// (ClampRule::OwnCondition), giving @p clampedResult there.
 /// @param terms A guard's terms.
+/// @param clampWhen The 1-bit condition of its clamp.
+/// @param clampedResult What it gives there, at its result's width.
 /// @return The same terms, so clamped.
 template <std::size_t N>
-[[nodiscard]] constexpr OperationTerms<N> clampedOnItsOwnCondition(OperationTerms<N> terms) noexcept
+[[nodiscard]] constexpr OperationTerms<N> clampedOnItsOwnCondition(OperationTerms<N> terms,
+                                                                   machine::MeaningTerm<N> clampWhen,
+                                                                   machine::MeaningTerm<N> clampedResult)
 {
+    Require(clampWhen.width == 1 && terms.result.has_value() && terms.result->width == clampedResult.width);
     terms.clamp = ClampRule::OwnCondition;
+    terms.clampWhen = clampWhen;
+    terms.clampedResult = clampedResult;
     return terms;
 }
 
@@ -227,6 +250,8 @@ struct BuiltOperationMeaning
     std::optional<uint16_t> secondTrapsWhen;                       ///< The node of its second, if any.
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What the second traps with.
     ClampRule clamp = ClampRule::None;                             ///< Where its lowering selects.
+    std::optional<uint16_t> clampedResult;                         ///< What it gives where it clamps.
+    std::optional<uint16_t> clampWhen; ///< Where it clamps, of an OwnCondition clamp.
 };
 
 /// Builds a row's meaning with @p build.
@@ -251,7 +276,9 @@ template <std::size_t N, typename Build>
              .trapsWhen = terms.trapsWhen.transform(indexOf),
              .secondTrapsWhen = terms.secondTrapsWhen.transform(indexOf),
              .secondTrap = terms.secondTrap,
-             .clamp = terms.clamp };
+             .clamp = terms.clamp,
+             .clampedResult = terms.clampedResult.transform(indexOf),
+             .clampWhen = terms.clampWhen.transform(indexOf) };
 }
 
 // The integer operations' building blocks (Task 8 of #536): what Wasm's integer instructions share.
@@ -363,7 +390,9 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
       .trapSource = TrapCodeSource::Source,                     \
       .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen, \
       .secondTrap = detail::Name##Meaning.secondTrap,           \
-      .clamp = detail::Name##Meaning.clamp },
+      .clamp = detail::Name##Meaning.clamp,                     \
+      .clampedResult = detail::Name##Meaning.clampedResult,     \
+      .clampWhen = detail::Name##Meaning.clampWhen },
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
     ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row)
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row)

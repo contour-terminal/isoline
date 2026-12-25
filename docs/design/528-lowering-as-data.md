@@ -80,7 +80,11 @@ Ops: `Variable(slot)`, `Constant`, `Add`, `Sub`, `Mul`, `And`, `Or`, `Xor`, `Not
 (x86-64's CF, ZF, SF, OF; arm64's NZCV), so that a condition code is a predicate over them.
 
 - **Per IR operation**, beside `Operations.def`: `OperationMeanings.def` gives each operation's result and, where it
-  traps, its trap condition and `TrapCode`.
+  traps, its trap condition and `TrapCode`. A guard's meaning states its Spectre clamp too: what it gives where it clamps
+  (`clampedResult`: its pointer 0, or the address an index 0 forms) and, for a clamp on a condition of its own,
+  that condition (`clampWhen`); the others clamp exactly where they trap. The guard meanings restate
+  `intermediate/Guards.hpp` term by term, held equal by edge tests on both targets: a conscious deviation from
+  stating a thing once, since Guards.hpp's functions are C++, not expressions a solver reads.
 - **Per `Mnemonic`**, beside each target's `Encodings.def`: `Meanings.def` gives what the instruction writes, its
   operands named by their position in the encoding row.
 - A row's meaning is its steps' mnemonic meanings composed in order; the verifier (#531) proves that equal to the

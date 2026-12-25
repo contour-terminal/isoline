@@ -29,7 +29,7 @@ namespace detail
 {
     /// The values of every variable an operation's meaning may name.
     using MeaningVariables =
-        std::array<machine::BitVector, operationVariableOf(OperationContext::ExecutionState) + 1U>;
+        std::array<machine::BitVector, operationVariableOf(OperationContext::MemoryMinimum) + 1U>;
 
     /// The 64-bit value @p bits as a variable.
     [[nodiscard]] constexpr machine::BitVector wordOf(uint64_t bits) noexcept
@@ -55,6 +55,61 @@ namespace detail
             memory[address + byte] = static_cast<uint8_t>(value >> (8U * byte));
     }
 } // namespace detail
+
+/// What a guard's meaning gives under SpectreGuard::Enabled, past its trap: whether it clamps (where it
+/// traps, for ClampRule::OnTrapCondition; where its clampWhen holds, for OwnCondition), and its value, the
+/// clamped result where it clamps, else its result.
+struct GuardOutcome
+{
+    bool traps = false;  ///< Whether its trap condition holds.
+    bool clamps = false; ///< Whether it clamps.
+    uint64_t value = 0;  ///< What it gives.
+};
+
+/// What the meaning of the guard @p operation gives on @p variables, its Load nodes reading @p memory.
+[[nodiscard]] inline GuardOutcome guardOutcomeOf(
+    Operation operation,
+    std::array<machine::BitVector, operationVariableOf(OperationContext::MemoryMinimum) + 1U> const&
+        variables,
+    std::span<uint8_t const> memory = {})
+{
+    auto const meaning = meaningOf(operation);
+    Require(meaning.has_value() && meaning->result.has_value() && meaning->clampedResult.has_value());
+    auto const holds = [&](std::optional<uint16_t> node) {
+        return node.has_value() && machine::evaluate(meaning->nodes, *node, variables, memory).low != 0;
+    };
+    auto outcome = GuardOutcome { .traps = holds(meaning->trapsWhen) };
+    outcome.clamps = meaning->clamp == ClampRule::OnTrapCondition ? outcome.traps : holds(meaning->clampWhen);
+    outcome.value =
+        machine::evaluate(
+            meaning->nodes, outcome.clamps ? *meaning->clampedResult : *meaning->result, variables, memory)
+            .low;
+    return outcome;
+}
+
+/// The variables of a memory guard's meaning: an index of @p indexType, its register's bits @p index, the
+/// memory at @p base of @p bound bytes, its declared minimum @p minimum (0 where unknown), an access at
+/// @p offset of @p span bytes.
+[[nodiscard]] inline std::array<machine::BitVector, operationVariableOf(OperationContext::MemoryMinimum) + 1U>
+memoryGuardVariables(Type indexType,
+                     uint64_t index,
+                     uint64_t base,
+                     uint64_t bound,
+                     uint64_t offset,
+                     uint64_t span,
+                     uint64_t minimum)
+{
+    auto variables = detail::MeaningVariables {};
+    variables[operationVariableOf(0U)] = detail::wordOf(index);
+    variables[operationTypeVariableOf(0U)] =
+        machine::BitVector { .low = std::to_underlying(indexType), .width = 8 };
+    variables[operationVariableOf(1U)] = detail::wordOf(base);
+    variables[operationVariableOf(2U)] = detail::wordOf(bound);
+    variables[operationVariableOf(ImmediateField::Offset)] = detail::wordOf(offset);
+    variables[operationVariableOf(ImmediateField::Span)] = detail::wordOf(span);
+    variables[operationVariableOf(OperationContext::MemoryMinimum)] = detail::wordOf(minimum);
+    return variables;
+}
 
 /// Whether the meaning of the memory guard @p operation (checkMemory, checkMemoryIndex, checkMemoryContained)
 /// traps.

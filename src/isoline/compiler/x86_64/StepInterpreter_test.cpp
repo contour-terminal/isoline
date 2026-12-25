@@ -2622,6 +2622,13 @@ TEST_CASE("X86_64Steps.guardAddressClampIsTheTrapCondition")
             auto const immediates = std::array { offset };
             auto const outcome = evaluateRow(StepRowId::GuardAddress, facts, operands, immediates);
             CHECK(outcome.result.low == (address == 0 ? 0 : address + offset));
+            // The meaning's clamp (ClampRule::OwnCondition): where its clampWhen holds, its clamped result.
+            auto const variables = isoline::compiler::intermediate::testing::memoryGuardVariables(
+                isoline::compiler::intermediate::Type::I64, address, 0, 0, offset, 0, 0);
+            CHECK(outcome.result.low
+                  == isoline::compiler::intermediate::testing::guardOutcomeOf(
+                         isoline::compiler::intermediate::Operation::GuardAddress, variables)
+                         .value);
         }
 }
 
@@ -2769,6 +2776,13 @@ void checkMemoryIndexClampsWhereItsMeaningTraps()
             CHECK(outcome.clamped
                   == memoryGuardTraps(
                       Operation::CheckMemoryIndex, Type::I32, edge.index, edge.bound, edge.offset, 1));
+            // What it gives, clamped or not, is the meaning's: base + offset where it clamps.
+            auto const expected = isoline::compiler::intermediate::testing::guardOutcomeOf(
+                Operation::CheckMemoryIndex,
+                isoline::compiler::intermediate::testing::memoryGuardVariables(
+                    Type::I32, edge.index, 0x10'0000, edge.bound, edge.offset, 1, 0));
+            CHECK(outcome.clamped == expected.clamps);
+            CHECK(outcome.result.low == expected.value);
         }
 }
 
@@ -2794,6 +2808,10 @@ void checkMemoryClampsWhereItsMeaningTraps()
             // An index clamp's bound is at least the span (memoryClampOf()).
             if (all.contains(Fact::IndexClamp) && edge.bound < edge.size)
                 continue;
+            // An index clamp is where offset + size lie within the declared minimum (memoryClampOf()).
+            if (all.contains(Fact::IndexClamp)
+                && isoline::compiler::intermediate::staticEndOverflows(edge.offset, edge.size))
+                continue;
             INFO("facts " << all.bits() << " index " << edge.index << " offset " << edge.offset << " size "
                           << edge.size << " bound " << edge.bound);
             auto const operands = std::array { edge.index, uint64_t { 0x10'0000 }, edge.bound };
@@ -2805,6 +2823,14 @@ void checkMemoryClampsWhereItsMeaningTraps()
                 outcome.clamped
                 == memoryGuardTraps(
                     Operation::CheckMemory, edge.indexType, edge.index, edge.bound, edge.offset, edge.size));
+            // What it gives is the meaning's: the base where an index clamp clamps, 0 where a pointer clamp
+            // does.
+            auto const minimum = all.contains(Fact::IndexClamp) ? edge.offset + edge.size : uint64_t { 0 };
+            auto const expected = isoline::compiler::intermediate::testing::guardOutcomeOf(
+                Operation::CheckMemory,
+                isoline::compiler::intermediate::testing::memoryGuardVariables(
+                    edge.indexType, edge.index, 0x10'0000, edge.bound, edge.offset, edge.size, minimum));
+            CHECK(outcome.result.low == expected.value);
         }
 }
 
@@ -2883,7 +2909,18 @@ void checkArrayIndexClampsWhereItsMeaningTraps()
                                          { std::to_underlying(reg), index } });
             CHECK(evaluation.misunderstood == 0);
             auto const traps = isoline::compiler::intermediate::testing::arrayGuardTraps(index, length);
-            CHECK(evaluation.valueOf(address) == (traps ? Base : Base + ((index & 0xFFFF'FFFFU) * 8)));
+            // Where it clamps, the meaning's clamped result: the heap base.
+            auto variables = isoline::compiler::intermediate::testing::memoryGuardVariables(
+                Type::I32, Base, 0, 0, 0, 0, 0);
+            variables[isoline::compiler::intermediate::operationVariableOf(2U)] =
+                BitVector { .low = index, .width = 64 };
+            variables[isoline::compiler::intermediate::operationVariableOf(
+                isoline::compiler::intermediate::ImmediateField::Size)] = BitVector { .low = 8, .width = 64 };
+            auto const meaning = isoline::compiler::intermediate::meaningOf(Operation::CheckArrayIndex);
+            REQUIRE(meaning.has_value());
+            auto const clamped =
+                isoline::compiler::machine::evaluate(meaning->nodes, *meaning->clampedResult, variables).low;
+            CHECK(evaluation.valueOf(address) == (traps ? clamped : Base + ((index & 0xFFFF'FFFFU) * 8)));
         }
 }
 
