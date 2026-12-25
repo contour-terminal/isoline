@@ -302,10 +302,8 @@ using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,      ///< Emits nothing: a removed instruction.
-    Rounding,     ///< roundss/roundsd with its mode (SSE4.1).
-    RoundingStub, ///< callStub(FloatRound) with its operation (baseline).
-    Sequence,     ///< A lowering sequence (Lowering.hpp), by its Sequence.
+    Nothing,  ///< Emits nothing: a removed instruction.
+    Sequence, ///< A lowering sequence (Lowering.hpp), by its Sequence.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
@@ -439,9 +437,8 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    /// A Sequence, a VectorSequence, a RoundingMode, a StepRowId or a
-    /// FloatRoundOperation: 16 bits wide, as VectorSequence is (P5b Task 21's integer sequences took it past
-    /// 256).
+    /// A Sequence, a VectorSequence, a StepRowId or a StubRowId: 16 bits wide, as VectorSequence is (P5b Task
+    /// 21's integer sequences took it past 256).
     uint16_t parameter = 0;
     VectorEncoding encoding = VectorEncoding::Legacy; ///< A vector sequence's: legacy SSE, or VEX under AVX.
 
@@ -473,20 +470,6 @@ namespace emitters
     constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
     {
         return Emission { .kind = kind, .form = form };
-    }
-
-    /// Rounding of @p form in @p mode.
-    constexpr Emission rounding(Mnemonic form, RoundingMode mode) noexcept
-    {
-        return Emission { .kind = EmitterKind::Rounding,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(mode) };
-    }
-
-    /// RoundingStub of @p operation.
-    constexpr Emission roundingStub(FloatRoundOperation operation) noexcept
-    {
-        return Emission { .kind = EmitterKind::RoundingStub, .parameter = static_cast<uint8_t>(operation) };
     }
 
     /// Unlowered: a refusal naming @p feature.
@@ -670,8 +653,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum EmitterKind;                                            \
                        using enum ConditionCode;                                          \
                        using enum x86_64::Sequence;                                       \
-                       using enum RoundingMode;                                           \
-                       using enum FloatRoundOperation;                                    \
                        using enum VectorEncoding;                                         \
                        using enum VectorTier;                                             \
                        using enum FusedMultiplyAddOperation;                              \

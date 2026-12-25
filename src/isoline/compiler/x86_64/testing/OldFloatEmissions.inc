@@ -7630,3 +7630,99 @@ B1:
 constants:
 register constants:
 )text" },
+    { R"name(rounding SSE2 production windows (module (func (param f32) (result f32) (f32.ceil (local.get 0)))))name",
+      R"text(B0:
+  entry #1 #2 #3
+  MovapsRR v0:def p1.0:use
+  Jmp L1
+B1:
+  Mov64RM v1:def [p0.15+-*1+8 x0 f0 m0 c-]
+  MovdRX v2:def v0:use
+  Mov32RI v3:def #0
+  Mov64RR v4:def p0.15:use
+  Mov64RR v5:def p0.14:use
+  Mov64MR [p0.4+-*1+32 x0 f0 m0 c-] v2:use
+  Lea64RM v6:def [p0.4+-*1+48 x0 f0 m0 c-]
+  call-stub #14 v6:use v4:use v5:use v3:use ? #0
+  Mov64RM v7:def [p0.4+-*1+48 x0 f0 m0 c-]
+  Mov64RM v8:def [p0.4+-*1+56 x0 f0 m0 c-]
+  Test64RR v7:use v7:use
+  trap-if-pending #5
+  MovdXR v9:def v8:use
+  return #0 #0 v9:use #0 #0
+constants:
+register constants: 0x0
+)text" },
+    { R"name(rounding SSE2 production windows (module (func (param f64) (result f64) (f64.nearest (local.get 0)))))name",
+      R"text(B0:
+  entry #1 #2 #3
+  MovapsRR v0:def p1.0:use
+  Jmp L1
+B1:
+  Mov64RM v1:def [p0.15+-*1+8 x0 f0 m0 c-]
+  MovqRX v2:def v0:use
+  Mov32RI v3:def #7
+  Mov64RR v4:def p0.15:use
+  Mov64RR v5:def p0.14:use
+  Mov64MR [p0.4+-*1+32 x0 f0 m0 c-] v2:use
+  Lea64RM v6:def [p0.4+-*1+48 x0 f0 m0 c-]
+  call-stub #14 v6:use v4:use v5:use v3:use ? #0
+  Mov64RM v7:def [p0.4+-*1+48 x0 f0 m0 c-]
+  Mov64RM v8:def [p0.4+-*1+56 x0 f0 m0 c-]
+  Test64RR v7:use v7:use
+  trap-if-pending #5
+  MovqXR v9:def v8:use
+  return #0 #0 v9:use #0 #0
+constants:
+register constants: 0x7
+)text" },
+    { R"name(floatVector SSE2 production windows (module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2)))))name",
+      R"text(B0:
+  entry #1 #2 #7
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  MovapsRR v2:def p1.2:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  MovqRX v4:def v0:use
+  PshufdRRI v5:def v0:use #238
+  MovqRX v6:def v5:use
+  MovqRX v7:def v1:use
+  PshufdRRI v8:def v1:use #238
+  MovqRX v9:def v8:use
+  MovqRX v10:def v2:use
+  PshufdRRI v11:def v2:use #238
+  MovqRX v12:def v11:use
+  Mov32RI v13:def #0
+  Mov64RR v14:def p0.15:use
+  Mov64RR v15:def p0.14:use
+  Mov64MR [p0.4+-*1+32 x0 f0 m0 c-] v4:use
+  Mov64MR [p0.4+-*1+40 x0 f0 m0 c-] v7:use
+  Mov64MR [p0.4+-*1+48 x0 f0 m0 c-] v10:use
+  Lea64RM v16:def [p0.4+-*1+64 x0 f0 m0 c-]
+  call-stub #23 v16:use v14:use v15:use v13:use ? #0
+  Mov64RM v17:def [p0.4+-*1+64 x0 f0 m0 c-]
+  Mov64RM v18:def [p0.4+-*1+72 x0 f0 m0 c-]
+  Test64RR v17:use v17:use
+  trap-if-pending #5
+  Mov32RI v19:def #0
+  Mov64RR v20:def p0.15:use
+  Mov64RR v21:def p0.14:use
+  Mov64MR [p0.4+-*1+32 x0 f0 m0 c-] v6:use
+  Mov64MR [p0.4+-*1+40 x0 f0 m0 c-] v9:use
+  Mov64MR [p0.4+-*1+48 x0 f0 m0 c-] v12:use
+  Lea64RM v22:def [p0.4+-*1+64 x0 f0 m0 c-]
+  call-stub #23 v22:use v20:use v21:use v19:use ? #0
+  Mov64RM v23:def [p0.4+-*1+64 x0 f0 m0 c-]
+  Mov64RM v24:def [p0.4+-*1+72 x0 f0 m0 c-]
+  Test64RR v23:use v23:use
+  trap-if-pending #5
+  MovqXR v25:def v18:use
+  MovqXR v26:def v24:use
+  MovapsRR v27:def v25:use
+  PunpcklqdqRR v27:usedef v26:use
+  return #0 #0 v27:use #0 #0
+constants:
+register constants: 0x0 0x0
+)text" },

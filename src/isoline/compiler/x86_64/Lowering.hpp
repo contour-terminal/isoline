@@ -670,20 +670,6 @@ enum class RoundingMode : uint8_t
     Truncate = 0b1011,
 };
 
-/// ceil, floor, trunc or nearest with SSE4.1: one roundss/roundsd.
-[[nodiscard]] machine::VirtualRegister nearestSse41(Writer const& writer,
-                                                    FloatWidth width,
-                                                    RoundingMode mode,
-                                                    machine::VirtualRegister a);
-
-/// A rounding without SSE4.1: callStub(FloatRound) with the operation and the value's bits; the rounded bits
-/// back in a Float register.
-[[nodiscard]] machine::VirtualRegister nearestBaseline(Writer const& writer,
-                                                       CallConventions const& conventions,
-                                                       FloatWidth width,
-                                                       FloatRoundOperation operation,
-                                                       machine::VirtualRegister a);
-
 /// A trapping truncation (@p row's Saturation Traps): NaN traps InvalidConversionToInteger first, then a
 /// value at or past either bound IntegerOverflow, then the conversion.
 [[nodiscard]] machine::VirtualRegister truncateChecked(Writer const& writer,

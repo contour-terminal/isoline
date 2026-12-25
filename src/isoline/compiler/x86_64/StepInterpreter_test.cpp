@@ -1975,17 +1975,22 @@ struct VectorCase
     SelectionRowId row;                   ///< The row it selects.
     isoline::runtime::ExecutionMode mode; ///< The mode it translates in (a relaxed operation's row).
     std::string_view wat;                 ///< The module; its function 0 is selected.
+    /// The host ABI it selects for: a stub's call follows its convention.
+    isoline::compiler::machine::OperatingSystemAbi abi =
+        isoline::compiler::machine::OperatingSystemAbi::SystemV;
 };
 
-/// The name of @p vector's case: its text's family, its tier and its mode, and its text.
+/// The name of @p vector's case: its text's family, its tier and its mode, and its text; "windows" after its
+/// mode where it selects for the Microsoft x64 convention.
 std::string nameOf(VectorCase const& vector)
 {
-    return std::format("{} {} {} {}",
-                       vector.family,
-                       vector.tier,
-                       vector.mode == isoline::runtime::ExecutionMode::Production ? "production"
-                                                                                  : "deterministic",
-                       vector.wat);
+    return std::format(
+        "{} {} {}{} {}",
+        vector.family,
+        vector.tier,
+        vector.mode == isoline::runtime::ExecutionMode::Production ? "production" : "deterministic",
+        vector.abi == isoline::compiler::machine::OperatingSystemAbi::Windows ? " windows" : "",
+        vector.wat);
 }
 
 /// The tier of a vector case that SimdTierTable has not: AVX without SSSE3, which no CPU is, but whose
@@ -2285,6 +2290,17 @@ std::vector<VectorCase> vectorCases()
                 continue;
             cases.push_back({ text.family, tier, isSse2 ? text.row : text.sse41Row, text.mode, text.wat });
         }
+    // The stubs' calls under the Microsoft x64 convention too, whose words cross the stack and whose results
+    // return through a hidden pointer: a rounding below SSE4.1 of each width, and a fused multiply-add.
+    for (auto const& text: floatTexts())
+        if (text.row == SelectionRowId::F64Nearest || text.row == SelectionRowId::F32Ceil
+            || text.row == SelectionRowId::FusedMultiplyAddF32x4)
+            cases.push_back({ text.family,
+                              FloatTiers.front(),
+                              text.row,
+                              text.mode,
+                              text.wat,
+                              isoline::compiler::machine::OperatingSystemAbi::Windows });
     return cases;
 }
 
@@ -2305,6 +2321,7 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(VectorC
     }();
     auto options = isoline::compiler::x86_64::testing::simdSelection(features);
     options.translation.mode = vector.mode;
+    options.abi = vector.abi;
     return selectOf(*bytes, options);
 }
 
@@ -2883,6 +2900,15 @@ TEST_CASE("X86_64Steps.floatConstantEmitsTheOldCode")
     // f32.const and f64.const (#538): +0.0 by Pseudo::LoadVectorConstant of zero, -0.0, any other value and a
     // NaN by movss or movsd of the function's pool entry of its bits.
     checkVectorFamily("floatConstant");
+}
+
+TEST_CASE("X86_64Steps.roundingEmitsTheOldCode")
+{
+    // ceil, floor, trunc and nearest of both widths (#538): roundss or roundsd by its mode from SSE4.1 on
+    // (the legacy form under AVX too), below it the FloatRound stub of the operation's code and the operand's
+    // bits (movd or movq), its value's bits moved back; the stub's call under System V and the Microsoft x64
+    // convention.
+    checkVectorFamily("rounding");
 }
 
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")

@@ -3377,29 +3377,11 @@ namespace
 
     void FunctionSelection::emitArithmetic(SelectionRow const& row, uint32_t index)
     {
-        auto const& instruction = _function.instruction(index);
         auto const& emitter = row.emitter;
-        auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
-        auto const type = instruction.type;
         switch (row.emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::Rounding:
-                define(index,
-                       nearestSse41(_writer,
-                                    floatWidthOf(type),
-                                    static_cast<RoundingMode>(emitter.parameter),
-                                    registerOf(operands[0])));
-                return;
-            case EmitterKind::RoundingStub:
-                define(index,
-                       nearestBaseline(_writer,
-                                       _conventions,
-                                       floatWidthOf(type),
-                                       static_cast<FloatRoundOperation>(emitter.parameter),
-                                       registerOf(operands[0])));
-                return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
             case EmitterKind::VectorSequence: {
                 // A fusion row's sequence reads its pattern's operands and immediate (D23).
@@ -4146,8 +4128,19 @@ namespace
         auto const& stub = stubRow(row);
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
+        // Each float operand a word passes as bits (OperandBits) moved to a General register first, in the
+        // order the words first name them (movd or movq).
+        auto bits = std::array<std::optional<VirtualRegister>, StubRowOperands> {};
+        for (auto const& word: stub.used())
+            if (word.kind == machine::StubWordKind::OperandBits && !bits[word.index])
+            {
+                auto const value = operands[word.index];
+                bits[word.index] = _writer.general();
+                _writer.emit(_function.typeOf(value) == Type::F32 ? Mnemonic::MovdRX : Mnemonic::MovqRX,
+                             { _writer.def(*bits[word.index]), _writer.use(registerOf(value)) });
+            }
         auto const operandRegister = [&](uint8_t operand) {
-            return registerOf(operands[operand]);
+            return bits[operand] ? *bits[operand] : registerOf(operands[operand]);
         };
         auto const materialize = [&](uint64_t value) {
             return materializeInteger(_writer, IntegerWidth::Bits64, value);
@@ -4160,6 +4153,15 @@ namespace
                 _writer, _conventions, stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
             if (stub.result == machine::StubResult::Value)
                 define(index, value);
+            if (stub.result == machine::StubResult::Bits)
+            {
+                // The result's bits moved into a Float register of its type (movd or movq).
+                auto const result = _writer.vector();
+                _writer.emit(_function.instruction(index).type == Type::F32 ? Mnemonic::MovdXR
+                                                                            : Mnemonic::MovqXR,
+                             { _writer.def(result), _writer.use(value) });
+                define(index, result);
+            }
             return;
         }
         // Each v128 operand a word names split into its halves, in the order the words first name them; then

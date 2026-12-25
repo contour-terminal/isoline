@@ -637,3 +637,37 @@ TEST_CASE("Steps.forEachRefusesASlotDefinedTwiceAcrossIterations")
     };
     STATIC_REQUIRE(isWellFormed(Accumulating) == WellFormedness::Ok);
 }
+
+TEST_CASE("Steps.stubCallOperandBitsAreTheOperandsRegister")
+{
+    // #538's rounding stub: an operandBits word is the register the target's operandRegister gives (the
+    // operand's bits, which the target moved to a General register before the words), in its word's turn; one
+    // past an instruction's operands is refused, in a row of any result.
+    using isoline::compiler::RuntimeStub;
+    using isoline::compiler::machine::MaxStubWords;
+    using isoline::compiler::machine::stubCallRowOf;
+    using isoline::compiler::machine::StubResult;
+    using isoline::compiler::machine::stubWordRegisters;
+    namespace stubWords = isoline::compiler::machine::stubWords;
+    constexpr auto Row = stubCallRowOf("Round",
+                                       RuntimeStub::FloatRound,
+                                       3,
+                                       StubResult::Bits,
+                                       { stubWords::parameter(), stubWords::operandBits(0) });
+    STATIC_REQUIRE(isWellFormed(Row, 1, 0));
+    STATIC_REQUIRE_FALSE(isWellFormed(Row, 0, 0));
+    auto calls = std::vector<uint64_t> {};
+    auto const registers = stubWordRegisters<uint64_t>(
+        Row,
+        std::span<uint64_t const> {},
+        [&](uint8_t operand) {
+            calls.push_back(200U + operand);
+            return uint64_t { 200U + operand };
+        },
+        [&](uint64_t value) {
+            calls.push_back(value);
+            return value;
+        });
+    CHECK(calls == std::vector<uint64_t> { 3, 200 });
+    CHECK(registers[1] == 200);
+}

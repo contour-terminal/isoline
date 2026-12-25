@@ -719,4 +719,16 @@ ISOLINE_X86_64_STEP_ROW(FloatConstant64,
     pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateValue(0), immediateValue(0) }, Facts { ImmediateIsZero }),
     instruction(Mnemonic::MovsdRM, { def(Result), immediatePool(0) }, {}, Facts { ImmediateIsZero }))
 
+// ceil, floor, trunc and nearest with SSE4.1 (#538): the row's roundss or roundsd of operand 0 into a Float
+// register of its own, by the explicit mode (RoundingMode, precision exceptions suppressed), never MXCSR's
+// (D13); the legacy form under AVX too, as before.
+ISOLINE_X86_64_STEP_ROW(RoundCeil,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Ceil)) }))
+ISOLINE_X86_64_STEP_ROW(RoundFloor,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Floor)) }))
+ISOLINE_X86_64_STEP_ROW(RoundTruncate,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Truncate)) }))
+ISOLINE_X86_64_STEP_ROW(RoundNearest,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Nearest)) }))
+
 // clang-format on
