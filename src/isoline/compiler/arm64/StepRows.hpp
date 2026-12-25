@@ -24,7 +24,9 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -209,7 +211,9 @@ enum class Derivation : uint8_t
     SameAs,
     // The selector's own (StepProviders): registers it keeps per function or block, made where it has not
     // made them yet.
-    TableView, ///< The view of the table the instruction's immediate 0 names (its data and size words).
+    TableView,    ///< The view of the table the instruction's immediate 0 names (its data and size words).
+    DispatchRows, ///< The store's dispatch rows, through the execution state.
+    DispatchCapacity, ///< Their capacity, which SpectreGuard::Enabled compares against.
 };
 
 /// Where a Memory operand's displacement comes from (stepRows::memoryAt(), memoryAtOffset()): set in its
@@ -286,7 +290,7 @@ inline constexpr auto ComputedFacts = machine::Facts {
     machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,        machine::Fact::ResultIsFloat,
     machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,        machine::Fact::OffsetEncodes,
     machine::Fact::SpanIsOne,          machine::Fact::OffsetAlignedToSpan, machine::Fact::IndexIsWide,
-    machine::Fact::HighHalfZero,       machine::Fact::TrapHasSubject
+    machine::Fact::HighHalfZero,       machine::Fact::TrapHasSubject,      machine::Fact::ReferenceNonNull
 };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
@@ -356,6 +360,15 @@ namespace stepRows
 
     /// A table slot's index shifted to its offset: log2 of RefSlotBytes.
     inline constexpr auto RefSlotShift = static_cast<int64_t>(std::countr_zero(RefSlotBytes));
+    /// A Ref's word shifted to its address (intermediate::RefWordAddressShift), its top bit 63: ubfm's
+    /// fields.
+    inline constexpr auto RefAddressShift = static_cast<int64_t>(runtime::RefWordAddressShift);
+    /// A function address shifted to its dispatch row's offset: log2 of sizeof(runtime::FunctionDispatch).
+    inline constexpr auto DispatchRowShift =
+        static_cast<int64_t>(std::countr_zero(sizeof(runtime::FunctionDispatch)));
+    /// The mask of a Ref's kind byte, which is 0 for a null one (runtime::RefKind::Null).
+    inline constexpr auto RefKindMask = int64_t { 0xFF };
+
     /// Where a table view's data word lies, its size word right above it (TableViewField).
     inline constexpr auto TableViewData = static_cast<int32_t>(layoutOf(TableViewField::Data).offset);
 

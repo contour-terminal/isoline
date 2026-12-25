@@ -1623,14 +1623,25 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
                     auto const reference = general();
                     auto const rows = general();
                     auto const capacity = general();
-                    auto const pointer = arm64::checkFunctionReference(
-                        scratch.writer,
-                        arm64::FunctionReferenceCheck { .reference = reference,
-                                                        .rows = rows,
-                                                        .capacity = capacity,
-                                                        .code = TrapCode::NullFunctionReference,
-                                                        .spectre = spectre,
-                                                        .barrier = barrier });
+                    // The CheckFunctionReference row's steps (StepRows.def), the rows and the capacity the
+                    // selector's.
+                    auto providers = GivenProviders {};
+                    providers.give(arm64::Derivation::DispatchRows, rows);
+                    providers.give(arm64::Derivation::DispatchCapacity, capacity);
+                    auto facts = isoline::compiler::machine::Facts {};
+                    if (spectre == SpectreGuard::Enabled)
+                        facts = facts.with(isoline::compiler::machine::Fact::SpectreGuard);
+                    if (barrier == SpeculationBarrier::AfterClamp)
+                        facts = facts.with(isoline::compiler::machine::Fact::SpeculationBarrier);
+                    auto const operands = std::array { std::optional { reference } };
+                    auto const immediates =
+                        std::array { uint64_t { std::to_underlying(TrapCode::NullFunctionReference) } };
+                    auto const pointer = resultOf(emitRow(scratch,
+                                                          arm64::StepRowId::CheckFunctionReference,
+                                                          facts,
+                                                          operands,
+                                                          immediates,
+                                                          &providers));
                     auto const evaluation = evaluate(scratch.function,
                                                      scratch.block,
                                                      { { std::to_underlying(reference), word },
@@ -1643,6 +1654,10 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
                     else
                         CHECK_FALSE(evaluation.trap.has_value());
                     auto const row = Rows + (address * sizeof(isoline::runtime::FunctionDispatch));
+                    // What intermediate/Guards.hpp says checkFunctionReference computes under the guard.
+                    CHECK(
+                        isoline::compiler::intermediate::guardFunctionAddress(word, edge.capacity).has_value()
+                        == (address < edge.capacity));
                     if (address < edge.capacity || spectre == SpectreGuard::Disabled)
                         CHECK(evaluation.valueOf(pointer) == row);
                     else
