@@ -1,7 +1,13 @@
-commands 3
-0 6 wasm core-type-out-of-group-deps.0.wasm
-0 6 skip 636f7265206665617475726520637574206763
-1 13 wasm core-type-out-of-group-deps.1.wasm
-1 13 skip 636f7265206665617475726520637574206763
-2 21 wasm core-type-out-of-group-deps.2.wasm
-2 21 skip 636f7265206665617475726520637574206763
+commands 6
+0 7 wasm core-type-out-of-group-deps.0.wasm
+0 7 skip 636f7265206665617475726520637574206763
+1 14 wasm core-type-out-of-group-deps.1.wasm
+1 14 skip 636f7265206665617475726520637574206763
+2 22 wasm core-type-out-of-group-deps.2.wasm
+2 22 skip 636f7265206665617475726520637574206763
+3 33 wasm core-type-out-of-group-deps.3.wasm
+3 33 skip 636f7265206665617475726520637574206763
+4 44 wasm core-type-out-of-group-deps.4.wasm
+4 44 skip 636f7265206665617475726520637574206763
+5 59 wasm core-type-out-of-group-deps.5.wasm
+5 59 skip 636f7265206665617475726520637574206763

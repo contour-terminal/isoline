@@ -390,8 +390,13 @@ Skips by file and reason:
 <!-- component-skips:begin -->
 ```text
 component-model binary/binary: 3 × core feature cut gc
-component-model binary/binary: 11 × upstream nyi.txt
+component-model binary/binary: 1 × gated 🔗
 component-model validation/kebab: 1 × upstream nyi.txt
+component-model validation/version-suffix: 37 × gated 🔗
+component-model values/transcode-memory64: 4 × upstream nyi.txt
+component-wasm-tools adapt: 2 × core feature cut gc
+component-wasm-tools async/lift: 1 × core feature cut gc
+component-wasm-tools async/threading: 1 × core feature cut gc
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
 component-wasm-tools custom-descriptors: 7 × core feature cut custom-descriptors
@@ -400,7 +405,7 @@ component-wasm-tools gc/enum-types: 2 × core feature cut gc
 component-wasm-tools gc/error-context: 2 × core feature cut gc
 component-wasm-tools gc/flag-types: 2 × core feature cut gc
 component-wasm-tools gc/futures: 2 × core feature cut gc
-component-wasm-tools gc/gc: 14 × core feature cut gc
+component-wasm-tools gc/gc: 15 × core feature cut gc
 component-wasm-tools gc/lift-func-many-params: 1 × core feature cut gc
 component-wasm-tools gc/lift-func-no-params: 1 × core feature cut gc
 component-wasm-tools gc/list-types: 2 × core feature cut gc
@@ -417,13 +422,14 @@ component-wasm-tools map: 1 × gated 📝
 component-wasm-tools memory64/async: 2 × gated 📝
 component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
+component-wasm-tools resources: 1 × core feature cut gc
 component-wasm-tools shared-everything-threads/globals: 3 × gated 🧵②
 component-wasm-tools shared-everything-threads/not-accepted: 3 × gated 🧵②
 component-wasm-tools tags: 3 × core feature cut gc
 component-wasm-tools values/start: 9 × gated 🪙
 component-wasm-tools values/values: 18 × gated 🪙
 component-wasmtime core-import-func-subtype: 2 × core feature cut gc
-component-wasmtime core-type-out-of-group-deps: 3 × core feature cut gc
+component-wasmtime core-type-out-of-group-deps: 6 × core feature cut gc
 component-wasmtime empty-rec-groups: 3 × core feature cut gc
 ```
 <!-- component-skips:end -->
@@ -432,8 +438,6 @@ Recorded skips, by line:
 
 <!-- component-recorded-skips:begin -->
 ```text
-component-model validation/attributes:88: oracle unavailable since fb27002f
-component-model validation/attributes:92: oracle unavailable since fb27002f
 component-wasmtime adapter:98: diverges from CM pin (definitions.py:425)
 component-wasmtime import:2: wasmtime restriction (restrictions.wast:9)
 component-wasmtime resources:1318: diverges from CM pin (definitions.py:1432)

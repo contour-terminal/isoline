@@ -11,8 +11,6 @@
 # - `diverges from CM pin (definitions.py:<line>)`: the suite asserts what the pinned canonical ABI does
 #   otherwise at that line of design/mvp/canonical-abi/definitions.py, which must have it.
 # The import fails when the command there no longer fits. docs/conformance.md lists every skip.
-component-model    validation/attributes 4 88 oracle unavailable since fb27002f
-component-model    validation/attributes 5 92 oracle unavailable since fb27002f
 component-wasmtime import                0 2  wasmtime restriction (restrictions.wast:9)
 component-wasmtime restrictions          0 2  wasmtime restriction (restrictions.wast:1)
 component-wasmtime restrictions          1 6  wasmtime restriction (restrictions.wast:5)

@@ -1,3 +1,6 @@
-commands 5
+commands 11
 0 5 wasm borrow-transfer-to-owner.0.wasm
 3 89 wasm borrow-transfer-to-owner.3.wasm
+5 171 wasm borrow-transfer-to-owner.5.wasm
+7 214 wasm borrow-transfer-to-owner.7.wasm
+9 282 wasm borrow-transfer-to-owner.9.wasm
