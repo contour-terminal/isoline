@@ -69,7 +69,7 @@ OperandType operandTypeOf(isoline::binary::ValueKind kind)
         case ValueKind::F32: return OperandType::F32;
         case ValueKind::F64: return OperandType::F64;
         case ValueKind::V128: return OperandType::V128;
-        default: FAIL("no numeric kind"); return OperandType::Any;
+        default: FAIL("no numeric kind");
     }
 }
 
@@ -84,7 +84,7 @@ ResultRule resultRuleOf(isoline::binary::ValueKind kind)
         case ValueKind::F32: return ResultRule::F32;
         case ValueKind::F64: return ResultRule::F64;
         case ValueKind::V128: return ResultRule::V128;
-        default: FAIL("no numeric kind"); return ResultRule::None;
+        default: FAIL("no numeric kind");
     }
 }
 

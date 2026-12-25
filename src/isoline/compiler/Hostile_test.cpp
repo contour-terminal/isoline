@@ -1525,7 +1525,6 @@ constexpr auto VectorProbeOperations = uint32_t { 1'024 };
         if (text.starts_with(prefix))
             return lanes;
     FAIL("no lanes for " << text);
-    return 0;
 }
 
 /// How a vector weight probe's operation reads its operand count: a shift's from a local, or a constant.
@@ -1626,7 +1625,7 @@ struct VectorProbe
             return chained([&](uint32_t) { return " local.get 5" + operation; });
         case OpcodeSignature::V128F64ToV128:
             return chained([&](uint32_t) { return " local.get 3" + operation; });
-        default: FAIL("no vector probe for " << text); return std::nullopt;
+        default: FAIL("no vector probe for " << text);
     }
 }
 
@@ -2190,7 +2189,6 @@ void requireCompilesUnderTheDefaultBudget(ValidatedModule const& module)
         if (exported == name)
             return value.address;
     FAIL("no export " << name);
-    return {};
 }
 
 /// What @p instance's @p function returns for @p arguments, invoked on a thread whose stack holds the native

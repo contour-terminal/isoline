@@ -506,7 +506,6 @@ namespace
                     return std::nullopt;
             }
             FAIL("the store kept moving");
-            return std::nullopt;
         }
 
         /// What the store says its threads do.

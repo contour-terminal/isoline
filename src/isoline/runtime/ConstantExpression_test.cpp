@@ -72,7 +72,6 @@ class NoCodeExecutor final: public isoline::runtime::ICodeExecutor
                                                      std::span<Value> const& /*results*/) override
     {
         FAIL("no function is invoked");
-        return {};
     }
 };
 

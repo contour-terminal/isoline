@@ -195,7 +195,6 @@ uint64_t sweep(std::function<std::expected<void, isoline::compiler::CompileError
         ++stopped;
     }
     FAIL("the phase never finished");
-    return stopped;
 }
 
 /// A module of one (i32) -> () function: 35'000 loops in a row, the walks a block or a loop member at a time

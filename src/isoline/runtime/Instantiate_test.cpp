@@ -1195,7 +1195,6 @@ ExternValue exportOf(Store const& store, uint32_t address, std::string_view name
         if (exported == name)
             return value;
     FAIL("no export " << name);
-    return {};
 }
 
 /// (ref null $index) of the module's type @p index.

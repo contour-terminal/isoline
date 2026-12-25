@@ -104,13 +104,11 @@ class UnreachedCaller final: public ITaskCaller
     [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
         FAIL("the caller was asked to start");
-        return std::unexpected { CallError { isoline::component::canonical::trapOf(TrapCode::CannotEnter) } };
     }
 
     [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> /*results*/) override
     {
         FAIL("the caller was resolved");
-        return {};
     }
 };
 
@@ -123,7 +121,6 @@ class RecordingCaller final: public ITaskCaller
     [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
         FAIL("the caller was asked to start");
-        return std::unexpected { CallError { isoline::component::canonical::trapOf(TrapCode::CannotEnter) } };
     }
 
     [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> results) override

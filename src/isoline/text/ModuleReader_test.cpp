@@ -2185,7 +2185,6 @@ std::string_view immediateText(isoline::binary::ImmediateKind kind)
         case CastBranch: break;
     }
     FAIL("no zero immediate text for kind " << static_cast<int>(kind));
-    return "";
 }
 
 /// The text body of a Special row's fixture that is no load or store, as fixtures() encodes it.

@@ -140,7 +140,6 @@ namespace
                     return std::nullopt;
             }
             FAIL("the store and the loop kept moving");
-            return std::nullopt;
         }
 
         testing::WasiFixture fixture {};

@@ -7,7 +7,7 @@ How to build Isoline, run its tests, install it, and use it from another CMake p
 ## Building
 
 Requirements: CMake 3.25 or newer, Ninja, a C++23 compiler (GCC, Clang, Apple Clang or MSVC) and
-Catch2 v3 for the tests (or `-DISOLINE_FETCH_DEPS=ON` to fetch it).
+Catch2 3.9 or later for the tests (or `-DISOLINE_FETCH_DEPS=ON` to fetch it).
 
 ```sh
 cmake --preset clang-asan          # Clang, Debug, ASan + UBSan, clang-tidy

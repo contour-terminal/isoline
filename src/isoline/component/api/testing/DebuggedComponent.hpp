@@ -170,7 +170,6 @@ class DebuggedComponent final: public debug::IDebugHandler
                 return function;
         }
         FAIL("no function " << name);
-        return 0;
     }
 
     isoline::api::Engine engine;                    ///< The components' engine.

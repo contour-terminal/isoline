@@ -135,7 +135,6 @@ using isoline::fuzz::objects::reachedStructureCheck;
         if (seed.name == name)
             return { seed.bytes.begin() + 1, seed.bytes.end() };
     FAIL("no seed named " << name);
-    return {};
 }
 
 } // namespace

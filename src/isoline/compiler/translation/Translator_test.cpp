@@ -657,7 +657,7 @@ TEST_CASE("Translator.everyNumericOperationTranslates")
             case OperandType::I64: return I64;
             case OperandType::F32: return F32;
             case OperandType::F64: return isoline::binary::F64;
-            default: FAIL("not a numeric operand"); return I32;
+            default: FAIL("not a numeric operand");
         }
     };
     auto count = 0;
@@ -1824,7 +1824,6 @@ std::size_t operationLine(std::vector<std::string_view> const& lines, std::strin
             return index;
     }
     FAIL("no " << needle);
-    return 0;
 }
 
 } // namespace
@@ -2052,7 +2051,6 @@ std::string_view spelledKind(isoline::binary::ValueKind kind)
         case ValueKind::Ref: break;
     }
     FAIL("no number or vector");
-    return "";
 }
 
 /// A module of one function applying vector instruction @p info, which takes no immediate, to its

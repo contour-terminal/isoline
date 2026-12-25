@@ -131,7 +131,7 @@ namespace
         case UnwindOperation::AllocateStack: // sub sp, sp, #size (lsl #12 for a multiple of 4096)
             return record.size < 0x1000 ? 0xd100'03ff | (record.size << 10)
                                         : 0xd140'03ff | ((record.size >> 12) << 10);
-        default: FAIL("not an arm64 operation"); return 0;
+        default: FAIL("not an arm64 operation");
     }
 }
 

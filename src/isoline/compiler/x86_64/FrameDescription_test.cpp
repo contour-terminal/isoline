@@ -147,7 +147,7 @@ template <typename Emit>
                                { x64::at(x64::Gpr::Rsp, record.size),
                                  x64::physicalOperand(static_cast<x64::Xmm>(record.registerNumber)) });
             });
-        default: FAIL("an arm64 operation in x86-64 code"); return {};
+        default: FAIL("an arm64 operation in x86-64 code");
     }
 }
 

@@ -112,7 +112,6 @@ BlockId blockOf(Function const& function, uint32_t index)
         if (std::ranges::contains(function.block(BlockId { block }).instructions, index))
             return BlockId { block };
     FAIL("instruction " << index << " is in no block");
-    return BlockId {};
 }
 
 /// A memory resource that counts the bytes it holds at its peak, from the heap.
@@ -275,7 +274,6 @@ TEST_CASE("Translator.landingArgumentsAreTheLocalsAtTheSite")
             if (std::ranges::contains(ir.operands(ir.instruction(index).results), value))
                 return ir.instruction(index);
         FAIL("no definition of v" << std::to_underlying(value));
-        return ir.instruction(0);
     };
     auto const& seven = definitionOf(arguments[0]);
     CHECK(seven.operation == Operation::I32Const);

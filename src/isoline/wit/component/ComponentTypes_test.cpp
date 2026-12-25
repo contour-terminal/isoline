@@ -244,7 +244,6 @@ TEST_CASE("ComponentTypes.asyncFunctionsAreAsync")
             if (graph.functionAt(id).name == name)
                 return id;
         FAIL(name);
-        return isoline::wit::FunctionId { 0 };
     };
     auto const getFlags = builder.function(functionNamed("get-flags"));
     REQUIRE(getFlags.has_value());
@@ -303,7 +302,6 @@ constexpr auto ComponentTypesSource = std::string_view { "package x:y;\n"
             if (std::string { "r." } + graph.functionAt(id).name == name)
                 return id;
     FAIL(name);
-    return isoline::wit::FunctionId { 0 };
 }
 
 } // namespace

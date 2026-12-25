@@ -490,7 +490,7 @@ std::vector<uint8_t> initOf(ValueType const& type)
         case ValueKind::I32: return { 0x41, 0x00 };
         case ValueKind::I64: return { 0x42, 0x00 };
         case ValueKind::Ref: break;
-        default: FAIL("no initializer for this row's global type"); return {};
+        default: FAIL("no initializer for this row's global type");
     }
     if (type.nullable == Nullable::No)
         return { 0xD2, 0x00 }; // ref.func 0

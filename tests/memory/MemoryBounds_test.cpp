@@ -626,7 +626,6 @@ std::size_t defineUntilRefused(Define const& define, std::size_t budget, Refusal
         }
     }
     FAIL("no define was refused");
-    return DefineAttempts;
 }
 
 } // namespace

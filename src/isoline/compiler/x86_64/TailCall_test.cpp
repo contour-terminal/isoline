@@ -703,7 +703,6 @@ constexpr auto Row = uint64_t { 0x9'0000 };
         offset = next;
     }
     FAIL("no jump out");
-    return 0;
 }
 
 } // namespace

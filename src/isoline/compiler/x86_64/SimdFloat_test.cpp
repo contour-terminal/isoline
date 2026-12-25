@@ -111,7 +111,6 @@ struct FloatCases
         default: break;
     }
     FAIL("no vector kernel of " << vectorCase.text);
-    return V128 {};
 }
 
 /// How many of the kernels' NaN lanes the canonicalization test met, and of them, how many a Production

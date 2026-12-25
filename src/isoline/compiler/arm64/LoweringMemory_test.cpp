@@ -133,7 +133,6 @@ MemoryOperand memoryOf(SelectedInstruction const& instruction)
         if (auto const* memory = std::get_if<MemoryOperand>(&operand))
             return *memory;
     FAIL("no memory operand in " << instruction.name);
-    return {};
 }
 
 /// Whether @p name is the zero register.
@@ -152,7 +151,6 @@ RegisterName indexRegisterOf(std::vector<SelectedInstruction> const& instruction
             && registerAt(instruction, 2) == x0)
             return registerAt(instruction, 0);
     FAIL("no copy of x0");
-    return {};
 }
 
 /// The position of the first instruction named @p name at or after @p from; fails when there is none.
@@ -164,7 +162,6 @@ std::size_t positionOf(std::vector<SelectedInstruction> const& instructions,
         if (instructions[index].name == name)
             return index;
     FAIL("no " << name << " after " << from);
-    return 0;
 }
 
 /// A function of one memory of @p addressType taking an index of it, whose body is @p body.

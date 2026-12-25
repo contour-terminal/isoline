@@ -99,7 +99,6 @@ struct VectorCase
         default: break;
     }
     FAIL("no vector operation takes a " << std::to_underlying(type));
-    return "";
 }
 
 /// A module of one function per case, in order: its operands as parameters, its result returned.

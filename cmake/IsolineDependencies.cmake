@@ -124,9 +124,11 @@ else()
 endif()
 
 if(ISOLINE_TESTING AND NOT TARGET Catch2::Catch2WithMain)
-    find_package(Catch2 3 QUIET)
+    # 3.9 at least: from it on, FAIL and SKIP end in Catch::Detail::Unreachable(), so the tests write no code
+    # after them, which MSVC refuses as unreachable (C4702); before 3.9, GCC's -Wreturn-type wanted a return there.
+    find_package(Catch2 3.9 QUIET)
     if(Catch2_FOUND)
-        message(STATUS "[isoline] Catch2: found by find_package(Catch2 3), version ${Catch2_VERSION}")
+        message(STATUS "[isoline] Catch2: found by find_package(Catch2 3.9), version ${Catch2_VERSION}")
     elseif(ISOLINE_FETCH_DEPS)
         if(NOT COMMAND CPMAddPackage)
             isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
@@ -137,7 +139,7 @@ if(ISOLINE_TESTING AND NOT TARGET Catch2::Catch2WithMain)
         message(STATUS "[isoline] Catch2: fetched by CPM, version 3.16.1")
     else()
         message(FATAL_ERROR
-            "ISOLINE_TESTING needs Catch2 v3, which find_package(Catch2 3) did not find. "
+            "ISOLINE_TESTING needs Catch2 3.9 or later, which find_package(Catch2 3.9) did not find. "
             "Install it, set ISOLINE_FETCH_DEPS=ON, or set ISOLINE_TESTING=OFF.")
     endif()
 endif()

@@ -112,7 +112,6 @@ uint32_t definitionOf(Function const& function, ValueId value)
             return index;
     }
     FAIL("no instruction defines the value");
-    return 0;
 }
 
 /// The bound operand of @p function's check @p index (checkMemory(index, base, bound)).
@@ -586,7 +585,6 @@ TEST_CASE("Passes.spinLoopLoadsTheSharedBoundOnlyAtItsExit")
                     function.block(isoline::compiler::intermediate::BlockId { block }).instructions, index))
                 return block;
         FAIL("no block lists the instruction");
-        return uint32_t { 0 };
     };
     auto loads = std::vector<uint32_t> {};
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))

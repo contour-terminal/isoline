@@ -230,7 +230,7 @@ TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
             case Opcode::TableCopy: return code({ index, index, count, withIndices(opcode, { 0, 0 }) });
             case Opcode::TableGrow: return code({ refNullFunc(), index, withIndices(opcode, { 0 }), drop() });
             case Opcode::TableFill: return code({ index, refNullFunc(), count, withIndices(opcode, { 0 }) });
-            default: FAIL("no body for a row"); return Bytes {};
+            default: FAIL("no body for a row");
         }
     };
     for (auto const& row: StubCallTable)

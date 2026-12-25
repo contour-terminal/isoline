@@ -207,7 +207,6 @@ namespace
                     return *text;
                 }
             FAIL("the guest stands in no module of the component");
-            return {};
         }
 
         testing::DebuggedComponent _guest;

@@ -386,7 +386,6 @@ uint64_t bitsOf(isoline::runtime::Value const& value)
             else
             {
                 FAIL("not a numeric value");
-                return 0;
             }
         },
         value);
@@ -417,7 +416,7 @@ optimization::FoldResult referenceOf(Opcode opcode,
             return uint64_t { isoline::reference::applyCompare(
                                   opcode, valueOf(types[0], operands[0]), valueOf(types[1], operands[1]))
                                   .bits };
-        default: FAIL("not a numeric instruction the folder covers"); return 0;
+        default: FAIL("not a numeric instruction the folder covers");
     }
 }
 
@@ -3020,7 +3019,6 @@ uint32_t definitionOf(Function const& function, ValueId value)
             if (std::ranges::contains(function.operands(function.instruction(index).results), value))
                 return index;
     FAIL("no definition of v" << std::to_underlying(value));
-    return 0;
 }
 
 /// The operation's text and the immediates of the constant @p function returns, its only value.

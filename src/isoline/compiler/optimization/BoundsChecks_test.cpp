@@ -445,7 +445,6 @@ class Evaluator
             block = *next;
         }
         FAIL("the evaluation did not end");
-        return {};
     }
 
   private:
@@ -521,7 +520,7 @@ class Evaluator
                     case ContextValue::Memory0Bound:
                         define(instruction, _memories[0].bytes.size());
                         return {};
-                    default: FAIL("an unexpected context value"); return {};
+                    default: FAIL("an unexpected context value");
                 }
             case Operation::MemoryBase: {
                 auto const memory = static_cast<uint32_t>(immediates[0]);
@@ -710,9 +709,7 @@ class Evaluator
                 return {};
             }
             case Operation::Return: return Outcome { .trap = std::nullopt, .value = bitsOf(operands[0]) };
-            default:
-                FAIL("the evaluator has no case for " << intermediate::nameOf(instruction.operation));
-                return {};
+            default: FAIL("the evaluator has no case for " << intermediate::nameOf(instruction.operation));
         }
     }
 

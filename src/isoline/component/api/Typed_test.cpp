@@ -2756,7 +2756,6 @@ TEST_CASE("Typed.directTranscodingChargesItsCapacity")
                 return budget;
         }
         FAIL("no budget up to 4 KiB lifts the string");
-        return uint64_t { 0 };
     };
     auto const utf8 = leastBudget(R"(\08\08\00\00\02\00\00\00\c3\a9)", CanonOptionKind::Utf8);
     auto const latin1 = leastBudget(R"(\08\08\00\00\01\00\00\00\e9)", CanonOptionKind::Latin1Utf16);

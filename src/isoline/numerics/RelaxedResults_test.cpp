@@ -102,7 +102,6 @@ class Generator
         default: break;
     }
     FAIL("a relaxed operator is unary, binary or ternary");
-    return {};
 }
 
 /// The relaxed operators, by OpcodeTable's feature column.
