@@ -106,6 +106,18 @@ class GivenProviders final: public arm64::StepProviders
         return found->second;
     }
 
+    [[nodiscard]] VirtualRegister callStub(isoline::compiler::RuntimeStub,
+                                           std::span<VirtualRegister const>) override
+    {
+        FAIL("no memory row calls a stub");
+        return {};
+    }
+
+    void setEntryOperand(std::size_t, isoline::compiler::machine::MachineOperand const&) override
+    {
+        FAIL("no memory row writes the Entry pseudo-instruction");
+    }
+
   private:
     std::map<arm64::Derivation, VirtualRegister> _registers;
 };

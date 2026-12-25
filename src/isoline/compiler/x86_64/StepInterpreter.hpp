@@ -21,6 +21,7 @@
 
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/machine/StubCalls.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
@@ -72,6 +73,7 @@ static_assert(machine::isProviderTable(StepProviderTable, &StepProviderRow::prov
 /// What IStepSelection::checkedArrayOf() gives of a checked array: its registers and its heap's.
 struct CheckedArrayRegisters
 {
+    machine::VirtualRegister offset {};   ///< The array's offset in the heap (objectOffsetOf()).
     machine::VirtualRegister relative {}; ///< The array's offset less the active half's start (D12).
     machine::VirtualRegister length {};   ///< Its length, read from its header.
     machine::VirtualRegister base {};     ///< The heap's base.
@@ -110,6 +112,8 @@ enum class FixedOffset : uint8_t
     /// Less runtime::RefKind::Struct: a Ref's kind byte moved so that an object's kinds are 0 and 1.
     LessStructKind,
     ObjectHeaderEnd, ///< garbagecollection::ObjectHeaderBytes: the end of an object's header.
+    ArrayHeaderEnd,  ///< garbagecollection::ArrayHeaderBytes: where an array's elements start (#541).
+    LessOne,         ///< -1: the element before a count's (#541: array.copy's one-granule test).
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -140,9 +144,11 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(DisplayEntryField::Ancestors).offset),
     -static_cast<int64_t>(std::to_underlying(runtime::RefKind::Struct)),
     static_cast<int64_t>(garbagecollection::ObjectHeaderBytes),
+    static_cast<int64_t>(garbagecollection::ArrayHeaderBytes),
+    int64_t { -1 },
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::ObjectHeaderEnd) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::LessOne) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -213,6 +219,12 @@ enum class ImmediateTransform : uint8_t
     /// What the module's type section says of the type the immediate names (StepInputs::typeValue): a cast's
     /// target's supertype depth.
     TypeValue,
+    /// The shift of the type value, an array's element bytes, a power of two (#541: array.copy's count as
+    /// bytes).
+    ElementShift,
+    /// How many elements of the type value's bytes one granule of a bulk operation's poll holds, less one
+    /// (runtime::BulkPollBytes / bytes - 1, #541: array.copy's one-granule test).
+    GranuleElementsLessOne,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -358,6 +370,10 @@ inline constexpr auto PatternScale = uint8_t { 0 };
 /// width of 1, 2, 4 or 8 bytes.
 inline constexpr auto ImmediateScale = uint8_t { 0xFF };
 
+/// The scale of a Memory operand that names the instruction's type value (StepInputs::typeValue) as its
+/// scale: an array's element bytes, 1, 2, 4 or 8 (#541: array.copy's).
+inline constexpr auto TypeValueScale = uint8_t { 0xFE };
+
 /// The value of a Condition operand that names the condition of the comparison a FoldedComparison step
 /// emitted.
 inline constexpr auto FoldedConditionValue = int32_t { -2 };
@@ -399,6 +415,12 @@ namespace rowSteps
     using machine::rowAlternate;
     using machine::rowCondition;
     using machine::rowForm;
+    // Edges, spreads and entry operands (#541's E14, E15, E17).
+    using machine::edge;
+    using machine::edgeList;
+    using machine::entryOperand;
+    using machine::spreadCount;
+    using machine::SpreadRule;
 
     /// A step of @p kind with @p operands, applying under @p when and none of @p unless
     /// (machine::makeStep()).
@@ -864,6 +886,24 @@ namespace rowSteps
     using enum IterationSource;
     using runtime::TrapCode;
 
+    /// The call of runtime stub @p stub with @p words, its value into @p result unless Slot::None
+    /// (machine::stubCallStep()).
+    [[nodiscard]] constexpr Step stubCall(RuntimeStub stub,
+                                          std::initializer_list<StepOperand> words,
+                                          Slot result = Slot::None) noexcept
+    {
+        return machine::stubCallStep(stub, words, result);
+    }
+
+    /// @p slot, the register of the instruction's operand @p position, made where the selector has not made
+    /// it yet (StepProvider::OperandRegister).
+    [[nodiscard]] constexpr Step operandRegister(Slot slot, uint8_t position) noexcept
+    {
+        auto step = stepOf(StepKind::Derive, 0, { def(slot), immediateValue(position) }, {}, {});
+        step.derive = std::to_underlying(StepProvider::OperandRegister);
+        return step;
+    }
+
 #define ISOLINE_X86_64_STEP_ROW(Name, ...) \
     inline constexpr auto Name##Steps = std::to_array<machine::Step>({ __VA_ARGS__ });
 #include <isoline/compiler/x86_64/StepRows.def>
@@ -883,6 +923,7 @@ namespace rowSteps
     for (auto const& step: steps)
         for (auto const& operand: std::span(step.operands).first(step.count))
         {
+            // A spread or a ForEach over one reads no operand slot (#541's E15).
             if (operand.slot == machine::Slot::Memory)
             {
                 note(operand.a);
@@ -907,7 +948,10 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::Fence,
                                StepRowId::StoreTableElement,
                                StepRowId::StoreGlobal,
-                               StepRowId::StoreField });
+                               StepRowId::StoreField,
+                               StepRowId::Jump,
+                               StepRowId::Switch,
+                               StepRowId::EntryPoll });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -919,6 +963,7 @@ struct StepRow
     machine::RowResult result = machine::RowResult::Defined; ///< Whether its instruction has a result.
     machine::Facts
         named {}; ///< Every fact its steps name: the selector computes facts only for a row naming one.
+    bool namesEdges = false; ///< namesEdges() of its steps: the selector makes its instruction's edges.
 };
 
 /// Every row that is steps, at the index of its StepRowId.
@@ -930,7 +975,8 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
       .operandsRead = operandsReadBy(rowSteps::Name##Steps),                                              \
       .result = std::ranges::contains(ResultlessStepRows, StepRowId::Name) ? machine::RowResult::None     \
                                                                            : machine::RowResult::Defined, \
-      .named = machine::namedFactsOf(rowSteps::Name##Steps) },
+      .named = machine::namedFactsOf(rowSteps::Name##Steps),                                              \
+      .namesEdges = machine::namesEdges(rowSteps::Name##Steps) },
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });
@@ -1022,9 +1068,23 @@ class IStepSelection
     /// The register of the store's dispatch rows (StepProvider::DispatchRows).
     [[nodiscard]] virtual machine::VirtualRegister dispatchRows() = 0;
 
-    /// The array of the instruction's operand 1, checked against the heap of its operand 0
+    /// The array of the instruction's operand @p position, checked against the heap of its operand 0
     /// (StepProvider::CheckedArray): its header's reach checked and its length read, where the block has not.
-    [[nodiscard]] virtual CheckedArrayRegisters checkedArrayOf() = 0;
+    [[nodiscard]] virtual CheckedArrayRegisters checkedArrayOf(std::size_t position) = 0;
+
+    /// The register of the instruction's operand @p position, made where the selector has not made it yet
+    /// (StepProvider::OperandRegister).
+    [[nodiscard]] virtual machine::VirtualRegister operandRegisterOf(std::size_t position) = 0;
+
+    /// Calls runtime stub @p stub with @p words under the host convention, as callStub() does (a StubCall
+    /// step, #541's E16).
+    /// @return The stub's value.
+    [[nodiscard]] virtual machine::VirtualRegister callStub(
+        RuntimeStub stub, std::span<machine::VirtualRegister const> words) = 0;
+
+    /// Writes @p operand into operand @p position of the function's Entry pseudo-instruction (an EntryOperand
+    /// step, #541's E17).
+    virtual void setEntryOperand(std::size_t position, machine::MachineOperand const& operand) = 0;
 
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
     /// as a memory operand (rowSteps::floatConstantOperand()).
@@ -1078,6 +1138,9 @@ struct StepInputs
     /// What the module's type section says of the type the instruction's immediate names (the selector's
     /// TypeValues), which ImmediateTransform::TypeValue reads.
     std::optional<uint64_t> typeValue {};
+    /// The labels of its successors, in order, where its row names them (StepRow::namesEdges): what an edge,
+    /// a list of them and their count read (#541's E14).
+    std::span<machine::BlockId const> edges {};
     IntegerWidth width = IntegerWidth::Bits64; ///< The instruction's integer width: a shift count's mask.
     uint8_t scale =
         1; ///< The scale the row's pattern folds (a shl's), which a Memory operand's PatternScale names.

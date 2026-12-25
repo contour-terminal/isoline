@@ -1656,3 +1656,23 @@ ISOLINE_ARM64_STEP_ROW(ReserveArray,
     instruction(CselX, { def(General19), use(General17), use(General8), cond(NotEqual) }),
     instruction(StrX, { use(General18), memoryAtOffset(General0, GcHeapViewBump) }),
     instruction(StrX, { use(General19), stateAt(ExecutionStateField::StepsLeft) }))
+
+// Control (#541's F3). A jump: b to its edge's label (E14).
+ISOLINE_ARM64_STEP_ROW(Jump, instruction(B, { edge(0) }), noResult())
+
+// A switch (E14, E15): Pseudo::Switch of its index, its count of targets (the edges past the fallback), the
+// barrier after its clamp (the configured one under the Spectre guard, none without it), and every edge's label.
+ISOLINE_ARM64_STEP_ROW(Switch,
+    pseudo(Pseudo::Switch, { use(Operand0), spreadCount(SpreadRule::Edges, 1),
+                             imm(std::to_underlying(SpeculationBarrier::AfterClamp)), edgeList() })
+        .when(SpectreGuard, SpeculationBarrier),
+    pseudo(Pseudo::Switch, { use(Operand0), spreadCount(SpreadRule::Edges, 1),
+                             imm(std::to_underlying(SpeculationBarrier::None)), edgeList() })
+        .unless(SpectreGuard),
+    pseudo(Pseudo::Switch, { use(Operand0), spreadCount(SpreadRule::Edges, 1),
+                             imm(std::to_underlying(SpeculationBarrier::None)), edgeList() })
+        .when(SpectreGuard).unless(SpeculationBarrier),
+    noResult())
+
+// The FunctionEntry poll, which the prologue runs: its Entry pseudo-instruction's operand 0 set to 1 (E17).
+ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)), noResult())

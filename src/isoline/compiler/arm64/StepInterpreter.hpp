@@ -8,6 +8,7 @@
 // guarded address (IndexedAddress) rather than a register.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -38,6 +39,16 @@ class StepProviders
     /// @param derivation One of the selector's derivations.
     /// @return Its register.
     [[nodiscard]] virtual machine::VirtualRegister derived(Derivation derivation) = 0;
+
+    /// Calls runtime stub @p stub with @p words under the host convention, as the selector's callStubOf()
+    /// does (a StubCall step, #541's E16).
+    /// @return The stub's value.
+    [[nodiscard]] virtual machine::VirtualRegister callStub(
+        RuntimeStub stub, std::span<machine::VirtualRegister const> words) = 0;
+
+    /// Writes @p operand into operand @p position of the function's Entry pseudo-instruction (an EntryOperand
+    /// step, #541's E17).
+    virtual void setEntryOperand(std::size_t position, machine::MachineOperand const& operand) = 0;
 };
 
 /// What the interpreter reads of the IR instruction whose row it emits.
@@ -83,6 +94,9 @@ struct StepInputs
     /// The block's check of its object (the CheckedObject memo), which Derivation::CheckedObject reads: none
     /// where the block has none (Fact::ObjectChecked).
     CheckedObject const* checked = nullptr;
+    /// The labels of its successors, in order, where its row names them (StepRow::namesEdges): what an edge,
+    /// a list of them and their count read (#541's E14).
+    std::span<machine::BlockId const> edges = {};
 };
 
 /// A Steps row's forms out of a FormTable (emitters::steps(row, FormTable)).

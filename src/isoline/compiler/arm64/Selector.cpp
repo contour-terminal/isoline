@@ -2014,7 +2014,6 @@ namespace
                 }
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::Jump:
                 case EmitterKind::Branch:
                 case EmitterKind::BitTestBranch:
                 case EmitterKind::ZeroTestBranch:
@@ -2027,7 +2026,6 @@ namespace
                 case EmitterKind::Poll:
                 case EmitterKind::PollCountdown:
                 case EmitterKind::PollStored:
-                case EmitterKind::EntryPoll:
                 case EmitterKind::EnterFrame:
                 case EmitterKind::EntryCharge:
                 case EmitterKind::LeaveFrame:
@@ -2037,7 +2035,6 @@ namespace
                 case EmitterKind::TrapIf:
                 case EmitterKind::CallIndirect:
                 case EmitterKind::Shuffle:
-                case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
                 case EmitterKind::TailCall:
@@ -3124,6 +3121,17 @@ namespace
                 return _selection.derivedOf(derivation, _index);
             }
 
+            [[nodiscard]] VirtualRegister callStub(RuntimeStub stub,
+                                                   std::span<VirtualRegister const> words) override
+            {
+                return _selection.callStubOf(stub, words);
+            }
+
+            void setEntryOperand(std::size_t position, MachineOperand const& operand) override
+            {
+                _selection._machine.operands(_selection._entryInstruction)[position] = operand;
+            }
+
           private:
             FunctionSelection& _selection;
             uint32_t _index;
@@ -3210,8 +3218,10 @@ namespace
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, FoldedConstantBase + 2> {};
             auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
-            Require(operands.size() <= registers.size());
-            for (auto const [position, operand]: core::views::enumerate(operands))
+            // The operands the four operand slots name: a terminator's past them are its edges' arguments,
+            // which edgesOf() passes (#541's E14).
+            auto const slotted = operands.first(std::min(operands.size(), registers.size()));
+            for (auto const [position, operand]: core::views::enumerate(slotted))
             {
                 auto const at = static_cast<std::size_t>(position);
                 // Only the operands a step reads as registers: a folded constant has none, nor an operand
@@ -3275,16 +3285,20 @@ namespace
                     checked = checkedObjectOf(checkedBaseOf(index), operands[1]);
             }
             auto providers = InstructionProviders { *this, index };
+            // A terminator's edges, where its row names them: made after its operands' registers and its
+            // facts, as the C++ the rows replaced made them (#541's E14).
+            auto const edges =
+                named.namesEdges ? edgesOf(index) : std::pmr::vector<machine::BlockId> { &_memory };
             return emitSteps(_writer,
                              steps,
                              facts,
-                             StepInputs { .operands = std::span { registers }.first(operands.size()),
+                             StepInputs { .operands = std::span { registers }.first(slotted.size()),
                                           .immediates = immediatesOf(index),
                                           .constants = constants,
                                           .folded = folded,
                                           .foldedOperation = foldedOperation,
                                           .foldedCondition = foldedCondition,
-                                          .guarded = std::span { guarded }.first(operands.size()),
+                                          .guarded = std::span { guarded }.first(slotted.size()),
                                           .resultType = _function.instruction(index).type,
                                           .operandType = operands.empty() ? std::nullopt
                                                                           : std::optional { _function.typeOf(
@@ -3295,7 +3309,8 @@ namespace
                                           .laneBits = emitter.lanes,
                                           .selected = selected,
                                           .heap = heap,
-                                          .checked = checked });
+                                          .checked = checked,
+                                          .edges = edges });
         }
 
         /// What the selector keeps of the registers @p bindings the row @p row's steps for the instruction at
@@ -3977,7 +3992,6 @@ namespace
             case EmitterKind::Poll:
             case EmitterKind::PollCountdown:
             case EmitterKind::PollStored: emitPoll(index, emitter.kind, operands); return;
-            case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EnterFrame:
                 adjustFrameCounts(immediatesOf(index)[0],
                                   _frameAccounting == intermediate::FrameAccounting::Charged
@@ -4100,11 +4114,6 @@ namespace
                 defineAll(index, callThroughRow(registerOf(operands[0]), arguments, results));
             }
                 return;
-            case EmitterKind::Jump: {
-                auto const labels = edgesOf(index);
-                _writer.emit(emitter.form, { labelOf(labels[0]) });
-            }
-                return;
             case EmitterKind::Branch: {
                 auto const condition = use(operands[0]);
                 auto const labels = edgesOf(index);
@@ -4139,22 +4148,6 @@ namespace
                 auto const labels = edgesOf(index);
                 _writer.emit(Mnemonic::BCond, { conditionOperand(condition), labelOf(labels[0]) });
                 _writer.emit(Mnemonic::B, { labelOf(labels[1]) });
-            }
-                return;
-            case EmitterKind::Switch: {
-                auto const labels = edgesOf(index);
-                auto switchOperands = std::pmr::vector<MachineOperand> { &_memory };
-                switchOperands.reserve(labels.size() + 3);
-                switchOperands.push_back(use(operands[0]));
-                switchOperands.push_back(immediate(static_cast<int64_t>(labels.size() - 1)));
-                // The barrier after the index's clamp, which is a select whatever the guard: none without the
-                // guard.
-                switchOperands.push_back(immediate(std::to_underlying(
-                    _context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
-                                                                      : _context.config.speculationBarrier)));
-                for (auto const label: labels)
-                    switchOperands.push_back(labelOf(label));
-                _writer.emit(Pseudo::Switch, switchOperands);
             }
                 return;
             case EmitterKind::Return: emitReturn(index); return;

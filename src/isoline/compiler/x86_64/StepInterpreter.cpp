@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <utility>
 
@@ -96,6 +98,16 @@ namespace
                     // No row of x86-64's is spelled with one yet: Instruction steps copy.
                     Require(false); // uncovered(step-form-no-row-uses)
                     return;         // uncovered(step-form-no-row-uses)
+                case StepKind::SetEdges:
+                    // A block of no successor (a trap's): the edges a terminator names, edgesOf() set.
+                    Require(operands.empty());                        // uncovered(step-form-no-row-uses)
+                    _writer.function().setEdges(_writer.block(), {}); // uncovered(step-form-no-row-uses)
+                    return;                                           // uncovered(step-form-no-row-uses)
+                case StepKind::StubCall: callStub(step, operands); return;
+                case StepKind::EntryOperand:
+                    Require(operands.size() == 1 && _inputs.selection != nullptr);
+                    _inputs.selection->setEntryOperand(step.form, operandOf(operands[0]));
+                    return;
             }
         }
 
@@ -129,6 +141,41 @@ namespace
         [[nodiscard]] StepBindings const& bindings() const noexcept { return _bindings; }
 
       private:
+        /// How many elements the instruction's list of @p rule has: its edges (SpreadRule::Edges), the one
+        /// list a row of x86-64's spreads yet.
+        [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) const
+        {
+            Require(rule == machine::SpreadRule::Edges);
+            return _inputs.edges.size();
+        }
+
+        /// The label of the instruction's successor @p successor.
+        [[nodiscard]] MachineOperand labelOf(std::size_t successor) const
+        {
+            Require(successor < _inputs.edges.size());
+            return machine::LabelOperand { .block = _inputs.edges[successor] };
+        }
+
+        /// Calls the StubCall @p step's stub of its @p operands' words, each a register, and binds its value
+        /// to its last operand where that defines one.
+        void callStub(Step const& step, std::span<StepOperand const> operands)
+        {
+            Require(_inputs.selection != nullptr);
+            auto const hasValue = !operands.empty() && operands.back().role == Role::Def;
+            auto const words = operands.first(operands.size() - (hasValue ? 1 : 0));
+            auto registers = std::array<VirtualRegister, machine::MaxStepOperands> {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, words.size()))
+            {
+                Require(words[position].role == Role::Use);
+                registers[position] = registerOf(words[position].slot);
+            }
+            auto const value =
+                _inputs.selection->callStub(static_cast<RuntimeStub>(step.form),
+                                            std::span<VirtualRegister const>(registers).first(words.size()));
+            if (hasValue)
+                bindTo(operands.back(), value);
+        }
+
         /// The register @p slot is bound to; Require: bound.
         [[nodiscard]] VirtualRegister registerOf(Slot slot) const
         {
@@ -245,6 +292,14 @@ namespace
                 case ImmediateTransform::TypeValue:
                     Require(_inputs.typeValue.has_value());
                     return *_inputs.typeValue;
+                case ImmediateTransform::ElementShift:
+                case ImmediateTransform::GranuleElementsLessOne: {
+                    Require(_inputs.typeValue.has_value() && std::has_single_bit(*_inputs.typeValue));
+                    auto const bytes = *_inputs.typeValue;
+                    return transform == ImmediateTransform::ElementShift
+                               ? static_cast<uint64_t>(std::countr_zero(bytes))
+                               : (runtime::BulkPollBytes / bytes) - 1;
+                }
                 case ImmediateTransform::Pair: break; // emitForm() spreads it into two operands
                 case ImmediateTransform::TimesTypeId: return value * sizeof(runtime::TypeId);
                 case ImmediateTransform::TimesFunctionAddress: return value * sizeof(runtime::FuncAddr);
@@ -309,6 +364,12 @@ namespace
             auto const scale = rowSteps::scaleOf(value);
             if (scale == PatternScale)
                 return _inputs.scale;
+            if (scale == TypeValueScale)
+            {
+                Require(_inputs.typeValue == 1 || _inputs.typeValue == 2 || _inputs.typeValue == 4
+                        || _inputs.typeValue == 8);
+                return static_cast<uint8_t>(*_inputs.typeValue);
+            }
             if (scale != ImmediateScale)
                 return scale;
             auto const width = _inputs.immediates[0];
@@ -345,6 +406,12 @@ namespace
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
                 case Slot::Iteration: return immediate(static_cast<int64_t>(_iteration));
+                case Slot::Edge: return labelOf(operand.a);
+                case Slot::SpreadCount: {
+                    auto const size = spreadSizeOf(machine::spreadRuleOf(operand));
+                    Require(operand.a <= size);
+                    return immediate(static_cast<int64_t>(size - operand.a));
+                }
                 case Slot::IterationImmediate: {
                     auto const which = static_cast<std::size_t>(operand.a)
                                        + (static_cast<std::size_t>(operand.value) * _iteration);
@@ -399,6 +466,11 @@ namespace
         template <typename Form>
         void emitForm(Form form, std::span<StepOperand const> operands)
         {
+            if (std::ranges::any_of(operands, machine::isSpread))
+            {
+                emitSpread(form, operands);
+                return;
+            }
             auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
             auto count = std::size_t { 0 };
             for (auto const& operand: operands)
@@ -416,6 +488,24 @@ namespace
                 machineOperands[count++] = operandOf(operand);
             }
             _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(count));
+        }
+
+        /// Emits the instruction or pseudo-instruction @p form of @p operands, a spread among them, each
+        /// spread as its elements in order (machine::forEachExpandedOperand()), into a list of exactly their
+        /// count on the function's arena.
+        template <typename Form>
+        void emitSpread(Form form, std::span<StepOperand const> operands)
+        {
+            auto const sizeOf = [this](machine::SpreadRule rule) {
+                return spreadSizeOf(rule);
+            };
+            auto machineOperands = std::pmr::vector<MachineOperand> { &_writer.function().memory() };
+            machineOperands.reserve(machine::expandedCountOf(operands, sizeOf));
+            machine::forEachExpandedOperand(
+                operands, sizeOf, [&](StepOperand const& operand, std::optional<std::size_t> element) {
+                    machineOperands.push_back(element ? labelOf(*element) : operandOf(operand));
+                });
+            _writer.emit(form, machineOperands);
         }
 
         /// The condition a Condition operand's @p value names: its own, the selection row's, or the folded
@@ -487,13 +577,29 @@ namespace
                     bindTo(operands[0], _inputs.selection->dispatchRows());
                     return;
                 case StepProvider::CheckedArray: {
-                    Require(operands.size() == 4 && _inputs.selection != nullptr);
-                    auto const array = _inputs.selection->checkedArrayOf();
+                    // Operand 1's array (four Defs, the heap's base and bound last); or the one an Immediate
+                    // last names, its offset before it, of six operands the heap's too (#541).
+                    Require((operands.size() == 4 || operands.size() == 6) && _inputs.selection != nullptr);
+                    auto const named = operands.back().slot == Slot::Immediate;
+                    auto const position =
+                        named ? static_cast<std::size_t>(operands.back().value) : std::size_t { 1 };
+                    auto const array = _inputs.selection->checkedArrayOf(position);
                     bindTo(operands[0], array.relative);
                     bindTo(operands[1], array.length);
-                    bindTo(operands[2], array.base);
-                    bindTo(operands[3], array.bound);
+                    if (operands.size() == 6 || !named)
+                    {
+                        bindTo(operands[2], array.base);
+                        bindTo(operands[3], array.bound);
+                    }
+                    if (named)
+                        bindTo(operands[operands.size() - 2], array.offset);
                 }
+                    return;
+                case StepProvider::OperandRegister:
+                    Require(operands.size() == 2 && operands[1].slot == Slot::Immediate
+                            && _inputs.selection != nullptr);
+                    bindTo(operands[0],
+                           _inputs.selection->operandRegisterOf(static_cast<std::size_t>(operands[1].value)));
                     return;
                 case StepProvider::HeapOf: {
                     Require(operands.size() == 2 && _inputs.selection != nullptr);

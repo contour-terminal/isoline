@@ -286,7 +286,6 @@ enum class EmitterKind : uint8_t
     Poll,          ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
     PollCountdown, ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
     PollStored,    ///< Pseudo::PollStored.
-    EntryPoll,     ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
     EnterFrame,    ///< The call depth, then the stack values, each trapping CallStackExhausted.
     EntryCharge,   ///< The frame's charge, run by the prologue: Pseudo::Entry's.
     LeaveFrame,    ///< The depth and the stack values given back.
@@ -308,12 +307,10 @@ enum class EmitterKind : uint8_t
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
     // The control group, which starts here, branches; every kind before it computes a value.
-    Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
     BitTestBranch,  ///< tbnz or tbz of the folded bit, b to the second target.
     ZeroTestBranch, ///< cbz or cbnz of the folded comparison's operand, b to the second target.
     CompareBranch,  ///< The folded comparison's flags, b.cond to the first target, b to the second.
-    Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
     Return,         ///< The results to their registers or the result area, then Pseudo::Return.
     Trap,           ///< Pseudo::Trap of its code.
     /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,

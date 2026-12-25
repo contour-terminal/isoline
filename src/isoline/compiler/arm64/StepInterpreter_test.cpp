@@ -2,6 +2,8 @@
 // arm64's step interpreter (#535): the rows converted to steps emit what the C++ they replaced emitted,
 // operand for operand and register for register, under every combination of their facts. The expected texts
 // were printed from the tree before the conversion.
+#include <core/Environment.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -10,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <memory_resource>
 #include <optional>
@@ -13093,6 +13096,16 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
             asked.push_back(derivation);
             return _reg;
         }
+        [[nodiscard]] machine::VirtualRegister callStub(isoline::compiler::RuntimeStub,
+                                                        std::span<machine::VirtualRegister const>) override
+        {
+            FAIL("no provider calls a stub");
+            return _reg;
+        }
+        void setEntryOperand(std::size_t, machine::MachineOperand const&) override
+        {
+            FAIL("no provider writes the Entry pseudo-instruction");
+        }
         std::vector<arm64::Derivation> asked;
 
       private:
@@ -19777,4 +19790,225 @@ TEST_CASE("Arm64Steps.secondFieldAccessReusesTheCheck")
     CHECK(countOf(*further->function, "SubW") == 1);
     CHECK(countOf(*further->function, "SubsX") == 2);
     CHECK(countOf(*further->function, "AddExtendedX") == 1);
+}
+
+namespace
+{
+
+/// Every instruction of @p function as textOf() prints it, a label by its block (L<n>) rather than by its
+/// variant's index: what the stage 7 records (#541) print, whose rows name edges.
+[[nodiscard]] std::string labelledTextOf(machine::MachineFunction const& function)
+{
+    auto text = std::string {};
+    for (auto const& instruction: testing::instructionsOf(function))
+    {
+        text += instruction.name;
+        for (auto const& operand: instruction.operands)
+        {
+            auto const* const label = std::get_if<machine::LabelOperand>(&operand);
+            text += label != nullptr ? std::format(" L{}", std::to_underlying(label->block))
+                                     : " " + operandText(operand);
+        }
+        text += '\n';
+    }
+    return text;
+}
+
+/// A case of a row stage 7's foundation converts (#541's F3): its module, the row it selects, and how.
+struct StageSevenCase
+{
+    std::string_view name; ///< What it is, unique.
+    SelectionRowId row;    ///< The row it selects.
+    std::string_view wat;  ///< The module; its function 0 is selected.
+    GcSelection selection; ///< The Spectre guard and the barrier.
+};
+
+/// The options of @p stageSeven: its function 0 with its frame, garbage collection lowered.
+SelectionOptions optionsOf(StageSevenCase const& stageSeven)
+{
+    return gcOptionsOf(0, stageSeven.selection);
+}
+
+// clang-format off
+constexpr auto IfElseWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (if (result i32) (local.get 0) (then (i32.const 1)) (else (i32.const 2))))))" };
+constexpr auto LoopWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (loop $l (br_if $l (i32.eqz (local.get 0)))) (local.get 0))))" };
+constexpr auto SwitchWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (block $c (block $b (block $a (br_table $a $b $c (local.get 0))) (return (i32.const 1)))
+            (return (i32.const 2)))
+        (i32.const 3))))" };
+constexpr auto SwitchSharedWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (block $b (block $a (br_table $a $a $b $a (local.get 0))) (return (i32.const 1)))
+        (i32.const 3))))" };
+constexpr auto EntryPollWat = std::string_view { R"((module
+    (func (param i32) (result i32) (i32.add (local.get 0) (local.get 0)))))" };
+constexpr auto CopyI8Wat = std::string_view { R"((module (type $a (array (mut i8)))
+    (func (param (ref $a) (ref $a) i32 i32 i32)
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+constexpr auto CopyI16Wat = std::string_view { R"((module (type $a (array (mut i16)))
+    (func (param (ref $a) (ref $a) i32 i32 i32)
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+constexpr auto CopyI32Wat = std::string_view { R"((module (type $a (array (mut i32)))
+    (func (param (ref $a) (ref $a) i32 i32 i32)
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+constexpr auto CopyF64Wat = std::string_view { R"((module (type $a (array (mut f64)))
+    (func (param (ref $a) (ref $a) i32 i32 i32)
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+constexpr auto CopyV128Wat = std::string_view { R"((module (type $a (array (mut v128)))
+    (func (param (ref $a) (ref $a) i32 i32 i32)
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+constexpr auto CopyCheckedWat = std::string_view { R"((module (type $a (array (mut i64)))
+    (func (param (ref $a) (ref $a) i32 i32 i32) (result i32)
+        (drop (array.len (local.get 0))) (drop (array.get $a (local.get 1) (local.get 2)))
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4))
+        (array.len (local.get 1)))))" };
+constexpr auto CopyOneCheckedWat = std::string_view { R"((module (type $a (array (mut i16)))
+    (func (param (ref $a) (ref $a) i32 i32 i32)
+        (drop (array.len (local.get 1)))
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+constexpr auto CopySameWat = std::string_view { R"((module (type $a (array (mut i32)))
+    (func (param (ref $a) i32 i32 i32)
+        (array.copy $a $a (local.get 0) (local.get 1) (local.get 0) (local.get 2) (local.get 3))
+        (array.copy $a $a (local.get 0) (local.get 2) (local.get 0) (local.get 1) (local.get 3)))))" };
+constexpr auto CopyConstantWat = std::string_view { R"((module (type $a (array (mut i8)))
+    (func (param (ref $a) (ref $a) i32)
+        (array.copy $a $a (local.get 0) (i32.const 0) (local.get 1) (i32.const 4) (local.get 2)))))" };
+// clang-format on
+
+/// A jump, a switch under the Spectre guard, without it and with the barrier, and the FunctionEntry poll.
+constexpr auto ControlCases = std::to_array<StageSevenCase>({
+    { "jump of an if", SelectionRowId::Jump, IfElseWat, GcSelection::Guarded },
+    { "jump of a loop", SelectionRowId::Jump, LoopWat, GcSelection::Guarded },
+    { "switch guarded", SelectionRowId::Switch, SwitchWat, GcSelection::Guarded },
+    { "switch unguarded", SelectionRowId::Switch, SwitchWat, GcSelection::Unguarded },
+    { "switch barrier", SelectionRowId::Switch, SwitchWat, GcSelection::Barrier },
+    { "switch of shared edges", SelectionRowId::Switch, SwitchSharedWat, GcSelection::Guarded },
+    { "entry poll", SelectionRowId::PollStoredAtEntry, EntryPollWat, GcSelection::Guarded },
+});
+
+/// array.copy's inline path: each element width, its arrays checked by the block before or not, the same
+/// array twice, under the Spectre guard or not.
+constexpr auto ArrayCopyCases = std::to_array<StageSevenCase>({
+    { "copy i8", SelectionRowId::CopyArrayInline, CopyI8Wat, GcSelection::Guarded },
+    { "copy i16", SelectionRowId::CopyArrayInline, CopyI16Wat, GcSelection::Guarded },
+    { "copy i32", SelectionRowId::CopyArrayInline, CopyI32Wat, GcSelection::Guarded },
+    { "copy i32 unguarded", SelectionRowId::CopyArrayInline, CopyI32Wat, GcSelection::Unguarded },
+    { "copy i32 barrier", SelectionRowId::CopyArrayInline, CopyI32Wat, GcSelection::Barrier },
+    { "copy f64", SelectionRowId::CopyArrayInline, CopyF64Wat, GcSelection::Guarded },
+    { "copy v128", SelectionRowId::CopyArrayInline, CopyV128Wat, GcSelection::Guarded },
+    { "copy both checked", SelectionRowId::CopyArrayInline, CopyCheckedWat, GcSelection::Guarded },
+    { "copy source checked", SelectionRowId::CopyArrayInline, CopyOneCheckedWat, GcSelection::Guarded },
+    { "copy within one array", SelectionRowId::CopyArrayInline, CopySameWat, GcSelection::Guarded },
+    { "copy of constants", SelectionRowId::CopyArrayInline, CopyConstantWat, GcSelection::Guarded },
+});
+
+/// One case's function as the old emitters selected it: its name and labelledTextOf() of it.
+using StageSevenRecord = std::pair<std::string_view, std::string_view>;
+
+/// What the old emitters of a jump, a switch and the FunctionEntry poll selected for ControlCases, captured
+/// from the tree before their rows were converted (Arm64Steps.captureOldStageSevenEmissions).
+constexpr auto OldControlEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldControlEmissions.inc>
+});
+
+/// What the old emitter of array.copy's inline path selected for ArrayCopyCases, captured from the tree
+/// before its row was converted (Arm64Steps.captureOldStageSevenEmissions).
+constexpr auto OldArrayCopyEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldArrayCopyEmissions.inc>
+});
+
+/// Whether a stage 7 case's row is steps yet.
+enum class RowConversion : uint8_t
+{
+    Pending, ///< Still its C++ emitter: the record pins it until its lane converts it (arm64's
+             ///< CopyArrayInline).
+    Steps,   ///< Steps.
+};
+
+/// Checks each of @p cases whose row is @p row (or every one, for none) against its record in @p old, and
+/// that the row is steps now where @p conversion says so.
+void checkStageSevenCases(std::span<StageSevenCase const> cases,
+                          std::span<StageSevenRecord const> old,
+                          std::optional<SelectionRowId> row = std::nullopt,
+                          RowConversion conversion = RowConversion::Steps)
+{
+    auto checked = 0;
+    for (auto const& stageSeven: cases)
+    {
+        if (row && stageSeven.row != *row)
+            continue;
+        INFO(stageSeven.name);
+        auto const record = std::ranges::find(old, stageSeven.name, &StageSevenRecord::first);
+        REQUIRE(record != old.end());
+        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
+        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record->second);
+        if (conversion == RowConversion::Steps)
+            CHECK(isoline::compiler::arm64::SelectionTable[std::to_underlying(stageSeven.row)].emitter.kind
+                  == isoline::compiler::arm64::EmitterKind::Steps);
+        ++checked;
+    }
+    CHECK(checked > 0);
+}
+
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldStageSevenEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldControlEmissions, and to the one
+    // ISOLINE_CAPTURE_COPY names those of OldArrayCopyEmissions: run on the tree before their rows are
+    // converted (#541's F3), and committed as testing/OldControlEmissions.inc and
+    // testing/OldArrayCopyEmissions.inc.
+    auto const environment = core::LiveEnvironment {};
+    auto const control = environment.get("ISOLINE_CAPTURE");
+    auto const copy = environment.get("ISOLINE_CAPTURE_COPY");
+    if (!control || !copy)
+        SKIP("ISOLINE_CAPTURE or ISOLINE_CAPTURE_COPY names no file");
+    for (auto const& [path, cases]: { std::pair { *control, std::span<StageSevenCase const>(ControlCases) },
+                                      std::pair { *copy, std::span<StageSevenCase const>(ArrayCopyCases) } })
+    {
+        auto out = std::ofstream { path };
+        for (auto const& stageSeven: cases)
+        {
+            INFO(stageSeven.name);
+            auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
+            CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
+            out << "    { \"" << stageSeven.name << "\",\n      R\"text("
+                << labelledTextOf(*selected->function) << ")text\" },\n";
+        }
+    }
+}
+
+TEST_CASE("Arm64Steps.jumpEmitsTheOldCode")
+{
+    // A jump (#541's E14): b to its edge's label, steps(Jump).
+    checkStageSevenCases(ControlCases, OldControlEmissions, SelectionRowId::Jump);
+}
+
+TEST_CASE("Arm64Steps.switchEmitsTheOldCode")
+{
+    // A switch (#541's E14, E15): Pseudo::Switch of its index, its count of targets (a spread's count), the
+    // barrier after its clamp (none without the Spectre guard), and every edge's label spread.
+    checkStageSevenCases(ControlCases, OldControlEmissions, SelectionRowId::Switch);
+}
+
+TEST_CASE("Arm64Steps.entryPollEmitsTheOldCode")
+{
+    // The FunctionEntry poll (#541's E17): its Entry pseudo-instruction's operand 0 set to 1, emitting
+    // nothing.
+    checkStageSevenCases(ControlCases, OldControlEmissions, SelectionRowId::PollStoredAtEntry);
+}
+
+TEST_CASE("Arm64Steps.copyArrayInlineEmitsTheOldCode")
+{
+    // array.copy's inline path: both arrays checked (once per block), their extents, the ranges, the granule
+    // and the poll's flags without a branch, the step charged, then the CopyElements stub call of the element
+    // offsets and the byte count, its result the flag. Still its C++ emitter: the arm64 lane's L0 makes it
+    // steps (#541's E16 on arm64), held to this record.
+    checkStageSevenCases(ArrayCopyCases, OldArrayCopyEmissions, std::nullopt, RowConversion::Pending);
 }

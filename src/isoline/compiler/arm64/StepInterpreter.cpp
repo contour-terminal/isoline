@@ -3,10 +3,13 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -70,13 +73,20 @@ namespace
         {
             switch (step.kind)
             {
-                case StepKind::Instruction:
+                case StepKind::Instruction: {
                     // Its own form, or the selection row's (a row form).
-                    _writer.emit(machine::resolveRowForm(step.form, _inputs.form, _inputs.alternate),
-                                 operandsOf(step, 0));
+                    auto const form = machine::resolveRowForm(step.form, _inputs.form, _inputs.alternate);
+                    if (spreads(step))
+                        emitSpread(form, step);
+                    else
+                        _writer.emit(form, operandsOf(step, 0));
                     return;
+                }
                 case StepKind::Pseudo:
-                    _writer.emit(static_cast<Pseudo>(step.form), operandsOf(step, 0));
+                    if (spreads(step))
+                        emitSpread(static_cast<Pseudo>(step.form), step);
+                    else
+                        _writer.emit(static_cast<Pseudo>(step.form), operandsOf(step, 0));
                     return;
                 case StepKind::Trap: {
                     if (carriesItsTrapCode(step))
@@ -110,6 +120,16 @@ namespace
                     return;
                 }
                 case StepKind::Derive: derive(step); return;
+                case StepKind::StubCall: callStub(step); return;
+                case StepKind::EntryOperand:
+                    Require(step.count == 1 && _inputs.providers != nullptr);
+                    _inputs.providers->setEntryOperand(step.form, operandOf(step.operands[0]));
+                    return;
+                case StepKind::SetEdges:
+                    // A block of no successor (a trap's): the edges a terminator names, edgesOf() set.
+                    Require(step.count == 0);                         // uncovered(step-form-no-row-uses)
+                    _writer.function().setEdges(_writer.block(), {}); // uncovered(step-form-no-row-uses)
+                    return;                                           // uncovered(step-form-no-row-uses)
                 case StepKind::Copy:
                 case StepKind::ForEach:
                 case StepKind::EndForEach: break;
@@ -122,6 +142,66 @@ namespace
         [[nodiscard]] StepBindings const& bindings() const noexcept { return _bindings; }
 
       private:
+        /// @return Whether one of @p step's operands spreads (machine::isSpread()).
+        [[nodiscard]] static bool spreads(Step const& step) noexcept
+        {
+            return std::ranges::any_of(std::span { step.operands }.first(step.count), machine::isSpread);
+        }
+
+        /// How many elements the instruction's list of @p rule has: its edges (SpreadRule::Edges), the one
+        /// list a row of arm64's spreads yet.
+        [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) const
+        {
+            Require(rule == machine::SpreadRule::Edges);
+            return _inputs.edges.size();
+        }
+
+        /// The label of the instruction's successor @p successor.
+        [[nodiscard]] MachineOperand labelOf(std::size_t successor) const
+        {
+            Require(successor < _inputs.edges.size());
+            return machine::LabelOperand { .block = _inputs.edges[successor] };
+        }
+
+        /// Emits @p form of @p step's operands, a spread among them, each spread as its elements in order
+        /// (machine::forEachExpandedOperand()), into a list of exactly their count on the function's arena.
+        template <typename Form>
+        void emitSpread(Form form, Step const& step)
+        {
+            auto const operands = std::span { step.operands }.first(step.count);
+            auto const sizeOf = [this](machine::SpreadRule rule) {
+                return spreadSizeOf(rule);
+            };
+            auto machineOperands = std::pmr::vector<MachineOperand> { &_writer.function().memory() };
+            machineOperands.reserve(machine::expandedCountOf(operands, sizeOf));
+            machine::forEachExpandedOperand(
+                operands, sizeOf, [&](StepOperand const& operand, std::optional<std::size_t> element) {
+                    machineOperands.push_back(element ? labelOf(*element) : operandOf(operand));
+                });
+            _writer.emit(form, machineOperands);
+        }
+
+        /// Calls the StubCall @p step's stub of its words, each a register, and binds its value to its last
+        /// operand where that defines one.
+        void callStub(Step const& step)
+        {
+            Require(_inputs.providers != nullptr);
+            auto const operands = std::span { step.operands }.first(step.count);
+            auto const hasValue = !operands.empty() && operands.back().role == Role::Def;
+            auto const words = operands.first(operands.size() - (hasValue ? 1 : 0));
+            auto registers = std::array<VirtualRegister, machine::MaxStepOperands> {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, words.size()))
+            {
+                Require(words[position].role == Role::Use);
+                registers[position] = registerOf(words[position].slot, Role::Use);
+            }
+            auto const value =
+                _inputs.providers->callStub(static_cast<RuntimeStub>(step.form),
+                                            std::span<VirtualRegister const>(registers).first(words.size()));
+            if (hasValue)
+                _bindings.registers[std::to_underlying(operands.back().slot)] = value;
+        }
+
         /// The register of @p slot: created here where @p role defines it anew, else the one defined before.
         [[nodiscard]] VirtualRegister registerOf(Slot slot, Role role)
         {
@@ -201,6 +281,12 @@ namespace
                         .value =
                             static_cast<int64_t>(RowConstantTable[static_cast<std::size_t>(operand.value)])
                     };
+                case Slot::Edge: return labelOf(operand.a);
+                case Slot::SpreadCount: {
+                    auto const size = spreadSizeOf(machine::spreadRuleOf(operand));
+                    Require(operand.a <= size);
+                    return machine::Immediate { .value = static_cast<int64_t>(size - operand.a) };
+                }
                 case Slot::None: Require(false); return {}; // no arm64 row names one yet
                 default: break;
             }

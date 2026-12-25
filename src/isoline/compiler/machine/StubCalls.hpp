@@ -19,6 +19,7 @@
 #include <string_view>
 
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/machine/Steps.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -265,6 +266,31 @@ template <typename Register, typename OperandRegister, typename Materialize>
         [&](uint8_t operand, uint8_t) { return operandRegister(operand); },
         materialize,
         operands);
+}
+
+/// The step that calls runtime stub @p stub with @p words, after the execution state and the instance
+/// context, under the target's host convention (#541's E16): each word a register it reads (Role::Use), the
+/// stub's value defined into @p result unless it is Slot::None.
+/// @param stub The stub.
+/// @param words The words it passes, in order, at most MaxStubWords.
+/// @param result The register its value defines, or Slot::None.
+/// @param when The facts that must all hold.
+/// @param unless The facts none of which may hold.
+/// @return The step; its count above MaxStepOperands where @p words are too many, which isWellFormed()
+///         refuses.
+[[nodiscard]] constexpr Step stubCallStep(RuntimeStub stub,
+                                          std::initializer_list<StepOperand> words,
+                                          Slot result = Slot::None,
+                                          Facts when = {},
+                                          Facts unless = {}) noexcept
+{
+    auto step = makeStep(StepKind::StubCall, std::to_underlying(stub), words, when, unless);
+    if (result == Slot::None)
+        return step;
+    if (step.count < MaxStepOperands)
+        step.operands[step.count] = { .slot = result, .role = Role::Def };
+    ++step.count;
+    return step;
 }
 
 /// The stubs whose instruction's operands cross the host scratch before the words are made, one

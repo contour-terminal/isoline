@@ -461,8 +461,20 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             {
                 if (!step.when.empty() || !step.unless.empty()
                     || step.kind == isoline::compiler::machine::StepKind::Bind
-                    || step.kind == isoline::compiler::machine::StepKind::Derive)
+                    || step.kind == isoline::compiler::machine::StepKind::Derive
+                    || step.kind == isoline::compiler::machine::StepKind::SetEdges)
                     continue;
+                // An entry operand is the Entry pseudo-instruction's, a stub call CallStub's (#541).
+                if (step.kind == isoline::compiler::machine::StepKind::EntryOperand)
+                {
+                    names.push_back({ "Entry" });
+                    continue;
+                }
+                if (step.kind == isoline::compiler::machine::StepKind::StubCall)
+                {
+                    names.push_back({ "CallStub" });
+                    continue;
+                }
                 if (isoline::compiler::arm64::isComparisonResult(step))
                 {
                     names.push_back({ "CsincW", "BCond", "TrapIf", "CselW", "CselX", "FcselS", "FcselD" });
@@ -490,7 +502,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Poll: return { { "Poll" } };
         case EmitterKind::PollCountdown: return { { "PollCountdown" } };
         case EmitterKind::PollStored: return { { "PollStored" } };
-        case EmitterKind::EntryPoll:
         case EmitterKind::EntryCharge: return { { "Entry" } };
         case EmitterKind::EnterFrame:
             return { { "SubsImmediateW" }, { "SubsImmediateX", "SubsX" }, { "TrapIf" } };
@@ -500,7 +511,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
         case EmitterKind::TrapIf: return { { "TrapIf" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
         case EmitterKind::Trap: return { { "Trap" } };
         case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
@@ -530,7 +540,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Poll:
         case EmitterKind::PollCountdown:
         case EmitterKind::PollStored:
-        case EmitterKind::EntryPoll:
         case EmitterKind::EnterFrame:
         case EmitterKind::EntryCharge:
         case EmitterKind::LeaveFrame:
@@ -539,7 +548,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
         case EmitterKind::CallIndirect:
-        case EmitterKind::Switch:
         case EmitterKind::Return:
         case EmitterKind::Trap:
         case EmitterKind::TailCall:

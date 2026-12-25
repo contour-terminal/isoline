@@ -41,7 +41,8 @@ ISOLINE_X86_64_STEP_PROVIDER(CheckedArray, EmitsCode,
     "The array of the instruction's operand 1 checked against the heap of its operand 0 "
     "(IStepSelection::checkedArrayOf()): its four Def operands, in order, the array's half-relative offset, its "
     "length, the heap's base and the heap's bound; its header's reach checked and its length read where the "
-    "block has not.")
+    "block has not. With an Immediate last, the array of the operand it names, the Def before it its offset: of "
+    "four operands its relative offset and length alone (#541).")
 ISOLINE_X86_64_STEP_PROVIDER(HeapOf, EmitsNothing,
     "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
     "two Def operands, in order, the active half's start and the heap's bound, which heapBase's row loaded.")
@@ -55,3 +56,7 @@ ISOLINE_X86_64_STEP_PROVIDER(Unused, EmitsNothing,
 ISOLINE_X86_64_STEP_PROVIDER(HeapView, EmitsNothing,
     "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
     "two Def operands, in order, the heap's view and its base, which heapBase's row loaded.")
+ISOLINE_X86_64_STEP_PROVIDER(OperandRegister, EmitsNothing,
+    "The register of the instruction's operand its Immediate operand names (IStepSelection::operandRegisterOf()), "
+    "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "
+    "it replaces read it (#541).")

@@ -241,7 +241,25 @@ class GivenSelection final: public IStepSelection
 
     [[nodiscard]] machine::VirtualRegister dispatchRows() override { return _rows; }
 
-    [[nodiscard]] CheckedArrayRegisters checkedArrayOf() override { return _array; }
+    [[nodiscard]] CheckedArrayRegisters checkedArrayOf(std::size_t /*position*/) override { return _array; }
+
+    /// The table view's register stands in for any operand's: a provider's test reads one, no guard row does.
+    [[nodiscard]] machine::VirtualRegister operandRegisterOf(std::size_t /*position*/) override
+    {
+        return _view;
+    }
+
+    [[nodiscard]] machine::VirtualRegister callStub(
+        RuntimeStub /*stub*/, std::span<machine::VirtualRegister const> /*words*/) override
+    {
+        Require(false); // no guard row calls a stub
+        return _view;
+    }
+
+    void setEntryOperand(std::size_t /*position*/, machine::MachineOperand const& /*operand*/) override
+    {
+        Require(false); // no guard row writes the Entry pseudo-instruction
+    }
 
   private:
     machine::VirtualRegister _view;

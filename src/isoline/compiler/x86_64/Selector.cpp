@@ -2662,6 +2662,20 @@ namespace
                    && std::holds_alternative<binary::FuncType>(module.types.at(immediates[1]).composite);
         }
 
+        /// Whether the elements of the array type immediate 0 names are 16 bytes wide (array.copy's, #541).
+        [[nodiscard]] static bool hasWideElements(binary::Module const& module,
+                                                  std::span<uint64_t const> immediates)
+        {
+            return garbagecollection::layoutOf(module.types.at(immediates[0]).composite).elementBytes == 16;
+        }
+
+        /// Whether the elements of the array type immediate 0 names are 1 byte wide (array.copy's, #541).
+        [[nodiscard]] static bool hasByteElements(binary::Module const& module,
+                                                  std::span<uint64_t const> immediates)
+        {
+            return garbagecollection::layoutOf(module.types.at(immediates[0]).composite).elementBytes == 1;
+        }
+
         /// Every fact of the module's types an operation's row's steps test.
         static constexpr auto TypeFacts = std::to_array<TypeFact>({
             { .operation = Operation::ReserveObject,
@@ -2673,6 +2687,12 @@ namespace
             { .operation = Operation::TestCast,
               .fact = machine::Fact::CastToFunction,
               .holds = castsToFunction },
+            { .operation = Operation::CopyArrayInline,
+              .fact = machine::Fact::WideElement,
+              .holds = hasWideElements },
+            { .operation = Operation::CopyArrayInline,
+              .fact = machine::Fact::ElementIsByte,
+              .holds = hasByteElements },
         });
 
         /// What the module's type section says of the type an operation's immediates name, which its row
@@ -2683,6 +2703,13 @@ namespace
             /// The value, of the module and the instruction's immediates; none where they name no such type.
             std::optional<uint64_t> (*of)(binary::Module const&, std::span<uint64_t const>);
         };
+
+        /// The bytes of an element of the array type immediate 0 names (array.copy's, #541).
+        [[nodiscard]] static std::optional<uint64_t> elementBytesOf(binary::Module const& module,
+                                                                    std::span<uint64_t const> immediates)
+        {
+            return garbagecollection::layoutOf(module.types.at(immediates[0]).composite).elementBytes;
+        }
 
         /// A cast's target's supertype depth (D11), where it is a defined type.
         [[nodiscard]] static std::optional<uint64_t> castDepthOf(binary::Module const& module,
@@ -2696,6 +2723,7 @@ namespace
         /// Every value of the module's types an operation's row's steps read.
         static constexpr auto TypeValues = std::to_array<TypeValue>({
             { .operation = Operation::TestCast, .of = castDepthOf },
+            { .operation = Operation::CopyArrayInline, .of = elementBytesOf },
         });
 
         /// The TypeValues value of the instruction at @p index, if its operation has one.
@@ -2777,6 +2805,10 @@ namespace
                     && (checked == nullptr || access.reach > checked->checked.reach))
                     facts = facts.with(Fact::ReachGrows);
             }
+            // A switch's index its own computation keeps within its targets (SwitchGuard::Bounded).
+            if (instruction.operation == Operation::Switch
+                && upperBoundOf(operands[0]) <= _function.targets(instruction).size() - 1)
+                facts = facts.with(Fact::SwitchIndexBounded);
             // A global.set's value is its operand, whose type no immediate names.
             if (instruction.operation == Operation::StoreGlobal && _function.typeOf(operands[0]) == Type::Ref)
                 facts = facts.with(Fact::ReferenceValue);
@@ -3080,16 +3112,33 @@ namespace
                                            _selection.immediatesOf(_index)[0]);
             }
 
-            [[nodiscard]] CheckedArrayRegisters checkedArrayOf() override
+            [[nodiscard]] CheckedArrayRegisters checkedArrayOf(std::size_t position) override
             {
                 auto const operands = _selection.operandsOf(_index);
                 auto const& heap = _selection.heapOf(operands[0]);
-                auto const& array = _selection.checkedArray(operands[0], operands[1]);
+                auto const& array = _selection.checkedArray(operands[0], operands[position]);
                 Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
-                return CheckedArrayRegisters { .relative = array.relative,
+                return CheckedArrayRegisters { .offset = array.offset,
+                                               .relative = array.relative,
                                                .length = *array.length,
                                                .base = heap.base,
                                                .bound = heap.bound };
+            }
+
+            [[nodiscard]] VirtualRegister operandRegisterOf(std::size_t position) override
+            {
+                return _selection.registerOf(_selection.operandsOf(_index)[position]);
+            }
+
+            [[nodiscard]] VirtualRegister callStub(RuntimeStub stub,
+                                                   std::span<VirtualRegister const> words) override
+            {
+                return x86_64::callStub(_selection._writer, _selection._conventions, stub, words);
+            }
+
+            void setEntryOperand(std::size_t position, MachineOperand const& operand) override
+            {
+                _selection._machine.operands(_selection._entryInstruction)[position] = operand;
             }
 
           private:
@@ -3120,7 +3169,9 @@ namespace
         {
             auto const operands =
                 pattern ? std::span<ValueId const>(pattern->values).first(pattern->count) : operandsOf(index);
-            Require(operands.size() <= StepOperandSlots);
+            // The operands the four operand slots name; one past them the row reads through a provider
+            // (OperandRegister), as array.copy's six (#541).
+            auto const slotted = std::min(operands.size(), StepOperandSlots);
             // A register of each operand the steps read, in operand order; none of an operand read as an
             // immediate, which is then not materialized.
             // An operand folded as a guarded address (AddressFolded) is read as its address, not a register.
@@ -3128,13 +3179,13 @@ namespace
                 StepRowTable[std::to_underlying(row)].operandsRead & (isAddressFolded(index) ? ~1U : ~0U);
             auto registers = std::array<VirtualRegister, StepOperandSlots> {};
             auto addresses = std::array<std::optional<GuardedAddress>, StepOperandSlots> {};
-            for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+            for (auto const position: std::views::iota(std::size_t { 0 }, slotted))
             {
                 if ((read & (1U << position)) != 0)
                     registers[position] = registerOf(operands[position]);
                 addresses[position] = guardedAddressOf(operands[position]);
             }
-            auto const used = std::span<VirtualRegister const>(registers).first(operands.size());
+            auto const used = std::span<VirtualRegister const>(registers).first(slotted);
             auto const immediates = immediatesOf(index);
             // A memory check's bound - span, where the bound's definition made it (BoundLess).
             auto const isMemoryCheck =
@@ -3149,11 +3200,16 @@ namespace
                 facts = facts.unitedWith(divisionFactsOf(static_cast<uint32_t>(*constant)));
             auto const isI32 = !operands.empty() && _function.typeOf(operands[0]) == Type::I32;
             auto folded = FoldedOperands { *this, index };
+            // A terminator's edges, where its row names them: made after its operands' registers and its
+            // facts, as the C++ the rows replaced made them (#541's E14).
+            auto const edges = StepRowTable[std::to_underlying(row)].namesEdges
+                                   ? edgesOf(index)
+                                   : std::pmr::vector<machine::BlockId> { &_memory };
             auto const inputs = StepInputs {
                 .facts = facts,
                 .operands = used,
                 .immediates = immediates,
-                .addresses = std::span<std::optional<GuardedAddress> const>(addresses).first(operands.size()),
+                .addresses = std::span<std::optional<GuardedAddress> const>(addresses).first(slotted),
                 .sharedLimit = isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt,
                 .form = emitter.form,
                 .alternate = emitter.alternate,
@@ -3161,6 +3217,7 @@ namespace
                 .chosen = chosen,
                 .constant = constant,
                 .typeValue = typeValueOf(index),
+                .edges = edges,
                 .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
                 .scale = pattern ? pattern->scale : uint8_t { 1 },
                 .result = resultClassOf(_function.instruction(index).type),
@@ -3785,7 +3842,6 @@ namespace
         auto const& emitter = row.emitter;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
-        auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
             case EmitterKind::Poll:
@@ -3925,11 +3981,6 @@ namespace
                     { conditionOperand(trapsOn), immediate(static_cast<int64_t>(immediates[0])) });
             }
                 return;
-            case EmitterKind::Jump: {
-                auto const labels = edgesOf(index);
-                _writer.emit(Mnemonic::Jmp, { machine::LabelOperand { .block = labels[0] } });
-            }
-                return;
             case EmitterKind::Branch: {
                 auto const condition = registerOf(operands[0]);
                 auto const labels = edgesOf(index);
@@ -3954,28 +4005,7 @@ namespace
                                machine::LabelOperand { .block = labels[1] } });
             }
                 return;
-            case EmitterKind::Switch: {
-                auto const indexReg = registerOf(operands[0]);
-                auto const labels = edgesOf(index);
-                auto switchOperands = std::pmr::vector<MachineOperand> { &_memory };
-                switchOperands.push_back(_writer.use(indexReg));
-                switchOperands.push_back(_writer.early(_writer.general()));
-                switchOperands.push_back(_writer.early(_writer.general()));
-                auto const count = static_cast<uint64_t>(labels.size() - 1);
-                switchOperands.push_back(immediate(static_cast<int64_t>(count)));
-                auto const guard = [&] {
-                    if (upperBoundOf(operands[0]) <= count)
-                        return SwitchGuard::Bounded;
-                    return spectre == SpectreGuard::Enabled ? SwitchGuard::Clamp : SwitchGuard::Branch;
-                }();
-                switchOperands.push_back(immediate(std::to_underlying(guard)));
-                for (auto const label: labels)
-                    switchOperands.emplace_back(machine::LabelOperand { .block = label });
-                _writer.emit(Pseudo::Switch, switchOperands);
-            }
-                return;
             case EmitterKind::Return: emitReturn(index); return;
-            case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EntryCharge: {
                 auto entry = _machine.operands(_entryInstruction);
                 entry[1] = immediate(std::to_underlying(

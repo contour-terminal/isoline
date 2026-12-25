@@ -802,6 +802,119 @@ std::vector<TextCase> accessTextCases()
     // clang-format on
 }
 
+/// The text cases of the control rows stage 7's foundation converts (#541's F3): a jump, a switch under
+/// each of its guards, and the FunctionEntry poll.
+std::vector<TextCase> controlTextCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    // clang-format off
+    constexpr auto IfElseText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (if (result i32) (local.get 0) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto LoopText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (loop $l (br_if $l (i32.eqz (local.get 0)))) (local.get 0))))" };
+    constexpr auto SwitchText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (block $c (block $b (block $a (br_table $a $b $c (local.get 0))) (return (i32.const 1)))
+                (return (i32.const 2)))
+            (i32.const 3))))" };
+    constexpr auto SwitchBoundedText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (block $c (block $b (block $a (br_table $a $b $c (i32.and (local.get 0) (i32.const 1))))
+                (return (i32.const 1))) (return (i32.const 2)))
+            (i32.const 3))))" };
+    constexpr auto SwitchSharedText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (block $b (block $a (br_table $a $a $b $a (local.get 0))) (return (i32.const 1)))
+            (i32.const 3))))" };
+    constexpr auto EntryPollText = std::string_view { R"((module
+        (func (param i32) (result i32) (i32.add (local.get 0) (local.get 0)))))" };
+    // clang-format on
+    return {
+        { "control", "jump of an if", Jump, on, IfElseText },
+        { "control", "jump of a loop", Jump, on, LoopText },
+        { "control", "switch clamped", Switch, on, SwitchText },
+        { "control", "switch branched", Switch, off, SwitchText },
+        { "control", "switch bounded", Switch, on, SwitchBoundedText },
+        { "control", "switch bounded off", Switch, off, SwitchBoundedText },
+        { "control", "switch of shared edges", Switch, on, SwitchSharedText },
+        { "control", "entry poll", PollStoredAtEntry, on, EntryPollText },
+        { "control",
+          "entry poll windows",
+          PollStoredAtEntry,
+          on,
+          EntryPollText,
+          GuardLayout::None,
+          {},
+          isoline::compiler::machine::OperatingSystemAbi::Windows },
+    };
+}
+
+/// The text cases of array.copy's inline path (CopyArrayInline, #541's F3): each element width, its arrays
+/// checked by the block before or not, the same array twice, under the Spectre guard or not.
+std::vector<TextCase> arrayCopyTextCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    // clang-format off
+    constexpr auto CopyI8Text = std::string_view { R"((module (type $a (array (mut i8)))
+        (func (param (ref $a) (ref $a) i32 i32 i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+    constexpr auto CopyI16Text = std::string_view { R"((module (type $a (array (mut i16)))
+        (func (param (ref $a) (ref $a) i32 i32 i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+    constexpr auto CopyI32Text = std::string_view { R"((module (type $a (array (mut i32)))
+        (func (param (ref $a) (ref $a) i32 i32 i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+    constexpr auto CopyF64Text = std::string_view { R"((module (type $a (array (mut f64)))
+        (func (param (ref $a) (ref $a) i32 i32 i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+    constexpr auto CopyV128Text = std::string_view { R"((module (type $a (array (mut v128)))
+        (func (param (ref $a) (ref $a) i32 i32 i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+    constexpr auto CopyCheckedText = std::string_view { R"((module (type $a (array (mut i64)))
+        (func (param (ref $a) (ref $a) i32 i32 i32) (result i32)
+            (drop (array.len (local.get 0))) (drop (array.get $a (local.get 1) (local.get 2)))
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4))
+            (array.len (local.get 1)))))" };
+    constexpr auto CopyOneCheckedText = std::string_view { R"((module (type $a (array (mut i16)))
+        (func (param (ref $a) (ref $a) i32 i32 i32)
+            (drop (array.len (local.get 1)))
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)))))" };
+    constexpr auto CopySameText = std::string_view { R"((module (type $a (array (mut i32)))
+        (func (param (ref $a) i32 i32 i32)
+            (array.copy $a $a (local.get 0) (local.get 1) (local.get 0) (local.get 2) (local.get 3))
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 0) (local.get 1) (local.get 3)))))" };
+    constexpr auto CopyConstantText = std::string_view { R"((module (type $a (array (mut i8)))
+        (func (param (ref $a) (ref $a) i32)
+            (array.copy $a $a (local.get 0) (i32.const 0) (local.get 1) (i32.const 4) (local.get 2)))))" };
+    // clang-format on
+    return {
+        { "arrayCopy", "copy i8", CopyArrayInline, on, CopyI8Text },
+        { "arrayCopy", "copy i16", CopyArrayInline, on, CopyI16Text },
+        { "arrayCopy", "copy i32", CopyArrayInline, on, CopyI32Text },
+        { "arrayCopy", "copy i32 off", CopyArrayInline, off, CopyI32Text },
+        { "arrayCopy", "copy f64", CopyArrayInline, on, CopyF64Text },
+        { "arrayCopy", "copy v128", CopyArrayInline, on, CopyV128Text },
+        { "arrayCopy", "copy both checked", CopyArrayInline, on, CopyCheckedText },
+        { "arrayCopy", "copy source checked", CopyArrayInline, on, CopyOneCheckedText },
+        { "arrayCopy", "copy within one array", CopyArrayInline, on, CopySameText },
+        { "arrayCopy", "copy of constants", CopyArrayInline, on, CopyConstantText },
+        { "arrayCopy",
+          "copy windows",
+          CopyArrayInline,
+          on,
+          CopyI32Text,
+          GuardLayout::None,
+          {},
+          isoline::compiler::machine::OperatingSystemAbi::Windows },
+    };
+}
+
 /// Every text case.
 std::vector<TextCase> textCases()
 {
@@ -1592,6 +1705,47 @@ auto const OldGuardEmissions = std::to_array<OldEmission>({
 constexpr auto OldAccessEmissions = std::to_array<OldEmission>({
 #include "testing/OldAccessEmissions.inc"
 });
+
+/// What the old emitters of a jump, a switch and the FunctionEntry poll selected for their text cases
+/// (controlTextCases()), captured from the tree before their rows were converted
+/// (X86_64Steps.captureOldStageSevenEmissions).
+constexpr auto OldControlEmissions = std::to_array<OldEmission>({
+#include "testing/OldControlEmissions.inc"
+});
+
+/// What the old emitter of array.copy's inline path selected for its text cases (arrayCopyTextCases()),
+/// captured from the tree before its row was converted (X86_64Steps.captureOldStageSevenEmissions).
+constexpr auto OldArrayCopyEmissions = std::to_array<OldEmission>({
+#include "testing/OldArrayCopyEmissions.inc"
+});
+
+/// Whether a stage 7 case's row is steps yet.
+enum class RowConversion : uint8_t
+{
+    Pending, ///< Still its C++ emitter: the record pins it until its row is converted.
+    Steps,   ///< Steps.
+};
+
+/// Checks every case of @p cases against @p old, the old emitters' functions of them, by name, and that
+/// each case's row is steps now where @p conversion says so.
+void checkStageSevenCases(std::span<TextCase const> cases,
+                          std::span<OldEmission const> old,
+                          RowConversion conversion = RowConversion::Steps)
+{
+    REQUIRE(cases.size() == old.size());
+    for (auto const& text: cases)
+    {
+        INFO(text.name);
+        auto const row = std::ranges::find(old, text.name, &OldEmission::name);
+        REQUIRE(row != old.end());
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        CHECK(textOf(*selected->function) == row->text);
+        if (conversion == RowConversion::Steps)
+            CHECK(isoline::compiler::x86_64::SelectionTable[std::to_underlying(text.row)].emitter.kind
+                  == isoline::compiler::x86_64::EmitterKind::Steps);
+    }
+}
 
 /// The old emission of the case @p name, if OldEmissions, OldGuardEmissions or OldAccessEmissions has it.
 std::optional<std::string_view> findOldEmission(std::string_view name)
@@ -3058,6 +3212,7 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::Reserve: return reserve(General0);
                 case StepProvider::Unused: return derive(provider.provider, { def(General0) });
                 case StepProvider::AddressIndex: return addressIndex(General0, 0);
+                case StepProvider::OperandRegister: return operandRegister(General0, 0);
                 case StepProvider::HeapOf:
                 case StepProvider::HeapView:
                 case StepProvider::CheckedObject:
@@ -3409,6 +3564,32 @@ TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
         CHECK(selected->statistics.hitsOf(text.row) >= 1);
         out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
             << ")text\" },\n";
+    }
+}
+
+TEST_CASE("X86_64Steps.captureOldStageSevenEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldControlEmissions, and to the one
+    // ISOLINE_CAPTURE_COPY names those of OldArrayCopyEmissions: run on the tree before their rows are
+    // converted (#541's F3), and committed as testing/OldControlEmissions.inc and
+    // testing/OldArrayCopyEmissions.inc.
+    auto const environment = core::LiveEnvironment {};
+    auto const control = environment.get("ISOLINE_CAPTURE");
+    auto const copy = environment.get("ISOLINE_CAPTURE_COPY");
+    if (!control || !copy)
+        SKIP("ISOLINE_CAPTURE or ISOLINE_CAPTURE_COPY names no file");
+    for (auto const& [path, cases]:
+         { std::pair { *control, controlTextCases() }, std::pair { *copy, arrayCopyTextCases() } })
+    {
+        auto out = std::ofstream { path };
+        for (auto const& text: cases)
+        {
+            INFO(text.name);
+            auto const selected = selectedOf(text);
+            CHECK(selected->statistics.hitsOf(text.row) >= 1);
+            out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+                << ")text\" },\n";
+        }
     }
 }
 
@@ -3784,6 +3965,58 @@ TEST_CASE("X86_64Steps.globalsEmitTheOldCode")
     // global.get and global.set of every value type, a reference's two words included: each function as the
     // C++ emitters selected it.
     checkTextFamily("global");
+}
+
+TEST_CASE("X86_64Steps.jumpEmitsTheOldCode")
+{
+    // A jump (#541's E14): jmp to its edge's label, steps(Jump).
+    auto const cases = controlTextCases();
+    auto const jumps =
+        std::views::filter(cases, [](TextCase const& text) { return text.row == SelectionRowId::Jump; })
+        | std::ranges::to<std::vector>();
+    auto const old = std::views::filter(OldControlEmissions,
+                                        [](OldEmission const& row) { return row.name.starts_with("jump"); })
+                     | std::ranges::to<std::vector>();
+    checkStageSevenCases(jumps, old);
+}
+
+TEST_CASE("X86_64Steps.switchEmitsTheOldCode")
+{
+    // A switch (#541's E14, E15): Pseudo::Switch of its index, two early temporaries, its count of targets
+    // (a spread's count), its guard (bounded by the index's range, else clamped under the Spectre guard or
+    // branched), and every edge's label spread.
+    auto const cases = controlTextCases();
+    auto const switches =
+        std::views::filter(cases, [](TextCase const& text) { return text.row == SelectionRowId::Switch; })
+        | std::ranges::to<std::vector>();
+    auto const old = std::views::filter(OldControlEmissions,
+                                        [](OldEmission const& row) { return row.name.starts_with("switch"); })
+                     | std::ranges::to<std::vector>();
+    checkStageSevenCases(switches, old);
+}
+
+TEST_CASE("X86_64Steps.entryPollEmitsTheOldCode")
+{
+    // The FunctionEntry poll (#541's E17): its Entry pseudo-instruction's operand 0 set to 1, emitting
+    // nothing.
+    auto const cases = controlTextCases();
+    auto const polls =
+        std::views::filter(cases,
+                           [](TextCase const& text) { return text.row == SelectionRowId::PollStoredAtEntry; })
+        | std::ranges::to<std::vector>();
+    auto const old = std::views::filter(OldControlEmissions,
+                                        [](OldEmission const& row) { return row.name.starts_with("entry"); })
+                     | std::ranges::to<std::vector>();
+    checkStageSevenCases(polls, old);
+}
+
+TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")
+{
+    // array.copy's inline path (#541's E16): both arrays checked (once per block), their extents, the
+    // ranges, the granule and the poll's flags and'd without a branch, the step charged, then the
+    // CopyElements stub call of the element offsets and the byte count, its result the flag.
+    auto const cases = arrayCopyTextCases();
+    checkStageSevenCases(cases, OldArrayCopyEmissions, RowConversion::Pending);
 }
 
 TEST_CASE("X86_64Steps.garbageCollectionEmitsTheOldCode")

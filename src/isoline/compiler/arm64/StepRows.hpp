@@ -778,6 +778,11 @@ namespace stepRows
     using enum Mnemonic;
     using enum ConditionCode;
     using enum machine::Fact;
+    // Edges and spreads (#541's E14, E15).
+    using machine::edge;
+    using machine::edgeList;
+    using machine::spreadCount;
+    using machine::SpreadRule;
 
     // The slots a row names, by their names alone.
     inline constexpr auto Result = machine::Slot::Result;       ///< The instruction's result.
@@ -1156,6 +1161,13 @@ namespace stepRows
         return stepOf(machine::StepKind::Pseudo, std::to_underlying(form), operands);
     }
 
+    /// Writes @p value, an immediate, into operand @p position of the function's Entry pseudo-instruction
+    /// (machine::entryOperand(), #541's E17).
+    constexpr RowStep entryOperandOf(uint8_t position, machine::StepOperand value) noexcept
+    {
+        return { machine::entryOperand(position, value) };
+    }
+
     /// The trap site @p form of @p code: its condition, the code, then the rest of @p operands.
     constexpr RowStep trap(Pseudo form,
                            runtime::TrapCode code,
@@ -1264,6 +1276,7 @@ struct StepRow
     /// Heap where a step derives the GC heap's registers or the block's check of an object
     /// (Derivation::HeapOf, CheckedObject), which the selector passes (StepInputs::heap, checked); else None.
     SelectorInputs inputs = SelectorInputs::None;
+    bool namesEdges = false; ///< machine::namesEdges() of its steps: the selector makes the edges (#541).
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -1313,6 +1326,7 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
         }
     }
     row.shape = machine::shapeOf(row.used());
+    row.namesEdges = machine::namesEdges(row.used());
     return row;
 }
 

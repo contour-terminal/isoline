@@ -631,6 +631,10 @@ class Writer
     /// The block appended to.
     [[nodiscard]] machine::BlockId block() const noexcept { return _block; }
 
+    /// The function the instructions go into: what a step that sets the block's edges or spreads a list onto
+    /// its arena reaches (#541).
+    [[nodiscard]] machine::MachineFunction& function() const noexcept { return *_function; }
+
     /// Appends to @p block from now on.
     void moveTo(machine::BlockId block) noexcept { _block = block; }
 

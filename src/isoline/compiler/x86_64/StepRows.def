@@ -1534,3 +1534,23 @@ ISOLINE_X86_64_STEP_ROW(TestCast,
     instruction(Mnemonic::Setcc8R, { condition(Equal), def(General21) }, Facts { CastToConcreteType, CastAcceptsNull }),
     instruction(Mnemonic::Movzx32R8, { def(General22), use(General21) }, Facts { CastToConcreteType, CastAcceptsNull }),
     instruction(Mnemonic::Or32RR, { useDef(Result), use(General22) }, Facts { CastToConcreteType, CastAcceptsNull }))
+
+// Control (#541's F3). A jump: jmp to its edge's label (E14).
+ISOLINE_X86_64_STEP_ROW(Jump, instruction(Mnemonic::Jmp, { edge(0) }))
+
+// A switch (E14, E15): Pseudo::Switch of its index, two early temporaries, its count of targets (the edges
+// past the fallback), its SwitchGuard, and every edge's label: Bounded where the index's own computation keeps
+// it within the targets, else Clamp under the Spectre guard, Branch without it.
+ISOLINE_X86_64_STEP_ROW(Switch,
+    pseudo(Pseudo::Switch, { use(Operand0), early(General0), early(General1), spreadCount(SpreadRule::Edges, 1),
+                             immediateValue(std::to_underlying(SwitchGuard::Bounded)), edgeList() },
+           Facts { SwitchIndexBounded }),
+    pseudo(Pseudo::Switch, { use(Operand0), early(General0), early(General1), spreadCount(SpreadRule::Edges, 1),
+                             immediateValue(std::to_underlying(SwitchGuard::Clamp)), edgeList() },
+           Facts { SpectreGuard }, Facts { SwitchIndexBounded }),
+    pseudo(Pseudo::Switch, { use(Operand0), early(General0), early(General1), spreadCount(SpreadRule::Edges, 1),
+                             immediateValue(std::to_underlying(SwitchGuard::Branch)), edgeList() },
+           {}, Facts { SpectreGuard, SwitchIndexBounded }))
+
+// The FunctionEntry poll, which the prologue runs: its Entry pseudo-instruction's operand 0 set to 1 (E17).
+ISOLINE_X86_64_STEP_ROW(EntryPoll, entryOperand(0, immediateValue(1)))

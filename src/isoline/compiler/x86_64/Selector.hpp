@@ -334,10 +334,8 @@ enum class EmitterKind : uint8_t
     SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
     TrapIf,           ///< test, a trap on non-zero.
     CompareTrapIf,    ///< The folded comparison, a trap on its condition.
-    Jump,             ///< jmp, its arguments the edge's.
     Branch,           ///< The Branch pseudo-instruction.
     CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.
-    Switch,           ///< The Switch pseudo-instruction.
     Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
     Trap,             ///< The Trap pseudo-instruction.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
@@ -348,7 +346,6 @@ enum class EmitterKind : uint8_t
     Throw,
     /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
     ThrowReference,
-    EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
     // Garbage collection (P20b; LoweringAggregates.cpp).
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.

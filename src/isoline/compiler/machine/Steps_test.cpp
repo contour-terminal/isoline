@@ -7,6 +7,8 @@
 #include <initializer_list>
 #include <optional>
 #include <ranges>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/compiler/ContextLayout.hpp>
@@ -765,4 +767,185 @@ TEST_CASE("Steps.stubCallOperandBitsAreTheOperandsRegister")
         });
     CHECK(calls == std::vector<uint64_t> { 3, 200 });
     CHECK(registers[1] == 200);
+}
+
+namespace
+{
+
+using isoline::compiler::machine::edge;
+using isoline::compiler::machine::edgeList;
+using isoline::compiler::machine::forEachExpandedOperand;
+using isoline::compiler::machine::forEachOperand;
+using isoline::compiler::machine::iterationLocation;
+using isoline::compiler::machine::iterationOperand;
+using isoline::compiler::machine::spread;
+using isoline::compiler::machine::spreadCount;
+using isoline::compiler::machine::SpreadRule;
+
+/// What forEachExpandedOperand() visits: each operand's slot and, for a spread's element, its index.
+struct Visited
+{
+    Slot slot;                          ///< The operand's.
+    std::optional<std::size_t> element; ///< Its element, of a spread.
+
+    constexpr bool operator==(Visited const&) const = default;
+};
+
+/// @p operands expanded, a list of @p rule having @p size elements and every other list none.
+std::vector<Visited> expandedOf(std::span<StepOperand const> operands, SpreadRule rule, std::size_t size)
+{
+    auto visited = std::vector<Visited> {};
+    forEachExpandedOperand(
+        operands,
+        [rule, size](SpreadRule asked) { return asked == rule ? size : std::size_t { 0 }; },
+        [&visited](StepOperand const& operand, std::optional<std::size_t> element) {
+            visited.push_back(Visited { .slot = operand.slot, .element = element });
+        });
+    return visited;
+}
+
+/// A call's arguments copied into a register each, then a pseudo of them all: a ForEach over the
+/// spread, its element read, a register of its own defined per iteration under the iteration's facts.
+constexpr auto ArgumentLoop = std::array {
+    forEachOperand(SpreadRule::WasmArguments),
+    step(StepKind::Instruction, { def(Slot::General0), iterationOperand() }, Facts { Fact::InRegister }),
+    step(StepKind::Instruction, { def(Slot::General0), iterationLocation() }, {}, Facts { Fact::InRegister }),
+    step(StepKind::Instruction, { use(Slot::General0) }, Facts { Fact::IsFloat }),
+    endForEach(),
+    step(StepKind::Pseudo, { spread(SpreadRule::WasmArguments) }),
+};
+
+} // namespace
+
+TEST_CASE("Steps.spreadExpandsInOperandOrder")
+{
+    // A switch's operands: its index, its count of targets (a spread's count, one immediate), then each
+    // successor's label from the first on: three, in order, after the operands before them.
+    constexpr auto Operands = std::array {
+        use(Slot::Operand0), spreadCount(SpreadRule::Edges, 1), immediate(2), edgeList(0), immediate(9)
+    };
+    auto const visited = expandedOf(Operands, SpreadRule::Edges, 3);
+    CHECK(visited
+          == std::vector<Visited> {
+              { .slot = Slot::Operand0, .element = std::nullopt },
+              { .slot = Slot::SpreadCount, .element = std::nullopt },
+              { .slot = Slot::Immediate, .element = std::nullopt },
+              { .slot = Slot::EdgeList, .element = 0 },
+              { .slot = Slot::EdgeList, .element = 1 },
+              { .slot = Slot::EdgeList, .element = 2 },
+              { .slot = Slot::Immediate, .element = std::nullopt },
+          });
+    // A spread from its second element on, of a list of none, and of another rule's list.
+    constexpr auto Arguments = std::array { spread(SpreadRule::WasmArguments, 1), use(Slot::Operand1) };
+    CHECK(expandedOf(Arguments, SpreadRule::WasmArguments, 3)
+          == std::vector<Visited> { { .slot = Slot::Spread, .element = 1 },
+                                    { .slot = Slot::Spread, .element = 2 },
+                                    { .slot = Slot::Operand1, .element = std::nullopt } });
+    CHECK(expandedOf(Arguments, SpreadRule::WasmArguments, 0)
+          == std::vector<Visited> { { .slot = Slot::Operand1, .element = std::nullopt } });
+    CHECK(expandedOf(Arguments, SpreadRule::Results, 5)
+          == std::vector<Visited> { { .slot = Slot::Operand1, .element = std::nullopt } });
+    CHECK(isoline::compiler::machine::expandedCountOf(
+              std::span<StepOperand const>(Operands),
+              [](SpreadRule rule) { return rule == SpreadRule::Edges ? 4U : 0U; })
+          == 8);
+    // A spread is a value: in any other role it is refused.
+    auto defined = std::array { step(StepKind::Pseudo, { spread(SpreadRule::Results) }) };
+    defined[0].operands[0].role = Role::Def;
+    CHECK(isWellFormed(defined, RowResult::None) == WellFormedness::MalformedOperand);
+}
+
+TEST_CASE("Steps.dynamicForEachIsCheckedOnce")
+{
+    // A ForEach over a spread has no bound but the instruction's list: its body is checked once per
+    // combination of its facts, as every iteration begins as the first.
+    STATIC_REQUIRE(isWellFormed(ArgumentLoop, RowResult::None) == WellFormedness::Ok);
+    STATIC_REQUIRE(isoline::compiler::machine::iteratesOverSpread(ArgumentLoop[0]));
+
+    // Its register is the iteration's own: read after the loop, it is undefined.
+    auto after = std::array<Step, ArgumentLoop.size() + 1> {};
+    std::ranges::copy(ArgumentLoop, after.begin());
+    after.back() = step(StepKind::Instruction, { use(Slot::General0) });
+    CHECK(isWellFormed(after, RowResult::None) == WellFormedness::ReadBeforeDefined);
+
+    // An iteration's element outside the loop's body.
+    constexpr auto Outside =
+        std::array { step(StepKind::Instruction, { def(Slot::Result), iterationOperand() }) };
+    STATIC_REQUIRE(isWellFormed(Outside) == WellFormedness::IterationOutsideForEach);
+
+    // A spread of no rule as its bound: refused as the operand it is.
+    auto unknown = ArgumentLoop;
+    unknown[0].operands[0].b = 0xFF;
+    CHECK(isWellFormed(unknown, RowResult::None) == WellFormedness::MalformedOperand);
+}
+
+TEST_CASE("Steps.edgeListIsTheSuccessors")
+{
+    // A jump's label, a switch's every label, and a trap's block of no successor (SetEdges of none).
+    constexpr auto Jump = std::array { step(StepKind::Instruction, { edge(0) }) };
+    STATIC_REQUIRE(isWellFormed(Jump, RowResult::None) == WellFormedness::Ok);
+    STATIC_REQUIRE(Jump[0].operands[0].slot == Slot::Edge && Jump[0].operands[0].a == 0);
+    constexpr auto Switch = std::array { step(
+        StepKind::Pseudo, { use(Slot::Operand0), spreadCount(SpreadRule::Edges, 1), edgeList() }) };
+    STATIC_REQUIRE(isWellFormed(Switch, RowResult::None) == WellFormedness::Ok);
+    STATIC_REQUIRE(isoline::compiler::machine::spreadRuleOf(edgeList()) == SpreadRule::Edges);
+    constexpr auto Trap =
+        std::array { isoline::compiler::machine::setEdges(), step(StepKind::Trap, { immediate(0) }) };
+    STATIC_REQUIRE(isWellFormed(Trap, RowResult::None) == WellFormedness::Ok);
+    constexpr auto Edges = std::array { isoline::compiler::machine::setEdges({ edge(1), edgeList(2) }) };
+    STATIC_REQUIRE(isWellFormed(Edges, RowResult::None) == WellFormedness::Ok);
+
+    // SetEdges of anything but edges, and an edge defined.
+    constexpr auto NotEdges = std::array { isoline::compiler::machine::setEdges({ use(Slot::Operand0) }) };
+    STATIC_REQUIRE(isWellFormed(NotEdges, RowResult::None) == WellFormedness::MalformedOperand);
+    auto defined = Jump;
+    defined[0].operands[0].role = Role::Use;
+    CHECK(isWellFormed(defined, RowResult::None) == WellFormedness::MalformedOperand);
+
+    // An entry operand: one immediate, into the Entry pseudo-instruction's operand `form`.
+    constexpr auto Entry = std::array { isoline::compiler::machine::entryOperand(0, immediate(1)) };
+    STATIC_REQUIRE(isWellFormed(Entry, RowResult::None) == WellFormedness::Ok);
+    STATIC_REQUIRE(Entry[0].kind == StepKind::EntryOperand && Entry[0].form == 0 && Entry[0].count == 1);
+    auto registerEntry = Entry;
+    registerEntry[0].operands[0] = use(Slot::Operand0);
+    CHECK(isWellFormed(registerEntry, RowResult::None) == WellFormedness::MalformedOperand);
+}
+
+TEST_CASE("Steps.stubCallDefinesOnlyItsResult")
+{
+    using isoline::compiler::RuntimeStub;
+    using isoline::compiler::machine::stubCallStep;
+    // array.copy's call: three words, no value; and a call whose value is a register of the row's.
+    constexpr auto Copy = std::array {
+        step(StepKind::Instruction, { def(Slot::General0) }),
+        stubCallStep(RuntimeStub::CopyElements,
+                     { use(Slot::General0), use(Slot::Operand0), use(Slot::Operand1) }),
+        step(StepKind::Instruction, { def(Slot::Result) }),
+    };
+    static_assert(isWellFormed(Copy) == WellFormedness::Ok, "a stub call of words alone defines nothing");
+    static_assert(Copy[1].form == std::to_underlying(RuntimeStub::CopyElements) && Copy[1].count == 3);
+    constexpr auto Valued = std::array {
+        stubCallStep(RuntimeStub::CopyElements, { use(Slot::Operand0), use(Slot::Operand1) }, Slot::Result),
+    };
+    static_assert(isWellFormed(Valued) == WellFormedness::Ok, "a stub call defines its result");
+    static_assert(Valued[0].count == 3 && Valued[0].operands[2].role == Role::Def);
+
+    // A word defined, a word rewritten, and two results.
+    auto wordDefined = Valued;
+    wordDefined[0].operands[0] = def(Slot::General1);
+    CHECK(isWellFormed(wordDefined) == WellFormedness::MalformedStubCall);
+    auto rewritten = Valued;
+    rewritten[0].operands[2].role = Role::UseDef;
+    CHECK(isWellFormed(rewritten, RowResult::None) == WellFormedness::MalformedStubCall);
+    constexpr auto Two = std::array {
+        stubCallStep(RuntimeStub::CopyElements, { use(Slot::Operand0), def(Slot::General1) }, Slot::Result),
+    };
+    CHECK(isWellFormed(Two) == WellFormedness::MalformedStubCall);
+    // The value defined twice: by the call, then again.
+    constexpr auto Again = std::array {
+        stubCallStep(RuntimeStub::CopyElements, { use(Slot::Operand0) }, Slot::General0),
+        step(StepKind::Instruction, { def(Slot::General0) }),
+        step(StepKind::Instruction, { def(Slot::Result) }),
+    };
+    CHECK(isWellFormed(Again) == WellFormedness::DefinedTwice);
 }

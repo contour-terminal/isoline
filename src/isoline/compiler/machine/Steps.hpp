@@ -173,10 +173,23 @@ enum class Fact : uint8_t
     /// A field access's reach, its offset + size, encodes as an add immediate as it is (arm64's 12-bit field,
     /// shifted or not).
     ReachEncodes,
+    // Facts of control and calls (#541's F3).
+    /// A switch's index is at most its count of targets by its own computation (its upper bound): no guard
+    /// keeps it within its jump table (x86-64's SwitchGuard::Bounded).
+    SwitchIndexBounded,
+    /// The array's element is 1 byte wide: a count of them is their bytes, unshifted (array.copy's).
+    ElementIsByte,
+    // Facts of one iteration of a ForEach over a spread (#541's E15, IterationFacts): of the element the
+    // iteration takes, an argument's or a result's, by the convention's assignment of it.
+    InRegister,  ///< The element is passed in a register.
+    OnStack,     ///< The element is passed on the stack.
+    IsFloat,     ///< The element is a scalar float (f32 or f64).
+    IsVector,    ///< The element is a v128.
+    IsReference, ///< The element is a reference.
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ReachEncodes;
+inline constexpr auto LastFact = Fact::IsReference;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -299,8 +312,10 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
 /// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew
 /// for each iteration, from what the iteration's source gives it, and only a step of a ForEach's body may
 /// test them.
-inline constexpr auto IterationFacts = Facts { Fact::WordInPlace, Fact::WordWhole,     Fact::WordLowOdd,
-                                               Fact::WordHighOdd, Fact::WordLowSecond, Fact::WordHighSecond };
+inline constexpr auto IterationFacts =
+    Facts { Fact::WordInPlace,   Fact::WordWhole,      Fact::WordLowOdd, Fact::WordHighOdd,
+            Fact::WordLowSecond, Fact::WordHighSecond, Fact::InRegister, Fact::OnStack,
+            Fact::IsFloat,       Fact::IsVector,       Fact::IsReference };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
 ///         holds without what it implies, where the row tests that too (@p implications). A fact the row
@@ -367,6 +382,17 @@ enum class StepKind : uint8_t
     /// defines it; one the body only rewrites in place (UseDef) needs no carry. It emits nothing itself.
     ForEach,
     EndForEach, ///< Closes the body its ForEach opened.
+    /// Sets the successors of the block the row ends: the edges its operands name (Slot::Edge, EdgeList), or
+    /// none for a block that has none (a trap's). Emits nothing (#541's E14).
+    SetEdges,
+    /// Calls the runtime stub `form` (a RuntimeStub) under the target's host convention, as its callStub()
+    /// does: its operands the words it passes after the execution state and the instance context, in order,
+    /// each a register it reads, then, if its last operand defines a register (Role::Def), that register the
+    /// stub's value. It defines nothing else (#541's E16).
+    StubCall,
+    /// Writes its one operand, an immediate, into operand `form` of the function's Entry pseudo-instruction,
+    /// which the prologue reads (the FunctionEntry poll, the frame's charge). Emits nothing (#541's E17).
+    EntryOperand,
 };
 
 /// A value a step names: a register of the instruction (its operands and result), a temporary of each
@@ -438,6 +464,31 @@ enum class Slot : uint8_t
     General24, ///< A general-purpose temporary.
     General25, ///< A general-purpose temporary.
     General26, ///< A general-purpose temporary.
+    // Edges and spreads (#541's E14, E15).
+    Edge,     ///< The label of the instruction's successor `a`, its edge's (a LabelOperand).
+    EdgeList, ///< The labels of every successor from `a` on, spread into one operand each, in order.
+    /// A list of the instruction's, spread into one operand each, in order: `b` its SpreadRule, `a` its
+    /// first element.
+    Spread,
+    /// How many elements the spread of SpreadRule `b` from element `a` on has, as an immediate (a switch's
+    /// count of targets).
+    SpreadCount,
+    /// The element the ForEach iteration over a spread that runs the step takes (its register, or its
+    /// label), in the step operand's role.
+    IterationOperand,
+    /// Where the convention passes that element: its stack offset, as an immediate.
+    IterationLocation,
+    General27, ///< A general-purpose temporary (#541: array.copy's inline path).
+    General28, ///< A general-purpose temporary.
+    General29, ///< A general-purpose temporary.
+    General30, ///< A general-purpose temporary.
+    General31, ///< A general-purpose temporary.
+    General32, ///< A general-purpose temporary.
+    General33, ///< A general-purpose temporary.
+    General34, ///< A general-purpose temporary.
+    General35, ///< A general-purpose temporary.
+    General36, ///< A general-purpose temporary.
+    General37, ///< A general-purpose temporary.
     None,      ///< No value: an unused operand, or a Memory operand without an index.
 };
 
@@ -525,6 +576,23 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::General24, .kind = SlotKind::General },
     { .slot = Slot::General25, .kind = SlotKind::General },
     { .slot = Slot::General26, .kind = SlotKind::General },
+    { .slot = Slot::Edge, .kind = SlotKind::Value },
+    { .slot = Slot::EdgeList, .kind = SlotKind::Value },
+    { .slot = Slot::Spread, .kind = SlotKind::Value },
+    { .slot = Slot::SpreadCount, .kind = SlotKind::Value },
+    { .slot = Slot::IterationOperand, .kind = SlotKind::Value },
+    { .slot = Slot::IterationLocation, .kind = SlotKind::Value },
+    { .slot = Slot::General27, .kind = SlotKind::General },
+    { .slot = Slot::General28, .kind = SlotKind::General },
+    { .slot = Slot::General29, .kind = SlotKind::General },
+    { .slot = Slot::General30, .kind = SlotKind::General },
+    { .slot = Slot::General31, .kind = SlotKind::General },
+    { .slot = Slot::General32, .kind = SlotKind::General },
+    { .slot = Slot::General33, .kind = SlotKind::General },
+    { .slot = Slot::General34, .kind = SlotKind::General },
+    { .slot = Slot::General35, .kind = SlotKind::General },
+    { .slot = Slot::General36, .kind = SlotKind::General },
+    { .slot = Slot::General37, .kind = SlotKind::General },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 
@@ -551,6 +619,22 @@ static_assert(
     auto const kind = slotKindOf(slot);
     return kind != SlotKind::Value && kind != SlotKind::Entry;
 }
+
+/// A list of an instruction's that one operand of a step spreads into one operand per element, in order
+/// (Slot::Spread, SpreadCount), or that a ForEach iterates over (forEachOperand(); #541's E15). The target's
+/// interpreter expands it from the instruction, its CallLayout and its ConventionRow's assignment.
+enum class SpreadRule : uint8_t
+{
+    WasmArguments, ///< A call's arguments, as the internal convention passes them.
+    HostArguments, ///< A host call's arguments, as the host convention passes them.
+    StubArguments, ///< A stub call's words, as the host convention passes them after its two pointers.
+    Results,       ///< The instruction's results.
+    TrailingTypes, ///< The types its trailing immediates name (a call's results' types).
+    Edges,         ///< Its successors' labels (Slot::EdgeList's).
+};
+
+/// The last SpreadRule.
+inline constexpr auto LastSpreadRule = SpreadRule::Edges;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };
@@ -845,6 +929,11 @@ enum class WellFormedness : uint8_t
     /// some combination: before the end of the ForEach body the Reserve is in, or of the row. It would carry
     /// into the next iteration's definition, or past the row.
     ReserveUnconsumed,
+    /// A StubCall step that defines a register in an operand but its last, or rewrites one (#541's E16).
+    MalformedStubCall,
+    /// An edge, a spread or a spread's count in a role other than Value, a SetEdges step naming anything but
+    /// edges, or an EntryOperand step of anything but one immediate (#541's E14, E15, E17).
+    MalformedOperand,
 };
 
 /// Whether a row's instruction has a result, which its steps must then define.
@@ -892,6 +981,164 @@ inline constexpr auto MaxForEachIterations = 64;
 [[nodiscard]] constexpr Step endForEach() noexcept
 {
     return Step { .kind = StepKind::EndForEach };
+}
+
+/// The `a` of a ForEach's bound operand that makes it a ForEach over a spread (forEachOperand()): as many
+/// iterations as the instruction's list has, unbounded by MaxForEachIterations.
+inline constexpr auto SpreadBound = uint8_t { 1 };
+
+/// The ForEach over the elements of @p rule's list from element @p first on, as many as the instruction has
+/// (#541's E15), its body the steps up to the next endForEach(); carrying @p carry as forEach() does. Each
+/// iteration takes its element (Slot::IterationOperand), where the convention passes it
+/// (Slot::IterationLocation), and its facts (InRegister, OnStack, IsFloat, IsVector, IsReference). Its body
+/// is checked once, as every iteration begins as the first.
+/// @param rule The list.
+/// @param first Its first element.
+/// @param carry The carried register, or Slot::None for none.
+/// @param next The body's register it takes at the end of an iteration that defines it.
+/// @return The step.
+[[nodiscard]] constexpr Step forEachOperand(SpreadRule rule,
+                                            uint8_t first = 0,
+                                            Slot carry = Slot::None,
+                                            Slot next = Slot::None) noexcept
+{
+    auto step = forEach(0, 1, carry, next);
+    step.operands[0] = {
+        .slot = Slot::Spread, .role = Role::Value, .a = first, .b = std::to_underlying(rule)
+    };
+    return step;
+}
+
+/// @return Whether @p step, a ForEach, iterates over a spread (forEachOperand()) rather than a bounded
+/// source.
+[[nodiscard]] constexpr bool iteratesOverSpread(Step const& step) noexcept
+{
+    return step.kind == StepKind::ForEach && step.count >= 1 && step.operands[0].slot == Slot::Spread;
+}
+
+/// The element of the ForEach iteration over a spread that runs the step, in @p role.
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand iterationOperand(Role role = Role::Use) noexcept
+{
+    return { .slot = Slot::IterationOperand, .role = role };
+}
+
+/// Where the convention passes the element of the ForEach iteration over a spread, as an immediate.
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand iterationLocation() noexcept
+{
+    return { .slot = Slot::IterationLocation, .role = Role::Value };
+}
+
+/// The label of the instruction's successor @p successor (#541's E14).
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand edge(uint8_t successor) noexcept
+{
+    return { .slot = Slot::Edge, .role = Role::Value, .a = successor };
+}
+
+/// The labels of every successor of the instruction from @p first on, one operand each, in order.
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand edgeList(uint8_t first = 0) noexcept
+{
+    return { .slot = Slot::EdgeList, .role = Role::Value, .a = first };
+}
+
+/// @p rule's list of the instruction from element @p first on, one operand each, in order (#541's E15).
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand spread(SpreadRule rule, uint8_t first = 0) noexcept
+{
+    return { .slot = Slot::Spread, .role = Role::Value, .a = first, .b = std::to_underlying(rule) };
+}
+
+/// How many elements @p rule's list of the instruction has from element @p first on, as an immediate.
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand spreadCount(SpreadRule rule, uint8_t first = 0) noexcept
+{
+    return { .slot = Slot::SpreadCount, .role = Role::Value, .a = first, .b = std::to_underlying(rule) };
+}
+
+/// The rule of a spread @p operand (Slot::Spread, SpreadCount; Slot::EdgeList's is SpreadRule::Edges).
+[[nodiscard]] constexpr SpreadRule spreadRuleOf(StepOperand const& operand) noexcept
+{
+    return operand.slot == Slot::EdgeList ? SpreadRule::Edges : static_cast<SpreadRule>(operand.b);
+}
+
+/// @return Whether @p operand spreads into as many operands as its list has elements (Slot::EdgeList,
+///         Spread).
+[[nodiscard]] constexpr bool isSpread(StepOperand const& operand) noexcept
+{
+    return operand.slot == Slot::EdgeList || operand.slot == Slot::Spread;
+}
+
+/// Visits @p operands in order, each spread (isSpread()) as its elements from its first on, in order: what
+/// an interpreter passes its Writer, operand for operand.
+/// @param operands A step's operands.
+/// @param sizeOf From a SpreadRule to how many elements the instruction's list of it has.
+/// @param visit Called with each operand and, for a spread's element, its index in the list (std::nullopt for
+///        an operand that is no spread).
+template <typename SizeOf, typename Visit>
+constexpr void forEachExpandedOperand(std::span<StepOperand const> operands, SizeOf sizeOf, Visit visit)
+{
+    for (auto const& operand: operands)
+    {
+        if (!isSpread(operand))
+        {
+            visit(operand, std::optional<std::size_t> {});
+            continue;
+        }
+        auto const size = static_cast<std::size_t>(sizeOf(spreadRuleOf(operand)));
+        for (auto const element: std::views::iota(std::min(std::size_t { operand.a }, size), size))
+            visit(operand, std::optional<std::size_t> { element });
+    }
+}
+
+/// @return How many operands @p operands expand into (forEachExpandedOperand()).
+template <typename SizeOf>
+[[nodiscard]] constexpr std::size_t expandedCountOf(std::span<StepOperand const> operands, SizeOf sizeOf)
+{
+    auto count = std::size_t { 0 };
+    forEachExpandedOperand(
+        operands, sizeOf, [&count](StepOperand const&, std::optional<std::size_t>) { ++count; });
+    return count;
+}
+
+/// @return Whether @p steps name the instruction's edges (an edge, a list of them, their count, or a
+///         SetEdges step): the selector makes the edges of those only (StepInputs::edges, #541's E14).
+[[nodiscard]] constexpr bool namesEdges(std::span<Step const> steps) noexcept
+{
+    return std::ranges::any_of(steps, [](Step const& step) {
+        return step.kind == StepKind::SetEdges
+               || std::ranges::any_of(std::span(step.operands).first(step.count),
+                                      [](StepOperand const& operand) {
+                                          return operand.slot == Slot::Edge
+                                                 || ((isSpread(operand) || operand.slot == Slot::SpreadCount)
+                                                     && spreadRuleOf(operand) == SpreadRule::Edges);
+                                      });
+    });
+}
+
+/// The step that sets the block's successors to the edges @p operands name (Slot::Edge, EdgeList), none for
+/// none (#541's E14).
+/// @return The step.
+[[nodiscard]] constexpr Step setEdges(std::initializer_list<StepOperand> operands = {}) noexcept
+{
+    return makeStep(StepKind::SetEdges, 0, operands);
+}
+
+/// The step that writes @p value, an immediate, into operand @p position of the function's Entry
+/// pseudo-instruction (#541's E17).
+/// @param position The Entry pseudo-instruction's operand.
+/// @param value An Immediate (or InstructionImmediate) operand.
+/// @param when The facts that must all hold.
+/// @param unless The facts none of which may hold.
+/// @return The step.
+[[nodiscard]] constexpr Step entryOperand(uint8_t position,
+                                          StepOperand value,
+                                          Facts when = {},
+                                          Facts unless = {}) noexcept
+{
+    return makeStep(StepKind::EntryOperand, position, { value }, when, unless);
 }
 
 /// The index of the iteration of the ForEach whose body the step is in, as an immediate operand.
@@ -1011,7 +1258,8 @@ namespace detail
     /// @return Whether @p operand reads an iteration's value: its index, or an immediate strided by it.
     [[nodiscard]] constexpr bool readsIteration(StepOperand const& operand) noexcept
     {
-        return operand.slot == Slot::Iteration || operand.slot == Slot::IterationImmediate;
+        return operand.slot == Slot::Iteration || operand.slot == Slot::IterationImmediate
+               || operand.slot == Slot::IterationOperand || operand.slot == Slot::IterationLocation;
     }
 
     /// @return Whether @p slot may carry a ForEach's value: a register a step defines, not an operand's.
@@ -1025,8 +1273,12 @@ namespace detail
     [[nodiscard]] constexpr bool isWellFormedForEach(Step const& step) noexcept
     {
         auto const& bound = step.operands[0];
-        if (step.count == 0 || bound.slot != Slot::Immediate || bound.value < 1
-            || bound.value > MaxForEachIterations)
+        // A ForEach over a spread is as long as the instruction's list: no bound but the list's (#541's E15).
+        auto const isBounded =
+            bound.slot == Slot::Immediate && bound.value >= 1 && bound.value <= MaxForEachIterations;
+        auto const isOverSpread = bound.slot == Slot::Spread && bound.role == Role::Value
+                                  && bound.b <= std::to_underlying(LastSpreadRule);
+        if (step.count == 0 || !(isBounded || isOverSpread))
             return false;
         if (step.count == 1)
             return true;
@@ -1069,6 +1321,55 @@ namespace detail
         }
         return inBody ? WellFormedness::MalformedForEach : WellFormedness::Ok;
     }
+
+    /// @return Whether @p operand names an edge, a spread or a spread's count (#541's E14, E15).
+    [[nodiscard]] constexpr bool isListOperand(StepOperand const& operand) noexcept
+    {
+        return operand.slot == Slot::Edge || operand.slot == Slot::EdgeList || operand.slot == Slot::Spread
+               || operand.slot == Slot::SpreadCount;
+    }
+
+    /// @return The fault of @p step's operands and form, Ok if none: an edge, spread or count in role Value
+    ///         of a known rule; a SetEdges step of edges alone; an EntryOperand step of one immediate; a
+    ///         StubCall step that defines its last operand at most (#541's E14 to E17).
+    [[nodiscard]] constexpr WellFormedness operandFaultOf(Step const& step) noexcept
+    {
+        auto const operands =
+            std::span(step.operands).first(std::min(std::size_t { step.count }, MaxStepOperands));
+        for (auto const& operand: operands)
+            if (isListOperand(operand)
+                && (operand.role != Role::Value
+                    || (operand.slot != Slot::Edge && operand.slot != Slot::EdgeList
+                        && operand.b > std::to_underlying(LastSpreadRule))))
+                return WellFormedness::MalformedOperand;
+        switch (step.kind)
+        {
+            case StepKind::SetEdges:
+                if (!std::ranges::all_of(operands, [](StepOperand const& operand) {
+                        return operand.slot == Slot::Edge || operand.slot == Slot::EdgeList;
+                    }))
+                    return WellFormedness::MalformedOperand;
+                return WellFormedness::Ok;
+            case StepKind::EntryOperand:
+                if (operands.size() != 1 || operands[0].role != Role::Value
+                    || (operands[0].slot != Slot::Immediate
+                        && operands[0].slot != Slot::InstructionImmediate))
+                    return WellFormedness::MalformedOperand;
+                return WellFormedness::Ok;
+            case StepKind::StubCall: {
+                // Only the last operand may define a register: the stub's value, the step's one result.
+                for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+                {
+                    auto const defines =
+                        !definitionsOf(operands[position]).empty() || operands[position].role == Role::UseDef;
+                    if (defines && (position + 1 != operands.size() || operands[position].role != Role::Def))
+                        return WellFormedness::MalformedStubCall;
+                }
+                return WellFormedness::Ok;
+            }
+            default: return WellFormedness::Ok;
+        }
+    }
 } // namespace detail
 
 /// Checks a row's steps under every combination of the facts they name that can hold (isPossible()): each
@@ -1097,6 +1398,8 @@ namespace detail
     {
         if (step.count > MaxStepOperands)
             return WellFormedness::TooManyOperands;
+        if (auto const fault = detail::operandFaultOf(step); fault != WellFormedness::Ok)
+            return fault;
         named = named.unitedWith(step.when).unitedWith(step.unless);
     }
     if (steps.size() <= MaxSteps)

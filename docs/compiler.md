@@ -1528,6 +1528,16 @@ target or instruction form is a matter of rows.
   words it passes (the operation's code, operands, immediates, constants; a v128 operand by halves, a float by its
   bits) and what it gives (a value, a v128 joined from two halves, a float's bits): x86-64's rounding without
   SSE4.1, its fused multiply-add without FMA and its swizzle without SSSE3.
+- **Edges, spreads, stub calls and entry operands** (#541's E14 to E17). A terminator's row names its successors'
+  labels (`Slot::Edge`, one; `Slot::EdgeList`, every one from the first named on) and a list's length
+  (`Slot::SpreadCount`, a switch's count of targets); a `Spread` operand (its `SpreadRule`: arguments, results,
+  trailing types, edges) becomes one operand per element, in order, and a `ForEach` over a spread
+  (`forEachOperand()`) runs once per element, its body checked once since every iteration begins as the first. A
+  `SetEdges` step gives a block no successors (a trap's). A `StubCall` step calls a runtime stub under the host
+  convention, as `callStub()` does, its words registers and its last operand, if it defines one, the stub's
+  value: the only register it defines. An `EntryOperand` step writes an immediate into an operand of the function's
+  `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
+  both targets.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one
