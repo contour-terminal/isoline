@@ -399,6 +399,45 @@ struct Step
     return facts.containsAll(step.when) && !facts.intersects(step.unless);
 }
 
+/// @return Every fact a step of @p steps names, in its `when` or its `unless`: the facts a target computes
+/// for
+///         the row, and no others.
+[[nodiscard]] constexpr Facts namedFactsOf(std::span<Step const> steps) noexcept
+{
+    auto named = Facts {};
+    for (auto const& step: steps)
+        named = named.unitedWith(step.when).unitedWith(step.unless);
+    return named;
+}
+
+/// How a row's steps are emitted (#528's E3): a row of one plain instruction skips the step loop, making the
+/// same Writer calls, so that the most common rows cost what the handwritten code did.
+enum class StepRowShape : uint8_t
+{
+    Steps,  ///< Any row: each step that applies, in order, through the step loop.
+    Single, ///< One Instruction step under no facts, each operand a register slot or an Immediate.
+};
+
+/// @return Whether @p operand is plain: a register slot in a register role, or an Immediate.
+[[nodiscard]] constexpr bool isPlainOperand(StepOperand const& operand) noexcept
+{
+    if (operand.slot == Slot::Immediate)
+        return operand.role == Role::Value;
+    return isRegisterSlot(operand.slot) && operand.role != Role::Value;
+}
+
+/// @return The shape of a row of @p steps: Single for one plain Instruction step under no facts.
+[[nodiscard]] constexpr StepRowShape shapeOf(std::span<Step const> steps) noexcept
+{
+    if (steps.size() != 1)
+        return StepRowShape::Steps;
+    auto const& step = steps.front();
+    auto const isPlain = step.kind == StepKind::Instruction && step.when.empty() && step.unless.empty()
+                         && step.count <= MaxStepOperands
+                         && std::ranges::all_of(std::span(step.operands).first(step.count), isPlainOperand);
+    return isPlain ? StepRowShape::Single : StepRowShape::Steps;
+}
+
 /// Whether a row's steps are well formed, and if not, the first fault found.
 enum class WellFormedness : uint8_t
 {

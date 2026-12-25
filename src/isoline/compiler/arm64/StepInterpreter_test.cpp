@@ -4253,3 +4253,60 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
               == (isSelectors ? std::vector { provider.derivation } : std::vector<arm64::Derivation> {}));
     }
 }
+
+TEST_CASE("Arm64Steps.singleStepRowsEmitAsTheLoopDoes")
+{
+    // Every Single row (machine::StepRowShape) emits through the fast path what the step loop emits of it,
+    // with every input the loop takes: the same instruction, the same operands, the same registers in order.
+    namespace arm64 = isoline::compiler::arm64;
+    auto singles = 0;
+    for (auto const& row: arm64::StepRowTable)
+    {
+        if (row.shape != machine::StepRowShape::Single)
+            continue;
+        ++singles;
+        INFO(std::to_underlying(row.row));
+        auto const textOfRun = [&](machine::StepRowShape path) {
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            auto function = machine::MachineFunction { memory };
+            auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+            auto const writer = arm64::Writer { function, block };
+            auto operands = std::array<std::optional<machine::VirtualRegister>, 4> {};
+            for (auto& operand: operands)
+                operand = writer.create(machine::RegisterClass::General);
+            auto const constants = std::array<uint64_t, arm64::FoldedConstantBase + 2> {};
+            auto const immediates = std::array<uint64_t, 4> {};
+            // The loop, by a row of the step and a step that never applies; the fast path, by the step alone.
+            auto never = row.steps[0];
+            never.when = Facts { Fact::SpectreGuard };
+            auto const looped = std::array { row.steps[0], never };
+            std::ignore = arm64::emitSteps(writer,
+                                           path == machine::StepRowShape::Single
+                                               ? row.used()
+                                               : std::span<machine::Step const> { looped },
+                                           Facts {},
+                                           arm64::StepInputs { .operands = operands,
+                                                               .immediates = immediates,
+                                                               .constants = constants,
+                                                               .folded = {},
+                                                               .foldedOperation = std::nullopt,
+                                                               .foldedCondition = std::nullopt,
+                                                               .guarded = {},
+                                                               .providers = nullptr });
+            auto text = std::string {};
+            for (auto const index: function.instructions(block))
+            {
+                text += std::format("{}:", function.instruction(index).opcode);
+                for (auto const& operand: function.operands(index))
+                    if (auto const* reg = std::get_if<machine::RegisterOperand>(&operand))
+                        text += std::format(" {}/{}", reg->name.number, static_cast<int>(reg->role));
+                    else if (auto const* value = std::get_if<machine::Immediate>(&operand))
+                        text += std::format(" #{}", value->value);
+                text += '\n';
+            }
+            return text;
+        };
+        CHECK(textOfRun(machine::StepRowShape::Single) == textOfRun(machine::StepRowShape::Steps));
+    }
+    CHECK(singles > 0);
+}

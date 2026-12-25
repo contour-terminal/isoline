@@ -2637,97 +2637,189 @@ namespace
             return 0;
         }
 
-        /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
-        /// once, before the row's first step (ComputedFacts, which StepRows.hpp holds every row's facts to).
-        [[nodiscard]] machine::Facts factsOf(machine::Facts named, uint32_t index) const noexcept
+        /// The folded constant second operand encodes as an add/sub immediate as it is, not negated.
+        [[nodiscard]] machine::Facts immediateFactsOf(uint32_t index) const
+        {
+            if (auto const constant = signedConstantOf(operandsOf(index)[1]))
+                if (auto const encoded = encodeArithmeticImmediate(*constant);
+                    encoded && encoded->sign == ImmediateSign::AsIs)
+                    return machine::Facts { machine::Fact::ImmediateEncodes };
+            return {};
+        }
+
+        /// The plan of a division by the constant second operand (RhsNonZeroConstant matched it nonzero).
+        [[nodiscard]] machine::Facts divisionFactsOf(uint32_t index) const
         {
             auto facts = machine::Facts {};
-            // The folded constant second operand encodes as an add/sub immediate as it is, not negated.
-            if (named.contains(machine::Fact::ImmediateEncodes))
-                if (auto const constant = signedConstantOf(operandsOf(index)[1]))
-                    if (auto const encoded = encodeArithmeticImmediate(*constant);
-                        encoded && encoded->sign == ImmediateSign::AsIs)
-                        facts = facts.with(machine::Fact::ImmediateEncodes);
-            // The plan of a division by the constant second operand (RhsNonZeroConstant matched it nonzero).
-            if (named.intersects(machine::Facts { machine::Fact::DivisionByShift,
-                                                  machine::Fact::DivisionAddsBack,
-                                                  machine::Fact::DivisorIsOne }))
-                if (auto const constant = constantOf(operandsOf(index)[1]))
-                    if (auto const plan = machine::unsignedDivision32(static_cast<uint32_t>(*constant)))
-                    {
-                        if (plan->kind == machine::UnsignedDivisionKind::Shift)
-                            facts = facts.with(machine::Fact::DivisionByShift);
-                        if (plan->kind == machine::UnsignedDivisionKind::MultiplyAdd)
-                            facts = facts.with(machine::Fact::DivisionAddsBack);
-                        if (plan->divisor == 1)
-                            facts = facts.with(machine::Fact::DivisorIsOne);
-                    }
-            // The row's folded instruction is its first operand: the second's is not folded (matches() tries
-            // it first).
-            if (named.contains(machine::Fact::FirstOperandFolded) && !isFoldedValue(operandsOf(index)[1]))
-                facts = facts.with(machine::Fact::FirstOperandFolded);
-            if (named.intersects(TypeFactsNamed))
-            {
-                // TypeFactsTable holds one row per Type, at its enumerator's index.
-                facts = facts.unitedWith(
-                    TypeFactsTable[static_cast<std::size_t>(_function.instruction(index).type)].facts);
-            }
-            // The static offset is 0, or an add immediate as it is (addConstant()'s).
-            if (named.intersects(
-                    machine::Facts { machine::Fact::OffsetIsZero, machine::Fact::OffsetEncodes }))
-            {
-                auto const offset = staticOffsetOf(index);
-                if (offset == 0)
-                    facts = facts.with(machine::Fact::OffsetIsZero);
-                if (auto const encoded = offset <= Int64Maximum
-                                             ? encodeArithmeticImmediate(static_cast<int64_t>(offset))
-                                             : std::nullopt;
-                    encoded && encoded->sign == ImmediateSign::AsIs)
-                    facts = facts.with(machine::Fact::OffsetEncodes);
-            }
-            // An alignment check's span is 1, or its offset's low bits below the span are 0.
-            if (named.intersects(
-                    machine::Facts { machine::Fact::SpanIsOne, machine::Fact::OffsetAlignedToSpan }))
-            {
-                auto const span = immediateFieldOf(index, intermediate::ImmediateField::Span);
-                ISOLINE_INVARIANT(std::has_single_bit(span) && span <= 8); // an atomic access's width
-                if (span == 1)
-                    facts = facts.with(machine::Fact::SpanIsOne);
-                if (alignmentRemainder(staticOffsetOf(index), span) == 0)
-                    facts = facts.with(machine::Fact::OffsetAlignedToSpan);
-            }
-            // A guard's index is an i64, read whole; or an i32 whose high half a W write left 0.
-            if (named.contains(machine::Fact::Index64) && _function.typeOf(operandsOf(index)[0]) == Type::I64)
-                facts = facts.with(machine::Fact::Index64);
-            if (named.contains(machine::Fact::HighHalfZero) && isZeroExtendedI32(operandsOf(index)[0]))
-                facts = facts.with(machine::Fact::HighHalfZero);
-            // A memory check's form (memoryCheckFactsOf()).
-            if (named.intersects(machine::Facts {
-                    machine::Fact::EndIsAWordAdd, machine::Fact::SpanEncodes, machine::Fact::IndexWidened }))
-                facts = facts.unitedWith(memoryCheckFactsAt(index));
-            // A test earlier ruled the reference out as null.
-            if (named.contains(machine::Fact::ReferenceTestedNonNull)
-                && isKnownNonNull(operandsOf(index)[0], index))
-                facts = facts.with(machine::Fact::ReferenceTestedNonNull);
-            // The trap code the instruction carries names a subject.
-            if (named.contains(machine::Fact::TrapNamesSubject)
-                && trapNamesASubject(static_cast<runtime::TrapCode>(
-                    immediateFieldOf(index, intermediate::ImmediateField::Trap))))
-                facts = facts.with(machine::Fact::TrapNamesSubject);
-            // A guard clamps where its operation's guard needs a select; a guardAddress where its root's
-            // does.
-            if (named.contains(machine::Fact::SpectreGuard))
-            {
-                auto const operation = _function.instruction(index).operation;
-                auto const spectre = operation == Operation::GuardAddress
-                                         ? guardAddressSpectreOf(operandsOf(index)[0])
-                                         : spectreOf(operation);
-                if (spectre == SpectreGuard::Enabled)
-                    facts = facts.with(machine::Fact::SpectreGuard);
-            }
-            if (named.contains(machine::Fact::SpeculationBarrier)
-                && _context.config.speculationBarrier == SpeculationBarrier::AfterClamp)
-                facts = facts.with(machine::Fact::SpeculationBarrier);
+            auto const constant = constantOf(operandsOf(index)[1]);
+            auto const plan =
+                constant ? machine::unsignedDivision32(static_cast<uint32_t>(*constant)) : std::nullopt;
+            if (!plan)
+                return facts;
+            if (plan->kind == machine::UnsignedDivisionKind::Shift)
+                facts = facts.with(machine::Fact::DivisionByShift);
+            if (plan->kind == machine::UnsignedDivisionKind::MultiplyAdd)
+                facts = facts.with(machine::Fact::DivisionAddsBack);
+            if (plan->divisor == 1)
+                facts = facts.with(machine::Fact::DivisorIsOne);
+            return facts;
+        }
+
+        /// The row's folded instruction is its first operand: the second's is not folded (matches() tries it
+        /// first).
+        [[nodiscard]] machine::Facts foldedOperandFactsOf(uint32_t index) const
+        {
+            return isFoldedValue(operandsOf(index)[1]) ? machine::Facts {}
+                                                       : machine::Facts { machine::Fact::FirstOperandFolded };
+        }
+
+        /// The facts of the instruction's type (TypeFactsTable holds one row per Type, at its index).
+        [[nodiscard]] machine::Facts typeFactsOf(uint32_t index) const
+        {
+            return TypeFactsTable[static_cast<std::size_t>(_function.instruction(index).type)].facts;
+        }
+
+        /// The static offset is 0, or an add immediate as it is (addConstant()'s).
+        [[nodiscard]] machine::Facts offsetFactsOf(uint32_t index) const
+        {
+            auto facts = machine::Facts {};
+            auto const offset = staticOffsetOf(index);
+            if (offset == 0)
+                facts = facts.with(machine::Fact::OffsetIsZero);
+            if (auto const encoded = offset <= Int64Maximum
+                                         ? encodeArithmeticImmediate(static_cast<int64_t>(offset))
+                                         : std::nullopt;
+                encoded && encoded->sign == ImmediateSign::AsIs)
+                facts = facts.with(machine::Fact::OffsetEncodes);
+            return facts;
+        }
+
+        /// An alignment check's span is 1, or its offset's low bits below the span are 0.
+        [[nodiscard]] machine::Facts alignmentFactsOf(uint32_t index) const
+        {
+            auto facts = machine::Facts {};
+            auto const span = immediateFieldOf(index, intermediate::ImmediateField::Span);
+            ISOLINE_INVARIANT(std::has_single_bit(span) && span <= 8); // an atomic access's width
+            if (span == 1)
+                facts = facts.with(machine::Fact::SpanIsOne);
+            if (alignmentRemainder(staticOffsetOf(index), span) == 0)
+                facts = facts.with(machine::Fact::OffsetAlignedToSpan);
+            return facts;
+        }
+
+        /// A guard's index is an i64, read whole.
+        [[nodiscard]] machine::Facts indexFactsOf(uint32_t index) const
+        {
+            return _function.typeOf(operandsOf(index)[0]) == Type::I64
+                       ? machine::Facts { machine::Fact::Index64 }
+                       : machine::Facts {};
+        }
+
+        /// A guard's index is an i32 whose high half a W write left 0.
+        [[nodiscard]] machine::Facts highHalfFactsOf(uint32_t index) const
+        {
+            return isZeroExtendedI32(operandsOf(index)[0]) ? machine::Facts { machine::Fact::HighHalfZero }
+                                                           : machine::Facts {};
+        }
+
+        /// A test earlier ruled the reference out as null.
+        [[nodiscard]] machine::Facts nonNullFactsOf(uint32_t index) const
+        {
+            return isKnownNonNull(operandsOf(index)[0], index)
+                       ? machine::Facts { machine::Fact::ReferenceTestedNonNull }
+                       : machine::Facts {};
+        }
+
+        /// The trap code the instruction carries names a subject.
+        [[nodiscard]] machine::Facts subjectFactsOf(uint32_t index) const
+        {
+            return trapNamesASubject(static_cast<runtime::TrapCode>(
+                       immediateFieldOf(index, intermediate::ImmediateField::Trap)))
+                       ? machine::Facts { machine::Fact::TrapNamesSubject }
+                       : machine::Facts {};
+        }
+
+        /// A guard clamps where its operation's guard needs a select; a guardAddress where its root's does.
+        [[nodiscard]] machine::Facts spectreFactsOf(uint32_t index) const
+        {
+            auto const operation = _function.instruction(index).operation;
+            auto const spectre = operation == Operation::GuardAddress
+                                     ? guardAddressSpectreOf(operandsOf(index)[0])
+                                     : spectreOf(operation);
+            return spectre == SpectreGuard::Enabled ? machine::Facts { machine::Fact::SpectreGuard }
+                                                    : machine::Facts {};
+        }
+
+        /// A barrier follows the clamp where the function compiles with one.
+        [[nodiscard]] machine::Facts barrierFactsOf(uint32_t /*index*/) const
+        {
+            return _context.config.speculationBarrier == SpeculationBarrier::AfterClamp
+                       ? machine::Facts { machine::Fact::SpeculationBarrier }
+                       : machine::Facts {};
+        }
+
+        /// One row of FactPredicates: the facts one predicate computes, and the predicate.
+        struct FactPredicate
+        {
+            machine::Facts facts;                                       ///< What it computes.
+            machine::Facts (FunctionSelection::*holds)(uint32_t) const; ///< Of the instruction at an index.
+        };
+
+        /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
+        /// once, before the row's first step, by the predicates of FactPredicates whose facts the row names.
+        [[nodiscard]] machine::Facts factsOf(machine::Facts named, uint32_t index) const
+        {
+            /// Every fact arm64's rows test, by the predicate that computes it (ComputedFacts, which
+            /// StepRows.hpp holds every row's facts to): factsOf() runs a predicate only for a row that names
+            /// one of its facts.
+            static constexpr auto FactPredicates = std::to_array<FactPredicate>({
+                { .facts = machine::Facts { machine::Fact::ImmediateEncodes },
+                  .holds = &FunctionSelection::immediateFactsOf },
+                { .facts = machine::Facts { machine::Fact::DivisionByShift,
+                                            machine::Fact::DivisionAddsBack,
+                                            machine::Fact::DivisorIsOne },
+                  .holds = &FunctionSelection::divisionFactsOf },
+                { .facts = machine::Facts { machine::Fact::FirstOperandFolded },
+                  .holds = &FunctionSelection::foldedOperandFactsOf },
+                { .facts = TypeFactsNamed, .holds = &FunctionSelection::typeFactsOf },
+                { .facts = machine::Facts { machine::Fact::OffsetIsZero, machine::Fact::OffsetEncodes },
+                  .holds = &FunctionSelection::offsetFactsOf },
+                { .facts = machine::Facts { machine::Fact::SpanIsOne, machine::Fact::OffsetAlignedToSpan },
+                  .holds = &FunctionSelection::alignmentFactsOf },
+                { .facts = machine::Facts { machine::Fact::Index64 },
+                  .holds = &FunctionSelection::indexFactsOf },
+                { .facts = machine::Facts { machine::Fact::HighHalfZero },
+                  .holds = &FunctionSelection::highHalfFactsOf },
+                { .facts = machine::Facts { machine::Fact::IndexClamp,
+                                            machine::Fact::AddressFolded,
+                                            machine::Fact::EndIsAWordAdd,
+                                            machine::Fact::SpanEncodes,
+                                            machine::Fact::IndexWidened },
+                  .holds = &FunctionSelection::memoryCheckFactsAt },
+                { .facts = machine::Facts { machine::Fact::ReferenceTestedNonNull },
+                  .holds = &FunctionSelection::nonNullFactsOf },
+                { .facts = machine::Facts { machine::Fact::TrapNamesSubject },
+                  .holds = &FunctionSelection::subjectFactsOf },
+                { .facts = machine::Facts { machine::Fact::SpectreGuard },
+                  .holds = &FunctionSelection::spectreFactsOf },
+                { .facts = machine::Facts { machine::Fact::SpeculationBarrier },
+                  .holds = &FunctionSelection::barrierFactsOf },
+            });
+
+            static_assert(
+                [] {
+                    auto computed = machine::Facts {};
+                    for (auto const& predicate: FactPredicates)
+                        computed = computed.unitedWith(predicate.facts);
+                    return computed.containsAll(ComputedFacts);
+                }(),
+                "every fact a row may name has a predicate in FactPredicates");
+            auto facts = machine::Facts {};
+            if (named.empty())
+                return facts;
+            for (auto const& predicate: FactPredicates)
+                if (named.intersects(predicate.facts))
+                    facts = facts.unitedWith((this->*predicate.holds)(index));
             return facts;
         }
 
@@ -2786,6 +2878,36 @@ namespace
             uint32_t _index;
         };
 
+        /// @p steps, a Single row's (machine::StepRowShape), for the instruction at @p index: its operands'
+        /// registers only, which is all its one plain instruction reads; no facts, constants or providers.
+        /// @return What the step defined.
+        [[nodiscard]] StepBindings emitSingleStepOf(StepRow const& named,
+                                                    std::span<machine::Step const> steps,
+                                                    uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            auto registers = std::array<std::optional<VirtualRegister>, 4> {};
+            Require(operands.size() <= registers.size());
+            for (auto const [position, operand]: core::views::enumerate(operands))
+                if ((named.operandRegisters & (1U << static_cast<std::size_t>(position))) != 0)
+                    registers[static_cast<std::size_t>(position)] = registerOf(operand);
+            return emitSteps(_writer,
+                             steps,
+                             machine::Facts {},
+                             StepInputs { .operands = std::span { registers }.first(operands.size()),
+                                          .immediates = {},
+                                          .constants = {},
+                                          .folded = {},
+                                          .foldedOperation = std::nullopt,
+                                          .foldedCondition = std::nullopt,
+                                          .guarded = {},
+                                          .resultType = _function.instruction(index).type,
+                                          .operandType = operands.empty() ? std::nullopt
+                                                                          : std::optional { _function.typeOf(
+                                                                                operands[0]) },
+                                          .providers = nullptr });
+        }
+
         /// @p steps, of the row @p row, for the instruction at @p index (StepInterpreter.hpp): its operands'
         /// registers, in operand order, before the first step.
         /// @return What the steps defined.
@@ -2795,6 +2917,8 @@ namespace
         {
             auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
+            if (named.shape == machine::StepRowShape::Single)
+                return emitSingleStepOf(named, steps, index);
             // A row reading the condition of a comparison it folds: that comparison's flags first.
             auto foldedCondition = std::optional<ConditionCode> {};
             if (named.conditions == ConditionSource::Folded)

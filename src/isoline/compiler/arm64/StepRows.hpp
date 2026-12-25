@@ -706,6 +706,8 @@ struct StepRow
     /// Folded where a step reads the condition of a comparison the row folds, whose flags the selector sets
     /// before the first step; else AsWritten.
     ConditionSource conditions = ConditionSource::AsWritten;
+    /// Single where it is one plain instruction, which the selector emits without the step loop's inputs.
+    machine::StepRowShape shape = machine::StepRowShape::Steps;
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -750,6 +752,7 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
             }
         }
     }
+    row.shape = machine::shapeOf(row.used());
     return row;
 }
 

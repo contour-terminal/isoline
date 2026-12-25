@@ -566,17 +566,20 @@ struct StepRow
     std::span<machine::Step const> steps;                    ///< Its steps.
     uint8_t operandsRead = 0;                                ///< operandsReadBy() its steps.
     machine::RowResult result = machine::RowResult::Defined; ///< Whether its instruction has a result.
+    machine::Facts
+        named {}; ///< Every fact its steps name: the selector computes facts only for a row naming one.
 };
 
 /// Every row that is steps, at the index of its StepRowId.
 inline constexpr auto StepRowTable = std::to_array<StepRow>({
-#define ISOLINE_X86_64_STEP_ROW(Name, ...)                                                            \
-    { .row = StepRowId::Name,                                                                         \
-      .name = #Name,                                                                                  \
-      .steps = rowSteps::Name##Steps,                                                                 \
-      .operandsRead = operandsReadBy(rowSteps::Name##Steps),                                          \
-      .result = std::ranges::contains(ResultlessStepRows, StepRowId::Name) ? machine::RowResult::None \
-                                                                           : machine::RowResult::Defined },
+#define ISOLINE_X86_64_STEP_ROW(Name, ...)                                                                \
+    { .row = StepRowId::Name,                                                                             \
+      .name = #Name,                                                                                      \
+      .steps = rowSteps::Name##Steps,                                                                     \
+      .operandsRead = operandsReadBy(rowSteps::Name##Steps),                                              \
+      .result = std::ranges::contains(ResultlessStepRows, StepRowId::Name) ? machine::RowResult::None     \
+                                                                           : machine::RowResult::Defined, \
+      .named = machine::namedFactsOf(rowSteps::Name##Steps) },
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });

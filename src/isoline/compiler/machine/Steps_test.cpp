@@ -303,3 +303,25 @@ TEST_CASE("Steps.impossibleFactCombinationsAreNotChecked")
     };
     CHECK(isWellFormed(alone) == WellFormedness::Ok);
 }
+
+TEST_CASE("Steps.singleStepRowTakesTheFastPath")
+{
+    // A row of one plain instruction (register slots and Immediates, under no facts) is Single: its target
+    // emits it without the step loop, making the same Writer calls (each target's test holds that). Any other
+    // row is Steps.
+    using isoline::compiler::machine::shapeOf;
+    using isoline::compiler::machine::StepRowShape;
+    auto const single =
+        std::array { step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0), immediate(3) }) };
+    CHECK(shapeOf(single) == StepRowShape::Single);
+    auto const underAFact = std::array { step(
+        StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, Facts { Fact::SpectreGuard }) };
+    CHECK(shapeOf(underAFact) == StepRowShape::Steps);
+    auto const ofMemory =
+        std::array { step(StepKind::Instruction, { def(Slot::Result), memory(Slot::Operand0, Slot::None) }) };
+    CHECK(shapeOf(ofMemory) == StepRowShape::Steps);
+    auto const pseudo = std::array { step(StepKind::Pseudo, { def(Slot::Result), use(Slot::Operand0) }) };
+    CHECK(shapeOf(pseudo) == StepRowShape::Steps);
+    CHECK(shapeOf(WellFormedRow) == StepRowShape::Steps);
+    CHECK(shapeOf(std::span<Step const> {}) == StepRowShape::Steps);
+}

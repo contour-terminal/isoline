@@ -312,6 +312,12 @@ StepBindings emitSteps(Writer const& writer,
                        StepInputs const& inputs)
 {
     auto emission = StepEmission { writer, inputs };
+    // A Single row (machine::StepRowShape): its one plain instruction, without the loop's fact tests.
+    if (machine::shapeOf(steps) == machine::StepRowShape::Single)
+    {
+        emission.emit(steps.front());
+        return emission.bindings();
+    }
     for (auto const& step: steps)
         if (machine::appliesUnder(step, facts))
             emission.emit(step);
