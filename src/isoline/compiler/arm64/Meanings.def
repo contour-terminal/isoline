@@ -66,3 +66,477 @@ ISOLINE_ARM64_MEANING(CmeqSixteenBytes, 97, ([](auto& build) {
 ISOLINE_ARM64_MEANING(NotSixteenBytes, 2, ([](auto& build) {
     return writes(meaning::bitNot(build.variable(operandVariableOf(1), 128)));
 }))
+
+// The integer forms (#536): a W form reads its sources' low words and zero-extends its result; operand 1 is
+// the first source, 2 the second (or an immediate), 3 madd's addend, a shift's type, a select's condition or a
+// bitfield's imms, 4 a shift's amount. A shift by register takes its count modulo the width.
+// clang-format off
+ISOLINE_ARM64_MEANING(SubW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::sub(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AndW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitAnd(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrrW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitOr(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(EorW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitXor(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrnW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitOr(lhs, meaning::bitNot(rhs))));
+}))
+ISOLINE_ARM64_MEANING(AddsW, 40, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const sum = addWithCarry(lhs, rhs, build.constant(0, 1));
+    return setsFlags(widenedResult(sum.result), sum.nzcv);
+}))
+ISOLINE_ARM64_MEANING(SubsW, 40, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const difference = addWithCarry(lhs, meaning::bitNot(rhs), build.constant(1, 1));
+    return setsFlags(widenedResult(difference.result), difference.nzcv);
+}))
+ISOLINE_ARM64_MEANING(AndsW, 16, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const result = meaning::bitAnd(lhs, rhs);
+    return setsFlags(widenedResult(result), logicalFlags(result));
+}))
+ISOLINE_ARM64_MEANING(AddImmediateW, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 32), meaning::mul(sourceOf(build, 3, 32), build.constant(12, 32)));
+    return writes(widenedResult(meaning::add(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(SubImmediateW, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 32), meaning::mul(sourceOf(build, 3, 32), build.constant(12, 32)));
+    return writes(widenedResult(meaning::sub(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AddsImmediateW, 44, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 32), meaning::mul(sourceOf(build, 3, 32), build.constant(12, 32)));
+    auto const sum = addWithCarry(lhs, rhs, build.constant(0, 1));
+    return setsFlags(widenedResult(sum.result), sum.nzcv);
+}))
+ISOLINE_ARM64_MEANING(SubsImmediateW, 44, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 32), meaning::mul(sourceOf(build, 3, 32), build.constant(12, 32)));
+    auto const difference = addWithCarry(lhs, meaning::bitNot(rhs), build.constant(1, 1));
+    return setsFlags(widenedResult(difference.result), difference.nzcv);
+}))
+ISOLINE_ARM64_MEANING(AndImmediateW, 6, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitAnd(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrrImmediateW, 6, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitOr(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(EorImmediateW, 6, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::bitXor(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AndsImmediateW, 16, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const result = meaning::bitAnd(lhs, rhs);
+    return setsFlags(widenedResult(result), logicalFlags(result));
+}))
+ISOLINE_ARM64_MEANING(AddShiftedW, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    return writes(widenedResult(meaning::add(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(SubShiftedW, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    return writes(widenedResult(meaning::sub(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AndShiftedW, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    return writes(widenedResult(meaning::bitAnd(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrrShiftedW, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    return writes(widenedResult(meaning::bitOr(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(EorShiftedW, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    return writes(widenedResult(meaning::bitXor(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AddsShiftedW, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    auto const sum = addWithCarry(lhs, rhs, build.constant(0, 1));
+    return setsFlags(widenedResult(sum.result), sum.nzcv);
+}))
+ISOLINE_ARM64_MEANING(SubsShiftedW, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    auto const difference = addWithCarry(lhs, meaning::bitNot(rhs), build.constant(1, 1));
+    return setsFlags(widenedResult(difference.result), difference.nzcv);
+}))
+ISOLINE_ARM64_MEANING(AndsShiftedW, 32, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 32), sourceOf(build, 3, 32), sourceOf(build, 4, 32));
+    auto const result = meaning::bitAnd(lhs, rhs);
+    return setsFlags(widenedResult(result), logicalFlags(result));
+}))
+ISOLINE_ARM64_MEANING(MaddW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const addend = sourceOf(build, 3, 32);
+    return writes(widenedResult(meaning::add(addend, meaning::mul(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(MsubW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const addend = sourceOf(build, 3, 32);
+    return writes(widenedResult(meaning::sub(addend, meaning::mul(lhs, rhs))));
+}))
+// udiv and sdiv: 0 for a zero divisor; sdiv's least value by -1 wraps to itself.
+ISOLINE_ARM64_MEANING(UdivW, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const isZero = meaning::equal(rhs, build.constant(0, 32));
+    return writes(widenedResult(meaning::ifThenElse(isZero, build.constant(0, 32), meaning::unsignedDiv(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(SdivW, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const isZero = meaning::equal(rhs, build.constant(0, 32));
+    return writes(widenedResult(meaning::ifThenElse(isZero, build.constant(0, 32), meaning::signedDiv(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(LslvW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::shl(lhs, meaning::bitAnd(rhs, build.constant(31, 32)))));
+}))
+ISOLINE_ARM64_MEANING(LsrvW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::lshr(lhs, meaning::bitAnd(rhs, build.constant(31, 32)))));
+}))
+ISOLINE_ARM64_MEANING(AsrvW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::ashr(lhs, meaning::bitAnd(rhs, build.constant(31, 32)))));
+}))
+ISOLINE_ARM64_MEANING(RorvW, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    return writes(widenedResult(meaning::rotr(lhs, meaning::bitAnd(rhs, build.constant(31, 32)))));
+}))
+ISOLINE_ARM64_MEANING(ClzW, 100, ([](auto& build) {
+    return writes(widenedResult(meaning::leadingZeros(sourceOf(build, 1, 32))));
+}))
+ISOLINE_ARM64_MEANING(RbitW, 68, ([](auto& build) {
+    auto const value = sourceOf(build, 1, 32);
+    auto reversed = meaning::extract(value, 0, 0);
+    for (auto const bit: std::views::iota(1U, 32U))
+        reversed = meaning::concat(reversed, meaning::extract(value, static_cast<uint8_t>(bit), static_cast<uint8_t>(bit)));
+    return writes(widenedResult(reversed));
+}))
+ISOLINE_ARM64_MEANING(CsincW, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, meaning::add(rhs, build.constant(1, 32)))));
+}))
+ISOLINE_ARM64_MEANING(CsinvW, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, meaning::bitNot(rhs))));
+}))
+ISOLINE_ARM64_MEANING(CsnegW, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, meaning::sub(build.constant(0, 32), rhs))));
+}))
+ISOLINE_ARM64_MEANING(UbfmW, 20, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 32);
+    auto const rotation = sourceOf(build, 2, 32);
+    auto const topBit = sourceOf(build, 3, 32);
+    return writes(widenedResult(bitfieldMove(source, rotation, topBit, machine::MeaningOp::Lshr)));
+}))
+ISOLINE_ARM64_MEANING(SbfmW, 20, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 32);
+    auto const rotation = sourceOf(build, 2, 32);
+    auto const topBit = sourceOf(build, 3, 32);
+    return writes(widenedResult(bitfieldMove(source, rotation, topBit, machine::MeaningOp::Ashr)));
+}))
+ISOLINE_ARM64_MEANING(ExtrW, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 32);
+    auto const rhs = sourceOf(build, 2, 32);
+    auto const pair = meaning::concat(lhs, rhs);
+    auto const shifted = meaning::lshr(pair, meaning::zeroExtend(sourceOf(build, 3, 32), 64));
+    return writes(widenedResult(meaning::extract(shifted, 31, 0)));
+}))
+ISOLINE_ARM64_MEANING(AddX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::add(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(SubX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::sub(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AndX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitAnd(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrrX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitOr(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(EorX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitXor(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrnX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitOr(lhs, meaning::bitNot(rhs))));
+}))
+ISOLINE_ARM64_MEANING(AddsX, 40, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const sum = addWithCarry(lhs, rhs, build.constant(0, 1));
+    return setsFlags(widenedResult(sum.result), sum.nzcv);
+}))
+ISOLINE_ARM64_MEANING(SubsX, 40, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const difference = addWithCarry(lhs, meaning::bitNot(rhs), build.constant(1, 1));
+    return setsFlags(widenedResult(difference.result), difference.nzcv);
+}))
+ISOLINE_ARM64_MEANING(AndsX, 16, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const result = meaning::bitAnd(lhs, rhs);
+    return setsFlags(widenedResult(result), logicalFlags(result));
+}))
+ISOLINE_ARM64_MEANING(AddImmediateX, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 64), meaning::mul(sourceOf(build, 3, 64), build.constant(12, 64)));
+    return writes(widenedResult(meaning::add(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(SubImmediateX, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 64), meaning::mul(sourceOf(build, 3, 64), build.constant(12, 64)));
+    return writes(widenedResult(meaning::sub(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AddsImmediateX, 44, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 64), meaning::mul(sourceOf(build, 3, 64), build.constant(12, 64)));
+    auto const sum = addWithCarry(lhs, rhs, build.constant(0, 1));
+    return setsFlags(widenedResult(sum.result), sum.nzcv);
+}))
+ISOLINE_ARM64_MEANING(SubsImmediateX, 44, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = meaning::shl(sourceOf(build, 2, 64), meaning::mul(sourceOf(build, 3, 64), build.constant(12, 64)));
+    auto const difference = addWithCarry(lhs, meaning::bitNot(rhs), build.constant(1, 1));
+    return setsFlags(widenedResult(difference.result), difference.nzcv);
+}))
+ISOLINE_ARM64_MEANING(AndImmediateX, 6, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitAnd(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrrImmediateX, 6, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitOr(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(EorImmediateX, 6, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::bitXor(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AndsImmediateX, 16, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const result = meaning::bitAnd(lhs, rhs);
+    return setsFlags(widenedResult(result), logicalFlags(result));
+}))
+ISOLINE_ARM64_MEANING(AddShiftedX, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    return writes(widenedResult(meaning::add(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(SubShiftedX, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    return writes(widenedResult(meaning::sub(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AndShiftedX, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    return writes(widenedResult(meaning::bitAnd(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(OrrShiftedX, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    return writes(widenedResult(meaning::bitOr(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(EorShiftedX, 24, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    return writes(widenedResult(meaning::bitXor(lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(AddsShiftedX, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    auto const sum = addWithCarry(lhs, rhs, build.constant(0, 1));
+    return setsFlags(widenedResult(sum.result), sum.nzcv);
+}))
+ISOLINE_ARM64_MEANING(SubsShiftedX, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    auto const difference = addWithCarry(lhs, meaning::bitNot(rhs), build.constant(1, 1));
+    return setsFlags(widenedResult(difference.result), difference.nzcv);
+}))
+ISOLINE_ARM64_MEANING(AndsShiftedX, 32, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = shiftedOperand(sourceOf(build, 2, 64), sourceOf(build, 3, 64), sourceOf(build, 4, 64));
+    auto const result = meaning::bitAnd(lhs, rhs);
+    return setsFlags(widenedResult(result), logicalFlags(result));
+}))
+ISOLINE_ARM64_MEANING(MaddX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const addend = sourceOf(build, 3, 64);
+    return writes(widenedResult(meaning::add(addend, meaning::mul(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(MsubX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const addend = sourceOf(build, 3, 64);
+    return writes(widenedResult(meaning::sub(addend, meaning::mul(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(UdivX, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const isZero = meaning::equal(rhs, build.constant(0, 64));
+    return writes(widenedResult(meaning::ifThenElse(isZero, build.constant(0, 64), meaning::unsignedDiv(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(SdivX, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const isZero = meaning::equal(rhs, build.constant(0, 64));
+    return writes(widenedResult(meaning::ifThenElse(isZero, build.constant(0, 64), meaning::signedDiv(lhs, rhs))));
+}))
+ISOLINE_ARM64_MEANING(LslvX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::shl(lhs, meaning::bitAnd(rhs, build.constant(63, 64)))));
+}))
+ISOLINE_ARM64_MEANING(LsrvX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::lshr(lhs, meaning::bitAnd(rhs, build.constant(63, 64)))));
+}))
+ISOLINE_ARM64_MEANING(AsrvX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::ashr(lhs, meaning::bitAnd(rhs, build.constant(63, 64)))));
+}))
+ISOLINE_ARM64_MEANING(RorvX, 8, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    return writes(widenedResult(meaning::rotr(lhs, meaning::bitAnd(rhs, build.constant(63, 64)))));
+}))
+ISOLINE_ARM64_MEANING(ClzX, 196, ([](auto& build) {
+    return writes(widenedResult(meaning::leadingZeros(sourceOf(build, 1, 64))));
+}))
+ISOLINE_ARM64_MEANING(RbitX, 132, ([](auto& build) {
+    auto const value = sourceOf(build, 1, 64);
+    auto reversed = meaning::extract(value, 0, 0);
+    for (auto const bit: std::views::iota(1U, 64U))
+        reversed = meaning::concat(reversed, meaning::extract(value, static_cast<uint8_t>(bit), static_cast<uint8_t>(bit)));
+    return writes(widenedResult(reversed));
+}))
+ISOLINE_ARM64_MEANING(CselX, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, rhs)));
+}))
+ISOLINE_ARM64_MEANING(CsincX, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, meaning::add(rhs, build.constant(1, 64)))));
+}))
+ISOLINE_ARM64_MEANING(CsinvX, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, meaning::bitNot(rhs))));
+}))
+ISOLINE_ARM64_MEANING(CsnegX, 56, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    return writes(widenedResult(meaning::ifThenElse(holds, lhs, meaning::sub(build.constant(0, 64), rhs))));
+}))
+ISOLINE_ARM64_MEANING(UbfmX, 20, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 64);
+    auto const rotation = sourceOf(build, 2, 64);
+    auto const topBit = sourceOf(build, 3, 64);
+    return writes(widenedResult(bitfieldMove(source, rotation, topBit, machine::MeaningOp::Lshr)));
+}))
+ISOLINE_ARM64_MEANING(SbfmX, 20, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 64);
+    auto const rotation = sourceOf(build, 2, 64);
+    auto const topBit = sourceOf(build, 3, 64);
+    return writes(widenedResult(bitfieldMove(source, rotation, topBit, machine::MeaningOp::Ashr)));
+}))
+ISOLINE_ARM64_MEANING(ExtrX, 10, ([](auto& build) {
+    auto const lhs = sourceOf(build, 1, 64);
+    auto const rhs = sourceOf(build, 2, 64);
+    auto const pair = meaning::concat(lhs, rhs);
+    auto const shifted = meaning::lshr(pair, meaning::zeroExtend(sourceOf(build, 3, 64), 128));
+    return writes(widenedResult(meaning::extract(shifted, 63, 0)));
+}))
+ISOLINE_ARM64_MEANING(AdcX, 40, ([](auto& build) {
+    auto const sum = addWithCarry(sourceOf(build, 1, 64), sourceOf(build, 2, 64), carryOf(build.variable(FlagsVariable, 4)));
+    return writes(sum.result);
+}))
+ISOLINE_ARM64_MEANING(SbcX, 40, ([](auto& build) {
+    auto const difference = addWithCarry(sourceOf(build, 1, 64), meaning::bitNot(sourceOf(build, 2, 64)), carryOf(build.variable(FlagsVariable, 4)));
+    return writes(difference.result);
+}))
+ISOLINE_ARM64_MEANING(UmulhX, 8, ([](auto& build) {
+    auto const product = meaning::mul(meaning::zeroExtend(sourceOf(build, 1, 64), 128), meaning::zeroExtend(sourceOf(build, 2, 64), 128));
+    return writes(meaning::extract(product, 127, 64));
+}))
+ISOLINE_ARM64_MEANING(SmulhX, 8, ([](auto& build) {
+    auto const product = meaning::mul(meaning::signExtend(sourceOf(build, 1, 64), 128), meaning::signExtend(sourceOf(build, 2, 64), 128));
+    return writes(meaning::extract(product, 127, 64));
+}))
+// clang-format on
