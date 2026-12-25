@@ -21,6 +21,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/TypedLane.hpp>
 #include <isoline/platform/AlternateStack.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -75,15 +76,18 @@ struct CompiledExecutorConfig
     ///        the guard-page code it runs must rely on; std::nullopt where the store checks explicitly.
     /// @param preparedThreads The alternate signal stacks of the threads that run its code, which a thread
     ///        resuming it must have prepared (isThreadPrepared()); null where no thread needs preparing.
+    /// @param shadowStacks Whether the process runs on a shadow stack (shadowStacks below).
     explicit CompiledExecutorConfig(
         runtime::ExecutionMode mode,
         uint64_t nativeStackBytes = uint64_t { 1 } << 20,
         std::optional<runtime::MemoryLayout> guardPageLayout = std::nullopt,
-        std::shared_ptr<platform::IAlternateStack const> preparedThreads = nullptr) noexcept:
+        std::shared_ptr<platform::IAlternateStack const> preparedThreads = nullptr,
+        platform::ShadowStackEnforcement shadowStacks = platform::ShadowStackEnforcement::Enforced) noexcept:
         mode { mode },
         nativeStackBytes { nativeStackBytes },
         guardPageLayout { guardPageLayout },
-        preparedThreads { std::move(preparedThreads) }
+        preparedThreads { std::move(preparedThreads) },
+        shadowStacks { shadowStacks }
     {
     }
 
@@ -102,7 +106,30 @@ struct CompiledExecutorConfig
     /// them, so compiled code resumed on another thread than the one it suspended on requires that thread
     /// prepared (Engine::prepareThread(), P12 reconciliation item 21); null where no thread needs preparing.
     std::shared_ptr<platform::IAlternateStack const> preparedThreads;
+    /// Whether the process runs on a shadow stack (platform::IShadowStackStatus::enforcement()), as its
+    /// engine probed it once. Off lets x86-64's typed entries skip the shadow-stack pointer's read
+    /// (compiler::ShadowStackSave::Skipped): it reads 0 there, which the slot then holds without it.
+    /// Enforced, the default, reads it on every typed call, which is right in every process. Linux enables a
+    /// thread's shadow stack only as glibc starts it, and every thread it creates then inherits one; turning
+    /// it off later (glibc's permissive mode) is what the trap exit's unwind already allows for.
+    platform::ShadowStackEnforcement shadowStacks;
 };
+
+/// What x86-64's typed entries do with the shadow-stack pointer in a process of @p shadowStacks
+/// (CompiledExecutorConfig::shadowStacks): skip its read where the process runs on no shadow stack, read it
+/// otherwise.
+/// @param shadowStacks Whether the process runs on a shadow stack.
+/// @return The ExecutionState's compiler::ShadowStackSave.
+[[nodiscard]] constexpr compiler::ShadowStackSave shadowStackSaveOf(
+    platform::ShadowStackEnforcement shadowStacks) noexcept
+{
+    switch (shadowStacks)
+    {
+        case platform::ShadowStackEnforcement::Off: return compiler::ShadowStackSave::Skipped;
+        case platform::ShadowStackEnforcement::Enforced: return compiler::ShadowStackSave::Read;
+    }
+    return compiler::ShadowStackSave::Read; // a value no enumerator names: the save that is right anywhere
+}
 
 /// Why a CompiledExecutor could not be created.
 enum class ExecutorError : uint8_t

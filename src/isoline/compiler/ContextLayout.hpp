@@ -76,6 +76,17 @@ struct ResumeTarget
 
 struct InstanceContext;
 
+/// Whether a typed entry reads the shadow-stack pointer into its frame's slot
+/// (ExecutionState::shadowStackSave, x86-64's typed entries; the entry trampoline always reads it).
+enum class ShadowStackSave : uint8_t
+{
+    /// The process runs on no shadow stack: the slot holds 0, which is what rdsspq would read there, without
+    /// rdsspq, which Zen 5 microcodes (about two cycles) even where shadow stacks are off.
+    Skipped,
+    /// It may run on one: rdsspq reads the pointer into the slot, as the trampoline's save does.
+    Read,
+};
+
 /// How many operand words a stub that generated code calls out of line reads from
 /// ExecutionState::stubOperands: memory.copy's (destination memory, source memory, destination, source,
 /// count).
@@ -172,6 +183,13 @@ struct ExecutionState
     /// field of it again after every call and allocation (the safepoint-reload set). After every field before
     /// garbage collection, so that no offset before it moved.
     runtime::GcHeapView const* gcHeap = nullptr;
+    /// Whether x86-64's typed entries read the shadow-stack pointer (ShadowStackSave): Read unless the
+    /// executor knows that the process runs on no shadow stack
+    /// (execution::CompiledExecutorConfig::shadowStacks). Read by default, which is right in every process.
+    /// After every field before it, so that no offset moved.
+    ShadowStackSave shadowStackSave = ShadowStackSave::Read;
+    /// Padding, named so that nothing is laid here unseen: the record ends on a row (ExecutionStateLayout).
+    std::array<uint8_t, 7> shadowStackSavePadding {};
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -453,10 +471,12 @@ enum class ExecutionStateField : uint8_t
     Resume,
     TypedHostFrame,
     GcHeap,
+    ShadowStackSave,
+    ShadowStackSavePadding,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::GcHeap;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::ShadowStackSavePadding;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -758,6 +778,16 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, gcHeap),
       .size = sizeof(decltype(ExecutionState::gcHeap)),
       .alignment = alignof(decltype(ExecutionState::gcHeap)) },
+    { .field = ExecutionStateField::ShadowStackSave,
+      .name = "shadowStackSave",
+      .offset = offsetof(ExecutionState, shadowStackSave),
+      .size = sizeof(decltype(ExecutionState::shadowStackSave)),
+      .alignment = alignof(decltype(ExecutionState::shadowStackSave)) },
+    { .field = ExecutionStateField::ShadowStackSavePadding,
+      .name = "shadowStackSavePadding",
+      .offset = offsetof(ExecutionState, shadowStackSavePadding),
+      .size = sizeof(decltype(ExecutionState::shadowStackSavePadding)),
+      .alignment = alignof(decltype(ExecutionState::shadowStackSavePadding)) },
 });
 
 /// InstanceContext's fields.

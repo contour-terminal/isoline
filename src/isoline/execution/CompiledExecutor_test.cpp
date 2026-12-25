@@ -55,6 +55,7 @@
 #include <isoline/platform/InstructionCache.hpp>
 #include <isoline/platform/JitMemory.hpp>
 #include <isoline/platform/Membarrier.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
@@ -2618,4 +2619,20 @@ TEST_CASE("CompiledExecutor.executionStateStartsACacheLine")
     auto const& state =
         isoline::execution::testing::ExecutorInternals::state(instance.executor(), instance.store());
     CHECK(std::bit_cast<std::uintptr_t>(&state) % isoline::compiler::ExecutionStateAlignment == 0);
+}
+
+TEST_CASE("CompiledExecutor.readsTheShadowStackPointerUnlessTheProcessRunsOnNone")
+{
+    // A typed entry skips rdsspq only where the engine probed no shadow stack; the executor's own default,
+    // which every caller that names none gets, reads it, which is right in every process.
+    using isoline::compiler::ShadowStackSave;
+    using isoline::platform::ShadowStackEnforcement;
+    STATIC_CHECK(isoline::execution::shadowStackSaveOf(ShadowStackEnforcement::Off)
+                 == ShadowStackSave::Skipped);
+    STATIC_CHECK(isoline::execution::shadowStackSaveOf(ShadowStackEnforcement::Enforced)
+                 == ShadowStackSave::Read);
+    CHECK(isoline::execution::CompiledExecutorConfig { isoline::runtime::ExecutionMode::Production }
+              .shadowStacks
+          == ShadowStackEnforcement::Enforced);
+    CHECK(isoline::compiler::ExecutionState {}.shadowStackSave == ShadowStackSave::Read);
 }

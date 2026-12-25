@@ -31,6 +31,7 @@
 #include <isoline/execution/Profiler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/platform/AlternateStack.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -612,6 +613,12 @@ class Engine
         return _alternateStack;
     }
 
+    /// Whether this process runs on a shadow stack, as the engine probed it once at its construction
+    /// (platform::makeSystemShadowStackStatus()): what its compiled stores' typed entries do with the
+    /// shadow-stack pointer (execution::CompiledExecutorConfig::shadowStacks).
+    /// @return The process's enforcement.
+    [[nodiscard]] platform::ShadowStackEnforcement shadowStacks() const noexcept { return _shadowStacks; }
+
     /// What reserves the shared memories of this engine's stores, and those SharedMemory::create() makes for
     /// it unless given another: runtime::ReservedSharedMemoryAllocator over the engine's virtual memory
     /// (EngineConfig::virtualMemory). Every reservation keeps that memory alive, so a shared memory may
@@ -667,6 +674,7 @@ class Engine
     EngineIdentity _identity;                                   ///< _config's identity, computed once.
     std::shared_ptr<platform::IVirtualMemory> _virtualMemory;   ///< The config's, or the system's.
     std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
+    platform::ShadowStackEnforcement _shadowStacks;             ///< The process's, probed once.
     /// Reserves shared memories in _virtualMemory.
     std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedMemoryAllocator;
     /// Keeps its stores' dispatch rows in _virtualMemory between stores.
