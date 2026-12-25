@@ -43,6 +43,7 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/ShufflePatterns.hpp>
+#include <isoline/compiler/arm64/StepRows.hpp>
 #include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -234,6 +235,9 @@ enum class EmitterKind : uint8_t
     VectorShiftImmediate,
     /// A vector sequence (VectorSequences.def), the parameter its VectorSequence.
     VectorSequence,
+    /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
+    /// (StepInterpreter.hpp).
+    Steps,
     /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
     /// CanonicalizeNanDoubles sequence.
     CanonicalizeNanVector,
@@ -425,6 +429,12 @@ namespace emitters
         return Emission { .kind = EmitterKind::VectorSequence, .parameter = std::to_underlying(sequence) };
     }
 
+    /// The steps of @p row (StepRows.def).
+    constexpr Emission steps(StepRowId row) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row) };
+    }
+
     /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
     constexpr Emission atomic(EmitterKind kind, AtomicInstructions instructions) noexcept
     {
@@ -437,6 +447,15 @@ namespace emitters
         return Emission { .kind = kind, .parameter = static_cast<uint8_t>(address) };
     }
 } // namespace emitters
+
+/// @return Whether @p emitter leaves its result a guard-page address (IndexedAddress) that its accesses read:
+/// a
+///         GuardPageAddress row's, or a row of steps that binds one (bindsAddress()).
+[[nodiscard]] constexpr bool leavesGuardPageAddress(Emission const& emitter) noexcept
+{
+    return emitter.kind == EmitterKind::GuardPageAddress
+           || (emitter.kind == EmitterKind::Steps && bindsAddress(static_cast<StepRowId>(emitter.parameter)));
+}
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
 namespace requirements

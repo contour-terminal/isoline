@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/compiler/arm64/StepInterpreter.hpp>
+
+#include <core/Assert.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <ranges>
+#include <span>
+#include <utility>
+
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+namespace
+{
+    using machine::MachineOperand;
+    using machine::Role;
+    using machine::Slot;
+    using machine::Step;
+    using machine::StepKind;
+    using machine::StepOperand;
+    using machine::VirtualRegister;
+
+    /// The Writer's operand role of a register operand's step role.
+    [[nodiscard]] machine::OperandRole operandRoleOf(Role role) noexcept
+    {
+        switch (role)
+        {
+            case Role::Def: return machine::OperandRole::Def;
+            case Role::UseDef: return machine::OperandRole::UseDef;
+            case Role::Early: return machine::OperandRole::Early;
+            case Role::Use:
+            case Role::Value: break;
+        }
+        return machine::OperandRole::Use;
+    }
+
+    /// One row's emission: its slots' registers, created as the step that defines each runs.
+    class StepEmission
+    {
+      public:
+        StepEmission(Writer const& writer, StepInputs const& inputs) noexcept:
+            _writer { writer }, _inputs { inputs }
+        {
+            for (auto const position: std::views::iota(std::size_t { 0 }, inputs.operands.size()))
+            {
+                Require(position < 4);
+                _bindings.registers[std::to_underlying(Slot::Operand0) + position] =
+                    inputs.operands[position];
+            }
+        }
+
+        /// Emits @p step.
+        void emit(Step const& step)
+        {
+            switch (step.kind)
+            {
+                case StepKind::Instruction:
+                    _writer.emit(static_cast<Mnemonic>(step.form), operandsOf(step, 0));
+                    return;
+                case StepKind::Pseudo:
+                    _writer.emit(static_cast<Pseudo>(step.form), operandsOf(step, 0));
+                    return;
+                case StepKind::Trap: {
+                    // Its condition, then its code, then the rest: the order of Pseudo::TrapIf and
+                    // TrapIfSubject.
+                    Require(step.count >= 1);
+                    auto operands = std::array<MachineOperand, machine::MaxStepOperands + 1> {};
+                    operands[0] = operandOf(step.operands[0]);
+                    operands[1] = machine::Immediate { .value = std::to_underlying(step.trap) };
+                    for (auto const position: std::views::iota(std::size_t { 1 }, std::size_t { step.count }))
+                        operands[position + 1] = operandOf(step.operands[position]);
+                    _writer.emitTrap(static_cast<Pseudo>(step.form),
+                                     std::span { operands }.first(step.count + 1U));
+                    return;
+                }
+                case StepKind::Bind: bind(step); return;
+                case StepKind::Constant:
+                case StepKind::Copy:
+                case StepKind::Derive: break;
+            }
+            Require(false); // no arm64 row has a Constant, Copy or Derive step yet
+        }
+
+        /// What the steps left.
+        [[nodiscard]] StepBindings const& bindings() const noexcept { return _bindings; }
+
+      private:
+        /// The register of @p slot: created here where @p role defines it anew, else the one defined before.
+        [[nodiscard]] VirtualRegister registerOf(Slot slot, Role role)
+        {
+            auto& bound = _bindings.registers[std::to_underlying(slot)];
+            if (role == Role::Def || role == Role::Early)
+            {
+                if (!bound.has_value())
+                    bound = created(slot);
+                return *bound;
+            }
+            Require(bound.has_value()); // isWellFormed(): defined before it is read
+            return *bound;
+        }
+
+        /// A new register for @p slot: the result's of its type, or a temporary of the slot's class.
+        [[nodiscard]] VirtualRegister created(Slot slot) const
+        {
+            if (slot == Slot::Result)
+                return _writer.create(machine::registerClassOf(_inputs.resultType),
+                                      machine::valueWidthOf(_inputs.resultType));
+            auto const value = std::to_underlying(slot);
+            if (value >= std::to_underlying(Slot::Vector0))
+                return _writer.createVector();
+            if (value >= std::to_underlying(Slot::Float0))
+                return _writer.create(machine::RegisterClass::Float);
+            Require(value
+                    >= std::to_underlying(Slot::General0)); // an operand is defined before the first step
+            return _writer.create(machine::RegisterClass::General);
+        }
+
+        /// The machine operand of @p operand.
+        [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
+        {
+            switch (operand.slot)
+            {
+                case Slot::Immediate:
+                case Slot::Condition: return machine::Immediate { .value = operand.value };
+                case Slot::InstructionImmediate:
+                    Require(operand.a < _inputs.immediates.size() && operand.b == 0);
+                    return machine::Immediate { .value =
+                                                    static_cast<int64_t>(_inputs.immediates[operand.a]) };
+                case ZeroSlot:
+                    return machine::RegisterOperand { .name = machine::RegisterName::of(
+                                                          physical(GeneralRegister::Zero)),
+                                                      .role = operandRoleOf(operand.role) };
+                case Slot::Memory:
+                case Slot::Pool:
+                case Slot::None: Require(false); return {}; // no arm64 row names one yet
+                default: break;
+            }
+            auto const reg = registerOf(operand.slot, operand.role);
+            switch (operand.role)
+            {
+                case Role::Def: return _writer.def(reg);
+                case Role::UseDef: return _writer.useDef(reg);
+                case Role::Early: return _writer.early(reg);
+                case Role::Use:
+                case Role::Value: break;
+            }
+            return _writer.use(reg);
+        }
+
+        /// The machine operands of @p step's operands from @p first on.
+        [[nodiscard]] std::span<MachineOperand const> operandsOf(Step const& step, std::size_t first)
+        {
+            for (auto const position: std::views::iota(first, std::size_t { step.count }))
+                _operands[position - first] = operandOf(step.operands[position]);
+            return std::span { _operands }.first(step.count - first);
+        }
+
+        /// A Bind step: the result as the guarded address of its base, its index and its offset.
+        void bind(Step const& step)
+        {
+            Require(step.count == 4 && step.operands[0].slot == Slot::Result
+                    && step.operands[3].slot == Slot::InstructionImmediate);
+            auto const offset = step.operands[3].a;
+            Require(offset < _inputs.immediates.size());
+            _bindings.address = IndexedAddress { .base = registerOf(step.operands[1].slot, Role::Use),
+                                                 .index = registerOf(step.operands[2].slot, Role::Use),
+                                                 .offset = _inputs.immediates[offset] };
+        }
+
+        Writer const& _writer;
+        StepInputs const& _inputs;
+        StepBindings _bindings {};
+        std::array<MachineOperand, machine::MaxStepOperands> _operands {};
+    };
+} // namespace
+
+StepBindings emitSteps(Writer const& writer,
+                       std::span<machine::Step const> steps,
+                       machine::Facts facts,
+                       StepInputs const& inputs)
+{
+    auto emission = StepEmission { writer, inputs };
+    for (auto const& step: steps)
+        if (machine::appliesUnder(step, facts))
+            emission.emit(step);
+    return emission.bindings();
+}
+
+} // namespace isoline::compiler::arm64

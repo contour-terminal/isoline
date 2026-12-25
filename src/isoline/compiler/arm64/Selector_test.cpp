@@ -66,6 +66,7 @@ using isoline::compiler::arm64::RowsByOperation;
 using isoline::compiler::arm64::SelectionRow;
 using isoline::compiler::arm64::SelectionRowCount;
 using isoline::compiler::arm64::SelectionTable;
+using isoline::compiler::arm64::StepRowId;
 using isoline::compiler::arm64::VectorSequence;
 using isoline::compiler::arm64::testing::AllFeatures;
 using isoline::compiler::arm64::testing::FrameRewrite;
@@ -431,6 +432,19 @@ std::vector<Example> foldingExamples()
     return result;
 }
 
+/// The instruction forms of a Steps row's steps (StepRows.def), in order; none for another row.
+std::vector<Mnemonic> stepFormsOf(isoline::compiler::arm64::Emission const& emitter)
+{
+    auto forms = std::vector<Mnemonic> {};
+    if (emitter.kind != EmitterKind::Steps)
+        return forms;
+    for (auto const& step:
+         isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
+        if (step.kind == isoline::compiler::machine::StepKind::Instruction)
+            forms.push_back(static_cast<Mnemonic>(step.form));
+    return forms;
+}
+
 /// The names a row of @p kind leaves in its function: each inner list one of whose names must appear.
 std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& row)
 {
@@ -475,6 +489,23 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::SwappedBinary:
         case EmitterKind::ByLaneZero: return { { form } };
         case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
+        case EmitterKind::Steps: {
+            // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
+            // site's or a pseudo's name; a Bind leaves nothing.
+            auto names = std::vector<std::vector<std::string_view>> {};
+            for (auto const& step:
+                 isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
+            {
+                if (!step.when.empty() || !step.unless.empty()
+                    || step.kind == isoline::compiler::machine::StepKind::Bind)
+                    continue;
+                names.push_back(
+                    { step.kind == isoline::compiler::machine::StepKind::Instruction
+                          ? encodingRow(static_cast<Mnemonic>(step.form)).name
+                          : isoline::compiler::arm64::opcodeName(opcodeOf(static_cast<Pseudo>(step.form))) });
+            }
+            return names;
+        }
         case EmitterKind::VectorSequence: {
             // Every step's form, from the sequence's row (a Constant step's MoveConstant).
             auto names = std::vector<std::vector<std::string_view>> {};
@@ -703,6 +734,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
         case EmitterKind::VectorSequence:
             return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
+        case EmitterKind::Steps: return emitters::steps(static_cast<StepRowId>(emitter.parameter));
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
@@ -1266,6 +1298,7 @@ TEST_CASE("Arm64Selector.tableIsComplete")
             for (auto const& step: std::span { sequence.steps.data(), sequence.count })
                 forms.push_back(step.form);
         }
+        std::ranges::copy(stepFormsOf(row.emitter), std::back_inserter(forms));
         auto const fuses = std::ranges::any_of(forms, [](isoline::compiler::arm64::Mnemonic form) {
             return encodingRow(form).fusion == isoline::compiler::arm64::Fusion::RelaxedOnly;
         });
@@ -1511,6 +1544,13 @@ TEST_CASE("Arm64Selector.zeroExtendingOperationsWriteOnlyWRegisters")
             if (row.root != operation)
                 continue;
             ++rows;
+            if (row.emitter.kind == EmitterKind::Steps)
+            {
+                // A row of steps: each instruction step's form.
+                if (!std::ranges::all_of(stepFormsOf(row.emitter), writesW))
+                    return false;
+                continue;
+            }
             if (!writesW(row.emitter.form)
                 || (row.emitter.alternate != Mnemonic::Brk && !writesW(row.emitter.alternate)))
                 return false;

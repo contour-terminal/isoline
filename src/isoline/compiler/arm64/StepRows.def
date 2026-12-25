@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// arm64's rows as steps (#528, machine/Steps.hpp): one row per selection row converted from C++, each a list of
+// steps the step interpreter (StepInterpreter.hpp) maps onto the Writer. Selection.def's rows name them
+// (steps()). isWellFormed() checks each at build time under every combination of the facts it names.
+//
+//   ISOLINE_ARM64_STEP_ROW(Name, step, …)
+//
+// A step is instruction(form, {operands}), pseudo(form, {operands}), trap(form, code, {operands}) (a trap site,
+// its condition first, its code after it) or bind({operands}) (the result as a guarded address: def(Result),
+// its base, its index, its offset), any of them followed by .when(facts…) and .unless(facts…). The operands are
+// def(slot), use(slot), useDef(slot) and early(slot) of a register slot (Result, Operand0 … Operand3,
+// General0 …, Vector0 …) or of Zero (wzr or xzr, read as 0 or written to discard), imm(n), cond(c) and
+// immediateOf(k) (the IR instruction's immediate k). A register is created at the step that defines it.
+//
+// The file has no include guard; each includer defines ISOLINE_ARM64_STEP_ROW.
+//
+// clang-format off
+
+// i32.add of two registers: add w, w, w.
+ISOLINE_ARM64_STEP_ROW(I32Add, instruction(AddW, { def(Result), use(Operand0), use(Operand1) }))
+
+// checkMemoryIndex of a 32-bit memory (runtime::BoundsStrategy::IndexOnly): bound − uxtw(index), the trap taken
+// where the bound is at most the index (ls), a bound of 2^32 bytes included, which no W compare could hold. The
+// offset and size are not compared: they lie within the guard. Under SpectreGuard::Enabled the index is clamped,
+// not the address: a W csel of its own, which zero-extends it, then csdb under SpeculationBarrier::AfterClamp; a
+// misspeculated access reads base + offset, which the guard holds. Its result is the address its accesses read
+// (IndexedAddress): base + uxtw(index) + offset.
+ISOLINE_ARM64_STEP_ROW(CheckMemoryIndex,
+    instruction(SubsExtendedX, { def(Zero), use(Operand2), use(Operand0), imm(UnsignedExtendWord) }),
+    trap(Pseudo::TrapIf, OutOfBoundsMemoryAccess, { cond(LowerOrSame) }),
+    instruction(CselW, { def(General0), use(Operand0), use(Zero), cond(Higher) }).when(SpectreGuard),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    bind({ def(Result), use(Operand1), use(Operand0), immediateOf(1) }).unless(SpectreGuard),
+    bind({ def(Result), use(Operand1), use(General0), immediateOf(1) }).when(SpectreGuard))

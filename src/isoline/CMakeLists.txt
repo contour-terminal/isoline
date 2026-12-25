@@ -943,6 +943,7 @@ if(ISOLINE_TESTING)
         "Arm64Relaxed|300"
         "Arm64Selector"
         "Arm64Simd|900"
+        "Arm64Steps"
         "Arm64TailCall|300"
         "Arm64Target|300"
         "Arm64Trampoline|300"

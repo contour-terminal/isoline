@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The meaning of each arm64 instruction form (#528): what it writes into its destination and into NZCV, as a
+// bit-vector expression (machine/Meaning.hpp) over its operands, named by their position in its encoding row
+// (Encodings.def). One row per Mnemonic with a meaning; the rows grow stage by stage until every form a converted
+// row emits has one.
+//
+//     ISOLINE_ARM64_MEANING(Mnemonic, Nodes, Build)
+//
+// Mnemonic  the Mnemonic enumerator.
+// Nodes     the most nodes its meaning builds.
+// Build     a lambda, in parentheses, from a MeaningBuilder<Nodes>& to its InstructionTerms: writes(result),
+//           setsFlags(result, nzcv), or writesNothing(build). A result is its destination's whole register: 64
+//           bits for a General one (a W form's zero-extended), 128 for a vector. NZCV is 4 bits, N the highest.
+//           Its variables are operandVariableOf(k), the operand at position k (a register's bits, an immediate's
+//           value), and FlagsVariable, NZCV before it.
+//
+// The file has no include guard; each includer defines ISOLINE_ARM64_MEANING.
+
+// add w, w, w: the low words' sum modulo 2^32, zero-extended.
+ISOLINE_ARM64_MEANING(AddW, 6, ([](auto& build) {
+    auto const sum = meaning::add(meaning::extract(build.variable(operandVariableOf(1), 64), 31, 0),
+                                  meaning::extract(build.variable(operandVariableOf(2), 64), 31, 0));
+    return writes(meaning::zeroExtend(sum, 64));
+}))
+
+// subs x, x, w|x, <extend>: the first source less the second extended by its option, and the flags of the
+// subtraction (C set where it does not borrow).
+ISOLINE_ARM64_MEANING(SubsExtendedX, 64, ([](auto& build) {
+    auto const lhs = build.variable(operandVariableOf(1), 64);
+    auto const rhs = extendedOperand(build, build.variable(operandVariableOf(2), 64),
+                                     build.variable(operandVariableOf(3), 3));
+    auto const difference = meaning::sub(lhs, rhs);
+    return setsFlags(difference, subtractionFlags(build, lhs, rhs, difference));
+}))
+
+// csel w, w, w, <cond>: the first source's low word where the condition holds of NZCV, else the second's,
+// zero-extended.
+ISOLINE_ARM64_MEANING(CselW, 48, ([](auto& build) {
+    auto const holds = conditionHolds(build, build.variable(operandVariableOf(3), 4), build.variable(FlagsVariable, 4));
+    auto const selected = meaning::ifThenElse(holds,
+                                              meaning::extract(build.variable(operandVariableOf(1), 64), 31, 0),
+                                              meaning::extract(build.variable(operandVariableOf(2), 64), 31, 0));
+    return writes(meaning::zeroExtend(selected, 64));
+}))
+
+// csdb: a barrier to speculation, which writes nothing.
+ISOLINE_ARM64_MEANING(Csdb, 1, ([](auto& build) { return writesNothing(build); }))
+
+// cmeq v.16b, v.16b, v.16b: per byte, all ones where the sources' bytes are equal, else zero.
+ISOLINE_ARM64_MEANING(CmeqSixteenBytes, 97, ([](auto& build) {
+    auto const lhs = build.variable(operandVariableOf(1), 128);
+    auto const rhs = build.variable(operandVariableOf(2), 128);
+    auto const laneOf = [&](unsigned lane) {
+        auto const high = static_cast<uint8_t>((lane * 8) + 7);
+        auto const low = static_cast<uint8_t>(lane * 8);
+        return meaning::signExtend(meaning::equal(meaning::extract(lhs, high, low), meaning::extract(rhs, high, low)), 8);
+    };
+    auto result = laneOf(15);
+    for (auto const lane: std::views::iota(0U, 15U) | std::views::reverse)
+        result = meaning::concat(result, laneOf(lane));
+    return writes(result);
+}))
+
+// not v.16b, v.16b (mvn): the source's complement.
+ISOLINE_ARM64_MEANING(NotSixteenBytes, 2, ([](auto& build) {
+    return writes(meaning::bitNot(build.variable(operandVariableOf(1), 128)));
+}))
