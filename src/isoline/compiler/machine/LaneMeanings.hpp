@@ -9,9 +9,11 @@
 
 #include <core/Assert.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
+#include <span>
 
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
@@ -307,6 +309,115 @@ template <std::size_t N>
 {
     auto const offset = shl(zeroExtend(index, value.width), value.builder->constant(3, value.width));
     return extract(lshr(value, offset), 7, 0);
+}
+
+// The lane-index predicates of i8x16.shuffle (#537): what a shuffle pattern's row guarantees of a shuffle's
+// sixteen lane indices, each below 32 (0 to 15 the first operand's bytes, 16 to 31 the second's), held as one
+// 128-bit value, index i in byte i.
+
+/// @return The 128-bit constant of @p low and @p high.
+template <std::size_t N>
+[[nodiscard]] constexpr MeaningTerm<N> constant128(MeaningBuilder<N>& build, uint64_t low, uint64_t high)
+{
+    return concat(build.constant(high, 64), build.constant(low, 64));
+}
+
+/// @return The 128-bit constant of @p byte in every byte.
+template <std::size_t N>
+[[nodiscard]] constexpr MeaningTerm<N> everyByte(MeaningBuilder<N>& build, uint8_t byte)
+{
+    constexpr auto Bytes = uint64_t { 0x0101'0101'0101'0101 };
+    return constant128(build, Bytes * byte, Bytes * byte);
+}
+
+/// @return The 128-bit constant whose byte i is i: the identity's indices.
+template <std::size_t N>
+[[nodiscard]] constexpr MeaningTerm<N> byteRamp(MeaningBuilder<N>& build)
+{
+    return constant128(build, 0x0706'0504'0302'0100, 0x0F0E'0D0C'0B0A'0908);
+}
+
+/// 1 where every lane of @p indices, @p laneBytes wide, is a whole lane of an operand: its first index a
+/// multiple of @p laneBytes, the others the next ones.
+/// @param laneBytes 1, 2, 4 or 8.
+/// @return Its term, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr MeaningTerm<N> isWholeLanes(MeaningTerm<N> indices, unsigned laneBytes)
+{
+    Require(laneBytes >= 1 && laneBytes <= 8);
+    auto& build = *indices.builder;
+    if (laneBytes == 1)
+        return build.constant(1, 1);
+    // Per 64-bit half, alike in both: each lane's first byte, a first byte copied to its lane's bytes (a
+    // multiplier, whose products stay in their lanes), each byte's place in its lane, and the bits of a
+    // lane's first index below its width.
+    auto heads = uint64_t { 0 };
+    auto spread = uint64_t { 0 };
+    auto offsets = uint64_t { 0 };
+    auto alignment = uint64_t { 0 };
+    for (auto const byte: std::views::iota(0U, 8U))
+    {
+        if (byte % laneBytes == 0)
+        {
+            heads |= uint64_t { 0xFF } << (8U * byte);
+            alignment |= uint64_t { laneBytes - 1U } << (8U * byte);
+        }
+        if (byte < laneBytes)
+            spread |= uint64_t { 1 } << (8U * byte);
+        offsets |= uint64_t { byte % laneBytes } << (8U * byte);
+    }
+    auto const runs =
+        add(mul(bitAnd(indices, constant128(build, heads, heads)), constant128(build, spread, 0)),
+            constant128(build, offsets, offsets));
+    auto const aligned =
+        equal(bitAnd(indices, constant128(build, alignment, alignment)), build.constant(0, 128));
+    return bitAnd(equal(indices, runs), aligned);
+}
+
+/// 1 where the indices of the bytes @p bytes selects (bit i byte i) all name one operand.
+/// @return Its term, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr MeaningTerm<N> isOneOperand(MeaningTerm<N> indices, uint16_t bytes = 0xFFFF)
+{
+    auto& build = *indices.builder;
+    auto low = uint64_t { 0 };
+    auto high = uint64_t { 0 };
+    for (auto const byte: std::views::iota(0U, 16U))
+        if (((bytes >> byte) & 1U) != 0)
+            (byte < 8 ? low : high) |= uint64_t { 0x10 } << (8U * (byte % 8U));
+    auto const operandBits = bitAnd(indices, constant128(build, low, high));
+    return bitOr(equal(operandBits, build.constant(0, 128)),
+                 equal(operandBits, constant128(build, low, high)));
+}
+
+/// 1 where @p indices are consecutive modulo 32, from their first (an ext or a palignr of the two operands,
+/// either first), or consecutive modulo 16 within one operand (of one operand with itself).
+/// @return Its term, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr MeaningTerm<N> isConsecutive(MeaningTerm<N> indices)
+{
+    auto& build = *indices.builder;
+    auto const first = mul(bitAnd(indices, constant128(build, 0xFF, 0)), everyByte(build, 1));
+    auto const counted = add(first, byteRamp(build));
+    auto const acrossTwo = equal(bitAnd(counted, everyByte(build, 0x1F)), indices);
+    auto const withinOne = equal(
+        bitOr(bitAnd(counted, everyByte(build, 0x0F)), bitAnd(indices, everyByte(build, 0x10))), indices);
+    return bitOr(acrossTwo, bitAnd(withinOne, isOneOperand(indices)));
+}
+
+/// 1 where @p indices are one of @p candidates.
+/// @param candidates Index vectors, each its low and high 64 bits.
+/// @return Its term, 1 bit.
+template <std::size_t N, std::size_t Count>
+[[nodiscard]] constexpr MeaningTerm<N> isOneOf(MeaningTerm<N> indices,
+                                               std::array<std::array<uint64_t, 2>, Count> const& candidates,
+                                               std::size_t count)
+{
+    auto& build = *indices.builder;
+    auto holds = build.constant(0, 1);
+    for (auto const& candidate: std::span(candidates).first(count))
+        holds = bitOr(holds, equal(indices, constant128(build, candidate[0], candidate[1])));
+    return holds;
 }
 
 } // namespace isoline::compiler::machine::meaning

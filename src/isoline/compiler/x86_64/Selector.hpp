@@ -32,12 +32,14 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/StubRows.hpp>
 #include <isoline/compiler/x86_64/VectorChoices.hpp>
@@ -133,9 +135,14 @@ inline constexpr auto PatternGuaranteeNodes = std::size_t { 8 };
 /// (intermediate::operationVariableOf(k)).
 using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
 
+[[nodiscard]] constexpr PatternGuarantee rotateGuaranteeOf(Pattern pattern);
+
 /// What @p pattern guarantees of the operands of an instruction it matches, as far as a meaning over their
 /// values states it: RhsConst32's immediate fits a sign-extended 32-bit one, RhsNonZeroConst's divisor is
-/// nonzero, HighRhsConst8's fourth operand fits a sign-extended 8-bit immediate.
+/// nonzero, HighRhsConst8's fourth operand fits a sign-extended 8-bit immediate; a rotate pattern's shift
+/// counts (variable 0 its shl's, 1 its shr_u's, #537) sum to its lanes' width, each taken modulo it
+/// (rotateGuaranteeOf()). BitwiseTree3 and DotAccumulate guarantee nothing of their operands' values: what
+/// they fuse is an identity of every value, X86_64Selector.fusionGuaranteesHold's.
 /// @param pattern The pattern.
 /// @param type The type of the instruction's first operand, which RhsConst32 reads its constant at (an I32
 ///             operation's any constant fits, its form 32 bits wide), and of RhsNonZeroConst's divisor.
@@ -161,6 +168,8 @@ using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
             return build.finish(meaning::bitNot(meaning::equal(divisor, build.constant(0, divisor.width))));
         }
         case Pattern::HighRhsConst8: return build.finish(fitsSignExtended(3, 8));
+        case Pattern::RotateWordsByConstant:
+        case Pattern::RotateQuadwordsByConstant: return rotateGuaranteeOf(pattern);
         default: return std::nullopt;
     }
 }
@@ -185,6 +194,110 @@ inline constexpr auto VectorRotateTable = std::to_array<VectorRotateRow>({
       .shiftRight = intermediate::Operation::I64x2ShrU,
       .width = 64 },
 });
+
+/// What a rotate pattern guarantees (#537): its shifts' constant counts, variable 0 the shl's and 1 the
+/// shr_u's (32 bits each, as the shifts' meanings read them), sum to its row's lane width, each taken modulo
+/// the width, as the selector matches them: or(shl(x, c), shr_u(x, d)) is then a rotate left by c.
+/// @param pattern RotateWordsByConstant or RotateQuadwordsByConstant.
+/// @return The guarantee.
+[[nodiscard]] constexpr PatternGuarantee rotateGuaranteeOf(Pattern pattern)
+{
+    namespace meaning = machine::meaning;
+    auto const row = std::ranges::find(VectorRotateTable, pattern, &VectorRotateRow::pattern);
+    Require(row != VectorRotateTable.end());
+    auto build = machine::MeaningBuilder<PatternGuaranteeNodes> {};
+    auto const mask = build.constant(row->width - 1U, 32);
+    auto const sum = meaning::add(meaning::bitAnd(build.variable(0, 32), mask),
+                                  meaning::bitAnd(build.variable(1, 32), mask));
+    return build.finish(meaning::equal(sum, build.constant(row->width, 32)));
+}
+
+/// The most nodes a shuffle pattern's guarantee builds.
+inline constexpr auto ShuffleGuaranteeNodes = std::size_t { 96 };
+
+/// What a shuffle pattern's row guarantees of a shuffle it matches (#537), as a 1-bit meaning: variable 0 is
+/// its sixteen lane indices, index i in byte i (the shuffle's ShuffleLane immediates, as its meaning reads
+/// them).
+using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
+
+/// What @p pattern's row (ShufflePatterns.def) guarantees of the lane indices of a shuffle it matches,
+/// exactly: where it holds the row matches. A row of no parameter is one of its index vectors for the operand
+/// orders (ShufflePatterns.hpp's generator); pshufd's (and shufps's halves) whole doublewords of one operand;
+/// pshuflw's and pshufhw's whole words of one operand, the other half kept and the shuffled one's words its
+/// own; palignr's consecutive indices from a byte that is no operand's first; pblendw's each word its own of
+/// either operand; pshufb's of one operand; the rest every shuffle.
+/// @param pattern The row.
+/// @return Its guarantee.
+[[nodiscard]] constexpr ShuffleGuarantee shuffleGuaranteeOf(ShufflePattern pattern)
+{
+    namespace meaning = machine::meaning;
+    auto const& row = ShufflePatternTable[std::to_underlying(pattern)];
+    auto build = machine::MeaningBuilder<ShuffleGuaranteeNodes> {};
+    auto const indices = build.variable(0, 128);
+    auto const nibbles = [&](uint64_t low, uint64_t high) {
+        return meaning::bitAnd(indices, meaning::constant128(build, low, high));
+    };
+    constexpr auto LowNibbles = uint64_t { 0x0F0F'0F0F'0F0F'0F0F };
+    constexpr auto HalfBits = uint64_t { 0x0808'0808'0808'0808 };
+    switch (row.shape)
+    {
+        case ShuffleShape::Copy:
+        case ShuffleShape::UnpackLow:
+        case ShuffleShape::UnpackHigh:
+        case ShuffleShape::MoveLow: {
+            auto candidates = std::array<std::array<uint64_t, 2>, 4> {};
+            auto count = std::size_t { 0 };
+            for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
+                for (auto const second: { uint8_t { 0 }, uint8_t { 1 } })
+                    if (auto const lanes = detail::lanesOf(row, first, second, 0))
+                    {
+                        auto candidate = std::array<uint64_t, 2> {};
+                        for (auto const byte: std::views::iota(0U, 16U))
+                            candidate[byte / 8] |= uint64_t { (*lanes)[byte] } << (8U * (byte % 8U));
+                        candidates[count++] = candidate;
+                    }
+            return build.finish(meaning::isOneOf(indices, candidates, count));
+        }
+        case ShuffleShape::ShuffleDoublewords:
+            return build.finish(
+                meaning::bitAnd(meaning::isWholeLanes(indices, 4), meaning::isOneOperand(indices)));
+        case ShuffleShape::ShuffleSingles:
+            return build.finish(meaning::bitAnd(meaning::isWholeLanes(indices, 4),
+                                                meaning::bitAnd(meaning::isOneOperand(indices, 0x00FF),
+                                                                meaning::isOneOperand(indices, 0xFF00))));
+        case ShuffleShape::ShuffleLowWords:
+        case ShuffleShape::ShuffleHighWords: {
+            // The kept half's words its own (bytes 8–15 of pshuflw's, 0–7 of pshufhw's), the shuffled half's
+            // indices in that half of the operand (bit 3 clear for pshuflw's, set for pshufhw's).
+            auto const isLow = row.shape == ShuffleShape::ShuffleLowWords;
+            auto const kept = isLow ? meaning::equal(nibbles(0, LowNibbles),
+                                                     meaning::constant128(build, 0, 0x0F0E'0D0C'0B0A'0908))
+                                    : meaning::equal(nibbles(LowNibbles, 0),
+                                                     meaning::constant128(build, 0x0706'0504'0302'0100, 0));
+            auto const shuffled =
+                isLow ? meaning::equal(nibbles(HalfBits, 0), build.constant(0, 128))
+                      : meaning::equal(nibbles(0, HalfBits), meaning::constant128(build, 0, HalfBits));
+            return build.finish(meaning::bitAnd(
+                meaning::bitAnd(meaning::isWholeLanes(indices, 2), meaning::isOneOperand(indices)),
+                meaning::bitAnd(kept, shuffled)));
+        }
+        case ShuffleShape::AlignRight: {
+            auto const offset = meaning::extract(indices, 3, 0);
+            return build.finish(
+                meaning::bitAnd(meaning::isConsecutive(indices),
+                                meaning::bitNot(meaning::equal(offset, build.constant(0, 4)))));
+        }
+        case ShuffleShape::BlendWords:
+            return build.finish(
+                meaning::bitAnd(meaning::isWholeLanes(indices, 2),
+                                meaning::equal(nibbles(LowNibbles, LowNibbles), meaning::byteRamp(build))));
+        case ShuffleShape::TableOne: return build.finish(meaning::isOneOperand(indices));
+        case ShuffleShape::TableTwo:
+        case ShuffleShape::PermuteTwo:
+        case ShuffleShape::Words: break;
+    }
+    return build.finish(build.constant(1, 1));
+}
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
