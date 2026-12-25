@@ -1438,7 +1438,8 @@ load before it, takes a bounds check of its own, where loads from one address sh
 share, and the class's weight. Every lowering sequence of the selector (`x86_64::Sequence`) names the probe that
 measures it (`Hostile.everyLoweringSequenceHasAWeightProbe`, complete by a `static_assert`), so a sequence added
 without one fails the build rather than reserving as Plain unmeasured, and the probe it names selects it
-(`Hostile.everyWeightProbeReachesItsSequences`); the bit counts' sequences outweighed Plain, so they are a class
+(`Hostile.everyWeightProbeReachesItsSequences`), as it selects the step rows (#528) of the sequences that became
+steps, each named with its sequence's probe in `StepRowProbes`; the bit counts' sequences outweighed Plain, so they are a class
 of their own. An opcode's class is its `CompileWeightOpcodes` row, or else its immediate's
 (`CompileWeightImmediates`): a load or a store is a memory access, a numeric, local, global, branch or constant
 Plain; an opcode the compiler compiles whose immediate names a function, a table, a segment, a memory, a type or a
