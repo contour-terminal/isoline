@@ -1522,22 +1522,6 @@ static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidt
 /// The forms of an access of @p size bytes (Require: 1, 2, 4 or 8).
 [[nodiscard]] AtomicWidthRow const& atomicWidthOf(uint64_t size) noexcept;
 
-/// An atomic store (D3): xchg of a copy of @p value into @p access, whose implicit lock orders it.
-/// @param access The access's memory operand.
-/// @param size The bytes it writes.
-void atomicStore(Writer const& writer,
-                 machine::MachineOperand const& access,
-                 machine::VirtualRegister value,
-                 uint64_t size);
-
-/// An atomic read-modify-write @p operation of @p size bytes at @p access with @p value, by its
-/// AtomicReadModifyWriteTable row: what the bytes held, zero-extended, in a new register.
-[[nodiscard]] machine::VirtualRegister atomicReadModifyWrite(Writer const& writer,
-                                                             machine::MachineOperand const& access,
-                                                             machine::VirtualRegister value,
-                                                             binary::AtomicOperation operation,
-                                                             uint64_t size);
-
 /// The form in memory of read-modify-write @p operation (AtomicReadModifyWriteRow's unused, unusedImmediate,
 /// plain or plainImmediate column).
 /// @param operation The read-modify-write: one of Add to Exchange.
@@ -1550,15 +1534,6 @@ void atomicStore(Writer const& writer,
                                       InMemoryOperand operand,
                                       uint64_t size) noexcept;
 
-/// An add, sub, and, or or xor in memory whose result nothing reads, of a register (inMemoryFormOf(),
-/// Require: it has one): an atomic's lock form, or an unshared memory's load, operation and store folded.
-void readModifyWriteInMemory(Writer const& writer,
-                             machine::MachineOperand const& access,
-                             machine::VirtualRegister value,
-                             binary::AtomicOperation operation,
-                             uint64_t size,
-                             Locking locking);
-
 /// The imm8 that stands for the constant @p value in an access of @p size bytes: its low byte for a byte
 /// access, whose imm8 is the whole operand; for a wider one the value wrapped to the width, where
 /// sign-extending a byte gives it back.
@@ -1566,24 +1541,6 @@ void readModifyWriteInMemory(Writer const& writer,
 /// @param size The access's bytes: 1, 2, 4 or 8.
 /// @return The imm8, sign-extended; none where the value needs more.
 [[nodiscard]] std::optional<int64_t> inMemoryImmediateOf(uint64_t value, uint64_t size) noexcept;
-
-/// readModifyWriteInMemory() of a constant, as an imm8.
-/// @param operand The imm8, inMemoryImmediateOf()'s.
-void readModifyWriteInMemoryImmediate(Writer const& writer,
-                                      machine::MachineOperand const& access,
-                                      int64_t operand,
-                                      binary::AtomicOperation operation,
-                                      uint64_t size,
-                                      Locking locking);
-
-/// An atomic compare-exchange of @p size bytes at @p access: lock cmpxchg of @p replacement with @p expected
-/// wrapped to the width into rax (Review Focus 4), which then holds what the bytes held, zero-extended: the
-/// result, moved out of rax into a new register.
-[[nodiscard]] machine::VirtualRegister atomicCompareExchange(Writer const& writer,
-                                                             machine::MachineOperand const& access,
-                                                             machine::VirtualRegister expected,
-                                                             machine::VirtualRegister replacement,
-                                                             uint64_t size);
 
 /// Pseudo::AtomicLoop: the operation of its AtomicReadModifyWriteRow on a copy of what rax holds and the
 /// operand, then lock cmpxchg of the copy, again while another agent wrote the bytes since rax was read (the

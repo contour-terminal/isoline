@@ -85,11 +85,6 @@ arm64:TypeId
 x86_64:AllocateArray
 x86_64:AllocateStruct
 x86_64:ArrayLength
-x86_64:AtomicCompareExchange
-x86_64:AtomicReadModifyWrite
-x86_64:AtomicStore
-x86_64:AtomicUnusedReadModifyWrite
-x86_64:AtomicUnusedReadModifyWriteImmediate
 x86_64:Branch
 x86_64:BranchCompare
 x86_64:BulkArray
@@ -105,7 +100,6 @@ x86_64:CopyMemory
 x86_64:CountdownPastEntry
 x86_64:EnterFrame
 x86_64:EnterFrameAtEntry
-x86_64:Fence
 x86_64:FillMemory
 x86_64:HeapBase
 x86_64:I31Get
@@ -137,8 +131,6 @@ x86_64:SharedFillMemory
 x86_64:StoreContext
 x86_64:StoreField
 x86_64:StoreGlobal
-x86_64:StoreReadModifyWrite
-x86_64:StoreReadModifyWriteImmediate
 x86_64:StoreTableElement
 x86_64:Switch
 x86_64:TableSize

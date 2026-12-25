@@ -35,8 +35,23 @@ namespace
     /// The largest displacement x86-64 encodes.
     constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
 
-    /// The most explicit operands an instruction step passes to the Writer.
-    constexpr auto MaxInstructionOperands = machine::MaxStepOperands;
+    /// The most explicit operands an instruction step passes to the Writer: one more than a step holds, of an
+    /// immediate pair spread into two (ImmediateTransform::Pair).
+    constexpr auto MaxInstructionOperands = machine::MaxStepOperands + 1;
+
+    /// The Writer's operand role of a step operand's @p role, a register's.
+    [[nodiscard]] constexpr machine::OperandRole operandRoleOf(Role role) noexcept
+    {
+        switch (role)
+        {
+            case Role::Def: return machine::OperandRole::Def;
+            case Role::UseDef: return machine::OperandRole::UseDef;
+            case Role::Early: return machine::OperandRole::Early;
+            case Role::Use:
+            case Role::Value: break;
+        }
+        return machine::OperandRole::Use;
+    }
 
     /// Interprets one row's steps: its slots' registers as the steps bind them.
     class StepRun
@@ -174,6 +189,8 @@ namespace
         /// The Mnemonic @p form names: its own, or the selection row's (RowFormValue, RowAlternateValue).
         [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
         {
+            if (form >= ChosenFormFirst && form < ChosenFormFirst + ChosenFormCount)
+                return _inputs.chosen[form - ChosenFormFirst];
             return machine::resolveRowForm(form, _inputs.form, _inputs.alternate);
         }
 
@@ -218,6 +235,7 @@ namespace
                     return (countMask + 1 - (value & countMask)) & countMask;
                 case ImmediateTransform::WordOfLane: return (value % 16) / 2;
                 case ImmediateTransform::TimesPointer: return value * sizeof(void*);
+                case ImmediateTransform::Pair: break; // emitForm() spreads it into two operands
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -281,6 +299,10 @@ namespace
         /// The machine operand of @p operand, creating the register of a definition.
         [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
         {
+            if (operand.slot == Slot::Physical)
+                return machine::RegisterOperand { .name = machine::RegisterName::of(
+                                                      physical(static_cast<Gpr>(operand.value))),
+                                                  .role = operandRoleOf(operand.role) };
             switch (operand.role)
             {
                 case Role::Def:
@@ -358,9 +380,22 @@ namespace
         void emitForm(Form form, std::span<StepOperand const> operands)
         {
             auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
-            for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
-                machineOperands[position] = operandOf(operands[position]);
-            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(operands.size()));
+            auto count = std::size_t { 0 };
+            for (auto const& operand: operands)
+            {
+                if (operand.slot == Slot::InstructionImmediate
+                    && static_cast<ImmediateTransform>(operand.b) == ImmediateTransform::Pair)
+                {
+                    // At most one pair per step: a step's operands and the pair's second fit the array.
+                    Require(count + 2 <= MaxInstructionOperands);
+                    machineOperands[count++] = immediate(static_cast<int64_t>(sourceOf(operand.a)));
+                    machineOperands[count++] =
+                        immediate(static_cast<int64_t>(sourceOf(static_cast<uint8_t>(operand.value))));
+                    continue;
+                }
+                machineOperands[count++] = operandOf(operand);
+            }
+            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(count));
         }
 
         /// The condition a Condition operand's @p value names: its own, the selection row's, or the folded

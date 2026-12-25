@@ -1159,4 +1159,51 @@ ISOLINE_X86_64_STEP_ROW(MemoryBound,
     instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
     instruction(Mnemonic::Mov64RM, { def(Result), memory(General1, None, 1, fixedDisplacement(FixedOffset::MemoryViewBytes)) }))
 
+// Atomics (#539), the C++11 sequentially consistent mapping (V8's, SpiderMonkey's, Cranelift's). Each form is the
+// instruction's choice (the selector's FormChoice), by the access's width (AtomicWidthTable) and the operation's
+// lowering (AtomicReadModifyWriteTable). An atomic store: xchg of a copy of the value (mov r32 or r64, the row's
+// alternate), whose implicit lock orders it.
+ISOLINE_X86_64_STEP_ROW(AtomicStore,
+    rowAlternate({ def(General0), use(Operand1) }),
+    rowForm({ operandAccess(0), useDef(General0) }))
+
+// An atomic read-modify-write [memory, size, operation]: under AtomicLoops what the bytes hold, zero-extended (the
+// width's load, the row's form), then the loop (Pseudo::AtomicLoop, expanded after allocation) of the operation on
+// it and the operand; else lock xadd or xchg (the form) of a copy (the alternate) of the operand, negated first
+// (chosen form 0, neg) where OperandNegated, and a narrow access's result wrapped to its width (chosen form 1).
+ISOLINE_X86_64_STEP_ROW(AtomicReadModifyWrite,
+    rowForm({ def(Result), operandAccess(0) }, Facts { AtomicLoops }),
+    pseudo(Pseudo::AtomicLoop, { immediatePair(2, 1), operandAccess(0), use(Operand1), useDef(Result), early(General1) },
+           Facts { AtomicLoops }),
+    rowAlternate({ def(General0), use(Operand1) }, {}, Facts { AtomicLoops }),
+    chosenForm(0, { useDef(General0) }, Facts { OperandNegated }, Facts { AtomicLoops }),
+    rowForm({ operandAccess(0), useDef(General0) }, {}, Facts { AtomicLoops }),
+    chosenForm(1, { def(Result), use(General0) }, Facts { AccessIsNarrow }, Facts { AtomicLoops }),
+    alias(Result, General0, {}, Facts { AtomicLoops, AccessIsNarrow }))
+
+// An atomic compare-exchange [memory, size]: the expected value wrapped to the width (the alternate) straight into
+// rax, which a narrow cmpxchg compares and reloads only the low bytes of; lock cmpxchg (the form) of the
+// replacement; then rax, zero-extended either way, moved out whole into the result.
+ISOLINE_X86_64_STEP_ROW(AtomicCompareExchange,
+    rowAlternate({ physicalRegister(Gpr::Rax, Role::Def), use(Operand1) }),
+    rowForm({ operandAccess(0), use(Operand2), physicalRegister(Gpr::Rax, Role::UseDef) }),
+    instruction(Mnemonic::Mov64RR, { def(Result), physicalRegister(Gpr::Rax, Role::Use) }))
+
+// A read-modify-write in memory whose result nothing reads (the form, inMemoryFormOf()'s): an atomic's lock form
+// of its operand or of its constant as an imm8 (inMemoryImmediateOf(), the row's constant operand), and an
+// unshared memory's load, add, sub, and, or or xor and store folded (StoredReadModifyWrite, its operand the
+// folded operation's second, the pattern's operand 1) without the lock.
+ISOLINE_X86_64_STEP_ROW(AtomicUnusedReadModifyWrite,
+    rowForm({ operandAccess(0), use(Operand1) }))
+ISOLINE_X86_64_STEP_ROW(AtomicUnusedReadModifyWriteImmediate,
+    rowForm({ operandAccess(0), constantOperand() }))
+ISOLINE_X86_64_STEP_ROW(StoredReadModifyWrite,
+    rowForm({ operandAccess(0), use(Operand1) }))
+ISOLINE_X86_64_STEP_ROW(StoredReadModifyWriteImmediate,
+    rowForm({ operandAccess(0), constantOperand() }))
+
+// atomic.fence: mfence.
+ISOLINE_X86_64_STEP_ROW(Fence,
+    instruction(Mnemonic::Mfence, {}))
+
 // clang-format on

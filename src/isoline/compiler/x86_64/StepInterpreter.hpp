@@ -150,6 +150,10 @@ enum class ImmediateTransform : uint8_t
     /// The immediate times a pointer's bytes: the offset of entry k of a table of pointers (the instance
     /// context's memories, tables, globals).
     TimesPointer,
+    /// Not one immediate but two, spread into two operands of the step's form: the immediate, then the one
+    /// the operand's `value` names (immediatePair(); a pseudo-instruction of more operands than a step
+    /// holds).
+    Pair,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -302,6 +306,15 @@ inline constexpr auto FoldedConditionValue = int32_t { -2 };
 static_assert(MnemonicCount < machine::RowFormFirstValue,
               "a Mnemonic must not take the values that name a selection row's forms");
 
+/// The forms beyond the selection row's two that the instruction chooses (StepInputs::chosen, the selector's
+/// FormChoice): a step's form ChosenFormFirst + k names the chosen form k.
+inline constexpr auto ChosenFormFirst = uint16_t { 0xFFF0 };
+
+/// How many forms an instruction may choose beyond the selection row's two.
+inline constexpr auto ChosenFormCount = std::size_t { 2 };
+
+static_assert(MnemonicCount < ChosenFormFirst, "a Mnemonic must not take the values that name a chosen form");
+
 /// The rows that are steps, one per row of StepRows.def.
 enum class StepRowId : uint8_t
 {
@@ -399,6 +412,20 @@ namespace rowSteps
     [[nodiscard]] constexpr StepOperand use(Slot slot) noexcept
     {
         return { .slot = slot, .role = Role::Use };
+    }
+
+    /// @p slot, defined before the step reads its uses (an early clobber).
+    [[nodiscard]] constexpr StepOperand early(Slot slot) noexcept
+    {
+        return { .slot = slot, .role = Role::Early };
+    }
+
+    /// The physical register @p reg, in @p role: one the step names itself, outside the allocator's.
+    [[nodiscard]] constexpr StepOperand physicalRegister(Gpr reg, Role role) noexcept
+    {
+        return { .slot = Slot::Physical,
+                 .role = role,
+                 .value = static_cast<int32_t>(std::to_underlying(reg)) };
     }
 
     /// @p slot, read and written (a two-address form's).
@@ -537,6 +564,28 @@ namespace rowSteps
     [[nodiscard]] constexpr Step alias(Slot slot, Slot from, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Bind, 0, { def(slot), use(from) }, when, unless);
+    }
+
+    /// The instruction's immediates @p first and @p second, spread into two operands of the step's form
+    /// (ImmediateTransform::Pair).
+    [[nodiscard]] constexpr StepOperand immediatePair(uint8_t first, uint8_t second) noexcept
+    {
+        return { .slot = Slot::InstructionImmediate,
+                 .role = Role::Value,
+                 .a = first,
+                 .b = std::to_underlying(ImmediateTransform::Pair),
+                 .value = second };
+    }
+
+    /// The instruction's chosen form @p which (StepInputs::chosen) of @p operands, in its encoding row's
+    /// order.
+    [[nodiscard]] constexpr Step chosenForm(uint8_t which,
+                                            std::initializer_list<StepOperand> operands,
+                                            Facts when = {},
+                                            Facts unless = {}) noexcept
+    {
+        return stepOf(
+            StepKind::Instruction, static_cast<uint16_t>(ChosenFormFirst + which), operands, when, unless);
     }
 
     /// The instruction @p form of @p operands, in its encoding row's order.
@@ -732,7 +781,15 @@ namespace rowSteps
 
 /// The rows whose instruction has no result (machine::RowResult::None): checks that only trap.
 inline constexpr auto ResultlessStepRows =
-    std::to_array<StepRowId>({ StepRowId::CheckAlignment, StepRowId::Store, StepRowId::StoreImmediate });
+    std::to_array<StepRowId>({ StepRowId::CheckAlignment,
+                               StepRowId::Store,
+                               StepRowId::StoreImmediate,
+                               StepRowId::AtomicStore,
+                               StepRowId::AtomicUnusedReadModifyWrite,
+                               StepRowId::AtomicUnusedReadModifyWriteImmediate,
+                               StepRowId::StoredReadModifyWrite,
+                               StepRowId::StoredReadModifyWriteImmediate,
+                               StepRowId::Fence });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -866,6 +923,9 @@ struct StepInputs
     Mnemonic form = Mnemonic::Ud2;
     Mnemonic alternate = Mnemonic::Ud2;                ///< The row's alternate form.
     ConditionCode condition = ConditionCode::Overflow; ///< The row's condition.
+    /// The forms beyond those two the instruction chose (the selector's FormChoice), which chosenForm()
+    /// names.
+    std::array<Mnemonic, ChosenFormCount> chosen { Mnemonic::Ud2, Mnemonic::Ud2 };
     /// The row's constant operand as the immediate field of an operation on its type takes it (32 bits
     /// sign-extended for an I32), where its pattern folds one (constantOperand()).
     std::optional<int64_t> constant {};

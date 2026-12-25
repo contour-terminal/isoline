@@ -258,6 +258,17 @@ namespace
         Load,           ///< Its form the LoadFormTable row of the instruction's type, size and extension.
         Store,          ///< Its form the StoreFormTable row of the stored value's type and the size.
         StoreImmediate, ///< That row's immediate form, its constant operand the immediate that form holds.
+        /// An atomic store's: the width's xchg, its alternate the copy (mov r64 of 8 bytes, else mov r32).
+        AtomicStore,
+        /// An atomic read-modify-write's: a loop's the width's load; else the width's xchg or lock xadd, its
+        /// alternate the copy, its chosen forms the copy's neg and the width's wrap.
+        AtomicReadModifyWrite,
+        /// An atomic compare-exchange's: the width's lock cmpxchg, its alternate the width's wrap.
+        AtomicCompareExchange,
+        AtomicUnused,          ///< The lock form in memory of a register (inMemoryFormOf()).
+        AtomicUnusedImmediate, ///< That of an imm8, its constant operand the imm8 (inMemoryImmediateOf()).
+        StoredUnused,          ///< The plain form in memory of the folded operation's register operand.
+        StoredUnusedImmediate, ///< That of its constant, as an imm8.
     };
 
     /// One step row whose forms a FormChoice makes.
@@ -272,6 +283,13 @@ namespace
         { StepRowId::Load, FormChoice::Load },
         { StepRowId::Store, FormChoice::Store },
         { StepRowId::StoreImmediate, FormChoice::StoreImmediate },
+        { StepRowId::AtomicStore, FormChoice::AtomicStore },
+        { StepRowId::AtomicReadModifyWrite, FormChoice::AtomicReadModifyWrite },
+        { StepRowId::AtomicCompareExchange, FormChoice::AtomicCompareExchange },
+        { StepRowId::AtomicUnusedReadModifyWrite, FormChoice::AtomicUnused },
+        { StepRowId::AtomicUnusedReadModifyWriteImmediate, FormChoice::AtomicUnusedImmediate },
+        { StepRowId::StoredReadModifyWrite, FormChoice::StoredUnused },
+        { StepRowId::StoredReadModifyWriteImmediate, FormChoice::StoredUnusedImmediate },
     });
 
     /// The FormChoice of @p row, if the instruction chooses its forms.
@@ -2473,6 +2491,25 @@ namespace
 
         /// Every fact of an operation's immediates its row's steps test.
         static constexpr auto ImmediateFacts = std::to_array<ImmediateFact>({
+            { .operation = Operation::AtomicReadModifyWrite,
+              .fact = machine::Fact::AtomicLoops,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return atomicReadModifyWriteRowOf(static_cast<binary::AtomicOperation>(immediates[2]))
+                                 .lowering
+                             == AtomicLowering::CompareExchangeLoop;
+                  } },
+            { .operation = Operation::AtomicReadModifyWrite,
+              .fact = machine::Fact::OperandNegated,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return atomicReadModifyWriteRowOf(static_cast<binary::AtomicOperation>(immediates[2]))
+                                 .lowering
+                             == AtomicLowering::NegatedExchangeAdd;
+                  } },
+            { .operation = Operation::AtomicReadModifyWrite,
+              .fact = machine::Fact::AccessIsNarrow,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[1] < 4; } },
             { .operation = Operation::CheckTable,
               .fact = machine::Fact::TrapNamesSubject,
               .holds = [](std::span<uint64_t const> immediates) { return namesSubject(immediates[1]); } },
@@ -2632,28 +2669,32 @@ namespace
                 return immediateOperand(operands[position], _function.typeOf(operands[0]));
             });
             auto const stepRow = static_cast<StepRowId>(row.emitter.parameter);
+            auto chosen = std::array<Mnemonic, ChosenFormCount> { Mnemonic::Ud2, Mnemonic::Ud2 };
             if (auto const choice = formChoiceOf(stepRow))
-                chooseForms(*choice, index, emitter, constant);
-            emitStepRow(stepRow, index, emitter, constant, patternOperandsOf(row.pattern, index));
+                chooseForms(*choice, index, emitter, constant, chosen);
+            emitStepRow(stepRow, index, emitter, constant, patternOperandsOf(row.pattern, index), chosen);
         }
 
-        /// Sets @p emitter's forms, and @p constant where the forms take one, as @p choice makes them of the
-        /// instruction at @p index.
+        /// Sets @p emitter's forms, @p chosen's, and @p constant where the forms take one, as @p choice makes
+        /// them of the instruction at @p index.
         void chooseForms(FormChoice choice,
                          uint32_t index,
                          Emission& emitter,
-                         std::optional<int64_t>& constant)
+                         std::optional<int64_t>& constant,
+                         std::array<Mnemonic, ChosenFormCount>& chosen)
         {
             auto const operands = operandsOf(index);
             auto const immediates = immediatesOf(index);
+            auto const size = immediates[1];
+            // A copy at the width the access's operation writes its register at: 64 bits for 8, else 32.
+            auto const copy = size == 8 ? Mnemonic::Mov64RR : Mnemonic::Mov32RR;
             switch (choice)
             {
                 case FormChoice::Load: {
-                    auto const size = static_cast<uint8_t>(immediates[1]);
                     auto const extension = static_cast<intermediate::Extension>(immediates[2]);
                     auto const loaded = static_cast<Type>(immediates[3]);
                     auto const form = std::ranges::find_if(LoadFormTable, [&](LoadForm const& candidate) {
-                        return candidate.type == loaded && candidate.size == size
+                        return candidate.type == loaded && candidate.size == static_cast<uint8_t>(size)
                                && (candidate.extension == extension || candidate.type == Type::F32
                                    || candidate.type == Type::F64);
                     });
@@ -2671,6 +2712,61 @@ namespace
                     constant = storedImmediateOf(form, *constantOf(operands[1]));
                     Require(constant.has_value()); // StoredConst matched it
                     emitter.form = form.immediateForm;
+                }
+                    return;
+                case FormChoice::AtomicStore:
+                    emitter.form = atomicWidthOf(size).exchange;
+                    emitter.alternate = copy;
+                    return;
+                case FormChoice::AtomicReadModifyWrite: {
+                    auto const& width = atomicWidthOf(size);
+                    auto const lowering =
+                        atomicReadModifyWriteRowOf(static_cast<binary::AtomicOperation>(immediates[2]))
+                            .lowering;
+                    emitter.form = lowering == AtomicLowering::CompareExchangeLoop ? width.load
+                                   : lowering == AtomicLowering::Exchange          ? width.exchange
+                                                                                   : width.exchangeAdd;
+                    emitter.alternate = copy;
+                    chosen = { size == 8 ? Mnemonic::Neg64R : Mnemonic::Neg32R, width.wrap };
+                }
+                    return;
+                case FormChoice::AtomicCompareExchange:
+                    emitter.form = atomicWidthOf(size).compareExchange;
+                    emitter.alternate = atomicWidthOf(size).wrap;
+                    return;
+                case FormChoice::AtomicUnused:
+                case FormChoice::AtomicUnusedImmediate: {
+                    auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
+                    auto const isImmediate = choice == FormChoice::AtomicUnusedImmediate;
+                    emitter.form =
+                        inMemoryFormOf(operation,
+                                       Locking::Locked,
+                                       isImmediate ? InMemoryOperand::Immediate : InMemoryOperand::Register,
+                                       size);
+                    Require(emitter.form != Mnemonic::Ud2);
+                    if (isImmediate)
+                    {
+                        constant = inMemoryImmediateOf(*constantOf(operands[1]), size);
+                        Require(constant.has_value()); // UnusedResultConst matched it
+                    }
+                }
+                    return;
+                case FormChoice::StoredUnused:
+                case FormChoice::StoredUnusedImmediate: {
+                    auto const stored = storedReadModifyWriteOf(index);
+                    Require(stored.has_value()); // StoredReadModifyWrite matched it
+                    auto const isImmediate = choice == FormChoice::StoredUnusedImmediate;
+                    emitter.form =
+                        inMemoryFormOf(stored->readModifyWrite,
+                                       Locking::Plain,
+                                       isImmediate ? InMemoryOperand::Immediate : InMemoryOperand::Register,
+                                       size);
+                    Require(emitter.form != Mnemonic::Ud2);
+                    if (isImmediate)
+                    {
+                        constant = inMemoryImmediateOf(*constantOf(stored->operand), size);
+                        Require(constant.has_value()); // StoredReadModifyWriteConst matched it
+                    }
                 }
                     return;
             }
@@ -2706,6 +2802,12 @@ namespace
                     return PatternOperands { .values = { operands[1 - scaled->position], scaled->index },
                                              .count = 2,
                                              .scale = scaled->scale };
+                }
+                case Pattern::StoredReadModifyWrite:
+                case Pattern::StoredReadModifyWriteConst: {
+                    auto const stored = storedReadModifyWriteOf(index);
+                    Require(stored.has_value()); // the pattern matched it
+                    return PatternOperands { .values = { operands[0], stored->operand }, .count = 2 };
                 }
                 case Pattern::AndOfNot: {
                     auto const folded = foldedNotOf(index);
@@ -2792,7 +2894,9 @@ namespace
                          uint32_t index,
                          Emission const& emitter = {},
                          std::optional<int64_t> constant = std::nullopt,
-                         std::optional<PatternOperands> const& pattern = std::nullopt)
+                         std::optional<PatternOperands> const& pattern = std::nullopt,
+                         std::array<Mnemonic, ChosenFormCount> const& chosen = { Mnemonic::Ud2,
+                                                                                 Mnemonic::Ud2 })
         {
             auto const operands =
                 pattern ? std::span<ValueId const>(pattern->values).first(pattern->count) : operandsOf(index);
@@ -2834,6 +2938,7 @@ namespace
                 .form = emitter.form,
                 .alternate = emitter.alternate,
                 .condition = emitter.condition,
+                .chosen = chosen,
                 .constant = constant,
                 .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
                 .scale = pattern ? pattern->scale : uint8_t { 1 },
@@ -3492,67 +3597,6 @@ namespace
         {
             case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::AtomicStore:
-                atomicStore(
-                    _writer, accessAt(operands[0], immediates[0]), registerOf(operands[1]), immediates[1]);
-                return;
-            case EmitterKind::AtomicReadModifyWrite:
-                define(index,
-                       atomicReadModifyWrite(_writer,
-                                             accessAt(operands[0], immediates[0]),
-                                             registerOf(operands[1]),
-                                             static_cast<binary::AtomicOperation>(immediates[2]),
-                                             immediates[1]));
-                return;
-            case EmitterKind::AtomicUnusedReadModifyWrite:
-                readModifyWriteInMemory(_writer,
-                                        accessAt(operands[0], immediates[0]),
-                                        registerOf(operands[1]),
-                                        static_cast<binary::AtomicOperation>(immediates[2]),
-                                        immediates[1],
-                                        Locking::Locked);
-                return;
-            case EmitterKind::AtomicUnusedReadModifyWriteImmediate: {
-                auto const operand = inMemoryImmediateOf(*constantOf(operands[1]), immediates[1]);
-                Require(operand.has_value()); // UnusedResultConst matched it
-                readModifyWriteInMemoryImmediate(_writer,
-                                                 accessAt(operands[0], immediates[0]),
-                                                 *operand,
-                                                 static_cast<binary::AtomicOperation>(immediates[2]),
-                                                 immediates[1],
-                                                 Locking::Locked);
-            }
-                return;
-            case EmitterKind::StoredReadModifyWrite:
-            case EmitterKind::StoredReadModifyWriteImmediate: {
-                auto const stored = storedReadModifyWriteOf(index);
-                Require(stored.has_value()); // StoredReadModifyWrite matched it
-                auto const access = accessAt(operands[0], immediates[0]);
-                if (emitter.kind == EmitterKind::StoredReadModifyWrite)
-                    readModifyWriteInMemory(_writer,
-                                            access,
-                                            registerOf(stored->operand),
-                                            stored->readModifyWrite,
-                                            immediates[1],
-                                            Locking::Plain);
-                else
-                {
-                    auto const operand = inMemoryImmediateOf(*constantOf(stored->operand), immediates[1]);
-                    Require(operand.has_value()); // StoredReadModifyWriteConst matched it
-                    readModifyWriteInMemoryImmediate(
-                        _writer, access, *operand, stored->readModifyWrite, immediates[1], Locking::Plain);
-                }
-            }
-                return;
-            case EmitterKind::AtomicCompareExchange:
-                define(index,
-                       atomicCompareExchange(_writer,
-                                             accessAt(operands[0], immediates[0]),
-                                             registerOf(operands[1]),
-                                             registerOf(operands[2]),
-                                             immediates[1]));
-                return;
-            case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),

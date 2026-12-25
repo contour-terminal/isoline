@@ -107,10 +107,20 @@ enum class Fact : uint8_t
     HighHalfSecond,
     /// The instruction's lanes are two f64s, not four f32s: canonicalizeNanVector's Type immediate is F64.
     LanesAreDoubles,
+    // Facts of an atomic read-modify-write (#539), of its operation and width immediates.
+    /// The read-modify-write lowers to a compare-exchange loop (x86-64's AtomicLowering::CompareExchangeLoop:
+    /// and, or, xor).
+    AtomicLoops,
+    /// Its operand is negated first: a sub, made an exchange-add of the negation (x86-64's
+    /// AtomicLowering::NegatedExchangeAdd).
+    OperandNegated,
+    /// The access is narrower than a 32-bit register write, 1 or 2 bytes: what it leaves in a register is
+    /// wrapped to its width after.
+    AccessIsNarrow,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::LanesAreDoubles;
+inline constexpr auto LastFact = Fact::AccessIsNarrow;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
@@ -316,6 +326,10 @@ enum class Slot : uint8_t
     /// An immediate of the IR instruction strided by the ForEach iteration that runs the step: the immediate
     /// `a` + `value` × the iteration's index, `b` its transform (an InstructionImmediate's).
     IterationImmediate,
+    /// A physical register of the target's, its number `value`, in the step's role: one the step names by
+    /// itself, outside the allocator's virtual registers (x86-64's rax of a compare-exchange). Not tracked by
+    /// isWellFormed().
+    Physical,
     None, ///< No value: an unused operand, or a Memory operand without an index.
 };
 
@@ -387,6 +401,7 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::Folded1, .kind = SlotKind::Entry },
     { .slot = Slot::Iteration, .kind = SlotKind::Value },
     { .slot = Slot::IterationImmediate, .kind = SlotKind::Value },
+    { .slot = Slot::Physical, .kind = SlotKind::Value },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 
