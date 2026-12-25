@@ -642,6 +642,13 @@ class Writer
         return _function->createVirtualRegister(registerClass);
     }
 
+    /// A new virtual register of @p registerClass holding a value of @p width.
+    [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass,
+                                                  machine::ValueWidth width) const
+    {
+        return _function->createVirtualRegister(registerClass, width);
+    }
+
     /// A new virtual Float register that holds a V128 (P5b Decision D4): a vector's 16 bytes are what its
     /// moves and spills keep.
     [[nodiscard]] machine::VirtualRegister createVector() const
@@ -740,6 +747,9 @@ class Writer
     /// Appends a trap site, Trap, TrapIf, TrapIfSubject or TrapIfZero, with @p operands, then the countdown
     /// its trap path stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
+
+    /// @copydoc emitTrap(Pseudo, std::initializer_list<machine::MachineOperand>) const
+    void emitTrap(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
 
   private:
     machine::MachineFunction* _function;
@@ -1001,14 +1011,9 @@ struct IndexedAddress
     uint64_t offset = 0;               ///< The static offset, which the guard holds.
 };
 
-/// checkMemoryIndex of a 32-bit memory (runtime::BoundsStrategy::IndexOnly): `cmp bound, wIndex, uxtw;
-/// b.ls trap`, then under SpectreGuard::Enabled the index clamped (`csel wOwn, wIndex, wzr, hi; csdb`). The
-/// offset and size are not compared: they lie within the guard. @p check's size and address are unused.
-/// @return The address, its index the clamped one under SpectreGuard::Enabled.
-[[nodiscard]] IndexedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check);
-
 /// clampAddress of a 32-bit memory: @p base + the dominating guard's index + @p offset, the index that
-/// guard's select left (checkMemoryIndex32() or clampAddress32()), so no instruction of its own.
+/// guard's select left (checkMemoryIndex's steps, StepRows.def, or clampAddress32()), so no instruction of
+/// its own.
 /// @param dominating The dominating guard's address.
 /// @return The address.
 [[nodiscard]] IndexedAddress clampAddress32(IndexedAddress const& dominating,

@@ -30,6 +30,7 @@
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/StepInterpreter.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -1170,13 +1171,13 @@ namespace
                     return Match { .address = check };
                 }
                 case Pattern::GuardPageAccess: {
-                    // The guard-page guards are the operations whose rows emit GuardPageAddress.
+                    // The guard-page guards are the operations whose rows emit GuardPageAddress, or steps
+                    // that bind a guarded address.
                     auto const guard = definitionOf(operands[0]);
                     Require(guard.has_value()); // GuardedUseTable, as RegisterOffsetAccess's
                     auto const& range =
                         _ranges[static_cast<std::size_t>(_function.instruction(*guard).operation)];
-                    if (range.begin == range.end
-                        || _table[range.end - 1].emitter.kind != EmitterKind::GuardPageAddress)
+                    if (range.begin == range.end || !leavesGuardPageAddress(_table[range.end - 1].emitter))
                         return std::nullopt;
                     return Match {};
                 }
@@ -2077,6 +2078,7 @@ namespace
                 case EmitterKind::GuardAddress:
                 case EmitterKind::InBoundsAddress:
                 case EmitterKind::GuardPageAddress:
+                case EmitterKind::Steps:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
                 case EmitterKind::MemoryBase:
@@ -2870,28 +2872,15 @@ namespace
                 address;
         }
 
-        /// The guard-page guard at @p index (checkMemoryIndex, clampAddress or unguardedAddress, of a 32-bit
-        /// memory: runtime::boundsStrategyFor(), the verifier), its address left to its accesses.
+        /// The guard-page guard at @p index (clampAddress or unguardedAddress, of a 32-bit memory:
+        /// runtime::boundsStrategyFor(), the verifier), its address left to its accesses. checkMemoryIndex is
+        /// steps (StepRows.def).
         void emitGuardPageAddress(uint32_t index)
         {
             auto const operands = operandsOf(index);
             auto const immediates = immediatesOf(index);
             auto const operation = _function.instruction(index).operation;
             Require(_function.typeOf(operands[0]) == Type::I32);
-            if (operation == Operation::CheckMemoryIndex)
-            {
-                indexedResult(
-                    index,
-                    checkMemoryIndex32(_writer,
-                                       MemoryCheck { .index = registerOf(operands[0]),
-                                                     .base = registerOf(operands[1]),
-                                                     .bound = registerOf(operands[2]),
-                                                     .offset = immediates[1],
-                                                     .size = immediates[2],
-                                                     .spectre = _context.config.spectre,
-                                                     .barrier = _context.config.speculationBarrier }));
-                return;
-            }
             if (operation == Operation::ClampAddress)
             {
                 // The dominating guard's selected index (the verifier holds it to one of this memory and
@@ -2905,6 +2894,49 @@ namespace
             Require(operation == Operation::UnguardedAddress);
             indexedResult(
                 index, unguardedAddress32(registerOf(operands[1]), registerOf(operands[0]), immediates[1]));
+        }
+
+        /// The facts of @p named, a row's, that hold of the instruction its steps emit: computed once, before
+        /// the row's first step. Each is the function's configuration so far (ComputedFacts, which
+        /// StepRows.hpp holds every row's facts to).
+        [[nodiscard]] machine::Facts factsOf(machine::Facts named) const noexcept
+        {
+            auto facts = machine::Facts {};
+            if (named.contains(machine::Fact::SpectreGuard)
+                && _context.config.spectre == SpectreGuard::Enabled)
+                facts = facts.with(machine::Fact::SpectreGuard);
+            if (named.contains(machine::Fact::SpeculationBarrier)
+                && _context.config.speculationBarrier == SpeculationBarrier::AfterClamp)
+                facts = facts.with(machine::Fact::SpeculationBarrier);
+            return facts;
+        }
+
+        /// The row @p row's steps for the instruction at @p index (StepInterpreter.hpp): its operands'
+        /// registers, in operand order, before the first step, then its result, a register or a guarded
+        /// address.
+        void emitStepRow(StepRowId row, uint32_t index)
+        {
+            auto const& steps = stepRow(row);
+            auto const operands = operandsOf(index);
+            auto registers = std::array<VirtualRegister, 4> {};
+            Require(operands.size() <= registers.size());
+            for (auto const [position, operand]: core::views::enumerate(operands))
+                registers[static_cast<std::size_t>(position)] = registerOf(operand);
+            auto const bindings =
+                emitSteps(_writer,
+                          steps.used(),
+                          factsOf(steps.named),
+                          StepInputs { .operands = std::span { registers }.first(operands.size()),
+                                       .immediates = immediatesOf(index),
+                                       .resultType = _function.instruction(index).type });
+            if (bindings.address.has_value())
+            {
+                indexedResult(index, *bindings.address);
+                return;
+            }
+            if (auto const& result = bindings.registers[std::to_underlying(machine::Slot::Result)];
+                result.has_value())
+                define(index, *result);
         }
 
         /// The load or store at @p index, of its LoadFormTable or StoreFormTable form, at its row's address:
@@ -4439,6 +4471,7 @@ namespace
             case EmitterKind::VectorSequence:
                 emitSequence(static_cast<VectorSequence>(emitter.parameter), index);
                 return;
+            case EmitterKind::Steps: emitStepRow(static_cast<StepRowId>(emitter.parameter), index); return;
             case EmitterKind::CanonicalizeNanVector:
                 emitSequence(static_cast<Type>(immediatesOf(index)[0]) == Type::F32
                                  ? VectorSequence::CanonicalizeNanSingles

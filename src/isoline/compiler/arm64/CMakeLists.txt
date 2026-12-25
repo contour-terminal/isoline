@@ -20,6 +20,7 @@ target_sources(isoline_core
         LoweringMemory.cpp
         Registers.cpp
         Selector.cpp
+        StepInterpreter.cpp
         Target.cpp
         Trampoline.cpp
     PUBLIC FILE_SET HEADERS
@@ -35,8 +36,10 @@ target_sources(isoline_core
             Expansion.hpp
             Hardening.hpp
             Immediates.hpp
+            InstructionMeanings.hpp
             Instructions.hpp
             LogicalImmediates.def
+            Meanings.def
             Lowering.hpp
             Registers.hpp
             Selection.def
@@ -44,6 +47,9 @@ target_sources(isoline_core
             Selector.hpp
             ShufflePatterns.def
             ShufflePatterns.hpp
+            StepInterpreter.hpp
+            StepRows.def
+            StepRows.hpp
             Target.hpp
             VectorModifiedImmediates.def
             VectorSequences.def
