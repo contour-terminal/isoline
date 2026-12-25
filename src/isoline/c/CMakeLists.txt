@@ -161,8 +161,10 @@ endif()
 # --- isoline_c_shared ----------------------------------------------------------
 #
 # The shared library is built over position-independent twins of isoline_core and of the core-cpp
-# libraries it links (cmake/IsolinePicTwins.cmake), so that the executables and a static consumer keep
-# the position-dependent code they are compiled to without it: PIC costs Clang's call round trip about
+# libraries it links (cmake/IsolinePicTwins.cmake), where this build compiles core-cpp. An installed
+# core-cpp has no sources to compile again: its libraries are linked as they are, and
+# cmake/IsolineCoreCpp.cmake has made sure that they are position-independent. The twins are there so that
+# the executables and a static consumer keep the position-dependent code they are compiled to without it: PIC costs Clang's call round trip about
 # 2 ns of 70 (P17a Unit B Task 5), and Isoline's bar is performance at or above Wasmtime's. A static
 # consumer that wants PIC configures with CMAKE_POSITION_INDEPENDENT_CODE, which compiles everything so
 # and makes no twin.
@@ -173,6 +175,14 @@ endif()
 include(IsolinePicTwins)
 set(isolineCoreClosure "")
 _isoline_c_static_closure(isoline_core isolineCoreClosure)
+# Of these, the ones this build compiles: the others are an installed core-cpp's, and what it links.
+set(isolineCoreCompiledClosure "")
+foreach(library IN LISTS isolineCoreClosure)
+    get_target_property(isImported ${library} IMPORTED)
+    if(NOT isImported)
+        list(APPEND isolineCoreCompiledClosure ${library})
+    endif()
+endforeach()
 isoline_pic_twins_wanted(isolinePicTwinsWanted)
 # The twins, as original=twin pairs, for the check that holds them to their originals (tests/c).
 set(isolinePicTwinPairs "")
@@ -183,9 +193,9 @@ if(isolinePicTwinsWanted)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
-    isoline_pic_twins(${isolineCoreClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
+    isoline_pic_twins(${isolineCoreCompiledClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
     set(isolineSharedCore isoline_core_pic)
-    foreach(original IN LISTS isolineCoreClosure)
+    foreach(original IN LISTS isolineCoreCompiledClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")
     endforeach()
 else()
@@ -260,6 +270,12 @@ set(ISOLINE_PC_PREFIX "\${pcfiledir}/${isolinePcToPrefix}")
 set(isolineCStaticLibdir "${CMAKE_INSTALL_LIBDIR}/isoline")
 set(ISOLINE_PC_LIBS_PRIVATE "-L\${libdir}/isoline ")
 foreach(library IN LISTS isolineCoreClosure)
+    # An installed library stays where its own package put it, and is named by its path: CMake knows no base name of an
+    # imported target's file, and a -l could find another copy.
+    if(NOT library IN_LIST isolineCoreCompiledClosure)
+        string(APPEND ISOLINE_PC_LIBS_PRIVATE "$<TARGET_LINKER_FILE:${library}> ")
+        continue()
+    endif()
     string(APPEND ISOLINE_PC_LIBS_PRIVATE "-l$<TARGET_LINKER_FILE_BASE_NAME:${library}> ")
 endforeach()
 # The libraries a native language feature links its libraries with (cmake/IsolineLanguageFeatures.cmake): on a
@@ -292,10 +308,11 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/isoline-c.pc"
 # The static library's link closure is internal C++ libraries, which the CMake package does not export:
 # pkg-config --static names them (Libs.private). The closure installs, in the same component, beneath
 # <libdir>/isoline/, a directory of the C API's own, so that its archives (isoline_core, and the core-cpp
-# libraries it links) never stand in for the package's or a system's; Libs.private gives its -L.
+# libraries it links) never stand in for the package's or a system's; Libs.private gives its -L. An installed
+# core-cpp is not copied there: a static link needs core-cpp's development package.
 set_target_properties(isoline_c_shared PROPERTIES ISOLINE_INSTALL_HEADER_SUBDIRECTORY isoline)
 if(ISOLINE_INSTALL)
-    install(TARGETS isoline_c_static ${isolineCoreClosure}
+    install(TARGETS isoline_c_static ${isolineCoreCompiledClosure}
             ARCHIVE DESTINATION "${isolineCStaticLibdir}" COMPONENT isoline-c)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/isoline-c.pc" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
             COMPONENT isoline-c)

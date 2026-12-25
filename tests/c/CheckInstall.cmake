@@ -5,7 +5,7 @@
 #   cmake -DBUILD=<build directory> -DSOURCE=<source directory> -DPREFIX=<scratch prefix> [-DCONFIG=<config>]
 #         -DLIBDIR=<the install's library directory, CMAKE_INSTALL_LIBDIR>
 #         -DCXX_COMPILER=<c++> "-DCXX_FLAGS=<flags>" -DCXX_FRONTEND=<GNU|MSVC>
-#         [-DC_COMPILER=<cc> -DPKG_CONFIG=<pkg-config> "-DC_FLAGS=<flags>" "-DLINK_FLAGS=<flag>;..."]
+#         [-DCOMPILES_CORE_CPP=ON|OFF] [-DC_COMPILER=<cc> -DPKG_CONFIG=<pkg-config> "-DC_FLAGS=<flags>" "-DLINK_FLAGS=<flag>;..."]
 #         [-DNM=<nm> -DCONTRACTS_PATH=<native|fallback>]
 #         -P CheckInstall.cmake
 #
@@ -13,7 +13,9 @@
 #   installed as include/wasm.h, where another runtime's wasm.h lives.
 # - The shared library is installed in the library directory with the package's component c
 #   (isolineCTargets.cmake), and the static library with the static libraries it links beneath
-#   <libdir>/isoline/, the C API's own directory; no C++ header is installed.
+#   <libdir>/isoline/, the C API's own directory; no C++ header is installed. core-cpp's libraries are there
+#   too if the build compiled them; with COMPILES_CORE_CPP=OFF it used an installed core-cpp, whose archives stay
+#   where they are, and Libs.private names each by its path.
 # - isoline-c.pc gives -I<includedir>/isoline, the static library's definitions (Cflags.private), and the
 #   libraries a static link needs (Libs.private): their directory, isoline_core, core-cpp and the C++
 #   runtime the compiler itself links, as its driver's link line (-###) shows.
@@ -62,6 +64,15 @@ foreach(pattern IN LISTS expected)
         string(APPEND missing "\n  ${pattern}")
     endif()
 endforeach()
+if(NOT DEFINED COMPILES_CORE_CPP)
+    set(COMPILES_CORE_CPP ON)
+endif()
+file(GLOB coreCppCopies "${PREFIX}/${LIBDIR}/isoline/*core-cpp-base*")
+if(COMPILES_CORE_CPP AND NOT coreCppCopies)
+    string(APPEND missing "\n  ${LIBDIR}/isoline/*core-cpp-base*, which the build compiled")
+elseif(coreCppCopies AND NOT COMPILES_CORE_CPP)
+    string(APPEND missing "\n  no copy of the installed core-cpp's libraries (found: ${coreCppCopies})")
+endif()
 if(EXISTS "${PREFIX}/include/wasm.h")
     string(APPEND missing "\n  no include/wasm.h, which is another runtime's place")
 endif()
@@ -111,11 +122,23 @@ if(EXISTS "${pc}")
         string(APPEND missing "\n  Cflags.private: -DISOLINE_C_STATIC -DLIBWASM_STATIC (found: '${field_Cflags.private}')")
     endif()
     separate_arguments(libsPrivate UNIX_COMMAND "${field_Libs.private}")
-    foreach(library IN ITEMS "-L\${libdir}/isoline" -lisoline_core -lcore-cpp-base)
+    set(privateLibraries "-L\${libdir}/isoline" -lisoline_core)
+    if(COMPILES_CORE_CPP)
+        list(APPEND privateLibraries -lcore-cpp-base)
+    endif()
+    foreach(library IN LISTS privateLibraries)
         if(NOT library IN_LIST libsPrivate)
             string(APPEND missing "\n  ${library} in Libs.private (found: '${field_Libs.private}')")
         endif()
     endforeach()
+    if(NOT COMPILES_CORE_CPP)
+        set(archives "${libsPrivate}")
+        list(FILTER archives INCLUDE REGEX "^/.*/libcore-cpp-base[.]a$")
+        if(NOT archives OR NOT EXISTS "${archives}")
+            string(APPEND missing "\n  the path of the installed core-cpp-base's archive in Libs.private "
+                                  "(found: '${field_Libs.private}')")
+        endif()
+    endif()
     set(namedRuntimes "${libsPrivate}")
     list(FILTER namedRuntimes INCLUDE REGEX "^-l(stdc|c)[+][+]$")
     if(NOT namedRuntimes STREQUAL runtime)

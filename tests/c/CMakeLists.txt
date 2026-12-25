@@ -372,8 +372,8 @@ isoline_c_header_lint(HEADERS ${isolineLintedHeaders} wasm.h
 
 # --- position-independent code -------------------------------------------------
 #
-# Only the shared library pays for PIC: isoline_core and the core-cpp libraries are compiled as the
-# executables need them, and the shared library links their PIC twins, which compile the same sources
+# Only the shared library pays for PIC: isoline_core and the core-cpp libraries this build compiles are
+# compiled as the executables need them, and the shared library links their PIC twins, which compile the same sources
 # with the same command plus the PIC flags (cmake/IsolinePicTwins.cmake); and no link but the shared
 # library's links a twin. Read from Ninja's own commands, so a build with twins needs the Ninja generator,
 # which every preset uses: another is a configure error, since a check that quietly goes unregistered
@@ -444,10 +444,16 @@ if(ISOLINE_INSTALL)
                         "-DCONTRACTS_PATH=${ISOLINE_CONTRACTS_PATH}")
         endif()
     endif()
+    # Whose archives of core-cpp a static link takes: copies beneath <libdir>/isoline/, or an installed core-cpp's own.
+    get_target_property(isolineCoreBaseIsImported core::base IMPORTED)
+    set(isolineCompilesCoreCpp ON)
+    if(isolineCoreBaseIsImported)
+        set(isolineCompilesCoreCpp OFF)
+    endif()
     add_test(NAME c-install-layout
              COMMAND "${CMAKE_COMMAND}" "-DBUILD=${PROJECT_BINARY_DIR}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
                      "-DPREFIX=${CMAKE_CURRENT_BINARY_DIR}/install-layout" "-DCONFIG=$<CONFIG>"
-                     "-DLIBDIR=${CMAKE_INSTALL_LIBDIR}"
+                     "-DLIBDIR=${CMAKE_INSTALL_LIBDIR}" "-DCOMPILES_CORE_CPP=${isolineCompilesCoreCpp}"
                      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
                      "-DCXX_FRONTEND=${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}" ${isolineConsumerArguments}
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckInstall.cmake")

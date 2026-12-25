@@ -2361,7 +2361,8 @@ def configureCommand(build, jobs, paceScheduler, wamrArchive):
                  "-DCMAKE_BUILD_TYPE=Release", TRY_COMPILE_RELEASE, *compilers,
                  f"-DCMAKE_C_FLAGS_RELEASE={compileFlags}", f"-DCMAKE_CXX_FLAGS_RELEASE={compileFlags}",
                  f"-DCMAKE_EXE_LINKER_FLAGS={linkFlags}", *(f"-D{variable}" for variable in build.cacheVariables),
-                 "-DISOLINE_BENCHMARKS=ON", "-DISOLINE_TESTING=OFF", f"-DISOLINE_BENCHMARK_WAMR_JOBS={jobs}"]
+                 "-DISOLINE_CORE_CPP=fetch", "-DISOLINE_BENCHMARKS=ON", "-DISOLINE_TESTING=OFF",
+                 f"-DISOLINE_BENCHMARK_WAMR_JOBS={jobs}"]
     if paceScheduler and not build.container:
         configure.append(f"-DPACE_SCHEDULER={paceScheduler}")
     if wamrArchive:

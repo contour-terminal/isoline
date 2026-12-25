@@ -9,9 +9,10 @@
 #         [-DGENERATOR=<g>] [-DGENERATOR_PLATFORM=<p>]
 #         [-DGENERATOR_TOOLSET=<t>] [-DGENERATOR_IS_MULTI_CONFIG=ON|OFF] [-DMAKE_PROGRAM=<p>] [-DMT=<mt>] [-DAR=<ar>]
 #         [-DRANLIB=<ranlib>] [-DCONFIG=<config>]
-#         [-DEXPECT_IMPORT_STD=ON|OFF] [-DCORE_CPP_PREFIX=<prefix>] -P tests/cmake/check-install.cmake
-#   cmake -DCORE_CPP_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<shared prefix> [toolchain as above]
-#         -P tests/cmake/check-install.cmake
+#         [-DEXPECT_IMPORT_STD=ON|OFF] [-DCORE_CPP_PREFIX=<prefix> | -DCORE_CPP_PACKAGES=<name>=<dir>|...]
+#         -DCORE_CPP_SOURCE_DIR=<core-cpp> -P tests/cmake/check-install.cmake
+#   cmake -DCORE_CPP_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<shared prefix>
+#         -DCORE_CPP_SOURCE_DIR=<core-cpp> [toolchain as above] -P tests/cmake/check-install.cmake
 #   cmake -DEXAMPLES_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<a mode's moved prefix>
 #         -DEXAMPLES_SOURCE=<examples> [toolchain as above] -P tests/cmake/check-install.cmake
 #
@@ -27,10 +28,12 @@
 # <build>/install-tests/<mode>/prefix). It takes these steps, and any step that fails prints its
 # output and fails the check:
 #   1. core-cpp, the package's one dependency, is configured, built and installed from
-#      SOURCE_DIR/vendor/core-cpp into PREFIX as a project of its own: Isoline does not install it,
-#      a packager installs it first. Offline, with nothing but what Isoline links, and with no
+#      CORE_CPP_SOURCE_DIR, the tree Isoline's build compiled, into PREFIX as a project of its own: Isoline
+#      does not install it, a packager installs it first. Offline, with nothing but what Isoline links, and with no
 #      sanitizer. Its patch version is bumped by one, so the package is proven to accept a core-cpp
-#      patch release (SameMinorVersion, never EXACT).
+#      patch release (SameMinorVersion, never EXACT). A build that used an installed core-cpp names it and
+#      what it needs in CORE_CPP_PACKAGES instead: that core-cpp is used where it is, by its package directory,
+#      and this step does nothing.
 #   2. `cmake --install BUILD_DIR --component isoline` into PREFIX.
 #   3. PREFIX holds no built module interface (*.pcm, *.gcm, *.ifc): a module installs as source, and
 #      its BMI is the consumer's to build with the consumer's flags.
@@ -103,7 +106,7 @@ endif()
 set(coreCppBuildKey
     "${GENERATOR}|${GENERATOR_PLATFORM}|${GENERATOR_TOOLSET}|${MAKE_PROGRAM}|${CXX_COMPILER}|${CXX_FLAGS}|${STDLIB_MODULES_JSON}"
     "|${MT}|${AR}"
-    "|${RANLIB}|${CONFIG}")
+    "|${RANLIB}|${CONFIG}|${CORE_CPP_SOURCE_DIR}")
 set(coreCppBuildKeyFile "${coreCppBuild}/check-install-key.txt")
 if(EXISTS "${coreCppBuildKeyFile}")
     file(READ "${coreCppBuildKeyFile}" keptKey)
@@ -203,6 +206,16 @@ set(isolationArgs
     -DCMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF
     -DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF)
 
+# The installed packages of a build that did not compile core-cpp, each found by its directory alone.
+string(REPLACE "|" ";" corePackages "${CORE_CPP_PACKAGES}")
+foreach(package IN LISTS corePackages)
+    if(NOT package MATCHES "^([^=]+)=(.+)$")
+        message(FATAL_ERROR "check-install: CORE_CPP_PACKAGES holds '${package}', not <name>=<directory>")
+    endif()
+    set(corePackage_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+    list(APPEND isolationArgs "-D${CMAKE_MATCH_1}_DIR:PATH=${CMAKE_MATCH_2}")
+endforeach()
+
 # --- The examples, against an installed prefix ---------------------------------------------------
 
 if(EXAMPLES_ONLY)
@@ -256,7 +269,9 @@ set(coreCppOptions
     -DCORE_CPP_WITH_TEXT=OFF
     -DCORE_CPP_WITH_SYSTEMD=OFF
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
-if(CORE_CPP_PREFIX)
+if(corePackages)
+    message(STATUS "check-install: core-cpp is the installed one the build used: ${CORE_CPP_PACKAGES}")
+elseif(CORE_CPP_PREFIX)
     # install-core-cpp built it once for every mode (the setup fixture): its prefix is copied.
     if(NOT EXISTS "${CORE_CPP_PREFIX}/check-install-core-cpp.done")
         message(FATAL_ERROR "check-install: ${CORE_CPP_PREFIX} holds no finished core-cpp install; "
@@ -265,10 +280,13 @@ if(CORE_CPP_PREFIX)
     file(COPY "${CORE_CPP_PREFIX}/" DESTINATION "${PREFIX}" PATTERN "check-install-core-cpp.done" EXCLUDE)
     message(STATUS "check-install: core-cpp copied from ${CORE_CPP_PREFIX}: ok")
 else()
-    check_install_step("configuring vendor/core-cpp" ignored
-        "${CMAKE_COMMAND}" -S "${SOURCE_DIR}/vendor/core-cpp" -B "${coreCppBuild}" ${toolchainArgs}
+    if(NOT EXISTS "${CORE_CPP_SOURCE_DIR}/cmake/CoreCppModules.cmake")
+        message(FATAL_ERROR "check-install: CORE_CPP_SOURCE_DIR ('${CORE_CPP_SOURCE_DIR}') is no core-cpp source tree")
+    endif()
+    check_install_step("configuring core-cpp" ignored
+        "${CMAKE_COMMAND}" -S "${CORE_CPP_SOURCE_DIR}" -B "${coreCppBuild}" ${toolchainArgs}
         ${coreCppOptions} "-DCMAKE_PROJECT_core-cpp_INCLUDE=${patchBump}")
-    check_install_step("building vendor/core-cpp" ignored
+    check_install_step("building core-cpp" ignored
         "${CMAKE_COMMAND}" --build "${coreCppBuild}" ${configArgs})
     check_install_step("installing core-cpp into ${PREFIX}" ignored
         "${CMAKE_COMMAND}" --install "${coreCppBuild}" --prefix "${PREFIX}" --component core-cpp ${configArgs})
@@ -348,6 +366,18 @@ foreach(installedFile IN LISTS installedFiles)
     # PREFIX lies beneath BUILD_DIR, and both beneath SOURCE_DIR in a preset build: a file may name the
     # prefix it is installed in (none of Isoline's does), but no other path of the build.
     string(REPLACE "${prefixPath}" "<prefix>" contents "${contents}")
+    # Libs.private names an installed core-cpp's archives where they are, and that package may lie beneath SOURCE_DIR
+    # too (scripts/system-core-cpp.sh): <library directory>/cmake/<package> is its package directory.
+    if(installedFile MATCHES "[.]pc$")
+        foreach(directory IN ITEMS "${corePackage_core-cpp}" "${corePackage_libunicode}")
+            if(directory)
+                cmake_path(GET directory PARENT_PATH directory)
+                cmake_path(GET directory PARENT_PATH directory)
+                check_install_comparable_paths("${directory}/" directory)
+                string(REPLACE "${directory}" "<installed core-cpp>/" contents "${contents}")
+            endif()
+        endforeach()
+    endif()
     foreach(path IN ITEMS "${buildPath}" "${sourcePath}")
         check_install_names_path("${contents}" "${path}" isNamed)
         if(isNamed)
@@ -503,7 +533,8 @@ endif()
 if(NOT warningCount EQUAL 0)
     check_install_no_match("configuring tests/consumer warned" "${configureOutput}" "CMake Warning")
 endif()
-# What the consumer was configured with comes from PREFIX, and from nowhere else.
+# What the consumer was configured with comes from PREFIX, and from nowhere else; an installed core-cpp, from where
+# Isoline's build found it.
 file(STRINGS "${consumerBuild}/CMakeCache.txt" packageDirs REGEX "^(isoline|core-cpp)_DIR:PATH=")
 foreach(package IN ITEMS isoline core-cpp)
     set(found "")
@@ -512,10 +543,14 @@ foreach(package IN ITEMS isoline core-cpp)
             set(found "${CMAKE_MATCH_1}")
         endif()
     endforeach()
-    file(TO_CMAKE_PATH "${PREFIX}" normalizedPrefix)
-    string(FIND "${found}" "${normalizedPrefix}/" at)
+    set(expected "${PREFIX}")
+    if(corePackage_${package})
+        set(expected "${corePackage_${package}}")
+    endif()
+    file(TO_CMAKE_PATH "${expected}" expected)
+    string(FIND "${found}/" "${expected}/" at)
     if(NOT at EQUAL 0)
-        message(FATAL_ERROR "check-install: the consumer found ${package} in '${found}', not in ${PREFIX}")
+        message(FATAL_ERROR "check-install: the consumer found ${package} in '${found}', not in ${expected}")
     endif()
 endforeach()
 

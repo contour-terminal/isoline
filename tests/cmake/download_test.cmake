@@ -4,7 +4,7 @@
 #     cmake -P tests/cmake/download_test.cmake
 # It needs no network: every download is a file:// URL. It checks which failures are transient, that a
 # download retries a transient failure and then fails naming the attempts, that a hash mismatch fails
-# at once, and that the vendored core-cpp's CPM.cmake pin still parses. It reports every case whose
+# at once, and that the pin of Isoline's CPM.cmake bootstrap parses. It reports every case whose
 # outcome differs.
 
 cmake_minimum_required(VERSION 3.25)
@@ -109,8 +109,8 @@ if(exitCode EQUAL 0 OR output MATCHES "retrying" OR NOT output MATCHES "SHA256 m
     string(APPEND failures "\n  hash mismatch: exit ${exitCode}, output:\n${output}")
 endif()
 
-# The vendored bootstrap's pin parses, or isoline_seed_cpm_bootstrap() would stop seeding it.
-isoline_read_cpm_pin("${CMAKE_CURRENT_LIST_DIR}/../../vendor/core-cpp/cmake/CPM.cmake" cpm)
+# The bootstrap's pin parses, or isoline_seed_cpm_bootstrap() would stop seeding it.
+isoline_read_cpm_pin("${CMAKE_CURRENT_LIST_DIR}/../../cmake/portable/CPM.cmake" cpm)
 if(NOT cpm_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$" OR NOT cpm_SHA256 MATCHES "^[0-9a-f]+$"
    OR NOT cpm_URL STREQUAL "https://github.com/cpm-cmake/CPM.cmake/releases/download/v${cpm_VERSION}/CPM.cmake")
     string(APPEND failures "\n  CPM pin: version '${cpm_VERSION}', sha256 '${cpm_SHA256}', url '${cpm_URL}'")

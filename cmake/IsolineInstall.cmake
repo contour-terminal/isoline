@@ -26,12 +26,12 @@ function(isoline_install_core_cpp_version outVar)
     set(version "")
     get_target_property(coreBase core::base ALIASED_TARGET)
     if(coreBase)
-        # A source build (the vendored copy, or a parent's): project(core-cpp) defined the version in
+        # A source build (this build's, or a parent's): project(core-cpp) defined the version in
         # the directory that declares the target.
         get_target_property(coreBaseSourceDir ${coreBase} SOURCE_DIR)
         get_directory_property(version DIRECTORY "${coreBaseSourceDir}" DEFINITION core-cpp_VERSION)
     elseif(DEFINED core-cpp_VERSION)
-        # A parent's find_package(core-cpp).
+        # An installed core-cpp, this build's or a parent's.
         set(version "${core-cpp_VERSION}")
     endif()
     if(NOT version MATCHES "^([0-9]+)\\.([0-9]+)")
@@ -278,6 +278,7 @@ function(isoline_add_install_tests)
     set(toolchainArguments
         "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
         "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+        "-DCORE_CPP_SOURCE_DIR=${ISOLINE_CORE_CPP_RESOLVED_SOURCE_DIR}"
         "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
         "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
         "-DC_COMPILER=${CMAKE_C_COMPILER}"
@@ -292,16 +293,31 @@ function(isoline_add_install_tests)
         "-DAR=${CMAKE_AR}"
         "-DRANLIB=${CMAKE_RANLIB}"
         "-DCONFIG=$<CONFIG>")
-    # core-cpp, built and installed once into a prefix every mode copies (check-install's CORE_CPP_ONLY):
+    # An installed core-cpp is used where it is, with the libunicode it found, and there is none to build.
+    set(coreCppPackages "")
+    get_target_property(coreBaseIsImported core::base IMPORTED)
+    if(coreBaseIsImported)
+        foreach(package IN ITEMS core-cpp libunicode)
+            if(${package}_DIR)
+                list(APPEND coreCppPackages "${package}=${${package}_DIR}")
+            endif()
+        endforeach()
+        list(JOIN coreCppPackages "|" coreCppPackages)
+        list(APPEND toolchainArguments "-DCORE_CPP_PACKAGES=${coreCppPackages}")
+    endif()
+    # Else core-cpp, built and installed once into a prefix every mode copies (check-install's CORE_CPP_ONLY):
     # the setup fixture of every mode's test, so a lane builds it once rather than once per mode.
     set(coreCppPrefix "${PROJECT_BINARY_DIR}/install-tests/core-cpp/prefix")
-    add_test(NAME install-core-cpp
-             COMMAND "${CMAKE_COMMAND}" ${toolchainArguments} "-DPREFIX=${coreCppPrefix}" -DCORE_CPP_ONLY=ON
-                     -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install.cmake")
-    # A cold build of core-cpp's base library on a loaded machine.
-    set_tests_properties(install-core-cpp PROPERTIES LABELS install TIMEOUT 900
-                                                     FIXTURES_SETUP isoline-install-core-cpp)
     set(testCount 2)
+    if(NOT coreBaseIsImported)
+        add_test(NAME install-core-cpp
+                 COMMAND "${CMAKE_COMMAND}" ${toolchainArguments} "-DPREFIX=${coreCppPrefix}" -DCORE_CPP_ONLY=ON
+                         -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install.cmake")
+        # A cold build of core-cpp's base library on a loaded machine.
+        set_tests_properties(install-core-cpp PROPERTIES LABELS install TIMEOUT 900
+                                                         FIXTURES_SETUP isoline-install-core-cpp)
+        math(EXPR testCount "${testCount} + 1")
+    endif()
     # Every installed object marked for the architecture's control-flow protection, where the build marks them
     # (ISOLINE_CONTROL_FLOW_MARKING on Linux x86-64 and arm64); where the toolchain cannot deliver the mark
     # (isoline_probe_marking()), a skip that says so.
