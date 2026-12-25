@@ -454,7 +454,6 @@ compiler/x86_64/Lowering.cpp | floatSign | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateChecked | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateSaturating | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncSatF64ToU64 | 1 | a throwing interface
-compiler/x86_64/Lowering.cpp | checkMemoryIndex32 | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | clampAddress32 | 2 | a throwing interface
 compiler/x86_64/Lowering.cpp | unguardedAddress32 | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | emitTailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -503,6 +502,17 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitShuffle | 2 | calls a func
 compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordDiscardedSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::emitStepRow | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::run | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::registerOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::created | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::bindTo | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::immediateValueOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::operandOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::emitTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::bindAddress | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
