@@ -26,6 +26,7 @@
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/StackBoundsThread.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -183,6 +184,36 @@ TEST_CASE("StackBounds.reportsTheThreadsStack")
         CHECK(*lowest < stackAddress());
     }
 }
+
+TEST_CASE("StackBounds.theMainStackReachesDownToItsLimit")
+{
+    using isoline::execution::detail::mainStackLowest;
+    using isoline::execution::detail::MostMainStackBytes;
+    constexpr auto Top = std::uintptr_t { 1 } << 30U;
+    CHECK(mainStackLowest(Top, 8192) == Top - 8192);
+    CHECK(mainStackLowest(Top, MostMainStackBytes) == Top - MostMainStackBytes);
+    CHECK(mainStackLowest(Top, std::numeric_limits<uint64_t>::max()) == Top - MostMainStackBytes);
+}
+
+#ifdef __linux__
+TEST_CASE("StackBounds.theMainStackIsWhereTheSystemReportsIt")
+{
+    auto const bounds = ThreadStackBounds {};
+    if (bounds.threadKey() != isoline::execution::detail::MainThreadKey)
+        SKIP("the test does not run on the main thread");
+    auto const top = isoline::execution::detail::mainStackTop();
+    REQUIRE(top.has_value());
+    CHECK(*top > stackAddress());
+    auto const lowest = bounds.lowestUsableAddress();
+    REQUIRE(lowest.has_value());
+    auto const limit = bounds.answerKey();
+    REQUIRE(limit.has_value());
+    // glibc rounds a limit that is no whole number of pages, and knows of no cap.
+    if (*limit > isoline::execution::detail::MostMainStackBytes || *limit % 65536 != 0)
+        SKIP("the limit of the stack is not a usual one");
+    CHECK(*lowest == isoline::execution::detail::mainStackLowest(*top, *limit));
+}
+#endif
 
 TEST_CASE("StackBounds.nativeStackFollowsTheLimits")
 {
