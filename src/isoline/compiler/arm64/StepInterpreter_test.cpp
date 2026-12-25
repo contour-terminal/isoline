@@ -236,10 +236,11 @@ constexpr auto TwoAccesses = std::string_view { R"((module (memory 1)
 /// row, and that function's machine instructions printed from the tree before the conversion.
 struct OldCode
 {
-    std::string_view name;    ///< What it selects.
-    SelectionRowId row;       ///< The row it selects.
-    std::string_view wat;     ///< The module.
-    std::string_view printed; ///< Its function, printed from the old emitter.
+    std::string_view name;                   ///< What it selects.
+    SelectionRowId row;                      ///< The row it selects.
+    std::string_view wat;                    ///< The module.
+    std::string_view printed;                ///< Its function, printed from the old emitter.
+    SelectionOptions (*options)() = nullptr; ///< How it is selected, if not by default.
 };
 
 /// Checks that each of @p cases selects its row and emits what the old emitter printed, under @p options.
@@ -248,7 +249,8 @@ void checkOldCode(std::span<OldCode const> cases, SelectionOptions const& option
     for (auto const& oldCode: cases)
     {
         INFO(oldCode.name);
-        auto const selected = testing::selectOf(testing::bytesOf(oldCode.wat), options);
+        auto const selected = testing::selectOf(testing::bytesOf(oldCode.wat),
+                                                oldCode.options != nullptr ? oldCode.options() : options);
         CHECK(selected->statistics.hitsOf(oldCode.row) >= 1);
         CHECK(textOf(*selected->function) == oldCode.printed);
     }
@@ -1455,6 +1457,88 @@ B ?3
 )" },
 });
 
+/// A guard-page layout's selection: @p layout, the passes run (so that a dominated check becomes a
+/// clampAddress), under @p spectre.
+template <uint64_t ReservationBytes, SpectreGuard Spectre>
+SelectionOptions guardPageOptions()
+{
+    auto options = SelectionOptions { .frame = testing::FrameRewrite::None };
+    options.translation.guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = ReservationBytes,
+                                                                       .guardBytes = uint64_t { 32 } << 20 };
+    options.spectre = Spectre;
+    options.optimization = testing::Optimization::Passes;
+    return options;
+}
+
+/// GuardPageAddresses
+constexpr auto GuardPageAddresses = std::to_array<OldCode>({
+    { "clampAddress, clamped",
+      SelectionRowId::ClampAddress,
+      R"((module (memory 1)
+  (func (param i32) (drop (i32.load (local.get 0))) (drop (i32.load8_u offset=8 (local.get 0))))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+LdrWRegister vg5:d [vg2,vg4,s1,x1,f1,c-,0]
+AddExtendedX vg6:d vg2:u vg4:u #2
+LdurB vg7:d [vg6,-,s1,x0,f1,c-,8]
+Return #0 #0 #0 #0
+)",
+      &guardPageOptions<uint64_t { 1 } << 20, SpectreGuard::Enabled> },
+    { "unguardedAddress, clamped",
+      SelectionRowId::UnguardedAddress,
+      R"((module (memory 1)
+  (func (param i32) (drop (i32.load (local.get 0))) (drop (i32.load8_u offset=8 (local.get 0))))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+LdrWRegister vg3:d [vg2,vg0,s1,x1,f1,c-,0]
+AddExtendedX vg4:d vg2:u vg0:u #2
+LdurB vg5:d [vg4,-,s1,x0,f1,c-,8]
+Return #0 #0 #0 #0
+)",
+      &guardPageOptions<uint64_t { 4 } << 30, SpectreGuard::Enabled> },
+    { "a dominated check, unclamped: no clampAddress",
+      SelectionRowId::CheckMemoryIndex,
+      R"((module (memory 1)
+  (func (param i32) (drop (i32.load (local.get 0))) (drop (i32.load8_u offset=8 (local.get 0))))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+LdrWRegister vg4:d [vg2,vg0,s1,x1,f1,c-,0]
+AddExtendedX vg5:d vg2:u vg0:u #2
+LdurB vg6:d [vg5,-,s1,x0,f1,c-,8]
+Return #0 #0 #0 #0
+)",
+      &guardPageOptions<uint64_t { 1 } << 20, SpectreGuard::Disabled> },
+    { "unguardedAddress, unclamped",
+      SelectionRowId::UnguardedAddress,
+      R"((module (memory 1)
+  (func (param i32) (drop (i32.load (local.get 0))) (drop (i32.load8_u offset=8 (local.get 0))))))",
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg2:d [vg1,-,s1,x0,f0,c-,0]
+LdrWRegister vg3:d [vg2,vg0,s1,x1,f1,c-,0]
+AddExtendedX vg4:d vg2:u vg0:u #2
+LdurB vg5:d [vg4,-,s1,x0,f1,c-,8]
+Return #0 #0 #0 #0
+)",
+      &guardPageOptions<uint64_t { 4 } << 30, SpectreGuard::Disabled> },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -1485,4 +1569,9 @@ TEST_CASE("Arm64Steps.immediatesEmitTheOldCode")
 TEST_CASE("Arm64Steps.arithmeticImmediatesEmitTheOldCode")
 {
     checkOldCode(ArithmeticImmediates);
+}
+
+TEST_CASE("Arm64Steps.guardPageAddressesEmitTheOldCode")
+{
+    checkOldCode(GuardPageAddresses);
 }

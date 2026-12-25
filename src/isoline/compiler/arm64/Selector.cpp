@@ -1171,8 +1171,8 @@ namespace
                     return Match { .address = check };
                 }
                 case Pattern::GuardPageAccess: {
-                    // The guard-page guards are the operations whose rows emit GuardPageAddress, or steps
-                    // that bind a guarded address.
+                    // The guard-page guards are the operations whose rows are steps that bind a guarded
+                    // address.
                     auto const guard = definitionOf(operands[0]);
                     Require(guard.has_value()); // GuardedUseTable, as RegisterOffsetAccess's
                     auto const& range =
@@ -2061,7 +2061,6 @@ namespace
                 case EmitterKind::CheckMemory:
                 case EmitterKind::GuardAddress:
                 case EmitterKind::InBoundsAddress:
-                case EmitterKind::GuardPageAddress:
                 case EmitterKind::Steps:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
@@ -2821,30 +2820,6 @@ namespace
                 address;
         }
 
-        /// The guard-page guard at @p index (clampAddress or unguardedAddress, of a 32-bit memory:
-        /// runtime::boundsStrategyFor(), the verifier), its address left to its accesses. checkMemoryIndex is
-        /// steps (StepRows.def).
-        void emitGuardPageAddress(uint32_t index)
-        {
-            auto const operands = operandsOf(index);
-            auto const immediates = immediatesOf(index);
-            auto const operation = _function.instruction(index).operation;
-            Require(_function.typeOf(operands[0]) == Type::I32);
-            if (operation == Operation::ClampAddress)
-            {
-                // The dominating guard's selected index (the verifier holds it to one of this memory and
-                // index).
-                auto const& dominating =
-                    _indexed[std::to_underlying(operands[intermediate::DominatingGuardOperand])];
-                Require(dominating.has_value());
-                indexedResult(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
-                return;
-            }
-            Require(operation == Operation::UnguardedAddress);
-            indexedResult(
-                index, unguardedAddress32(registerOf(operands[1]), registerOf(operands[0]), immediates[1]));
-        }
-
         /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
         /// once, before the row's first step (ComputedFacts, which StepRows.hpp holds every row's facts to).
         [[nodiscard]] machine::Facts factsOf(machine::Facts named, uint32_t index) const noexcept
@@ -2874,6 +2849,7 @@ namespace
             auto const operands = operandsOf(index);
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, 4> {};
+            auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
             Require(operands.size() <= registers.size());
             for (auto const [position, operand]: core::views::enumerate(operands))
             {
@@ -2882,6 +2858,7 @@ namespace
                 if ((steps.operandRegisters & (1U << at)) != 0)
                     registers[at] = registerOf(operand);
                 constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
+                guarded[at] = _indexed[std::to_underlying(operand)];
             }
             auto const bindings =
                 emitSteps(_writer,
@@ -2890,6 +2867,7 @@ namespace
                           StepInputs { .operands = std::span { registers }.first(operands.size()),
                                        .immediates = immediatesOf(index),
                                        .constants = std::span { constants }.first(operands.size()),
+                                       .guarded = std::span { guarded }.first(operands.size()),
                                        .resultType = _function.instruction(index).type });
             if (bindings.address.has_value())
             {
@@ -4061,7 +4039,6 @@ namespace
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));
                 return;
-            case EmitterKind::GuardPageAddress: emitGuardPageAddress(index); return;
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;
             case EmitterKind::MemoryBase:

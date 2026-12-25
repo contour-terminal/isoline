@@ -32,7 +32,6 @@ arm64:CheckFunctionReference
 arm64:CheckMemory
 arm64:CheckMemoryContained
 arm64:CheckTable
-arm64:ClampAddress
 arm64:ConvertView
 arm64:CopyArrayInline
 arm64:CountdownPastEntry
@@ -414,7 +413,6 @@ arm64:TrapCountdown
 arm64:TrapIf
 arm64:TrapIfCompare
 arm64:TypeId
-arm64:UnguardedAddress
 arm64:V128And
 arm64:V128Andnot
 arm64:V128Const

@@ -31,6 +31,8 @@ struct StepInputs
     /// Each operand's constant, sign-extended from its type's width, where an integer constant defines it,
     /// else 0.
     std::span<uint64_t const> constants;
+    /// Each operand's guarded address, where an earlier guard's steps bound it to one, else none.
+    std::span<std::optional<IndexedAddress> const> guarded;
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.
 };
 

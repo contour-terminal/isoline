@@ -93,10 +93,10 @@ namespace
                                  { _writer.def(reg), value, operandOf(step.operands[2]) });
                     return;
                 }
-                case StepKind::Copy:
-                case StepKind::Derive: break;
+                case StepKind::Derive: derive(step); return;
+                case StepKind::Copy: break;
             }
-            Require(false); // no arm64 row has a Copy or Derive step yet
+            Require(false); // no arm64 row has a Copy step yet
         }
 
         /// What the steps left.
@@ -175,6 +175,18 @@ namespace
             for (auto const position: std::views::iota(first, std::size_t { step.count }))
                 _operands[position - first] = operandOf(step.operands[position]);
             return std::span { _operands }.first(step.count - first);
+        }
+
+        /// A Derive step: its first operand's slot given the register its provider names, which already holds
+        /// it; nothing is emitted and nothing created.
+        void derive(Step const& step)
+        {
+            Require(step.count == 2 && step.operands[0].role == Role::Def
+                    && static_cast<Derivation>(step.derive) == Derivation::GuardedIndex);
+            auto const operand = static_cast<std::size_t>(std::to_underlying(step.operands[1].slot)
+                                                          - std::to_underlying(Slot::Operand0));
+            Require(operand < _inputs.guarded.size() && _inputs.guarded[operand].has_value());
+            _bindings.registers[std::to_underlying(step.operands[0].slot)] = _inputs.guarded[operand]->index;
         }
 
         /// A Bind step: the result as the guarded address of its base, its index and its offset, or the
