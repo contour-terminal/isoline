@@ -226,8 +226,6 @@ enum class EmitterKind : uint8_t
     CallStub,         ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
     TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
     CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
-    GuardAddress,     ///< guardAddress().
-    InBoundsAddress,  ///< inBoundsAddress().
     Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
     Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
     MemoryBase,       ///< A memory's base through the instance's views.

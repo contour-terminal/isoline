@@ -280,22 +280,6 @@ std::optional<VirtualRegister> checkMemory64(Writer const& writer, MemoryCheck c
     return boundedPointer(writer, check, end);
 }
 
-VirtualRegister guardAddress(Writer const& writer,
-                             VirtualRegister pointer,
-                             uint64_t offset,
-                             SpectreGuard spectre,
-                             SpeculationBarrier barrier)
-{
-    auto const moved = addConstant(writer, pointer, offset);
-    if (spectre == SpectreGuard::Disabled)
-        return moved;
-    // A clamped pointer stays 0: the offset is added past the dominating check's clamp, so it is clamped
-    // again.
-    writer.emit(Mnemonic::SubsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(pointer), immediate(0), immediate(0) });
-    return clamped(writer, moved, ConditionCode::NotEqual, barrier);
-}
-
 IndexedOperand indexedAccess(Writer const& writer,
                              IndexedAddress const& address,
                              uint32_t memory,
@@ -333,13 +317,6 @@ IndexedOperand indexedAccess(Writer const& writer,
     access.operand.memory = memory;
     access.operand.countdown = writer.trapCountdownName();
     return access;
-}
-
-VirtualRegister inBoundsAddress(Writer const& writer, VirtualRegister base, uint64_t offset)
-{
-    if (offset == 0)
-        return base;
-    return addConstant(writer, base, offset);
 }
 
 VirtualRegister addConstant(Writer const& writer, VirtualRegister value, uint64_t constant)

@@ -11,6 +11,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -32,12 +33,15 @@
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/StepInterpreter.hpp>
+#include <isoline/compiler/arm64/StepRows.hpp>
 #include <isoline/compiler/arm64/testing/Evaluator.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -1322,13 +1326,34 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
     }
     SECTION("guardAddress: 0 stays 0")
     {
+        // The GuardAddress row's steps (StepRows.def), clamped: its offset an add immediate and not.
         for (auto const address: { uint64_t { 0 }, Base })
             for (auto const offset: { uint64_t { 4 }, uint64_t { 0x9000'0000 } })
             {
                 auto scratch = Scratch {};
                 auto const input = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const moved =
-                    arm64::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled, barrier);
+                auto facts =
+                    isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::SpectreGuard };
+                if (offset == 4)
+                    facts = facts.with(isoline::compiler::machine::Fact::OffsetEncodes);
+                if (barrier == SpeculationBarrier::AfterClamp)
+                    facts = facts.with(isoline::compiler::machine::Fact::SpeculationBarrier);
+                auto const operands = std::array { std::optional { input } };
+                auto const immediates = std::array { offset };
+                auto const bindings = arm64::emitSteps(
+                    scratch.writer,
+                    arm64::stepRow(arm64::StepRowId::GuardAddress).used(),
+                    facts,
+                    arm64::StepInputs { .operands = operands,
+                                        .immediates = immediates,
+                                        .constants = {},
+                                        .folded = {},
+                                        .foldedOperation = std::nullopt,
+                                        .foldedCondition = std::nullopt,
+                                        .guarded = {},
+                                        .resultType = isoline::compiler::intermediate::Type::Pointer });
+                REQUIRE(bindings.resultCount == 1);
+                auto const moved = bindings.results[0];
                 auto const evaluation =
                     evaluate(scratch.function, scratch.block, { { std::to_underlying(input), address } });
                 CHECK(evaluation.misunderstood == 0);

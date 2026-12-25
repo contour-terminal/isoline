@@ -1979,8 +1979,6 @@ namespace
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
                 case EmitterKind::CheckMemory:
-                case EmitterKind::GuardAddress:
-                case EmitterKind::InBoundsAddress:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
                 case EmitterKind::MemoryBase:
@@ -2658,6 +2656,21 @@ namespace
                 address;
         }
 
+        /// The static offset of the instruction at @p index: its ImmediateField::Offset immediate (a row
+        /// naming OffsetIsZero or OffsetEncodes is of an operation that has one).
+        [[nodiscard]] uint64_t staticOffsetOf(uint32_t index) const noexcept
+        {
+            auto const immediates = immediatesOf(index);
+            auto const layout =
+                intermediate::immediateLayoutOf(_function.instruction(index).operation, immediates.size());
+            for (auto const [position, value]: core::views::enumerate(immediates))
+                if (layout.fieldAt(static_cast<std::size_t>(position))
+                    == intermediate::ImmediateField::Offset)
+                    return value;
+            ISOLINE_INVARIANT(false); // a row names the offset's facts of an operation with an offset only
+            return 0;
+        }
+
         /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
         /// once, before the row's first step (ComputedFacts, which StepRows.hpp holds every row's facts to).
         [[nodiscard]] machine::Facts factsOf(machine::Facts named, uint32_t index) const noexcept
@@ -2693,9 +2706,30 @@ namespace
                 facts = facts.unitedWith(
                     TypeFactsTable[static_cast<std::size_t>(_function.instruction(index).type)].facts);
             }
-            if (named.contains(machine::Fact::SpectreGuard)
-                && _context.config.spectre == SpectreGuard::Enabled)
-                facts = facts.with(machine::Fact::SpectreGuard);
+            // The static offset is 0, or an add immediate as it is (addConstant()'s).
+            if (named.intersects(
+                    machine::Facts { machine::Fact::OffsetIsZero, machine::Fact::OffsetEncodes }))
+            {
+                auto const offset = staticOffsetOf(index);
+                if (offset == 0)
+                    facts = facts.with(machine::Fact::OffsetIsZero);
+                if (auto const encoded = offset <= Int64Maximum
+                                             ? encodeArithmeticImmediate(static_cast<int64_t>(offset))
+                                             : std::nullopt;
+                    encoded && encoded->sign == ImmediateSign::AsIs)
+                    facts = facts.with(machine::Fact::OffsetEncodes);
+            }
+            // A guard clamps where its operation's guard needs a select; a guardAddress where its root's
+            // does.
+            if (named.contains(machine::Fact::SpectreGuard))
+            {
+                auto const operation = _function.instruction(index).operation;
+                auto const spectre = operation == Operation::GuardAddress
+                                         ? guardAddressSpectreOf(operandsOf(index)[0])
+                                         : spectreOf(operation);
+                if (spectre == SpectreGuard::Enabled)
+                    facts = facts.with(machine::Fact::SpectreGuard);
+            }
             if (named.contains(machine::Fact::SpeculationBarrier)
                 && _context.config.speculationBarrier == SpeculationBarrier::AfterClamp)
                 facts = facts.with(machine::Fact::SpeculationBarrier);
@@ -3900,21 +3934,6 @@ namespace
                 if (pointer)
                     define(index, *pointer);
             }
-                return;
-            case EmitterKind::GuardAddress:
-                // Always of a checkMemory's register: the verifier refuses a guardAddress of a guard-page
-                // address (FaultingRoot), so none moves an address of _indexed on.
-                // Its root's select is the clamp, and 0 stays 0; a root that needs none has none to keep, nor
-                // does an index-clamped one, whose select leaves the base (guardAddressSpectreOf()).
-                define(index,
-                       guardAddress(_writer,
-                                    registerOf(operands[0]),
-                                    immediatesOf(index)[0],
-                                    guardAddressSpectreOf(operands[0]),
-                                    _context.config.speculationBarrier));
-                return;
-            case EmitterKind::InBoundsAddress:
-                define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));
                 return;
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;

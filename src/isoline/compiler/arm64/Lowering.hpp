@@ -955,14 +955,6 @@ struct MemoryCheck
 [[nodiscard]] std::optional<machine::VirtualRegister> checkMemory64(Writer const& writer,
                                                                     MemoryCheck const& check);
 
-/// guardAddress: @p pointer + @p offset, and under SpectreGuard::Enabled 0 kept 0 (`cmp pointer, #0; csel
-/// …, xzr, ne; csdb`); the bias is @p pointer's.
-[[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,
-                                                    machine::VirtualRegister pointer,
-                                                    uint64_t offset,
-                                                    SpectreGuard spectre,
-                                                    SpeculationBarrier barrier);
-
 // Guard pages (BoundsMode::GuardPages, P7) bound a 32-bit memory by its reservation and guard rather than by
 // a compare of the end: an access past the end faults in the guard, and the encoder records a fault site at
 // it (machine::MemoryOperand::faultMode). Their addresses are not pointers but base + uxtw(index) + offset
@@ -1017,12 +1009,6 @@ struct IndexedOperand
                                            IndexedAddress const& address,
                                            uint32_t memory,
                                            uint8_t size);
-
-/// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it): @p base
-/// itself for an offset of 0, which an access then takes as [Xn] with no copy.
-[[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
-                                                       machine::VirtualRegister base,
-                                                       uint64_t offset);
 
 /// @p value + @p constant into a new register: one add immediate where it encodes, else the constant
 /// synthesized and added.

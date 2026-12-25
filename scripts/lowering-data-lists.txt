@@ -145,7 +145,6 @@ arm64:F64x2Sqrt
 arm64:F64x2Sub
 arm64:F64x2Trunc
 arm64:Fence
-arm64:GuardAddress
 arm64:HeapBase
 arm64:I16x8Abs
 arm64:I16x8Add
@@ -299,7 +298,6 @@ arm64:I8x16Sub
 arm64:I8x16SubSatS
 arm64:I8x16SubSatU
 arm64:I8x16Swizzle
-arm64:InBoundsAddress
 arm64:InterruptFlagAddress
 arm64:Jump
 arm64:LeaveFrame

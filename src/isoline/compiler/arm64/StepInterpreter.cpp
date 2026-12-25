@@ -149,7 +149,9 @@ namespace
                 case Slot::InstructionImmediate: {
                     auto const transform = static_cast<ImmediateTransform>(operand.b);
                     auto const values =
-                        readsOperandConstant(transform) ? _inputs.constants : _inputs.immediates;
+                        static_cast<ImmediateSource>(operand.value) == ImmediateSource::OperandConstant
+                            ? _inputs.constants
+                            : _inputs.immediates;
                     Require(operand.a < values.size());
                     if (readsFoldedShift(transform))
                     {
@@ -206,9 +208,18 @@ namespace
         }
 
         /// A Derive step: its first operand's slot given the register its provider names, which already holds
-        /// it; nothing is emitted and nothing created.
+        /// it, nothing emitted and nothing created; or a Reserved slot's register, created and nothing
+        /// emitted.
         void derive(Step const& step)
         {
+            if (static_cast<Derivation>(step.derive) == Derivation::Reserved)
+            {
+                // A new register, created now, for the slot a later step defines.
+                Require(step.count == 1 && step.operands[0].slot == Slot::Immediate);
+                auto const slot = static_cast<Slot>(step.operands[0].value);
+                _bindings.registers[std::to_underlying(slot)] = created(slot);
+                return;
+            }
             Require(step.count == 2 && step.operands[0].role == Role::Def
                     && static_cast<Derivation>(step.derive) == Derivation::GuardedIndex);
             auto const operand = static_cast<std::size_t>(std::to_underlying(step.operands[1].slot)

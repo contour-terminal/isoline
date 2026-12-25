@@ -2827,6 +2827,201 @@ B ?3
 )" },
 });
 
+/// An explicitly bounded selection with the passes run (so that a dominated check becomes a guardAddress and
+/// a constant address an inBoundsAddress), under @p Spectre and @p Barrier.
+template <SpectreGuard Spectre, SpeculationBarrier Barrier>
+SelectionOptions passesOptions()
+{
+    auto options = SelectionOptions { .frame = testing::FrameRewrite::None };
+    options.spectre = Spectre;
+    options.speculationBarrier = Barrier;
+    options.optimization = testing::Optimization::Passes;
+    options.minimums = testing::MemoryMinimums::Declared;
+    return options;
+}
+
+/// Two loads of one index, the second's check dominated by the first's: a guardAddress of its offset.
+constexpr auto DominatedLoads = std::string_view { R"((module (memory 1)
+  (func (param i32) (result i32) (i32.add (i32.load (local.get 0)) (i32.load offset=4 (local.get 0))))))" };
+
+/// The guard rows that move a checked or constant address: guardAddress and inBoundsAddress, clamped and not,
+/// their offsets an add immediate and not.
+constexpr auto GuardAddresses = std::to_array<OldCode>({
+    { "guardAddress, unclamped",
+      SelectionRowId::GuardAddress,
+      DominatedLoads,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubImmediateX vg4:d vg3:u #8 #0
+OrrW vg5:d pg32:u vg0:u
+AddX vg6:d vg2:u vg5:u
+SubsX pg32:d vg4:u vg5:u
+TrapIf #3 #4
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,0]
+AddImmediateX vg8:d vg6:u #4 #0
+LdurW vg9:d [vg8,-,s1,x0,f0,c-,0]
+AddW vg10:d vg7:u vg9:u
+Return vg10:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "guardAddress, clamped",
+      SelectionRowId::GuardAddress,
+      DominatedLoads,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubImmediateX vg4:d vg3:u #8 #0
+OrrW vg5:d pg32:u vg0:u
+AddX vg6:d vg2:u vg5:u
+SubsX pg32:d vg4:u vg5:u
+TrapIf #3 #4
+CselX vg7:d vg6:u vg2:u #2
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,0]
+AddImmediateX vg9:d vg7:u #4 #0
+LdurW vg10:d [vg9,-,s1,x0,f0,c-,0]
+AddW vg11:d vg8:u vg10:u
+Return vg11:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "guardAddress, clamped with a barrier",
+      SelectionRowId::GuardAddress,
+      DominatedLoads,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+SubImmediateX vg4:d vg3:u #8 #0
+OrrW vg5:d pg32:u vg0:u
+AddX vg6:d vg2:u vg5:u
+SubsX pg32:d vg4:u vg5:u
+TrapIf #3 #4
+CselX vg7:d vg6:u vg2:u #2
+Csdb
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,0]
+AddImmediateX vg9:d vg7:u #4 #0
+LdurW vg10:d [vg9,-,s1,x0,f0,c-,0]
+AddW vg11:d vg8:u vg10:u
+Return vg11:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "guardAddress of a 64-bit memory",
+      SelectionRowId::GuardAddress,
+      R"((module (memory i64 1)
+  (func (param i64) (result i64) (i64.add (i64.load offset=8 (local.get 0)) (i64.load offset=16 (local.get 0))))))",
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+MoveConstant vg5:d #24 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+CselX vg8:d vg7:u pg32:u #9
+LdurX vg9:d [vg8,-,s1,x0,f0,c-,-16]
+AddImmediateX vg10:d vg8:u #8 #0
+SubsImmediateX pg32:d vg8:u #0 #0
+CselX vg11:d vg10:u pg32:u #1
+LdurX vg12:d [vg11,-,s1,x0,f0,c-,-16]
+AddX vg13:d vg9:u vg12:u
+Return vg13:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "guardAddress of a 64-bit memory, clamped with a barrier",
+      SelectionRowId::GuardAddress,
+      R"((module (memory i64 1)
+  (func (param i64) (result i64) (i64.add (i64.load offset=8 (local.get 0)) (i64.load offset=16 (local.get 0))))))",
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+MoveConstant vg5:d #24 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+CselX vg8:d vg7:u pg32:u #9
+Csdb
+LdurX vg9:d [vg8,-,s1,x0,f0,c-,-16]
+AddImmediateX vg10:d vg8:u #8 #0
+SubsImmediateX pg32:d vg8:u #0 #0
+CselX vg11:d vg10:u pg32:u #1
+Csdb
+LdurX vg12:d [vg11,-,s1,x0,f0,c-,-16]
+AddX vg13:d vg9:u vg12:u
+Return vg13:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "guardAddress of a 64-bit memory, unclamped",
+      SelectionRowId::GuardAddress,
+      R"((module (memory i64 1)
+  (func (param i64) (result i64) (i64.add (i64.load offset=8 (local.get 0)) (i64.load offset=16 (local.get 0))))))",
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrX vg1:d [pg27,-,s1,x0,f0,c-,0]
+LdpX vg2:d vg3:d [vg1,-,s1,x0,f0,c-,0]
+MoveConstant vg5:d #24 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,-16]
+AddImmediateX vg9:d vg7:u #8 #0
+LdurX vg10:d [vg9,-,s1,x0,f0,c-,-16]
+AddX vg11:d vg8:u vg10:u
+Return vg11:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "inBoundsAddress of offset 0",
+      SelectionRowId::InBoundsAddress,
+      R"((module (memory 1) (func (result i32) (i32.load (i32.const 0)))))",
+      R"(Entry #1 #2 #2
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+LdurW vg2:d [vg1,-,s1,x0,f0,c-,0]
+Return vg2:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "inBoundsAddress of an add immediate",
+      SelectionRowId::InBoundsAddress,
+      R"((module (memory 1) (func (result i32) (i32.load offset=16 (i32.const 32)))))",
+      R"(Entry #1 #2 #2
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+AddImmediateX vg2:d vg1:u #48 #0
+LdurW vg3:d [vg2,-,s1,x0,f0,c-,0]
+Return vg3:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+    { "inBoundsAddress of a constant",
+      SelectionRowId::InBoundsAddress,
+      R"((module (memory 1) (func (result i32) (i32.load (i32.const 0x1234)))))",
+      R"(Entry #1 #2 #2
+B ?3
+LdrX vg0:d [pg27,-,s1,x0,f0,c-,0]
+LdrX vg1:d [vg0,-,s1,x0,f0,c-,0]
+MoveConstant vg3:d #4660 #1
+AddX vg2:d vg1:u vg3:u
+LdurW vg4:d [vg2,-,s1,x0,f0,c-,0]
+Return vg4:u #0 #0 #0
+)",
+      &passesOptions<SpectreGuard::Enabled, SpeculationBarrier::None> },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -2882,4 +3077,9 @@ TEST_CASE("Arm64Steps.shiftsAndProductsEmitTheOldCode")
 TEST_CASE("Arm64Steps.selectsEmitTheOldCode")
 {
     checkOldCode(Selects);
+}
+
+TEST_CASE("Arm64Steps.guardAddressesEmitTheOldCode")
+{
+    checkOldCode(GuardAddresses);
 }
