@@ -1,4 +1,4 @@
-commands 19
+commands 21
 0 3 wasm adapt.0.wasm
 1 77 wasm adapt.1.wasm
 2 84 wasm adapt.2.wasm
@@ -16,3 +16,7 @@ commands 19
 15 258 wasm adapt.15.wasm
 16 266 wasm adapt.16.wasm
 17 274 wasm adapt.17.wasm
+19 292 wasm adapt.19.wasm
+19 292 skip 636f7265206665617475726520637574206763
+20 310 wasm adapt.20.wasm
+20 310 skip 636f7265206665617475726520637574206763

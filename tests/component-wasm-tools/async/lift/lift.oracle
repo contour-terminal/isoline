@@ -1,12 +1,14 @@
-commands 11
+commands 12
 0 5 wasm lift.0.wasm
 1 20 wasm lift.1.wasm
 2 34 wasm lift.2.wasm
 3 54 wasm lift.3.wasm
 4 70 wasm lift.4.wasm
-5 87 wasm lift.5.wasm
-6 103 wasm lift.6.wasm
-7 118 wasm lift.7.wasm
-8 134 wasm lift.8.wasm
-9 150 wasm lift.9.wasm
-10 166 wasm lift.10.wasm
+4 70 skip 636f7265206665617475726520637574206763
+5 84 wasm lift.5.wasm
+6 101 wasm lift.6.wasm
+7 117 wasm lift.7.wasm
+8 132 wasm lift.8.wasm
+9 148 wasm lift.9.wasm
+10 164 wasm lift.10.wasm
+11 180 wasm lift.11.wasm

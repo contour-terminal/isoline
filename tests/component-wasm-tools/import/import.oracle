@@ -1,4 +1,4 @@
-commands 49
+commands 51
 0 3 wasm import.0.wasm
 1 20 wasm import.1.wasm
 2 27 wasm import.2.wasm
@@ -47,3 +47,5 @@ commands 49
 46 264 wasm import.46.wasm
 47 277 wasm import.47.wasm
 48 301 wasm import.48.wasm
+49 319 wasm import.49.wasm
+50 327 wasm import.50.wasm

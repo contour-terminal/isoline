@@ -1,0 +1,4 @@
+commands 3
+0 8 wasm instantiate-type-size.0.wasm
+1 56 wasm instantiate-type-size.1.wasm
+2 185 wasm instantiate-type-size.2.wasm

@@ -1,4 +1,4 @@
-commands 12
+commands 14
 0 4 wasm very-nested.0.wasm
 1 1570 wasm very-nested.1.wasm
 2 1691 wasm very-nested.2.wasm
@@ -11,3 +11,5 @@ commands 12
 9 2384 wasm very-nested.9.wasm
 10 2522 wasm very-nested.10.wasm
 11 2545 wasm very-nested.11.wasm
+12 2572 wasm very-nested.12.wasm
+13 2599 wasm very-nested.13.wasm
