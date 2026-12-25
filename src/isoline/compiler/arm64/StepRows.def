@@ -992,3 +992,21 @@ ISOLINE_ARM64_STEP_ROW(ReplaceLane,
     instruction(InsElementHalfword, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(LaneIsHalfword, ScalarIsFloat).unless(LaneIsByte),
     instruction(InsElementWord, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(LaneIsWord, ScalarIsFloat).unless(LaneIsByte, LaneIsHalfword),
     instruction(InsElementDoubleword, { useDef(Result), immediateOf(0), use(Operand1), imm(0) }).when(ScalarIsFloat).unless(LaneIsByte, LaneIsHalfword, LaneIsWord))
+
+// A float comparison: fcmp of its operands, then cset of the condition under which its result is 1, which a branch
+// or a select folding it reads (comparisonConditionOf()), as an integer comparison's. The condition is the one
+// whose flags match Wasm on an unordered pair (a NaN operand: fcmp's NZCV 0011): mi and ls for lt and le, gt, ge
+// and eq, each false there; ne true there. A row whose flag-setting step reads Float registers compares floats
+// (comparesFloats()).
+ISOLINE_ARM64_STEP_ROW(F32Eq, instruction(FcmpS, { use(Operand0), use(Operand1) }), cset(Equal))
+ISOLINE_ARM64_STEP_ROW(F32Ne, instruction(FcmpS, { use(Operand0), use(Operand1) }), cset(NotEqual))
+ISOLINE_ARM64_STEP_ROW(F32Lt, instruction(FcmpS, { use(Operand0), use(Operand1) }), cset(Minus))
+ISOLINE_ARM64_STEP_ROW(F32Gt, instruction(FcmpS, { use(Operand0), use(Operand1) }), cset(Greater))
+ISOLINE_ARM64_STEP_ROW(F32Le, instruction(FcmpS, { use(Operand0), use(Operand1) }), cset(LowerOrSame))
+ISOLINE_ARM64_STEP_ROW(F32Ge, instruction(FcmpS, { use(Operand0), use(Operand1) }), cset(GreaterOrEqual))
+ISOLINE_ARM64_STEP_ROW(F64Eq, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(Equal))
+ISOLINE_ARM64_STEP_ROW(F64Ne, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(NotEqual))
+ISOLINE_ARM64_STEP_ROW(F64Lt, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(Minus))
+ISOLINE_ARM64_STEP_ROW(F64Gt, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(Greater))
+ISOLINE_ARM64_STEP_ROW(F64Le, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(LowerOrSame))
+ISOLINE_ARM64_STEP_ROW(F64Ge, instruction(FcmpD, { use(Operand0), use(Operand1) }), cset(GreaterOrEqual))

@@ -21,10 +21,7 @@
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
-// - Emitter: what emits it (an Emission): an EmitterKind with the forms, condition and parameter it reads. A
-//   comparison's condition is the one under which its result is 1: for a float comparison the one whose flag
-//   behaviour matches Wasm on an unordered operand (mi and ls for lt and le, gt, ge, eq, all false on NaN; ne
-//   true on it).
+// - Emitter: what emits it (an Emission): an EmitterKind with the forms and parameter it reads.
 //
 // The file has no include guard; each includer defines ISOLINE_ARM64_SELECTION.
 //
@@ -77,18 +74,18 @@ ISOLINE_ARM64_SELECTION(I64GeSImmediate,    I64GeS,            RhsArithmeticImme
 ISOLINE_ARM64_SELECTION(I64GeS,             I64GeS,            Any,                    Baseline, 2,  steps(arm64::StepRowId::I64GeS))
 ISOLINE_ARM64_SELECTION(I64GeUImmediate,    I64GeU,            RhsArithmeticImmediate, Baseline, 2,  steps(arm64::StepRowId::I64GeUImmediate))
 ISOLINE_ARM64_SELECTION(I64GeU,             I64GeU,            Any,                    Baseline, 2,  steps(arm64::StepRowId::I64GeU))
-ISOLINE_ARM64_SELECTION(F32Eq,              F32Eq,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpS, FcmpS, Equal))
-ISOLINE_ARM64_SELECTION(F32Ne,              F32Ne,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpS, FcmpS, NotEqual))
-ISOLINE_ARM64_SELECTION(F32Lt,              F32Lt,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpS, FcmpS, Minus))
-ISOLINE_ARM64_SELECTION(F32Gt,              F32Gt,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpS, FcmpS, Greater))
-ISOLINE_ARM64_SELECTION(F32Le,              F32Le,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpS, FcmpS, LowerOrSame))
-ISOLINE_ARM64_SELECTION(F32Ge,              F32Ge,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpS, FcmpS, GreaterOrEqual))
-ISOLINE_ARM64_SELECTION(F64Eq,              F64Eq,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpD, FcmpD, Equal))
-ISOLINE_ARM64_SELECTION(F64Ne,              F64Ne,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpD, FcmpD, NotEqual))
-ISOLINE_ARM64_SELECTION(F64Lt,              F64Lt,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpD, FcmpD, Minus))
-ISOLINE_ARM64_SELECTION(F64Gt,              F64Gt,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpD, FcmpD, Greater))
-ISOLINE_ARM64_SELECTION(F64Le,              F64Le,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpD, FcmpD, LowerOrSame))
-ISOLINE_ARM64_SELECTION(F64Ge,              F64Ge,             Any,                    Baseline, 2,  compare(FloatCompare, FcmpD, FcmpD, GreaterOrEqual))
+ISOLINE_ARM64_SELECTION(F32Eq,              F32Eq,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F32Eq))
+ISOLINE_ARM64_SELECTION(F32Ne,              F32Ne,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F32Ne))
+ISOLINE_ARM64_SELECTION(F32Lt,              F32Lt,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F32Lt))
+ISOLINE_ARM64_SELECTION(F32Gt,              F32Gt,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F32Gt))
+ISOLINE_ARM64_SELECTION(F32Le,              F32Le,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F32Le))
+ISOLINE_ARM64_SELECTION(F32Ge,              F32Ge,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F32Ge))
+ISOLINE_ARM64_SELECTION(F64Eq,              F64Eq,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F64Eq))
+ISOLINE_ARM64_SELECTION(F64Ne,              F64Ne,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F64Ne))
+ISOLINE_ARM64_SELECTION(F64Lt,              F64Lt,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F64Lt))
+ISOLINE_ARM64_SELECTION(F64Gt,              F64Gt,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F64Gt))
+ISOLINE_ARM64_SELECTION(F64Le,              F64Le,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F64Le))
+ISOLINE_ARM64_SELECTION(F64Ge,              F64Ge,             Any,                    Baseline, 2,  steps(arm64::StepRowId::F64Ge))
 ISOLINE_ARM64_SELECTION(I32Clz,             I32Clz,            Any,                    Baseline, 1,  steps(arm64::StepRowId::I32Clz))
 ISOLINE_ARM64_SELECTION(I32CtzCssc,         I32Ctz,            Any,                    Cssc,     1,  steps(arm64::StepRowId::I32CtzCssc))
 ISOLINE_ARM64_SELECTION(I32Ctz,             I32Ctz,            Any,                    Baseline, 2,  steps(arm64::StepRowId::I32Ctz))

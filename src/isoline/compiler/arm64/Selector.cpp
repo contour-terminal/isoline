@@ -1900,16 +1900,13 @@ namespace
             switch (emitter.kind)
             {
                 case EmitterKind::Steps: {
-                    // An integer comparison: its steps but the cset (comparisonFlagSteps()).
+                    // A comparison, integer or float: its steps but the cset (comparisonFlagSteps()).
                     auto const row = static_cast<StepRowId>(emitter.parameter);
                     auto const condition = comparisonConditionOf(row);
                     Require(condition.has_value()); // compareMatch() folds comparisons only
                     std::ignore = emitStepsOf(emitter, comparisonFlagSteps(row), compare);
                     return *condition;
                 }
-                case EmitterKind::FloatCompare:
-                    _writer.emit(emitter.form, { use(operands[0]), use(operands[1]) });
-                    break;
                 case EmitterKind::RefIsNull:
                     // A null's kind byte is 0 (the RefIsNull emitter's tst): eq when it is null.
                     emitRefKindTest(operands[0]);
@@ -1994,9 +1991,9 @@ namespace
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
                     break;
-                    // uncovered-end(flags-of-a-non-comparison)
             }
-            return emitter.condition;
+            return ConditionCode::Always;
+            // uncovered-end(flags-of-a-non-comparison)
         }
 
         /// The flags of @p value compared with zero: @p form (a subs immediate) into the zero register.
@@ -3848,18 +3845,6 @@ namespace
             case EmitterKind::FloatConstant:
                 floatConstant(
                     _writer, floatWidthOf(instruction.type), immediatesOf(index)[0], resultOf(index));
-                return;
-            case EmitterKind::FloatCompare: {
-                auto const condition = emitFlags(index);
-                // cset is csinc of the zero register on the inverse condition.
-                auto const inverted = inverse(condition);
-                Require(inverted.has_value()); // no comparison's row holds al or nv
-                _writer.emit(Mnemonic::CsincW,
-                             { _writer.def(resultOf(index)),
-                               zeroRegister(machine::OperandRole::Use),
-                               zeroRegister(machine::OperandRole::Use),
-                               conditionOperand(*inverted) });
-            }
                 return;
             case EmitterKind::TruncateChecked: {
                 // Every TruncateChecked row's root has bounds (EveryCheckedTruncationHasBounds).

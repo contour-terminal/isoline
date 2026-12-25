@@ -903,6 +903,19 @@ inline constexpr auto StepRowTable = [] {
     return steps.first(steps.size() - 1);
 }
 
+/// Whether the comparison row @p row compares floats: a step that sets its flags reads Float registers
+/// (fcmp), which a float branch folds (FloatCompareIntoBranch) and an integer one does not.
+[[nodiscard]] constexpr bool comparesFloats(StepRowId row) noexcept
+{
+    return std::ranges::any_of(comparisonFlagSteps(row), [](machine::Step const& step) {
+        if (step.kind != machine::StepKind::Instruction || step.form >= MnemonicCount)
+            return false;
+        auto const slots = encodingRow(static_cast<Mnemonic>(step.form)).slots;
+        return !slots.empty()
+               && (slots[0].view == RegisterView::Single || slots[0].view == RegisterView::Double);
+    });
+}
+
 /// Whether StepRowTable's rows from index @p first, below @p last, are well formed under every combination of
 /// their facts, of no more steps than a row holds, and name only facts the selector computes.
 /// @param first The first row's index.
