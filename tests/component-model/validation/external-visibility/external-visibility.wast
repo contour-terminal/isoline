@@ -1,4 +1,4 @@
-;; Tests Text.md#external-visibility-of-types
+;; Tests Explainer.md#external-visibility-of-types
 
 ;; resources
 

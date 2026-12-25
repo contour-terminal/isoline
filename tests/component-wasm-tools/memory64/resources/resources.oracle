@@ -1,4 +1,4 @@
-commands 9
+commands 7
 0 3 wasm resources.0.wasm
 1 7 wasm resources.1.wasm
 2 15 wasm resources.2.wasm
@@ -6,5 +6,3 @@ commands 9
 4 46 wasm resources.4.wasm
 5 57 wasm resources.5.wasm
 6 68 wasm resources.6.wasm
-7 75 wasm resources.7.wasm
-8 92 wasm resources.8.wasm

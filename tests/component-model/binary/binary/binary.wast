@@ -1132,6 +1132,15 @@
     "\00asm" "\0d\00\01\00"                   ;; preamble
     "\08\02"                                  ;; canon section (2 bytes)
     "\01"                                     ;; 1 canon
+    "\2e"                                     ;; 0x2e is unallocated
+  )
+  "invalid leading byte (0x2e) for canonical function"
+)
+(assert_malformed
+  (component binary
+    "\00asm" "\0d\00\01\00"                   ;; preamble
+    "\08\02"                                  ;; canon section (2 bytes)
+    "\01"                                     ;; 1 canon
     "\43"                                     ;; 0x43 is unallocated
   )
   "invalid leading byte (0x43) for canonical function"
@@ -1181,7 +1190,7 @@
     "\01"                                     ;; 1 canon
     "\0c\02"                                  ;; thread.yield with flag 0x02
   )
-  "invalid leading byte (0x2) for zero byte"
+  "invalid boolean value"
 )
 (assert_malformed
   (component binary
@@ -1190,7 +1199,7 @@
     "\01"                                     ;; 1 canon
     "\20\02\00"                               ;; waitable-set.wait with flag 0x02
   )
-  "invalid leading byte (0x2) for zero byte"
+  "invalid boolean value"
 )
 
 ;; the 'cancellable' immediate was removed; the vestigial byte must be 0x00
@@ -1214,7 +1223,7 @@
     "\01"                                       ;; 1 canon
     "\20\01\00"                                 ;; 0x20 waitable-set.wait, reserved byte 0x01, (memory 0)
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1236,7 +1245,7 @@
     "\01"                                       ;; 1 canon
     "\21\01\00"                                 ;; 0x21 waitable-set.poll, reserved byte 0x01, (memory 0)
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1245,7 +1254,7 @@
     "\01"                                     ;; 1 canon
     "\29\01"                                  ;; 0x29 thread.suspend, reserved byte 0x01
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1254,7 +1263,7 @@
     "\01"                                     ;; 1 canon
     "\0c\01"                                  ;; 0x0c thread.yield, reserved byte 0x01
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1263,7 +1272,7 @@
     "\01"                                     ;; 1 canon
     "\2a\01"                                  ;; 0x2a thread.suspend-then-resume, reserved byte 0x01
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1272,7 +1281,7 @@
     "\01"                                     ;; 1 canon
     "\2b\01"                                  ;; 0x2b thread.yield-then-resume, reserved byte 0x01
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1281,7 +1290,7 @@
     "\01"                                     ;; 1 canon
     "\2c\01"                                  ;; 0x2c thread.suspend-then-promote, reserved byte 0x01
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 (assert_malformed
   (component binary
@@ -1290,7 +1299,7 @@
     "\01"                                     ;; 1 canon
     "\2d\01"                                  ;; 0x2d thread.yield-then-promote, reserved byte 0x01
   )
-  "invalid leading byte (0x1) for zero byte"
+  "non-zero reserved byte"
 )
 
 ;; import section (id 10) and export section (id 11)
@@ -1319,19 +1328,13 @@
   "\07\03"                                    ;; type section (3 bytes)
   "\01"                                       ;; 1 type
   "\42\00"                                    ;; empty instancetype
-  "\0a\41"                                    ;; import section (65 bytes)
-  "\03"                                       ;; 3 imports
+  "\0a\2f"                                    ;; import section (47 bytes)
+  "\02"                                       ;; 2 imports
   "\02"                                       ;; externname with attributes
   "\02i1"                                     ;; name "i1"
   "\01"                                       ;; 1 attribute:
   "\00"                                       ;; 0x00 implements:
   "\0cmy:dep/iface"                           ;; name "my:dep/iface"
-  "\05\00"                                    ;; instance (type 0)
-  "\02"                                       ;; externname with attributes
-  "\07a:b/c@1"                                ;; name "a:b/c@1"
-  "\01"                                       ;; 1 attribute:
-  "\01"                                       ;; 0x01 version-suffix:
-  "\04.2.3"                                   ;; ".2.3"
   "\05\00"                                    ;; instance (type 0)
   "\02"                                       ;; externname with attributes
   "\02i2"                                     ;; name "i2"

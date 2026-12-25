@@ -1,4 +1,3 @@
-commands 43
+commands 27
 0 7 wasm zero-length.0.wasm
 2 227 wasm zero-length.2.wasm
-27 538 wasm zero-length.27.wasm

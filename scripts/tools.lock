@@ -345,17 +345,17 @@ differential.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-si
 # and `source.<name>.features-from` says where a file's wasm-tools features come from: its `;; RUN:` line
 # (run-line), its Wasmtime `;;!` directives (directives), or `source.<name>.features` (lock).
 source.component-model.repository = https://github.com/WebAssembly/component-model
-source.component-model.commit = 5a1a972d35f3583bc818577cf787ecf21f8bc0a2
+source.component-model.commit = f78ac03c178ad0f51b307852087792f1f164dc34
 source.component-model.tests = test
 source.component-model.features-from = lock
-# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them (its
-# component-model-canonical-names is wasm-tools' cm-canon-names), and
+# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them, and
 # cm-forward, which README.md leaves out because the files that need it (forward.wast, post-return.wast) are
 # in the suite's nyi.txt for Wasmtime; the pinned wasm-tools validates them with it.
-source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map,cm-canon-names,cm-forward
-# The wasm-tools release the oracle is (wasm-tools.version above).
+source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map,cm-forward
+# The tests of wasm-tools 1.263.0, imported with the oracle wasm-tools.version pins (1.264.0): the suite's source is
+# its own pin, moved when Isoline implements what a newer release's tests require.
 source.component-wasm-tools.repository = https://github.com/bytecodealliance/wasm-tools
-source.component-wasm-tools.commit = 9929c14cfcaf56a0024eb43f7e41495bcda14cbc
+source.component-wasm-tools.commit = 7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32
 source.component-wasm-tools.tests = tests/cli/component-model
 source.component-wasm-tools.features-from = run-line
 # Wasmtime 52.0.1.

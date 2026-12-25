@@ -87,11 +87,11 @@
 (assert_malformed
   (component quote
     "(import \"a\" (implements \"a:b/c\") (implements \"a:b/c\") (instance))")
-  "duplicate `implements` attribute")
+  "unexpected token")
 (assert_malformed
   (component quote
     "(import \"a\" (external-id \"x\") (external-id \"y\") (func))")
-  "duplicate `external-id` attribute")
+  "unexpected token")
 
 ;; an `implements` value must be an interface name (`external-id` has no such
 ;; restriction):

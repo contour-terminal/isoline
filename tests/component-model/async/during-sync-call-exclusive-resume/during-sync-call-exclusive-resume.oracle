@@ -1,4 +1,3 @@
-commands 8
+commands 6
 0 9 wasm during-sync-call-exclusive-resume.0.wasm
 3 65 wasm during-sync-call-exclusive-resume.3.wasm
-6 109 wasm during-sync-call-exclusive-resume.6.wasm

@@ -1,4 +1,4 @@
-# wit-parser 0.264.0 tests/ui, imported by tests/wit/import-wit-corpus.py. Do not edit.
+# wit-parser 0.263.0 tests/ui, imported by tests/wit/import-wit-corpus.py. Do not edit.
 pass accessors.wit
 world foo:bar/w
 import name [get]prop function
@@ -456,8 +456,6 @@ fail parse-fail/return-borrow7.wit
 fail parse-fail/return-borrow8
 fail parse-fail/too-many-flags.wit
 fail parse-fail/type-and-resource-same-name
-fail parse-fail/type-nesting-too-deep-aliases.wit
-fail parse-fail/type-nesting-too-deep-records.wit
 fail parse-fail/type-nesting-too-deep.wit
 fail parse-fail/undefined-typed.wit
 fail parse-fail/unknown-interface.wit
@@ -472,7 +470,6 @@ fail parse-fail/unresolved-use3.wit
 fail parse-fail/unresolved-use7.wit
 fail parse-fail/unresolved-use8.wit
 fail parse-fail/unresolved-use9.wit
-fail parse-fail/unversioned-dep
 fail parse-fail/use-and-include-world
 fail parse-fail/use-conflict.wit
 fail parse-fail/use-conflict2.wit

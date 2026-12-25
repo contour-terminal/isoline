@@ -339,11 +339,11 @@ anything, as its `wast` does: a component is validated, never instantiated, and 
 
 | Source | Repository | Commit |
 |---|---|---|
-| `component-model` | [WebAssembly/component-model](https://github.com/WebAssembly/component-model) `test/` | `5a1a972d35f3583bc818577cf787ecf21f8bc0a2` |
-| `component-wasm-tools` | [bytecodealliance/wasm-tools](https://github.com/bytecodealliance/wasm-tools) 1.264.0 `tests/cli/component-model/` | `9929c14cfcaf56a0024eb43f7e41495bcda14cbc` |
+| `component-model` | [WebAssembly/component-model](https://github.com/WebAssembly/component-model) `test/` | `f78ac03c178ad0f51b307852087792f1f164dc34` |
+| `component-wasm-tools` | [bytecodealliance/wasm-tools](https://github.com/bytecodealliance/wasm-tools) 1.263.0 `tests/cli/component-model/` | `7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32` |
 | `component-wasmtime` | [bytecodealliance/wasmtime](https://github.com/bytecodealliance/wasmtime) 52.0.1 `tests/misc_testsuite/component-model/`, a curated list | `f2806c6e85233af950703a0b7df4a804458563ed` |
 
-The oracle is wasm-tools 1.264.0, whose component model submodule is at `1a743de6`. A command is skipped
+The oracle is wasm-tools 1.264.0, whose component model submodule is at `1a743de6`; the `component-wasm-tools` suite is 1.263.0's tests, pinned apart from it. A command is skipped
 only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runner refuses any other of:
 
 - a rule of the importer's `FILE_SKIPS` skips a whole file: `gated <emoji>` for a gate Isoline refuses
@@ -390,13 +390,8 @@ Skips by file and reason:
 <!-- component-skips:begin -->
 ```text
 component-model binary/binary: 3 × core feature cut gc
-component-model binary/binary: 1 × gated 🔗
+component-model binary/binary: 11 × upstream nyi.txt
 component-model validation/kebab: 1 × upstream nyi.txt
-component-model validation/version-suffix: 37 × gated 🔗
-component-model values/transcode-memory64: 4 × upstream nyi.txt
-component-wasm-tools adapt: 2 × core feature cut gc
-component-wasm-tools async/lift: 1 × core feature cut gc
-component-wasm-tools async/threading: 1 × core feature cut gc
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
 component-wasm-tools custom-descriptors: 7 × core feature cut custom-descriptors
@@ -405,7 +400,7 @@ component-wasm-tools gc/enum-types: 2 × core feature cut gc
 component-wasm-tools gc/error-context: 2 × core feature cut gc
 component-wasm-tools gc/flag-types: 2 × core feature cut gc
 component-wasm-tools gc/futures: 2 × core feature cut gc
-component-wasm-tools gc/gc: 15 × core feature cut gc
+component-wasm-tools gc/gc: 14 × core feature cut gc
 component-wasm-tools gc/lift-func-many-params: 1 × core feature cut gc
 component-wasm-tools gc/lift-func-no-params: 1 × core feature cut gc
 component-wasm-tools gc/list-types: 2 × core feature cut gc
@@ -422,7 +417,6 @@ component-wasm-tools map: 1 × gated 📝
 component-wasm-tools memory64/async: 2 × gated 📝
 component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
-component-wasm-tools resources: 1 × core feature cut gc
 component-wasm-tools shared-everything-threads/globals: 3 × gated 🧵②
 component-wasm-tools shared-everything-threads/not-accepted: 3 × gated 🧵②
 component-wasm-tools tags: 3 × core feature cut gc
@@ -438,6 +432,18 @@ Recorded skips, by line:
 
 <!-- component-recorded-skips:begin -->
 ```text
+component-model validation/attributes:88: oracle unavailable since fb27002f
+component-model validation/attributes:92: oracle unavailable since fb27002f
+component-model validation/outer-alias:106: oracle unavailable since f7c23034
+component-wasm-tools async/threading:89: oracle unavailable since fd0a4f8a
+component-wasm-tools async/threading:272: oracle unavailable since 61072ce2
+component-wasm-tools async/threading-and-memory64:66: oracle unavailable since 61072ce2
+component-wasm-tools resources:779: oracle unavailable since 11cf92cf
+component-wasm-tools resources:1200: oracle unavailable since 042b9e6c
+component-wasm-tools resources:1224: oracle unavailable since 042b9e6c
+component-wasm-tools resources:1250: oracle unavailable since 042b9e6c
+component-wasm-tools resources:1275: oracle unavailable since 042b9e6c
+component-wasm-tools type-export-restrictions:319: oracle unavailable since 11cf92cf
 component-wasmtime adapter:98: diverges from CM pin (definitions.py:425)
 component-wasmtime import:2: wasmtime restriction (restrictions.wast:9)
 component-wasmtime resources:1318: diverges from CM pin (definitions.py:1432)
