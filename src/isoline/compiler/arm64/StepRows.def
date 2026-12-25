@@ -1026,3 +1026,23 @@ ISOLINE_ARM64_STEP_ROW(F64Const,
     reserve(Result).unless(ImmediateEncodes, ImmediateIsZero),
     pseudo(Pseudo::MoveConstant, { def(General0), immediateOf(0), imm(X64) }).unless(ImmediateEncodes, ImmediateIsZero),
     instruction(FmovDX, { def(Result), use(General0) }).unless(ImmediateEncodes, ImmediateIsZero))
+
+// copysign on the bits, through General registers, so that a NaN keeps its payload as Wasm's must: the magnitude's
+// bits but the sign, or'ed with the sign's sign bit, moved back. The result is a Float temporary, as copySign()'s was.
+ISOLINE_ARM64_STEP_ROW(F32Copysign,
+    instruction(FmovWS, { def(General0), use(Operand0) }),
+    instruction(FmovWS, { def(General1), use(Operand1) }),
+    instruction(AndImmediateW, { def(General2), use(General0), rowConstant(RowConstant::MagnitudeMaskSingle) }),
+    instruction(AndImmediateW, { def(General3), use(General1), rowConstant(RowConstant::SignMaskSingle) }),
+    instruction(OrrW, { def(General4), use(General2), use(General3) }),
+    instruction(FmovSW, { def(Float0), use(General4) }),
+    bind({ def(Result), use(Float0) }))
+ISOLINE_ARM64_STEP_ROW(F64Copysign,
+    instruction(FmovXD, { def(General0), use(Operand0) }),
+    instruction(FmovXD, { def(General1), use(Operand1) }),
+    instruction(AndImmediateX, { def(General2), use(General0), rowConstant(RowConstant::MagnitudeMaskDouble) }),
+    instruction(AndImmediateX, { def(General3), use(General1), rowConstant(RowConstant::SignMaskDouble) }),
+    instruction(OrrX, { def(General4), use(General2), use(General3) }),
+    instruction(FmovDX, { def(Float0), use(General4) }),
+    bind({ def(Result), use(Float0) }))
+

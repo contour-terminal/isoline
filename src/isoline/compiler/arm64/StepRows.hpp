@@ -435,9 +435,9 @@ struct RowStep
 };
 
 /// The 64-bit constants arm64's rows move into a register (Pseudo::MoveConstant) that no step operand's
-/// 32-bit value holds: the vector sequences' lane masks and canonical NaNs. A step names one by Slot::Pool,
-/// its `value` the RowConstant (stepRows::rowConstant()): arm64's reading of Pool, whose entries are these
-/// rows', not the module's.
+/// 32-bit value holds: the vector sequences' lane masks and canonical NaNs, and copysign's masks. A step
+/// names one by Slot::Pool, its `value` the RowConstant (stepRows::rowConstant()): arm64's reading of Pool,
+/// whose entries are these rows', not the module's.
 enum class RowConstant : uint8_t
 {
     ByteLaneBits,         ///< Each byte's bit (1 << i) in byte i: i8x16.bitmask's weights, in both halves.
@@ -447,6 +447,10 @@ enum class RowConstant : uint8_t
     WordLaneBitsHigh,     ///< Word lanes 2 and 3's bits: its high half.
     CanonicalNanSingle,   ///< f32's canonical NaN.
     CanonicalNanDouble,   ///< f64's canonical NaN.
+    MagnitudeMaskSingle,  ///< Every bit of an f32 but its sign.
+    SignMaskSingle,       ///< An f32's sign bit.
+    MagnitudeMaskDouble,  ///< Every bit of an f64 but its sign.
+    SignMaskDouble,       ///< An f64's sign bit.
 };
 
 /// Each RowConstant's bits, at its enumerator's index.
@@ -458,9 +462,13 @@ inline constexpr auto RowConstantTable = std::to_array<uint64_t>({
     0x0000'0008'0000'0004,
     0x7FC0'0000,
     0x7FF8'0000'0000'0000,
+    0x7FFF'FFFF,
+    0x8000'0000,
+    0x7FFF'FFFF'FFFF'FFFF,
+    0x8000'0000'0000'0000,
 });
 
-static_assert(RowConstantTable.size() == std::to_underlying(RowConstant::CanonicalNanDouble) + 1U,
+static_assert(RowConstantTable.size() == std::to_underlying(RowConstant::SignMaskDouble) + 1U,
               "RowConstantTable must hold one row per RowConstant");
 
 /// The spelling of StepRows.def's steps.

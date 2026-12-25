@@ -1914,7 +1914,6 @@ namespace
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::TruncateChecked:
-                case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
                 case EmitterKind::Jump:
                 case EmitterKind::Branch:
@@ -3881,13 +3880,6 @@ namespace
                                         .upperBits = bounds.upper };
                 define(index, truncateChecked(_writer, truncation, registerOf(operands[0])));
             }
-                return;
-            case EmitterKind::CopySign:
-                define(index,
-                       copySign(_writer,
-                                floatWidthOf(instruction.type),
-                                registerOf(operands[0]),
-                                registerOf(operands[1])));
                 return;
             case EmitterKind::CanonicalizeNan:
                 define(index,

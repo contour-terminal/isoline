@@ -5,8 +5,8 @@
 // composedResultOf(), each Apply by its kernel) on values of the float edge sets, leaves what its operation's
 // meaning allows in its result, at the operation's width: equal under NanRule::Exact, accepted by the
 // meaning's predicate under AnyNan, and a relaxed row the meaning of the choice arm64 names
-// (RelaxedChoices.hpp). A row one of whose forms has no meaning, or that reads its instruction's immediates
-// (a constant), is counted, not composed.
+// (RelaxedChoices.hpp). A row one of whose forms has no meaning, or that reads what composition is not given
+// of its instruction (a constant's immediate, its width's fact, a trap site), is counted, not composed.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -36,7 +36,7 @@ using isoline::compiler::arm64::SelectionRow;
 using isoline::compiler::arm64::testing::composedResultOf;
 using isoline::compiler::arm64::testing::composes;
 using isoline::compiler::arm64::testing::formsOf;
-using isoline::compiler::arm64::testing::readsInstructionImmediates;
+using isoline::compiler::arm64::testing::readsTheInstruction;
 using isoline::compiler::intermediate::OperandSignature;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::OperationMeaning;
@@ -205,9 +205,9 @@ TEST_CASE("Arm64Steps.floatRowsComputeTheirOperationsMeaning")
                              || text.contains("_f64") || text.starts_with("canonicalize_nan");
         if (!meaning || !meaning->result || !composes(row.emitter.kind) || !isFloat)
             continue;
-        if (readsInstructionImmediates(row))
+        if (readsTheInstruction(row))
         {
-            ++missingMeaning; // a constant: its immediate, which composition is not given
+            ++missingMeaning; // a constant's immediate, a width's fact, a trap: composition is not given them
             continue;
         }
         auto const forms = formsOf(row);
