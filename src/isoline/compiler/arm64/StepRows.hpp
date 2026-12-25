@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -309,6 +310,13 @@ namespace stepRows
         return result;
     }
 
+    /// cset of @p condition into the result: csinc of the zero register on its inverse, a comparison row's
+    /// last step (comparisonConditionOf()).
+    constexpr RowStep cset(ConditionCode condition) noexcept
+    {
+        return instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(*inverse(condition)) });
+    }
+
     /// A constant into a register the register allocator may materialize again: def(slot), its value, its
     /// width (W32 or X64), as Pseudo::MoveConstant.
     constexpr RowStep constant(std::initializer_list<machine::StepOperand> operands) noexcept
@@ -401,6 +409,34 @@ inline constexpr auto StepRowTable = [] {
 [[nodiscard]] constexpr bool bindsAddress(StepRowId row) noexcept
 {
     return std::ranges::any_of(stepRow(row).used(), bindsGuardedAddress);
+}
+
+/// @return Whether @p step is a comparison's cset (stepRows::cset()): csinc of the zero register into the
+/// result.
+[[nodiscard]] constexpr bool isComparisonResult(machine::Step const& step) noexcept
+{
+    return step.kind == machine::StepKind::Instruction && step.form == std::to_underlying(Mnemonic::CsincW)
+           && step.count == 4 && step.operands[0].slot == machine::Slot::Result
+           && step.operands[1].slot == ZeroSlot && step.operands[2].slot == ZeroSlot && step.when.empty()
+           && step.unless.empty();
+}
+
+/// The condition under which the comparison row @p row's result is 1, the inverse of its last step's (a
+/// cset); none for a row that is no comparison. A branch, a trap or a select folding the comparison emits the
+/// row's steps but that last one (comparisonFlagSteps()), then reads the flags under this condition.
+[[nodiscard]] constexpr std::optional<ConditionCode> comparisonConditionOf(StepRowId row) noexcept
+{
+    auto const steps = stepRow(row).used();
+    if (steps.empty() || !isComparisonResult(steps.back()))
+        return std::nullopt;
+    return inverse(static_cast<ConditionCode>(steps.back().operands[3].value));
+}
+
+/// The steps of the comparison row @p row that set its flags: all but its cset (Require: a comparison).
+[[nodiscard]] constexpr std::span<machine::Step const> comparisonFlagSteps(StepRowId row) noexcept
+{
+    auto const steps = stepRow(row).used();
+    return steps.first(steps.size() - 1);
 }
 
 static_assert(std::ranges::all_of(StepRowTable,
