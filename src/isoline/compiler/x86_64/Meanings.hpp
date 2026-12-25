@@ -793,4 +793,104 @@ inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning
     return *row;
 }
 
+// An EVEX instance's write mask and broadcast (#537): what a form computes is its row's meaning; a masked
+// instance (k1, merging) keeps its destination's lanes where the mask's bit is clear, and a broadcast memory
+// operand reads one element into every lane. Neither is a row of Meanings.def: both are the instance's, so a
+// composition applies them after (mask) or before (broadcast) the form's meaning, by these meanings.
+
+/// The variables of a write mask's meaning (evexMergeMeaningOf()), in order: what the form computed (128
+/// bits), what its destination held before (128 bits), and the mask (a k register's value, 64 bits).
+enum class MaskVariable : uint8_t
+{
+    Computed,
+    Held,
+    Mask,
+};
+
+/// @p computed where @p mask's bit of a lane is set, @p held's lane where it is clear, lane by lane of
+/// @p elementBits: EVEX's merging write mask.
+/// @param computed What the form computed.
+/// @param held What its destination held before.
+/// @param mask The mask, a k register's value: bit i selects lane i.
+/// @param elementBits The width of the lanes the form's mask selects (evexElementBitsOf()).
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> maskedLanes(machine::MeaningTerm<N> computed,
+                                                            machine::MeaningTerm<N> held,
+                                                            machine::MeaningTerm<N> mask,
+                                                            uint8_t elementBits)
+{
+    Require(computed.width == held.width && mask.width >= computed.width / elementBits);
+    return machine::meaning::perLane(computed.width, elementBits, [&](unsigned index) {
+        auto const bit = static_cast<uint8_t>(index);
+        return machine::meaning::ifThenElse(machine::meaning::extract(mask, bit, bit),
+                                            machine::meaning::lane(computed, index, elementBits),
+                                            machine::meaning::lane(held, index, elementBits));
+    });
+}
+
+/// @p element in every lane of a @p width-bit vector: an EVEX broadcast memory operand's value.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> broadcastOf(machine::MeaningTerm<N> element, uint8_t width)
+{
+    return machine::meaning::perLane(width, element.width, [&](unsigned) { return element; });
+}
+
+/// A meaning of the instance of a form, not of a row: its nodes and the node it computes.
+struct InstanceMeaning
+{
+    std::span<machine::MeaningNode const> nodes; ///< Its nodes.
+    uint16_t root = 0;                           ///< The node it computes.
+};
+
+namespace detail
+{
+    /// The merging write mask's meaning of lanes of @p ElementBits, over MaskVariable.
+    template <uint8_t ElementBits>
+    inline constexpr auto MergeMaskMeaning = [] {
+        auto build = machine::MeaningBuilder<96> {};
+        auto const computed = build.variable(std::to_underlying(MaskVariable::Computed), 128);
+        auto const held = build.variable(std::to_underlying(MaskVariable::Held), 128);
+        auto const mask = build.variable(std::to_underlying(MaskVariable::Mask), 64);
+        return build.finish(maskedLanes(computed, held, mask, ElementBits));
+    }();
+
+    /// The broadcast of an element of @p ElementBits, variable 0, to 128 bits.
+    template <uint8_t ElementBits>
+    inline constexpr auto BroadcastMeaning = [] {
+        auto build = machine::MeaningBuilder<8> {};
+        return build.finish(broadcastOf(build.variable(0, ElementBits), 128));
+    }();
+
+    /// @return @p meaning's nodes and root.
+    template <std::size_t N>
+    [[nodiscard]] constexpr InstanceMeaning instanceMeaningOf(machine::Meaning<N> const& meaning) noexcept
+    {
+        return { .nodes = meaning.nodes, .root = meaning.root };
+    }
+} // namespace detail
+
+/// The meaning of a merging write mask over lanes of @p elementBits, its variables MaskVariable's: what a
+/// masked instance of a form writes (a sequence's masked() step), the form's own meaning its Computed.
+/// @param elementBits The form's evexElementBitsOf(): 8, 16, 32 or 64.
+[[nodiscard]] constexpr InstanceMeaning evexMergeMeaningOf(uint8_t elementBits)
+{
+    switch (elementBits)
+    {
+        case 8: return detail::instanceMeaningOf(detail::MergeMaskMeaning<8>);
+        case 16: return detail::instanceMeaningOf(detail::MergeMaskMeaning<16>);
+        case 32: return detail::instanceMeaningOf(detail::MergeMaskMeaning<32>);
+        default: Require(elementBits == 64); return detail::instanceMeaningOf(detail::MergeMaskMeaning<64>);
+    }
+}
+
+/// The meaning of an EVEX broadcast of @p broadcast's element, variable 0, to the 128 bits the form's memory
+/// operand reads.
+/// @param broadcast A row's EVEX broadcast: Bits32 or Bits64.
+[[nodiscard]] constexpr InstanceMeaning evexBroadcastMeaningOf(EvexBroadcast broadcast)
+{
+    Require(broadcast != EvexBroadcast::None);
+    return broadcast == EvexBroadcast::Bits64 ? detail::instanceMeaningOf(detail::BroadcastMeaning<64>)
+                                              : detail::instanceMeaningOf(detail::BroadcastMeaning<32>);
+}
+
 } // namespace isoline::compiler::x86_64

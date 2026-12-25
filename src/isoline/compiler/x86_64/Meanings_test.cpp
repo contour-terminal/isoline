@@ -755,3 +755,50 @@ TEST_CASE("X86_64Meanings.memoryAgreeWithTheCpu")
     }
     CHECK(checked >= 60);
 }
+
+TEST_CASE("X86_64Meanings.evexMaskSelectsTheFormsElements")
+{
+    // An EVEX form's write mask selects its destination's elements, one bit each: not always its EVEX.W's
+    // (AVX512BW's bytes and words; a conversion that widens or narrows; vgf2p8affineqb's bytes under W1).
+    using isoline::compiler::x86_64::encodingRow;
+    using isoline::compiler::x86_64::evexElementBitsOf;
+    auto const elementBitsOf = [](Mnemonic form) {
+        return evexElementBitsOf(encodingRow(form).evex);
+    };
+    CHECK(elementBitsOf(Mnemonic::VpaddbRRR) == 8);
+    CHECK(elementBitsOf(Mnemonic::VpshufbRRR) == 8);
+    CHECK(elementBitsOf(Mnemonic::Vgf2p8affineqbRRRI) == 8);
+    CHECK(elementBitsOf(Mnemonic::VpaddwRRR) == 16);
+    CHECK(elementBitsOf(Mnemonic::VptestnmwKRR) == 16);
+    CHECK(elementBitsOf(Mnemonic::VpackssdwRRR) == 16);
+    CHECK(elementBitsOf(Mnemonic::VpternlogdRRRI) == 32);
+    CHECK(elementBitsOf(Mnemonic::Vcvtpd2psRR) == 32);
+    CHECK(elementBitsOf(Mnemonic::VpternlogqRRRI) == 64);
+    CHECK(elementBitsOf(Mnemonic::Vcvtdq2pdRR) == 64);
+    CHECK(elementBitsOf(Mnemonic::VpmovsxdqRR) == 64);
+
+    // The production meanings a composition applies: a merging mask lane by lane, and a broadcast.
+    using isoline::compiler::x86_64::MaskVariable;
+    auto variables = std::array<BitVector, 3> {};
+    variables[std::to_underlying(MaskVariable::Computed)] = { .low = ~uint64_t { 0 },
+                                                              .high = ~uint64_t { 0 },
+                                                              .width = 128 };
+    variables[std::to_underlying(MaskVariable::Held)] = { .width = 128 };
+    variables[std::to_underlying(MaskVariable::Mask)] = { .low = 0b101, .width = 64 };
+    auto const merged = [&](uint8_t elementBits) {
+        auto const meaning = isoline::compiler::x86_64::evexMergeMeaningOf(elementBits);
+        return evaluate(meaning.nodes, meaning.root, variables);
+    };
+    CHECK(merged(8).low == 0xFF'00FF);
+    CHECK(merged(16).low == 0xFFFF'0000'FFFF);
+    CHECK(merged(32).low == 0xFFFF'FFFF);
+    CHECK(merged(32).high == 0xFFFF'FFFF);
+    CHECK(merged(64).low == ~uint64_t { 0 });
+    CHECK(merged(64).high == 0);
+    auto const element = std::array { BitVector { .low = 0x1111'1188, .width = 32 } };
+    auto const broadcast =
+        isoline::compiler::x86_64::evexBroadcastMeaningOf(isoline::compiler::x86_64::EvexBroadcast::Bits32);
+    auto const value = evaluate(broadcast.nodes, broadcast.root, element);
+    CHECK(value.low == 0x1111'1188'1111'1188);
+    CHECK(value.high == 0x1111'1188'1111'1188);
+}

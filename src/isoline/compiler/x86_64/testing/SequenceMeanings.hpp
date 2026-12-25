@@ -41,25 +41,12 @@ struct SequenceInputs
     return EncodingTable[static_cast<std::size_t>(form)].name;
 }
 
-/// @return @p computed with each lane of @p laneBits whose bit of @p mask is clear @p old's: a merging write
-/// mask.
-[[nodiscard]] constexpr machine::BitVector mergedLanes(machine::BitVector computed,
-                                                       machine::BitVector old,
-                                                       uint64_t mask,
-                                                       unsigned laneBits) noexcept
+/// What the production meaning @p meaning (an EVEX instance's, evexMergeMeaningOf() or
+/// evexBroadcastMeaningOf()) computes of @p variables.
+[[nodiscard]] inline machine::BitVector instanceValueOf(InstanceMeaning const& meaning,
+                                                        std::array<machine::BitVector, 32> const& variables)
 {
-    auto result = computed;
-    for (auto const lane: std::views::iota(0U, 128U / laneBits))
-    {
-        if (((mask >> lane) & 1U) != 0)
-            continue;
-        auto const low = lane * laneBits;
-        auto const bits = laneBits == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << laneBits) - 1U;
-        auto& part = low < 64 ? result.low : result.high;
-        auto const& kept = low < 64 ? old.low : old.high;
-        part = (part & ~(bits << (low % 64))) | (kept & (bits << (low % 64)));
-    }
-    return result;
+    return machine::testing::evaluateWithKernels(meaning.nodes, meaning.root, variables);
 }
 
 /// The value @p row computes in @p encoding on @p inputs: its result slot's after its last step.
@@ -122,13 +109,18 @@ inline machine::BitVector composedResultOf(VectorSequenceRow const& row,
                     break;
                 case SequenceSlot::Fused: variable = { .low = inputs.fused, .width = 64 }; break;
                 case SequenceSlot::Constant: {
-                    // A broadcast of the pool's element to every lane: the form's memory operand reads it at
-                    // address 0.
-                    auto const element =
-                        encodingRow(view->form).evex.broadcast == EvexBroadcast::Bits64 ? 8U : 4U;
+                    // A broadcast of the pool's element to every lane (evexBroadcastMeaningOf()): the form's
+                    // memory operand reads it at address 0.
+                    auto const broadcast = encodingRow(view->form).evex.broadcast;
+                    auto const elementBits = broadcast == EvexBroadcast::Bits64 ? 64U : 32U;
+                    auto element = std::array<machine::BitVector, 32> {};
+                    element[0] = { .low = static_cast<uint64_t>(operand.value)
+                                          & (elementBits == 64 ? ~uint64_t { 0 } : 0xFFFF'FFFFU),
+                                   .width = static_cast<uint8_t>(elementBits) };
+                    auto const value = instanceValueOf(evexBroadcastMeaningOf(broadcast), element);
                     for (auto const byte: std::views::iota(0U, 16U))
-                        memory[byte] = static_cast<uint8_t>(static_cast<uint64_t>(operand.value)
-                                                            >> (8U * (byte % element)));
+                        memory[byte] =
+                            static_cast<uint8_t>((byte < 8 ? value.low : value.high) >> (8U * (byte % 8U)));
                     variable = { .low = 0, .width = 64 };
                     break;
                 }
@@ -149,9 +141,14 @@ inline machine::BitVector composedResultOf(VectorSequenceRow const& row,
                                     ? variables[0]
                                     : valueOf(*view->written);
             // A masked() step merges (a sequence asks no {z}): the unselected lanes keep what the destination
-            // held, the source a two-address form's destination starts as, by its EVEX.W's element.
-            auto const laneBits = encodingRow(view->form).evex.w == RexW::W1 ? 64U : 32U;
-            result = mergedLanes(result, merged, mask.low, laneBits);
+            // held, the source a two-address form's destination starts as, lane by lane of the elements the
+            // form's mask selects (evexMergeMeaningOf()).
+            auto masking = std::array<machine::BitVector, 32> {};
+            masking[std::to_underlying(MaskVariable::Computed)] = result;
+            masking[std::to_underlying(MaskVariable::Held)] = merged;
+            masking[std::to_underlying(MaskVariable::Mask)] = mask;
+            result =
+                instanceValueOf(evexMergeMeaningOf(evexElementBitsOf(encodingRow(view->form).evex)), masking);
         }
         valueOf(*view->written) = result;
     }

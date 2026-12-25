@@ -474,7 +474,8 @@ ISOLINE_X86_64_MEANING(Setcc8R, 120, ([](auto& build) {
 // its destination and its first source), its VEX form three-address (operand 0 written only, the sources 1 and 2),
 // an EVEX row's as its encoding row says (vpternlogd and vpdpwssd read their destination; vptestnm* and vpmovw2m
 // write an opmask, a k register's value as 64 bits; a memory operand is its address, which the form Loads 16 bytes
-// at). A form's write mask and {z} are its instance's, which a sequence's composition applies (maskedLanes()).
+// at). A form's write mask and broadcast are its instance's, not its row's: a composition applies them by
+// evexMergeMeaningOf() over the lanes of evexElementBitsOf() and evexBroadcastMeaningOf() (Meanings.hpp).
 // A shift by an immediate takes its low 8 bits, by a register its low 64: a count of the lane width or more gives 0
 // (psra*: copies of the sign), as MeaningOp's shifts do.
 ISOLINE_X86_64_MEANING(KmovwRK, 3, ([](auto& build) {

@@ -551,6 +551,18 @@ enum class EvexMasking : uint8_t
     MergeOrZero, ///< A mask that keeps or, with {z}, zeroes the unselected elements.
 };
 
+/// The elements an EVEX form's write mask selects, one mask bit each: its destination's lanes (a compare into
+/// a k register: its sources'). Most forms' follow their EVEX.W, W0 doublewords and W1 quadwords; a form
+/// whose element is another (AVX512BW's bytes and words, a conversion that widens or narrows) states it.
+enum class EvexElement : uint8_t
+{
+    ByW,         ///< Its EVEX.W's: doublewords under W0, quadwords under W1.
+    Bytes,       ///< Bytes (vpaddb, vpshufb, vgf2p8affineqb, whose EVEX.W is 1).
+    Words,       ///< Words (vpaddw, vpackssdw, vpmovsxbw).
+    Doublewords, ///< Doublewords under W1 (vcvtpd2ps, vcvttpd2dq).
+    Quadwords,   ///< Quadwords under W0 (vcvtdq2pd, vpmovsxdq, vcvtss2sd).
+};
+
 /// Whether a row has an EVEX form: its EVEX column's.
 enum class EvexForm : uint8_t
 {
@@ -569,10 +581,27 @@ struct EvexColumn
     EvexTuple tuple = EvexTuple::None;             ///< How its memory operand scales a disp8.
     EvexBroadcast broadcast = EvexBroadcast::None; ///< The element its memory operand may broadcast.
     EvexMasking masking = EvexMasking::None;       ///< What write masking it takes.
+    EvexElement element = EvexElement::ByW;        ///< The elements its write mask selects.
 
     /// Whether both say the same.
     [[nodiscard]] constexpr bool operator==(EvexColumn const&) const noexcept = default;
 };
+
+/// The width of the elements the write mask of the EVEX column @p evex selects, one mask bit each: the
+/// element it states, else its EVEX.W's.
+/// @return 8, 16, 32 or 64.
+[[nodiscard]] constexpr uint8_t evexElementBitsOf(EvexColumn const& evex) noexcept
+{
+    switch (evex.element)
+    {
+        case EvexElement::Bytes: return 8;
+        case EvexElement::Words: return 16;
+        case EvexElement::Doublewords: return 32;
+        case EvexElement::Quadwords: return 64;
+        case EvexElement::ByW: break;
+    }
+    return evex.w == RexW::W1 ? uint8_t { 64 } : uint8_t { 32 };
+}
 
 /// The spelling of Encodings.def's EVEX column: `Evex(W1, Full, Bits64, MergeOrZero)` or `NoEvex`.
 namespace evexSpelling
@@ -595,14 +624,20 @@ namespace evexSpelling
     inline constexpr auto Merge = EvexMasking::Merge;                     ///< A merging mask.
     inline constexpr auto MergeOrZero = EvexMasking::MergeOrZero;         ///< A merging or zeroing mask.
     inline constexpr auto NoEvex = EvexColumn { .form = EvexForm::None }; ///< No EVEX form.
+    inline constexpr auto Bytes = EvexElement::Bytes;                     ///< A byte element's mask.
+    inline constexpr auto Words = EvexElement::Words;                     ///< A word element's mask.
+    inline constexpr auto Doublewords = EvexElement::Doublewords;         ///< A W1 doubleword's mask.
+    inline constexpr auto Quadwords = EvexElement::Quadwords;             ///< A W0 quadword's mask.
 
-    /// An EVEX form, as the column spells it: `Evex(W1, Full, Bits64, MergeOrZero)`.
+    /// An EVEX form, as the column spells it: `Evex(W1, Full, Bits64, MergeOrZero)`, or with the element its
+    /// mask selects where that is not its EVEX.W's: `Evex(W0, NoMemory, NoBroadcast, MergeOrZero, Bytes)`.
     struct Evex
     {
-        RexW w;                  ///< EVEX.W.
-        EvexTuple tuple;         ///< How its memory operand scales a disp8.
-        EvexBroadcast broadcast; ///< The element its memory operand may broadcast.
-        EvexMasking masking;     ///< What write masking it takes.
+        RexW w;                                 ///< EVEX.W.
+        EvexTuple tuple;                        ///< How its memory operand scales a disp8.
+        EvexBroadcast broadcast;                ///< The element its memory operand may broadcast.
+        EvexMasking masking;                    ///< What write masking it takes.
+        EvexElement element = EvexElement::ByW; ///< The elements its write mask selects.
     };
 
     /// The EVEX column of a row that states none.
@@ -624,7 +659,8 @@ namespace evexSpelling
                             .w = form.w,
                             .tuple = form.tuple,
                             .broadcast = form.broadcast,
-                            .masking = form.masking };
+                            .masking = form.masking,
+                            .element = form.element };
     }
 } // namespace evexSpelling
 
