@@ -96,6 +96,27 @@ namespace isoline::compiler::x86_64::testing
     return *bindings.registers[std::to_underlying(machine::Slot::Result)];
 }
 
+/// StepRows.def's @p row, which reads no immediate, of the operands @p operands into a Float register (a
+/// scalar float's), its row forms @p form and @p alternate, run on @p writer under @p facts.
+/// @return The register its steps bound to the result.
+[[nodiscard]] inline machine::VirtualRegister floatResultOf(
+    Writer const& writer,
+    StepRowId row,
+    std::span<machine::VirtualRegister const> operands,
+    Mnemonic form = Mnemonic::Ud2,
+    Mnemonic alternate = Mnemonic::Ud2,
+    machine::Facts facts = {})
+{
+    auto const bindings = emitSteps(writer,
+                                    stepsOf(row),
+                                    StepInputs { .facts = facts,
+                                                 .operands = operands,
+                                                 .form = form,
+                                                 .alternate = alternate,
+                                                 .result = ResultClass::Float });
+    return *bindings.registers[std::to_underlying(machine::Slot::Result)];
+}
+
 /// unguardedAddress of a 32-bit memory (StepRows.def's UnguardedAddress) of @p check: its bound and spectre
 /// are not read.
 [[nodiscard]] inline GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check)

@@ -474,92 +474,6 @@ VirtualRegister materializeFloat(Writer const& writer, FloatWidth width, uint64_
 
 namespace
 {
-    /// floatMin() and floatMax(): @p minMax both ways, combined by @p combine, a + b on unordered.
-    VirtualRegister minOrMax(Writer const& writer,
-                             FloatWidth width,
-                             Mnemonic minMax,
-                             Mnemonic combine,
-                             VirtualRegister a,
-                             VirtualRegister b)
-    {
-        auto const first = copyFloat(writer, a);
-        writer.emit(minMax, { writer.useDef(first), writer.use(b) });
-        auto const second = copyFloat(writer, b);
-        writer.emit(minMax, { writer.useDef(second), writer.use(a) });
-        writer.emit(combine, { writer.useDef(first), writer.use(second) });
-        auto const sum = copyFloat(writer, a);
-        writer.emit(pick(width, Mnemonic::AddssRR, Mnemonic::AddsdRR), { writer.useDef(sum), writer.use(b) });
-        auto const result = bitsInGeneral(writer, width, first);
-        auto const nan = bitsInGeneral(writer, width, sum);
-        compareFloats(writer, width, a, b);
-        conditionalMove(writer, bitsOf(width), ConditionCode::Parity, result, nan);
-        return bitsInFloat(writer, width, result);
-    }
-} // namespace
-
-VirtualRegister floatMin(Writer const& writer, FloatWidth width, VirtualRegister a, VirtualRegister b)
-{
-    return minOrMax(writer, width, pick(width, Mnemonic::MinssRR, Mnemonic::MinsdRR), Mnemonic::OrpsRR, a, b);
-}
-
-VirtualRegister floatMax(Writer const& writer, FloatWidth width, VirtualRegister a, VirtualRegister b)
-{
-    return minOrMax(
-        writer, width, pick(width, Mnemonic::MaxssRR, Mnemonic::MaxsdRR), Mnemonic::AndpsRR, a, b);
-}
-
-VirtualRegister floatSign(Writer const& writer,
-                          FloatWidth width,
-                          SignOperation operation,
-                          VirtualRegister a,
-                          std::optional<VirtualRegister> b)
-{
-    auto const bits = bitsInGeneral(writer, width, a);
-    // The magnitude: and 0x7fffffff, or for 64 bits a shift out and back of the sign.
-    auto const clearSign = [&](VirtualRegister reg) {
-        if (width == FloatWidth::Single)
-            writer.emit(Mnemonic::And32RI, { writer.useDef(reg), immediate(0x7fff'ffff) });
-        else
-        {
-            writer.emit(Mnemonic::Shl64RI8, { writer.useDef(reg), immediate(1) });
-            writer.emit(Mnemonic::Shr64RI8, { writer.useDef(reg), immediate(1) });
-        }
-    };
-    switch (operation)
-    {
-        case SignOperation::Abs: clearSign(bits); break;
-        case SignOperation::Neg:
-            if (width == FloatWidth::Single)
-                writer.emit(Mnemonic::Xor32RI, { writer.useDef(bits), immediate(0x8000'0000) });
-            else
-            {
-                auto const sign = materializeInteger(writer, IntegerWidth::Bits64, uint64_t { 1 } << 63U);
-                writer.emit(Mnemonic::Xor64RR, { writer.useDef(bits), writer.use(sign) });
-            }
-            break;
-        case SignOperation::Copysign: {
-            Require(b.has_value());
-            auto const sign = bitsInGeneral(writer, width, *b);
-            clearSign(bits);
-            if (width == FloatWidth::Single)
-            {
-                writer.emit(Mnemonic::And32RI, { writer.useDef(sign), immediate(0x8000'0000) });
-                writer.emit(Mnemonic::Or32RR, { writer.useDef(bits), writer.use(sign) });
-            }
-            else
-            {
-                writer.emit(Mnemonic::Shr64RI8, { writer.useDef(sign), immediate(63) });
-                writer.emit(Mnemonic::Shl64RI8, { writer.useDef(sign), immediate(63) });
-                writer.emit(Mnemonic::Or64RR, { writer.useDef(bits), writer.use(sign) });
-            }
-        }
-        break;
-    }
-    return bitsInFloat(writer, width, bits);
-}
-
-namespace
-{
     /// The open interval @p row's shape converts exactly (intermediate::TruncationBoundTable): the row of its
     /// trapping twin, of the same source, result and signedness, which a saturating truncation shares.
     [[nodiscard]] constexpr intermediate::TruncationBoundRow boundsOf(TruncationRow const& row) noexcept
@@ -722,16 +636,6 @@ VirtualRegister convertU64ToF32(Writer const& writer, VirtualRegister a)
 VirtualRegister convertU64ToF64(Writer const& writer, VirtualRegister a)
 {
     return convertU64(writer, FloatWidth::Double, a);
-}
-
-VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualRegister a)
-{
-    auto const bits = bitsInGeneral(writer, width, a);
-    auto const canonical = materializeInteger(
-        writer, bitsOf(width), width == FloatWidth::Single ? 0x7fc0'0000U : 0x7ff8'0000'0000'0000U);
-    compareFloats(writer, width, a, a);
-    conditionalMove(writer, bitsOf(width), ConditionCode::Parity, bits, canonical);
-    return bitsInFloat(writer, width, bits);
 }
 
 MachineOperand addressOperand(Writer const& writer, GuardedAddress const& address)

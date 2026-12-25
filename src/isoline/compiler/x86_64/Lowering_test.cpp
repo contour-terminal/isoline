@@ -1152,7 +1152,13 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
     };
     auto const cases = std::vector<Case> {
         { "floatMin (single)",
-          [&](Writer const& w) { std::ignore = x64::floatMin(w, FloatWidth::Single, vector(w), vector(w)); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::floatResultOf(w,
+                                                        x64::StepRowId::FloatMinMax32,
+                                                        std::array { vector(w), vector(w) },
+                                                        Mnemonic::MinssRR,
+                                                        Mnemonic::OrpsRR);
+          },
           { "MovapsRR",
             "MinssRR",
             "MovapsRR",
@@ -1166,7 +1172,13 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc32RR",
             "MovdXR" } },
         { "floatMax (double)",
-          [&](Writer const& w) { std::ignore = x64::floatMax(w, FloatWidth::Double, vector(w), vector(w)); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::floatResultOf(w,
+                                                        x64::StepRowId::FloatMinMax64,
+                                                        std::array { vector(w), vector(w) },
+                                                        Mnemonic::MaxsdRR,
+                                                        Mnemonic::AndpsRR);
+          },
           { "MovapsRR",
             "MaxsdRR",
             "MovapsRR",
@@ -1278,7 +1290,10 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cqo",
             "Idiv64R" } },
         { "canonicalizeNan (single)",
-          [&](Writer const& w) { std::ignore = x64::canonicalizeNan(w, FloatWidth::Single, vector(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::floatResultOf(w, x64::StepRowId::CanonicalizeNan, std::array { vector(w) });
+          },
           { "MovdRX", "Mov32RI", "UcomissRR", "Cmovcc32RR", "MovdXR" } },
         { "checkMemory32 (Enabled)",
           [&](Writer const& w) {

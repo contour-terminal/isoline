@@ -2911,6 +2911,20 @@ TEST_CASE("X86_64Steps.roundingEmitsTheOldCode")
     checkVectorFamily("rounding");
 }
 
+TEST_CASE("X86_64Steps.floatSignsEmitTheOldCode")
+{
+    // abs, neg and copysign of both widths (#538): the bits in General registers (movd, movq), the sign
+    // cleared, flipped or copied, and back.
+    checkVectorFamily("floatSign");
+}
+
+TEST_CASE("X86_64Steps.floatMinMaxEmitsTheOldCode")
+{
+    // min and max of both widths (#538): minss or maxss both ways, or'd or and'd, the NaN case the sum picked
+    // by cmovp; and canonicalizeNan of both widths after a Deterministic mode's add and div.
+    checkVectorFamily("floatMinMax");
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32

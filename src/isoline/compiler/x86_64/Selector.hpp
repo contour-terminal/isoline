@@ -415,20 +415,14 @@ enum class EmitterKind : uint8_t
 /// The lowering sequences a Sequence row emits.
 enum class Sequence : uint8_t
 {
-    FloatMin,           ///< floatMin().
-    FloatMax,           ///< floatMax().
-    FloatAbs,           ///< floatSign(Abs).
-    FloatNeg,           ///< floatSign(Neg).
-    FloatCopysign,      ///< floatSign(Copysign).
     TruncateChecked,    ///< truncateChecked() of the operation's TruncationTable row.
     TruncateSaturating, ///< truncateSaturating() of the operation's TruncationTable row.
     ConvertU32,         ///< convertU32().
     ConvertU64,         ///< convertU64ToF32() or convertU64ToF64().
-    CanonicalizeNan,    ///< canonicalizeNan().
 };
 
 /// The last Sequence enumerator.
-inline constexpr auto LastSequence = Sequence::CanonicalizeNan;
+inline constexpr auto LastSequence = Sequence::ConvertU64;
 
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission

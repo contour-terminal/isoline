@@ -184,12 +184,13 @@ static_assert(machine::isProviderTable(IterationSourceTable, &IterationSourceRow
 /// handwritten code passed: an Immediate operand names one by its `a` 1 and its `value` the enumerator.
 enum class WideConstant : uint8_t
 {
-    Bit31,   ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
-    Bit63,   ///< 1 << 63: i64's minimum.
-    Pairs,   ///< 0x5555'5555'5555'5555: popcnt's every other bit.
-    Nibbles, ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
-    Bytes,   ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
-    Ones,    ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
+    Bit31,          ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
+    Bit63,          ///< 1 << 63: i64's minimum.
+    Pairs,          ///< 0x5555'5555'5555'5555: popcnt's every other bit.
+    Nibbles,        ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
+    Bytes,          ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
+    Ones,           ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
+    CanonicalNan64, ///< 0x7FF8'0000'0000'0000: f64's canonical NaN (canonicalizeNan).
 };
 
 /// Each WideConstant's value, at its enumerator's index.
@@ -200,6 +201,7 @@ inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
     uint64_t { 0x3333'3333'3333'3333 },
     uint64_t { 0x0F0F'0F0F'0F0F'0F0F },
     uint64_t { 0x0101'0101'0101'0101 },
+    uint64_t { 0x7FF8'0000'0000'0000 },
 });
 
 /// The `a` of an Immediate operand whose `value` is a WideConstant.

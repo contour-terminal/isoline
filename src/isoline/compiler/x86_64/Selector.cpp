@@ -2520,6 +2520,9 @@ namespace
                 facts = facts.with(Fact::ResultIsFloat);
             if (instruction.type == Type::V128)
                 facts = facts.with(Fact::ResultIsVector);
+            if (instruction.type == Type::I64 || instruction.type == Type::F64
+                || instruction.type == Type::Ref || instruction.type == Type::Pointer)
+                facts = facts.with(Fact::ResultIsWide);
             if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
             // A guard's index, by its GuardTable row: an i64 of a 64-bit memory or table.
@@ -3914,20 +3917,9 @@ namespace
         auto const operands = operandsOf(index);
         auto const type = instruction.type;
         auto const a = registerOf(operands[0]);
-        auto const second = [&] {
-            return registerOf(operands[1]);
-        };
         auto const result = [&]() -> VirtualRegister {
             switch (sequence)
             {
-                case Sequence::FloatMin: return floatMin(_writer, floatWidthOf(type), a, second());
-                case Sequence::FloatMax: return floatMax(_writer, floatWidthOf(type), a, second());
-                case Sequence::FloatAbs:
-                    return floatSign(_writer, floatWidthOf(type), SignOperation::Abs, a, std::nullopt);
-                case Sequence::FloatNeg:
-                    return floatSign(_writer, floatWidthOf(type), SignOperation::Neg, a, std::nullopt);
-                case Sequence::FloatCopysign:
-                    return floatSign(_writer, floatWidthOf(type), SignOperation::Copysign, a, second());
                 case Sequence::TruncateChecked:
                 case Sequence::TruncateSaturating: {
                     auto const row = truncationOf(instruction.operation);
@@ -3938,7 +3930,6 @@ namespace
                 case Sequence::ConvertU32: return convertU32(_writer, floatWidthOf(type), a);
                 case Sequence::ConvertU64:
                     return type == Type::F32 ? convertU64ToF32(_writer, a) : convertU64ToF64(_writer, a);
-                case Sequence::CanonicalizeNan: return canonicalizeNan(_writer, floatWidthOf(type), a);
             }
             Require(false);
             return a; // uncovered(sequence-without-case)

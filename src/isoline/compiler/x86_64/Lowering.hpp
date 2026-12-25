@@ -632,34 +632,6 @@ struct CallConventions
                                                         FloatWidth width,
                                                         uint64_t bits);
 
-/// WebAssembly's min: NaN if either is NaN (an arithmetic NaN), -0 below +0. minss both ways, or'd for the
-/// zeros, the NaN case selected from a + b on the parity flag of ucomiss a, b.
-[[nodiscard]] machine::VirtualRegister floatMin(Writer const& writer,
-                                                FloatWidth width,
-                                                machine::VirtualRegister a,
-                                                machine::VirtualRegister b);
-
-/// WebAssembly's max: as floatMin(), maxss both ways and'd for the zeros.
-[[nodiscard]] machine::VirtualRegister floatMax(Writer const& writer,
-                                                FloatWidth width,
-                                                machine::VirtualRegister a,
-                                                machine::VirtualRegister b);
-
-/// abs, neg or copysign of a float: its bits through a General register, exact for every NaN.
-enum class SignOperation : uint8_t
-{
-    Abs,      ///< Clears the sign.
-    Neg,      ///< Flips the sign.
-    Copysign, ///< The first operand's magnitude, the second's sign.
-};
-
-/// @p operation on @p a (and @p b for Copysign).
-[[nodiscard]] machine::VirtualRegister floatSign(Writer const& writer,
-                                                 FloatWidth width,
-                                                 SignOperation operation,
-                                                 machine::VirtualRegister a,
-                                                 std::optional<machine::VirtualRegister> b);
-
 /// The rounding modes of roundss/roundsd, each with precision exceptions suppressed (bit 3) and MXCSR never
 /// consulted (bit 2 clear): nearest-even, floor, ceil, trunc.
 enum class RoundingMode : uint8_t
@@ -703,11 +675,6 @@ enum class RoundingMode : uint8_t
 
 /// f64.convert_i64_u: as convertU64ToF32().
 [[nodiscard]] machine::VirtualRegister convertU64ToF64(Writer const& writer, machine::VirtualRegister a);
-
-/// The canonical NaN of its width for a NaN (cmovp on ucomiss a, a), every other value as it is.
-[[nodiscard]] machine::VirtualRegister canonicalizeNan(Writer const& writer,
-                                                       FloatWidth width,
-                                                       machine::VirtualRegister a);
 
 /// One checkMemory's operands and immediates.
 struct MemoryCheck
