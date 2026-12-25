@@ -23,6 +23,343 @@ ISOLINE_OPERATION_MEANING(I32Add, 3, ([](auto& build) {
         meaning::add(build.variable(operationVariableOf(0), 32), build.variable(operationVariableOf(1), 32)));
 }))
 
+// Every other integer operation (#536): Wasm's i32 and i64 instructions, shift and rotate counts modulo the width,
+// div and rem trapping on a zero divisor and div_s also on the least value divided by -1.
+// clang-format off
+// i32: an operand reads the low 32 bits of its register; a comparison gives an i32 1 or 0.
+ISOLINE_OPERATION_MEANING(I32Const, 1, ([](auto& build) {
+    return operationTerms(build.variable(operationVariableOf(ImmediateField::Value), 32));
+}))
+ISOLINE_OPERATION_MEANING(I32Eqz, 6, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 32);
+    return operationTerms(truthOf(isZero(value)));
+}))
+ISOLINE_OPERATION_MEANING(I32Eq, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::equal(first, second)));
+}))
+ISOLINE_OPERATION_MEANING(I32Ne, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::bitNot(meaning::equal(first, second))));
+}))
+ISOLINE_OPERATION_MEANING(I32LtS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::signedLess(first, second)));
+}))
+ISOLINE_OPERATION_MEANING(I32LtU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::unsignedLess(first, second)));
+}))
+ISOLINE_OPERATION_MEANING(I32GtS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::signedLess(second, first)));
+}))
+ISOLINE_OPERATION_MEANING(I32GtU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::unsignedLess(second, first)));
+}))
+ISOLINE_OPERATION_MEANING(I32LeS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::bitNot(meaning::signedLess(second, first))));
+}))
+ISOLINE_OPERATION_MEANING(I32LeU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::bitNot(meaning::unsignedLess(second, first))));
+}))
+ISOLINE_OPERATION_MEANING(I32GeS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::bitNot(meaning::signedLess(first, second))));
+}))
+ISOLINE_OPERATION_MEANING(I32GeU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 32);
+    auto const second = integerOperand(build, 1, 32);
+    return operationTerms(truthOf(meaning::bitNot(meaning::unsignedLess(first, second))));
+}))
+ISOLINE_OPERATION_MEANING(I32Clz, 100, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 32);
+    return operationTerms(meaning::leadingZeros(value));
+}))
+ISOLINE_OPERATION_MEANING(I32Ctz, 100, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 32);
+    return operationTerms(meaning::trailingZeros(value));
+}))
+ISOLINE_OPERATION_MEANING(I32Popcnt, 100, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 32);
+    return operationTerms(meaning::setBits(value));
+}))
+ISOLINE_OPERATION_MEANING(I32Sub, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::sub(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I32Mul, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::mul(lhs, rhs));
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I32DivS, 14, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return doublyTrappingTerms(
+        meaning::signedDiv(lhs, rhs), isZero(rhs), signedDivisionOverflows(lhs, rhs), runtime::TrapCode::IntegerOverflow);
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I32DivU, 8, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return trappingTerms(meaning::unsignedDiv(lhs, rhs), isZero(rhs));
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I32RemS, 8, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return trappingTerms(meaning::signedRem(lhs, rhs), isZero(rhs));
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I32RemU, 8, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return trappingTerms(meaning::unsignedRem(lhs, rhs), isZero(rhs));
+}))
+ISOLINE_OPERATION_MEANING(I32And, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::bitAnd(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I32Or, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::bitOr(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I32Xor, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::bitXor(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I32Shl, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::shl(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I32ShrS, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::ashr(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I32ShrU, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::lshr(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I32Rotl, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::rotl(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I32Rotr, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 32);
+    auto const rhs = integerOperand(build, 1, 32);
+    return operationTerms(meaning::rotr(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I32WrapI64, 2, ([](auto& build) {
+    return operationTerms(meaning::extract(integerOperand(build, 0, 64), 31, 0));
+}))
+ISOLINE_OPERATION_MEANING(I32Extend8S, 4, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 32);
+    return operationTerms(meaning::signExtend(meaning::extract(value, 7, 0), 32));
+}))
+ISOLINE_OPERATION_MEANING(I32Extend16S, 4, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 32);
+    return operationTerms(meaning::signExtend(meaning::extract(value, 15, 0), 32));
+}))
+// i64: an operand reads the low 64 bits of its register; a comparison gives an i32 1 or 0.
+ISOLINE_OPERATION_MEANING(I64Const, 1, ([](auto& build) {
+    return operationTerms(build.variable(operationVariableOf(ImmediateField::Value), 64));
+}))
+ISOLINE_OPERATION_MEANING(I64Eqz, 6, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(truthOf(isZero(value)));
+}))
+ISOLINE_OPERATION_MEANING(I64Eq, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::equal(first, second)));
+}))
+ISOLINE_OPERATION_MEANING(I64Ne, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::bitNot(meaning::equal(first, second))));
+}))
+ISOLINE_OPERATION_MEANING(I64LtS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::signedLess(first, second)));
+}))
+ISOLINE_OPERATION_MEANING(I64LtU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::unsignedLess(first, second)));
+}))
+ISOLINE_OPERATION_MEANING(I64GtS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::signedLess(second, first)));
+}))
+ISOLINE_OPERATION_MEANING(I64GtU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::unsignedLess(second, first)));
+}))
+ISOLINE_OPERATION_MEANING(I64LeS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::bitNot(meaning::signedLess(second, first))));
+}))
+ISOLINE_OPERATION_MEANING(I64LeU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::bitNot(meaning::unsignedLess(second, first))));
+}))
+ISOLINE_OPERATION_MEANING(I64GeS, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::bitNot(meaning::signedLess(first, second))));
+}))
+ISOLINE_OPERATION_MEANING(I64GeU, 6, ([](auto& build) {
+    auto const first = integerOperand(build, 0, 64);
+    auto const second = integerOperand(build, 1, 64);
+    return operationTerms(truthOf(meaning::bitNot(meaning::unsignedLess(first, second))));
+}))
+ISOLINE_OPERATION_MEANING(I64Clz, 196, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(meaning::leadingZeros(value));
+}))
+ISOLINE_OPERATION_MEANING(I64Ctz, 196, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(meaning::trailingZeros(value));
+}))
+ISOLINE_OPERATION_MEANING(I64Popcnt, 196, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(meaning::setBits(value));
+}))
+ISOLINE_OPERATION_MEANING(I64Add, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::add(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I64Sub, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::sub(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I64Mul, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::mul(lhs, rhs));
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I64DivS, 14, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return doublyTrappingTerms(
+        meaning::signedDiv(lhs, rhs), isZero(rhs), signedDivisionOverflows(lhs, rhs), runtime::TrapCode::IntegerOverflow);
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I64DivU, 8, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return trappingTerms(meaning::unsignedDiv(lhs, rhs), isZero(rhs));
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I64RemS, 8, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return trappingTerms(meaning::signedRem(lhs, rhs), isZero(rhs));
+}))
+ISOLINE_TRAPPING_OPERATION_MEANING(I64RemU, 8, IntegerDivideByZero, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return trappingTerms(meaning::unsignedRem(lhs, rhs), isZero(rhs));
+}))
+ISOLINE_OPERATION_MEANING(I64And, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::bitAnd(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I64Or, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::bitOr(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I64Xor, 4, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::bitXor(lhs, rhs));
+}))
+ISOLINE_OPERATION_MEANING(I64Shl, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::shl(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I64ShrS, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::ashr(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I64ShrU, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::lshr(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I64Rotl, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::rotl(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I64Rotr, 6, ([](auto& build) {
+    auto const lhs = integerOperand(build, 0, 64);
+    auto const rhs = integerOperand(build, 1, 64);
+    return operationTerms(meaning::rotr(lhs, wasmCountOf(rhs)));
+}))
+ISOLINE_OPERATION_MEANING(I64ExtendI32S, 2, ([](auto& build) {
+    return operationTerms(meaning::signExtend(integerOperand(build, 0, 32), 64));
+}))
+ISOLINE_OPERATION_MEANING(I64ExtendI32U, 2, ([](auto& build) {
+    return operationTerms(meaning::zeroExtend(integerOperand(build, 0, 32), 64));
+}))
+ISOLINE_OPERATION_MEANING(I64Extend8S, 4, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(meaning::signExtend(meaning::extract(value, 7, 0), 64));
+}))
+ISOLINE_OPERATION_MEANING(I64Extend16S, 4, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(meaning::signExtend(meaning::extract(value, 15, 0), 64));
+}))
+ISOLINE_OPERATION_MEANING(I64Extend32S, 4, ([](auto& build) {
+    auto const value = integerOperand(build, 0, 64);
+    return operationTerms(meaning::signExtend(meaning::extract(value, 31, 0), 64));
+}))
+// The wide arithmetic: two results, the first the low half; the meaning's 128-bit result is the second above the
+// first. add128 and sub128 take the first operand's halves, low first, then the second's.
+ISOLINE_OPERATION_MEANING(I64Add128, 8, ([](auto& build) {
+    return operationTerms(meaning::add(wideOperand(build, 0, 1), wideOperand(build, 2, 3)));
+}))
+ISOLINE_OPERATION_MEANING(I64Sub128, 8, ([](auto& build) {
+    return operationTerms(meaning::sub(wideOperand(build, 0, 1), wideOperand(build, 2, 3)));
+}))
+ISOLINE_OPERATION_MEANING(I64MulWideS, 6, ([](auto& build) {
+    return operationTerms(meaning::mul(meaning::signExtend(integerOperand(build, 0, 64), 128),
+                                       meaning::signExtend(integerOperand(build, 1, 64), 128)));
+}))
+ISOLINE_OPERATION_MEANING(I64MulWideU, 6, ([](auto& build) {
+    return operationTerms(meaning::mul(meaning::zeroExtend(integerOperand(build, 0, 64), 128),
+                                       meaning::zeroExtend(integerOperand(build, 1, 64), 128)));
+}))
+// clang-format on
+
 // i8x16.ne: per byte, all ones where the operands' bytes differ, else zero.
 ISOLINE_OPERATION_MEANING(I8x16Ne, 97, ([](auto& build) {
     auto const lhs = build.variable(operationVariableOf(0), 128);

@@ -49,6 +49,11 @@ enum class MeaningOp : uint8_t
     SignedLess,   ///< 1 when lhs < rhs in two's complement, else 0.
     IfThenElse,   ///< rhs when the 1-bit lhs is 1, else third.
     Load,         ///< `literal` bytes of memory at the address lhs, little-endian.
+    UnsignedDiv,  ///< lhs / rhs as unsigned integers, rounded down; all ones where rhs is 0 (SMT-LIB's
+                  ///< bvudiv).
+    UnsignedRem,  ///< lhs modulo rhs as unsigned integers; lhs where rhs is 0 (bvurem).
+    SignedDiv,    ///< lhs / rhs in two's complement, rounded toward zero, modulo 2^width (bvsdiv).
+    SignedRem,    ///< The remainder of SignedDiv, signed as lhs; lhs where rhs is 0 (bvsrem).
 };
 
 /// One node of a meaning: an operation, its width and its operands, as indices of other nodes of its table.
@@ -202,6 +207,34 @@ namespace meaning
         return detail::binary(MeaningOp::Mul, lhs, rhs);
     }
 
+    /// @return @p lhs / @p rhs as unsigned integers, rounded down; all ones where @p rhs is 0.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> unsignedDiv(MeaningTerm<N> lhs, MeaningTerm<N> rhs)
+    {
+        return detail::binary(MeaningOp::UnsignedDiv, lhs, rhs);
+    }
+
+    /// @return @p lhs modulo @p rhs as unsigned integers; @p lhs where @p rhs is 0.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> unsignedRem(MeaningTerm<N> lhs, MeaningTerm<N> rhs)
+    {
+        return detail::binary(MeaningOp::UnsignedRem, lhs, rhs);
+    }
+
+    /// @return @p lhs / @p rhs in two's complement, rounded toward zero, modulo 2^width.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> signedDiv(MeaningTerm<N> lhs, MeaningTerm<N> rhs)
+    {
+        return detail::binary(MeaningOp::SignedDiv, lhs, rhs);
+    }
+
+    /// @return The remainder of signedDiv(@p lhs, @p rhs), signed as @p lhs; @p lhs where @p rhs is 0.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> signedRem(MeaningTerm<N> lhs, MeaningTerm<N> rhs)
+    {
+        return detail::binary(MeaningOp::SignedRem, lhs, rhs);
+    }
+
     /// @return The bitwise and of @p lhs and @p rhs.
     template <std::size_t N>
     [[nodiscard]] constexpr MeaningTerm<N> bitAnd(MeaningTerm<N> lhs, MeaningTerm<N> rhs)
@@ -347,6 +380,52 @@ namespace meaning
                                          .lhs = address.index,
                                          .literal = bytes });
     }
+
+    // Derived operations, built of the ones above (#536).
+
+    /// clz: the number of zero bits above @p value's highest set bit, its width when it is zero; an
+    /// IfThenElse ladder over its bits, the highest set one outermost.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> leadingZeros(MeaningTerm<N> value)
+    {
+        auto const width = value.width;
+        auto count = value.builder->constant(width, width);
+        for (auto const bit: std::views::iota(0U, unsigned { width }))
+        {
+            auto const isSet = extract(value, static_cast<uint8_t>(bit), static_cast<uint8_t>(bit));
+            count = ifThenElse(isSet, value.builder->constant(width - 1U - bit, width), count);
+        }
+        return count;
+    }
+
+    /// ctz: the number of zero bits below @p value's lowest set bit, its width when it is zero; an
+    /// IfThenElse ladder over its bits, the lowest set one outermost.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> trailingZeros(MeaningTerm<N> value)
+    {
+        auto const width = value.width;
+        auto count = value.builder->constant(width, width);
+        for (auto const bit: std::views::iota(0U, unsigned { width }) | std::views::reverse)
+        {
+            auto const isSet = extract(value, static_cast<uint8_t>(bit), static_cast<uint8_t>(bit));
+            count = ifThenElse(isSet, value.builder->constant(bit, width), count);
+        }
+        return count;
+    }
+
+    /// popcnt: the number of @p value's set bits, the sum of each bit zero-extended.
+    template <std::size_t N>
+    [[nodiscard]] constexpr MeaningTerm<N> setBits(MeaningTerm<N> value)
+    {
+        auto const width = value.width;
+        auto count = zeroExtend(extract(value, 0, 0), width);
+        for (auto const bit: std::views::iota(1U, unsigned { width }))
+            count =
+                add(count,
+                    zeroExtend(extract(value, static_cast<uint8_t>(bit), static_cast<uint8_t>(bit)), width));
+        return count;
+    }
+
 } // namespace meaning
 
 namespace detail
@@ -451,6 +530,60 @@ namespace detail
         auto const lowPart = static_cast<unsigned>(count.low % width);
         auto const highPart = static_cast<unsigned>(count.high % width);
         return (lowPart + (highPart * highWeight)) % width;
+    }
+
+    /// @return The two's complement negation of @p value, at its width.
+    [[nodiscard]] constexpr BitVector negated(BitVector value) noexcept
+    {
+        auto const low = ~value.low + 1;
+        return truncated(low, ~value.high + (low == 0 ? 1U : 0U), value.width);
+    }
+
+    /// The quotient and remainder of an unsigned division.
+    struct QuotientRemainder
+    {
+        BitVector quotient;  ///< Rounded down.
+        BitVector remainder; ///< Below the divisor.
+    };
+
+    /// @return @p dividend divided by @p divisor as unsigned integers, by long division, bit by bit;
+    /// SMT-LIB's all-ones quotient and dividend remainder where @p divisor is 0.
+    [[nodiscard]] constexpr QuotientRemainder dividedUnsigned(BitVector dividend, BitVector divisor) noexcept
+    {
+        auto const width = dividend.width;
+        if (divisor.low == 0 && divisor.high == 0)
+            return { .quotient = allOnes(width), .remainder = dividend };
+        if (width <= 64)
+            return { .quotient = truncated(dividend.low / divisor.low, 0, width),
+                     .remainder = truncated(dividend.low % divisor.low, 0, width) };
+        // The remainder may need a bit above the width before it is reduced: compute at 128 bits, where no
+        // width above 64 reaches, and a remainder below a 128-bit divisor shifted left once overflows only
+        // when its top bit is set, which the comparison then counts as larger.
+        auto quotient = truncated(0, 0, width);
+        auto remainder = truncated(0, 0, MaxMeaningWidth);
+        auto const wideDivisor = truncated(divisor.low, divisor.high, MaxMeaningWidth);
+        for (auto const bit: std::views::iota(0U, unsigned { width }) | std::views::reverse)
+        {
+            auto const overflows = isNegative(remainder);
+            auto const incoming = shiftedRight(truncated(dividend.low, dividend.high, MaxMeaningWidth), bit);
+            remainder = ored(shiftedLeft(remainder, 1), truncated(incoming.low & 1U, 0, MaxMeaningWidth));
+            if (overflows || !isUnsignedLess(remainder, wideDivisor))
+            {
+                auto const low = remainder.low - wideDivisor.low;
+                remainder =
+                    truncated(low,
+                              remainder.high - wideDivisor.high - (remainder.low < wideDivisor.low ? 1U : 0U),
+                              MaxMeaningWidth);
+                quotient = ored(quotient, shiftedLeft(truncated(1, 0, width), bit));
+            }
+        }
+        return { .quotient = quotient, .remainder = truncated(remainder.low, remainder.high, width) };
+    }
+
+    /// @return The magnitude of @p value read as two's complement.
+    [[nodiscard]] constexpr BitVector magnitudeOf(BitVector value) noexcept
+    {
+        return isNegative(value) ? negated(value) : value;
     }
 
     /// The evaluator's recursion over the nodes of one meaning.
@@ -576,6 +709,20 @@ namespace detail
                     for (auto const byte: memory.subspan(address.low, bytes) | std::views::reverse)
                         value = ored(shiftedLeft(value, 8), BitVector { .low = byte, .width = width });
                     return value;
+                }
+                case MeaningOp::UnsignedDiv: return dividedUnsigned(at(node.lhs), at(node.rhs)).quotient;
+                case MeaningOp::UnsignedRem: return dividedUnsigned(at(node.lhs), at(node.rhs)).remainder;
+                case MeaningOp::SignedDiv: {
+                    auto const lhs = at(node.lhs);
+                    auto const rhs = at(node.rhs);
+                    auto const quotient = dividedUnsigned(magnitudeOf(lhs), magnitudeOf(rhs)).quotient;
+                    return isNegative(lhs) != isNegative(rhs) ? negated(quotient) : quotient;
+                }
+                case MeaningOp::SignedRem: {
+                    auto const lhs = at(node.lhs);
+                    auto const remainder =
+                        dividedUnsigned(magnitudeOf(lhs), magnitudeOf(at(node.rhs))).remainder;
+                    return isNegative(lhs) ? negated(remainder) : remainder;
                 }
             }
             Require(false);

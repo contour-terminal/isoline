@@ -333,3 +333,50 @@ TEST_CASE("Meaning.widthMismatchIsRefusedAtBuildTime")
     STATIC_CHECK_FALSE(IsConstantExpression<ExtractPastTheWidth>);
     STATIC_CHECK_FALSE(IsConstantExpression<OverfullBuilder>);
 }
+
+TEST_CASE("Meaning.divisionIsSmtLibs")
+{
+    constexpr auto Udiv = [](auto lhs, auto rhs) {
+        return meaning::unsignedDiv(lhs, rhs);
+    };
+    constexpr auto Urem = [](auto lhs, auto rhs) {
+        return meaning::unsignedRem(lhs, rhs);
+    };
+    constexpr auto Sdiv = [](auto lhs, auto rhs) {
+        return meaning::signedDiv(lhs, rhs);
+    };
+    constexpr auto Srem = [](auto lhs, auto rhs) {
+        return meaning::signedRem(lhs, rhs);
+    };
+    static_assert(binaryOf32<Udiv>(7, 2) == bits(3, 32));
+    CHECK(binaryOf32<Udiv>(0xFFFF'FFFE, 3) == bits(0x5555'5554, 32));
+    CHECK(binaryOf32<Urem>(0xFFFF'FFFE, 3) == bits(2, 32));
+    // A zero divisor: bvudiv's all ones, bvurem's dividend, and the signed ones defined through them.
+    CHECK(binaryOf32<Udiv>(9, 0) == bits(0xFFFF'FFFF, 32));
+    CHECK(binaryOf32<Urem>(9, 0) == bits(9, 32));
+    CHECK(binaryOf32<Sdiv>(9, 0) == bits(0xFFFF'FFFF, 32));
+    CHECK(binaryOf32<Sdiv>(0xFFFF'FFF7, 0) == bits(1, 32));
+    CHECK(binaryOf32<Srem>(0xFFFF'FFF7, 0) == bits(0xFFFF'FFF7, 32));
+    // Toward zero, the remainder signed as the dividend; INT_MIN / -1 wraps.
+    CHECK(binaryOf32<Sdiv>(0xFFFF'FFF9, 2) == bits(0xFFFF'FFFD, 32));
+    CHECK(binaryOf32<Srem>(0xFFFF'FFF9, 2) == bits(0xFFFF'FFFF, 32));
+    CHECK(binaryOf32<Srem>(7, 0xFFFF'FFFE) == bits(1, 32));
+    CHECK(binaryOf32<Sdiv>(0x8000'0000, 0xFFFF'FFFF) == bits(0x8000'0000, 32));
+    CHECK(binaryOf32<Srem>(0x8000'0000, 0xFFFF'FFFF) == bits(0, 32));
+
+    // At 128 bits, by long division: (2^127 + 5) / 3 and its remainder, and a divisor above 2^64.
+    auto builder = MeaningBuilder<4> {};
+    auto const lhs = builder.variable(0, 128);
+    auto const rhs = builder.variable(1, 128);
+    auto const quotient = builder.finish(meaning::unsignedDiv(lhs, rhs));
+    auto const remainder = builder.finish(meaning::unsignedRem(lhs, rhs));
+    auto const byThree = std::array { bits(5, 128, 0x8000'0000'0000'0000), bits(3, 128) };
+    CHECK(valueOf(quotient, byThree) == bits(0xAAAA'AAAA'AAAA'AAAC, 128, 0x2AAA'AAAA'AAAA'AAAA));
+    CHECK(valueOf(remainder, byThree) == bits(1, 128));
+    auto const wide = std::array { bits(7, 128, 0xFFFF'FFFF'FFFF'FFFF), bits(0, 128, 0x8000'0000'0000'0000) };
+    CHECK(valueOf(quotient, wide) == bits(1, 128));
+    CHECK(valueOf(remainder, wide) == bits(7, 128, 0x7FFF'FFFF'FFFF'FFFF));
+
+    CHECK(smtLibOf(quotient.nodes, quotient.root) == "(bvudiv v0 v1)");
+    CHECK(smtLibOf(remainder.nodes, remainder.root) == "(bvurem v0 v1)");
+}

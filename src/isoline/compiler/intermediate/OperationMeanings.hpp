@@ -32,6 +32,10 @@ struct OperationMeaning
     uint16_t result = 0;                         ///< The node of its result.
     std::optional<uint16_t> trapsWhen; ///< The 1-bit node of its trap condition; none if it never traps.
     runtime::TrapCode trap = runtime::TrapCode::Unreachable; ///< What it traps with where trapsWhen holds.
+    /// The 1-bit node of a second trap condition, which counts where trapsWhen does not hold (div_s's
+    /// overflow after its zero divisor); none if it has no second one.
+    std::optional<uint16_t> secondTrapsWhen;
+    runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
@@ -62,6 +66,8 @@ struct OperationTerms
 {
     machine::MeaningTerm<N> result;                   ///< The result.
     std::optional<machine::MeaningTerm<N>> trapsWhen; ///< The 1-bit trap condition; none if it never traps.
+    std::optional<machine::MeaningTerm<N>> secondTrapsWhen; ///< The 1-bit second trap condition, if any.
+    runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
 };
 
 /// The terms of a row that never traps.
@@ -70,7 +76,10 @@ struct OperationTerms
 template <std::size_t N>
 [[nodiscard]] constexpr OperationTerms<N> operationTerms(machine::MeaningTerm<N> result) noexcept
 {
-    return { .result = result, .trapsWhen = std::nullopt };
+    return { .result = result,
+             .trapsWhen = std::nullopt,
+             .secondTrapsWhen = std::nullopt,
+             .secondTrap = runtime::TrapCode::Unreachable };
 }
 
 /// The terms of a row that traps.
@@ -81,7 +90,28 @@ template <std::size_t N>
 [[nodiscard]] constexpr OperationTerms<N> trappingTerms(machine::MeaningTerm<N> result,
                                                         machine::MeaningTerm<N> trapsWhen) noexcept
 {
-    return { .result = result, .trapsWhen = trapsWhen };
+    return { .result = result,
+             .trapsWhen = trapsWhen,
+             .secondTrapsWhen = std::nullopt,
+             .secondTrap = runtime::TrapCode::Unreachable };
+}
+
+/// The terms of a row that traps two ways: with the row's Trap where @p trapsWhen holds, else with
+/// @p secondTrap where @p secondTrapsWhen does.
+/// @param result Its result, where it does not trap.
+/// @param trapsWhen The 1-bit condition of its first trap.
+/// @param secondTrapsWhen The 1-bit condition of its second.
+/// @param secondTrap What the second traps with.
+/// @return Its terms.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> doublyTrappingTerms(machine::MeaningTerm<N> result,
+                                                              machine::MeaningTerm<N> trapsWhen,
+                                                              machine::MeaningTerm<N> secondTrapsWhen,
+                                                              runtime::TrapCode secondTrap) noexcept
+{
+    return {
+        .result = result, .trapsWhen = trapsWhen, .secondTrapsWhen = secondTrapsWhen, .secondTrap = secondTrap
+    };
 }
 
 /// A row's meaning, built at build time.
@@ -89,8 +119,10 @@ template <std::size_t N>
 template <std::size_t N>
 struct BuiltOperationMeaning
 {
-    machine::Meaning<N> meaning;       ///< Its nodes and result.
-    std::optional<uint16_t> trapsWhen; ///< The node of its trap condition, if any.
+    machine::Meaning<N> meaning;             ///< Its nodes and result.
+    std::optional<uint16_t> trapsWhen;       ///< The node of its trap condition, if any.
+    std::optional<uint16_t> secondTrapsWhen; ///< The node of its second, if any.
+    runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What the second traps with.
 };
 
 /// Builds a row's meaning with @p build.
@@ -104,8 +136,74 @@ template <std::size_t N, typename Build>
     auto const terms = build(builder);
     if (terms.trapsWhen.has_value())
         Require(terms.trapsWhen->width == 1);
+    if (terms.secondTrapsWhen.has_value())
+        Require(terms.trapsWhen.has_value() && terms.secondTrapsWhen->width == 1);
+    auto const indexOf = [](auto const& term) {
+        return term.index;
+    };
     return { .meaning = builder.finish(terms.result),
-             .trapsWhen = terms.trapsWhen.transform([](auto const& term) { return term.index; }) };
+             .trapsWhen = terms.trapsWhen.transform(indexOf),
+             .secondTrapsWhen = terms.secondTrapsWhen.transform(indexOf),
+             .secondTrap = terms.secondTrap };
+}
+
+// The integer operations' building blocks (Task 8 of #536): what Wasm's integer instructions share.
+
+/// Operand @p operand of an integer operation, @p width bits of its register.
+/// @param build The row's builder.
+/// @param operand The operand's index.
+/// @param width 32 for an I32 operand, 64 for an I64 one.
+/// @return Its term.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> integerOperand(machine::MeaningBuilder<N>& build,
+                                                               unsigned operand,
+                                                               uint8_t width)
+{
+    return build.variable(operationVariableOf(operand), width);
+}
+
+/// A comparison's 1-bit @p holds as Wasm's i32 result: 1 or 0.
+/// @return Its term, 32 bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> truthOf(machine::MeaningTerm<N> holds)
+{
+    return machine::meaning::zeroExtend(holds, 32);
+}
+
+/// A shift or rotate count as Wasm takes it: @p count modulo the width of @p value.
+/// @return Its term, at @p count's width.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> wasmCountOf(machine::MeaningTerm<N> count)
+{
+    return machine::meaning::bitAnd(count, count.builder->constant(count.width - 1U, count.width));
+}
+
+/// Whether @p value is zero, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> isZero(machine::MeaningTerm<N> value)
+{
+    return machine::meaning::equal(value, value.builder->constant(0, value.width));
+}
+
+/// Whether @p dividend / @p divisor overflows in two's complement: the least value divided by -1, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> signedDivisionOverflows(machine::MeaningTerm<N> dividend,
+                                                                        machine::MeaningTerm<N> divisor)
+{
+    namespace meaning = machine::meaning;
+    auto const width = dividend.width;
+    auto const least = dividend.builder->constant(uint64_t { 1 } << (width - 1U), width);
+    auto const minusOne = meaning::bitNot(dividend.builder->constant(0, width));
+    return meaning::bitAnd(meaning::equal(dividend, least), meaning::equal(divisor, minusOne));
+}
+
+/// The 128-bit value of the operands @p low and @p high of a wide operation: @p high above @p low.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> wideOperand(machine::MeaningBuilder<N>& build,
+                                                            unsigned low,
+                                                            unsigned high)
+{
+    return machine::meaning::concat(integerOperand(build, high, 64), integerOperand(build, low, 64));
 }
 
 namespace detail
@@ -128,7 +226,9 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
       .nodes = detail::Name##Meaning.meaning.nodes,                  \
       .result = detail::Name##Meaning.meaning.root,                  \
       .trapsWhen = detail::Name##Meaning.trapsWhen,                  \
-      .trap = runtime::TrapCode::Trap },
+      .trap = runtime::TrapCode::Trap,                               \
+      .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen,      \
+      .secondTrap = detail::Name##Meaning.secondTrap },
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) \
     ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Unreachable, Build)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
