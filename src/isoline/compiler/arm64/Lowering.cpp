@@ -121,22 +121,6 @@ void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, Virtua
     writer.emit(forms.toFloat, { writer.def(result), writer.use(general) });
 }
 
-VirtualRegister canonicalizeNan(Writer const& writer, FloatWidth width, VirtualRegister value)
-{
-    auto const& forms = floatFormsOf(width);
-    auto const canonical = writer.create(RegisterClass::Float);
-    floatConstant(writer, width, forms.canonicalNan, canonical);
-    // fcmp of a value with itself is unordered (V set) exactly for a NaN.
-    writer.emit(forms.compare, { writer.use(value), writer.use(value) });
-    auto const result = writer.create(RegisterClass::Float);
-    writer.emit(forms.select,
-                { writer.def(result),
-                  writer.use(canonical),
-                  writer.use(value),
-                  conditionOperand(ConditionCode::Overflow) });
-    return result;
-}
-
 VirtualRegister truncateChecked(Writer const& writer,
                                 CheckedTruncation const& truncation,
                                 VirtualRegister value)

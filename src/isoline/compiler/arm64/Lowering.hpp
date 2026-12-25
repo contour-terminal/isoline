@@ -776,10 +776,8 @@ struct FloatForms
     FloatWidth width;       ///< The width; equal to the row's index.
     OperandWidth bits;      ///< The General register width that holds its bits.
     Mnemonic compare;       ///< fcmp.
-    Mnemonic select;        ///< fcsel.
     Mnemonic toFloat;       ///< fmov of a General register's bits into it.
     Mnemonic fromImmediate; ///< fmov of an 8-bit float immediate.
-    uint64_t canonicalNan;  ///< Its canonical NaN: positive, quiet, the payload's top bit alone.
 };
 
 /// Every float width's forms, in FloatWidth order.
@@ -787,17 +785,13 @@ inline constexpr auto FloatFormTable = std::to_array<FloatForms>({
     { .width = FloatWidth::Single,
       .bits = OperandWidth::W32,
       .compare = Mnemonic::FcmpS,
-      .select = Mnemonic::FcselS,
       .toFloat = Mnemonic::FmovSW,
-      .fromImmediate = Mnemonic::FmovSImmediate,
-      .canonicalNan = 0x7FC0'0000 },
+      .fromImmediate = Mnemonic::FmovSImmediate },
     { .width = FloatWidth::Double,
       .bits = OperandWidth::X64,
       .compare = Mnemonic::FcmpD,
-      .select = Mnemonic::FcselD,
       .toFloat = Mnemonic::FmovDX,
-      .fromImmediate = Mnemonic::FmovDImmediate,
-      .canonicalNan = 0x7FF8'0000'0000'0000 },
+      .fromImmediate = Mnemonic::FmovDImmediate },
 });
 
 static_assert(std::to_underlying(FloatFormTable[0].width) == 0
@@ -819,12 +813,6 @@ void trapIf(Writer const& writer, ConditionCode condition, runtime::TrapCode cod
 /// The float constant of @p bits at @p width into @p result: fmov's immediate where it stands for the bits
 /// exactly, the zero register's for +0, else the bits synthesized in a General register and moved.
 void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, machine::VirtualRegister result);
-
-/// @p value, or the canonical NaN of its width when it is a NaN: fcmp of it with itself, fcsel on vs. What
-/// Deterministic mode follows every NaN-producing operation with.
-[[nodiscard]] machine::VirtualRegister canonicalizeNan(Writer const& writer,
-                                                       FloatWidth width,
-                                                       machine::VirtualRegister value);
 
 /// A trapping float-to-integer truncation: its conversion and the open interval it converts.
 struct CheckedTruncation

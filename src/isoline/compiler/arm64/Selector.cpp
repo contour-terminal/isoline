@@ -1914,7 +1914,6 @@ namespace
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::TruncateChecked:
-                case EmitterKind::CanonicalizeNan:
                 case EmitterKind::Jump:
                 case EmitterKind::Branch:
                 case EmitterKind::BitTestBranch:
@@ -3880,10 +3879,6 @@ namespace
                                         .upperBits = bounds.upper };
                 define(index, truncateChecked(_writer, truncation, registerOf(operands[0])));
             }
-                return;
-            case EmitterKind::CanonicalizeNan:
-                define(index,
-                       canonicalizeNan(_writer, floatWidthOf(instruction.type), registerOf(operands[0])));
                 return;
             case EmitterKind::LoadContext: emitLoadContext(index); return;
             case EmitterKind::StoreContext: {

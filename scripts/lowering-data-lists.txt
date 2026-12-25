@@ -24,7 +24,6 @@ arm64:CallImport
 arm64:CallIndirect
 arm64:CallReference
 arm64:CallStub
-arm64:CanonicalizeNan
 arm64:CanonicalizeNanVector
 arm64:CaughtValue
 arm64:ConvertView
