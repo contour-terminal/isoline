@@ -181,8 +181,6 @@ arm64:I16x8Sub
 arm64:I16x8SubSatS
 arm64:I16x8SubSatU
 arm64:I31Get
-arm64:I32CtzCssc
-arm64:I32PopcntCssc
 arm64:I32ReinterpretF32
 arm64:I32TruncF32S
 arm64:I32TruncF32U
@@ -230,8 +228,6 @@ arm64:I32x4Splat
 arm64:I32x4Sub
 arm64:I32x4TruncSatF32x4S
 arm64:I32x4TruncSatF32x4U
-arm64:I64CtzCssc
-arm64:I64PopcntCssc
 arm64:I64ReinterpretF64
 arm64:I64TruncF32S
 arm64:I64TruncF32U

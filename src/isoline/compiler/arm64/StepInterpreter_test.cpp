@@ -3985,6 +3985,60 @@ B ?3
 )" },
 });
 
+/// A selection for a core with CSSC (and LSE).
+SelectionOptions csscOptions()
+{
+    return SelectionOptions { .features = testing::AllFeatures };
+}
+
+/// CSSC's single-instruction integer rows: ctz and cnt of a W and an X register.
+constexpr auto CsscRows = std::to_array<OldCode>({
+    { "i32.ctz",
+      SelectionRowId::I32CtzCssc,
+      R"((module (func (param i32) (result i32) (i32.ctz (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+CtzW vg1:d vg0:u
+B ?3
+B ?3
+)",
+      &csscOptions },
+    { "i32.popcnt",
+      SelectionRowId::I32PopcntCssc,
+      R"((module (func (param i32) (result i32) (i32.popcnt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+CntW vg1:d vg0:u
+B ?3
+B ?3
+)",
+      &csscOptions },
+    { "i64.ctz",
+      SelectionRowId::I64CtzCssc,
+      R"((module (func (param i64) (result i64) (i64.ctz (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+CtzX vg1:d vg0:u
+B ?3
+B ?3
+)",
+      &csscOptions },
+    { "i64.popcnt",
+      SelectionRowId::I64PopcntCssc,
+      R"((module (func (param i64) (result i64) (i64.popcnt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+CntX vg1:d vg0:u
+B ?3
+B ?3
+)",
+      &csscOptions },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -4070,4 +4124,9 @@ TEST_CASE("Arm64Steps.memoryChecksEmitTheOldCode")
 TEST_CASE("Arm64Steps.arrayIndexChecksEmitTheOldCode")
 {
     checkOldCode(ArrayIndexChecks);
+}
+
+TEST_CASE("Arm64Steps.csscRowsEmitTheOldCode")
+{
+    checkOldCode(CsscRows);
 }
