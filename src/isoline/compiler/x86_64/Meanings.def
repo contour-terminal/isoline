@@ -47,9 +47,6 @@ ISOLINE_X86_64_MEANING(Cmp32RR, 30, ([](auto& build) {
     return flagsOnly(
         subtractionOf(meaning::extract(operand(build, 0), 31, 0), meaning::extract(operand(build, 1), 31, 0)));
 }))
-ISOLINE_X86_64_MEANING(Test64RR, 12, ([](auto& build) {
-    return flagsOnly(logicOf(meaning::bitAnd(operand(build, 0), operand(build, 1))));
-}))
 // cmovcc's condition is its operand 0, the destination its operand 1 (read and written), the source its 2.
 ISOLINE_X86_64_MEANING(Cmovcc64RR, 112, ([](auto& build) {
     return writing(meaning::ifThenElse(conditionHolds(build, operand(build, 0, 8)), operand(build, 2), operand(build, 1)));
