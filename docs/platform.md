@@ -481,7 +481,7 @@ drives the decision row by row.
 |---|---|---|
 | `Switch` | Linux, macOS, FreeBSD on x86-64 and arm64 | System V: rbx, rbp, r12 to r15, rsp; AAPCS64: x19 to x30, d8 to d15, sp; the CET shadow stack or the GCS |
 | `WindowsFiber` | Windows on every architecture | the OS's `CreateFiberEx`/`SwitchToFiber`: the TIB's stack bounds, the SEH chain, CET; the FP environment carried across it |
-| `UContext` | Linux and FreeBSD on every other architecture (s390x, ...); compiled beside `Switch` there too | `makecontext`/`swapcontext`: a signal-mask system call per switch; the FP environment carried across it |
+| `UContext` | Linux and FreeBSD on every other architecture (s390x, ...); compiled beside `Switch` there too, unless the C library lacks it, as musl does | `makecontext`/`swapcontext`: a signal-mask system call per switch; the FP environment carried across it |
 | `None` | every target the rows above do not name | nothing: `Fiber::create()` refuses with `FiberError::Unsupported` |
 
 A row that hands the `Switch` assembly to a Windows target is refused at configure: it keeps no TIB, SEH chain
