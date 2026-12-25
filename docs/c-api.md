@@ -753,7 +753,7 @@ of that host.
   `isoline_component_store_run_until()` refuses a WASI store (`WASI_SETUP`). An interrupt ends the drive within
   10 ms. While one thread drives a host, every call into its stores from another is `REENTRANT_CALL`.
 - **Commands.** `isoline_wasi_run_command(host, store, instance, timeout, &outcome, &trap)` runs an instance's
-  `wasi:cli/run@0.3.2#run` (`NOT_A_COMMAND` when it exports none) and writes a size-first
+  `wasi:cli/run@0.3.3#run` (`NOT_A_COMMAND` when it exports none) and writes a size-first
   `isoline_command_outcome_t`: `RETURNED` (`ok` 0, `err` 1), `EXIT_REQUESTED` (the guest's code), `TRAPPED` (134,
   the trap in `out_trap`), `HOST_FAILURE`, `NO_RESULT` and `STUCK` (1, as `isoline run` exits), or `TIMED_OUT`. Ten of the pinned wasi-testsuite's
   commands run through it alone (`isoline_c_test.testsuiteSubset`, label `wasi-suite`).

@@ -73,18 +73,18 @@ std::vector<std::string> entryNames(Resolve const& graph, WorldId world, Directi
 TEST_CASE("Resolver.wasiWorldsResolve")
 {
     auto const graph = resolveOk(vendoredWasi(ISOLINE_SOURCE_DIR, HostWorld::Included));
-    for (auto const name: { "wasi:cli/command@0.3.2",
-                            "wasi:cli/imports@0.3.2",
-                            "wasi:http/service@0.3.2",
-                            "wasi:http/middleware@0.3.2",
+    for (auto const name: { "wasi:cli/command@0.3.3",
+                            "wasi:cli/imports@0.3.3",
+                            "wasi:http/service@0.3.3",
+                            "wasi:http/middleware@0.3.3",
                             "isoline:host/wasi" })
     {
         INFO(name);
         CHECK(graph.findWorld(name).has_value());
     }
     CHECK_FALSE(graph.findWorld("wasi:cli/command@0.3.1").has_value());
-    CHECK_FALSE(graph.findWorld("wasi:cli/nothing@0.3.2").has_value());
-    auto const descriptor = graph.findInterface("wasi:filesystem/types@0.3.2");
+    CHECK_FALSE(graph.findWorld("wasi:cli/nothing@0.3.3").has_value());
+    auto const descriptor = graph.findInterface("wasi:filesystem/types@0.3.3");
     REQUIRE(descriptor.has_value());
     auto const& types = graph.interfaceAt(*descriptor).types;
     CHECK(std::ranges::any_of(types, [&](auto id) {
@@ -92,7 +92,7 @@ TEST_CASE("Resolver.wasiWorldsResolve")
     }));
 
     // middleware exports handler (through service) and imports it.
-    auto const middleware = *graph.findWorld("wasi:http/middleware@0.3.2");
+    auto const middleware = *graph.findWorld("wasi:http/middleware@0.3.3");
     auto const imports = entryNames(graph, middleware, Direction::Import);
     auto const exports = entryNames(graph, middleware, Direction::Export);
     CHECK(std::ranges::contains(imports, std::string_view { "handler" }));
@@ -109,13 +109,13 @@ TEST_CASE("Resolver.unstableDroppedUnlessEnabled")
 {
     auto const packages = vendoredWasi(ISOLINE_SOURCE_DIR, HostWorld::Excluded);
     auto const byDefault = resolveOk(packages);
-    auto const clocks = *byDefault.findWorld("wasi:clocks/imports@0.3.2");
+    auto const clocks = *byDefault.findWorld("wasi:clocks/imports@0.3.3");
     CHECK_FALSE(std::ranges::contains(entryNames(byDefault, clocks, Direction::Import),
                                       std::string_view { "timezone" }));
-    CHECK_FALSE(byDefault.findInterface("wasi:clocks/timezone@0.3.2").has_value());
+    CHECK_FALSE(byDefault.findInterface("wasi:clocks/timezone@0.3.3").has_value());
 
     auto const enabled = resolveOk(packages, GateConfig { .enabledFeatures = { "clocks-timezone" } });
-    auto const clocksEnabled = *enabled.findWorld("wasi:clocks/imports@0.3.2");
+    auto const clocksEnabled = *enabled.findWorld("wasi:clocks/imports@0.3.3");
     CHECK(std::ranges::contains(entryNames(enabled, clocksEnabled, Direction::Import),
                                 std::string_view { "timezone" }));
 }
@@ -259,7 +259,7 @@ TEST_CASE("Resolver.interfaceRenameRefused")
 {
     auto packages = vendoredWasi(ISOLINE_SOURCE_DIR, HostWorld::Excluded);
     packages.push_back(packageOf(
-        "r.wit", "package r:s; world w { include wasi:cli/imports@0.3.2 with { stdin as input } }"));
+        "r.wit", "package r:s; world w { include wasi:cli/imports@0.3.3 with { stdin as input } }"));
     auto const error = resolveError(packages);
     CHECK(error.code == WitErrorCode::InvalidRename);
     CHECK(error.subject == "stdin");

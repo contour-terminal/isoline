@@ -211,8 +211,8 @@ TEST_CASE("ComponentTypes.resourceIdentityPerInterface")
     auto const graph = resolveVendored();
     auto arena = types::TypeArena { ComponentLimits {} };
     auto builder = ComponentTypeBuilder { graph, arena };
-    auto const& filesystemTypes = graph.interfaceAt(*graph.findInterface("wasi:filesystem/types@0.3.2"));
-    auto const& preopens = graph.interfaceAt(*graph.findInterface("wasi:filesystem/preopens@0.3.2"));
+    auto const& filesystemTypes = graph.interfaceAt(*graph.findInterface("wasi:filesystem/types@0.3.3"));
+    auto const& preopens = graph.interfaceAt(*graph.findInterface("wasi:filesystem/preopens@0.3.3"));
     auto const named = [&](isoline::wit::Interface const& interface) {
         return *std::ranges::find_if(interface.types,
                                      [&](auto id) { return graph.typeAt(id).name == "descriptor"; });
@@ -236,7 +236,7 @@ TEST_CASE("ComponentTypes.asyncFunctionsAreAsync")
     auto const graph = resolveVendored();
     auto arena = types::TypeArena { ComponentLimits {} };
     auto builder = ComponentTypeBuilder { graph, arena };
-    auto const& filesystemTypes = graph.interfaceAt(*graph.findInterface("wasi:filesystem/types@0.3.2"));
+    auto const& filesystemTypes = graph.interfaceAt(*graph.findInterface("wasi:filesystem/types@0.3.3"));
     auto const descriptor = std::ranges::find_if(
         filesystemTypes.types, [&](auto id) { return graph.typeAt(id).name == "descriptor"; });
     auto const functionNamed = [&](std::string_view name) {

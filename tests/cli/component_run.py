@@ -51,11 +51,11 @@ GUEST = r"""(component
   (type $s (stream u8))
   (type $ec (enum "io" "illegal-byte-sequence" "pipe"))
   @IMPORTS@
-  (import "wasi:cli/stdout@0.3.2" (instance $stdout
+  (import "wasi:cli/stdout@0.3.3" (instance $stdout
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))
     (export "write-via-stream" (func (param "data" (stream u8)) (result $fe)))))
-  (import "wasi:cli/exit@0.3.2" (instance $exit
+  (import "wasi:cli/exit@0.3.3" (instance $exit
     (export "exit" (func (param "status" (result))))
     (export "exit-with-code" (func (param "status-code" u8)))))
   (alias export $stdout "write-via-stream" (func $write-via-stream))
@@ -129,7 +129,7 @@ GUEST = r"""(component
     (export "wait" (func $wait))))))
   (func $run async (result (result)) (canon lift (core func $i "run") async))
   (instance $run-instance (export "run" (func $run)))
-  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+  (export "wasi:cli/run@0.3.3" (instance $run-instance)))
 """
 
 
@@ -296,19 +296,19 @@ def case_not_a_command(context):
 
 
 def case_unsatisfied_import_named(context):
-    text = guest("hi", imports='(import "wasi:nonesuch/types@0.3.2" (instance (export "f" (func))))')
+    text = guest("hi", imports='(import "wasi:nonesuch/types@0.3.3" (instance (export "f" (func))))')
     expect(context.run(context.write_guest("nonesuch", text)), 126, stdout=b"",
-           stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.2`",))
+           stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.3`",))
 
 
 def case_run_of_a_compatible_version(context):
-    # wasi-sdk 34 builds commands against WASI 0.3.0: semver-compatible with the host's 0.3.2, so it runs.
+    # wasi-sdk 34 builds commands against WASI 0.3.0: semver-compatible with the host's 0.3.3, so it runs.
     exported = '(export "wasi:cli/run@{}"'
     text = guest("hi")
-    require(exported.format("0.3.2") in text, "the guest's run export moved")
-    older = text.replace(exported.format("0.3.2"), exported.format("0.3.0"))
+    require(exported.format("0.3.3") in text, "the guest's run export moved")
+    older = text.replace(exported.format("0.3.3"), exported.format("0.3.0"))
     expect(context.run(context.write_guest("older", older)), 0, stdout=b"hi")
-    incompatible = text.replace(exported.format("0.3.2"), exported.format("0.2.0"))
+    incompatible = text.replace(exported.format("0.3.3"), exported.format("0.2.0"))
     expect(context.run(context.write_guest("incompatible", incompatible)), 126, stdout=b"",
            stderr_contains=("not a wasi:cli/command component",))
 
@@ -319,7 +319,7 @@ HANDLER_ONLY = """(component
   (core instance $i (instantiate $m))
   (func $f (canon lift (core func $i "f")))
   (instance $h (export "handle" (func $f)))
-  (export "wasi:http/handler@0.3.2" (instance $h)))
+  (export "wasi:http/handler@0.3.3" (instance $h)))
 """
 
 
@@ -411,13 +411,13 @@ RUN_TAKES_AN_ARGUMENT = """(component
   (core instance $i (instantiate $m))
   (func $run (param "x" u32) (canon lift (core func $i "run")))
   (instance $r (export "run" (func $run)))
-  (export "wasi:cli/run@0.3.2" (instance $r)))
+  (export "wasi:cli/run@0.3.3" (instance $r)))
 """
 
 
 def case_run_takes_an_argument(context):
     expect(context.run(context.write_guest("argument", RUN_TAKES_AN_ARGUMENT)), 126, stdout=b"",
-           stderr_contains=("not a wasi:cli/command component: wasi:cli/run@0.3.2#run takes arguments",))
+           stderr_contains=("not a wasi:cli/command component: wasi:cli/run@0.3.3#run takes arguments",))
 
 
 # A command that writes one byte into a stream of its own whose readable end it keeps, and waits for the write: no
@@ -457,7 +457,7 @@ STUCK = """(component
     (export "return" (func $return))))))
   (func $run async (result (result)) (canon lift (core func $i "run") async))
   (instance $run-instance (export "run" (func $run)))
-  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+  (export "wasi:cli/run@0.3.3" (instance $run-instance)))
 """
 
 
@@ -468,7 +468,7 @@ def case_stuck_is_a_host_failure(context):
 
 # A command whose `run` has no result, which calls ACTION: it can end only by asking to exit.
 NO_RESULT = """(component
-  (import "wasi:cli/exit@0.3.2" (instance $exit
+  (import "wasi:cli/exit@0.3.3" (instance $exit
     (export "exit-with-code" (func (param "status-code" u8)))))
   (alias export $exit "exit-with-code" (func $exit-with-code))
   (core func $exit-with-code-l (canon lower (func $exit-with-code)))
@@ -482,7 +482,7 @@ NO_RESULT = """(component
     (export "return" (func $return))))))
   (func $run async (canon lift (core func $i "run") async))
   (instance $run-instance (export "run" (func $run)))
-  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+  (export "wasi:cli/run@0.3.3" (instance $run-instance)))
 """
 
 
@@ -491,7 +491,7 @@ def case_no_result(context):
     expect(context.run(context.write_guest("exits", exits)), 7, stdout=b"")
     returns = NO_RESULT.replace("@ACTION@", "(call $return)")
     expect(context.run(context.write_guest("returns", returns)), 125, stdout=b"",
-           stderr_contains=("wasi:cli/run@0.3.2#run returned no result",))
+           stderr_contains=("wasi:cli/run@0.3.3#run returned no result",))
 
 # `isoline serve` (P14b Task 15). POSIX only: the cases signal the child they started.
 SERVING = re.compile(r"^isoline: serving http://127\.0\.0\.1:(\d+)/$")
@@ -932,9 +932,9 @@ def case_serve_key_unavailable(context):
 def case_serve_first_store_refused(context):
     # The store made before listening: an import this build lacks, and more directories than a store may hold.
     text = service_guest(context).read_text(encoding="utf-8").replace(
-        "(component", '(component (import "wasi:nonesuch/types@0.3.2" (instance (export "f" (func))))', 1)
+        "(component", '(component (import "wasi:nonesuch/types@0.3.3" (instance (export "f" (func))))', 1)
     expect(context.run(context.write_guest("nonesuch", text), verb="serve"), 126, stdout=b"",
-           stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.2`",))
+           stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.3`",))
     grants = [argument for index in range(257) for argument in ("--dir", f"{context.scratch}::/d{index}")]
     expect(context.run(*grants, service_guest(context), verb="serve"), 125, stdout=b"",
            stderr_contains=("too many granted directories",))

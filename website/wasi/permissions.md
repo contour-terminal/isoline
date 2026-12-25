@@ -139,7 +139,7 @@ and limit, and how a stop drains the requests in flight.
 
 ## What each package does, and does not
 
-Every function of WASI 0.3.2 is served, but for those marked `@unstable` ([what is
+Every function of WASI 0.3.3 is served, but for those marked `@unstable` ([what is
 implemented](../reference/wasi.md#what-is-implemented), with every function by name [below](#every-function)):
 
 - **`wasi:cli`**: arguments, the environment you granted, the standard streams (written through, never buffered by
@@ -244,31 +244,31 @@ It prints the one variable it was given, then the one file:
 
 ## Every function
 
-Every function of WASI 0.3.2 the host binds, by interface, from the functions it binds (`run` and `handle` are the
+Every function of WASI 0.3.3 the host binds, by interface, from the functions it binds (`run` and `handle` are the
 exports it calls; every other one an import it serves):
 
 <!-- wasi-functions:begin -->
 | Interface | Functions |
 | --- | --- |
-| `wasi:cli/environment@0.3.2` | `get-environment`, `get-arguments`, `get-initial-cwd` |
-| `wasi:cli/exit@0.3.2` | `exit`, `exit-with-code` |
-| `wasi:cli/run@0.3.2` | `run` |
-| `wasi:cli/stderr@0.3.2` | `write-via-stream` |
-| `wasi:cli/stdin@0.3.2` | `read-via-stream` |
-| `wasi:cli/stdout@0.3.2` | `write-via-stream` |
-| `wasi:cli/terminal-stderr@0.3.2` | `get-terminal-stderr` |
-| `wasi:cli/terminal-stdin@0.3.2` | `get-terminal-stdin` |
-| `wasi:cli/terminal-stdout@0.3.2` | `get-terminal-stdout` |
-| `wasi:clocks/monotonic-clock@0.3.2` | `now`, `get-resolution`, `wait-until`, `wait-for` |
-| `wasi:clocks/system-clock@0.3.2` | `now`, `get-resolution` |
-| `wasi:filesystem/preopens@0.3.2` | `get-directories` |
-| `wasi:filesystem/types@0.3.2` | `descriptor.read-via-stream`, `descriptor.write-via-stream`, `descriptor.append-via-stream`, `descriptor.advise`, `descriptor.sync-data`, `descriptor.get-flags`, `descriptor.get-type`, `descriptor.set-size`, `descriptor.set-times`, `descriptor.read-directory`, `descriptor.sync`, `descriptor.create-directory-at`, `descriptor.stat`, `descriptor.stat-at`, `descriptor.set-times-at`, `descriptor.link-at`, `descriptor.open-at`, `descriptor.readlink-at`, `descriptor.remove-directory-at`, `descriptor.rename-at`, `descriptor.symlink-at`, `descriptor.unlink-file-at`, `descriptor.is-same-object`, `descriptor.metadata-hash`, `descriptor.metadata-hash-at` |
-| `wasi:http/client@0.3.2` | `send` |
-| `wasi:http/handler@0.3.2` | `handle` |
-| `wasi:http/types@0.3.2` | `fields.constructor`, `fields.from-list`, `fields.get`, `fields.has`, `fields.set`, `fields.delete`, `fields.get-and-delete`, `fields.append`, `fields.copy-all`, `fields.clone`, `request.new`, `request.get-method`, `request.set-method`, `request.get-path-with-query`, `request.set-path-with-query`, `request.get-scheme`, `request.set-scheme`, `request.get-authority`, `request.set-authority`, `request.get-options`, `request.get-headers`, `request.consume-body`, `request-options.constructor`, `request-options.get-connect-timeout`, `request-options.set-connect-timeout`, `request-options.get-first-byte-timeout`, `request-options.set-first-byte-timeout`, `request-options.get-between-bytes-timeout`, `request-options.set-between-bytes-timeout`, `request-options.clone`, `response.new`, `response.get-status-code`, `response.set-status-code`, `response.get-headers`, `response.consume-body` |
-| `wasi:random/insecure@0.3.2` | `get-insecure-random-bytes`, `get-insecure-random-u64` |
-| `wasi:random/insecure-seed@0.3.2` | `get-insecure-seed` |
-| `wasi:random/random@0.3.2` | `get-random-bytes`, `get-random-u64` |
-| `wasi:sockets/ip-name-lookup@0.3.2` | `resolve-addresses` |
-| `wasi:sockets/types@0.3.2` | `tcp-socket.create`, `tcp-socket.bind`, `tcp-socket.connect`, `tcp-socket.listen`, `tcp-socket.send`, `tcp-socket.receive`, `tcp-socket.get-local-address`, `tcp-socket.get-remote-address`, `tcp-socket.get-is-listening`, `tcp-socket.get-address-family`, `tcp-socket.set-listen-backlog-size`, `tcp-socket.get-keep-alive-enabled`, `tcp-socket.set-keep-alive-enabled`, `tcp-socket.get-keep-alive-idle-time`, `tcp-socket.set-keep-alive-idle-time`, `tcp-socket.get-keep-alive-interval`, `tcp-socket.set-keep-alive-interval`, `tcp-socket.get-keep-alive-count`, `tcp-socket.set-keep-alive-count`, `tcp-socket.get-hop-limit`, `tcp-socket.set-hop-limit`, `tcp-socket.get-receive-buffer-size`, `tcp-socket.set-receive-buffer-size`, `tcp-socket.get-send-buffer-size`, `tcp-socket.set-send-buffer-size`, `udp-socket.create`, `udp-socket.bind`, `udp-socket.connect`, `udp-socket.disconnect`, `udp-socket.send`, `udp-socket.receive`, `udp-socket.get-local-address`, `udp-socket.get-remote-address`, `udp-socket.get-address-family`, `udp-socket.get-unicast-hop-limit`, `udp-socket.set-unicast-hop-limit`, `udp-socket.get-receive-buffer-size`, `udp-socket.set-receive-buffer-size`, `udp-socket.get-send-buffer-size`, `udp-socket.set-send-buffer-size` |
+| `wasi:cli/environment@0.3.3` | `get-environment`, `get-arguments`, `get-initial-cwd` |
+| `wasi:cli/exit@0.3.3` | `exit`, `exit-with-code` |
+| `wasi:cli/run@0.3.3` | `run` |
+| `wasi:cli/stderr@0.3.3` | `write-via-stream` |
+| `wasi:cli/stdin@0.3.3` | `read-via-stream` |
+| `wasi:cli/stdout@0.3.3` | `write-via-stream` |
+| `wasi:cli/terminal-stderr@0.3.3` | `get-terminal-stderr` |
+| `wasi:cli/terminal-stdin@0.3.3` | `get-terminal-stdin` |
+| `wasi:cli/terminal-stdout@0.3.3` | `get-terminal-stdout` |
+| `wasi:clocks/monotonic-clock@0.3.3` | `now`, `get-resolution`, `wait-until`, `wait-for` |
+| `wasi:clocks/system-clock@0.3.3` | `now`, `get-resolution` |
+| `wasi:filesystem/preopens@0.3.3` | `get-directories` |
+| `wasi:filesystem/types@0.3.3` | `descriptor.read-via-stream`, `descriptor.write-via-stream`, `descriptor.append-via-stream`, `descriptor.advise`, `descriptor.sync-data`, `descriptor.get-flags`, `descriptor.get-type`, `descriptor.set-size`, `descriptor.set-times`, `descriptor.read-directory`, `descriptor.sync`, `descriptor.create-directory-at`, `descriptor.stat`, `descriptor.stat-at`, `descriptor.set-times-at`, `descriptor.link-at`, `descriptor.open-at`, `descriptor.readlink-at`, `descriptor.remove-directory-at`, `descriptor.rename-at`, `descriptor.symlink-at`, `descriptor.unlink-file-at`, `descriptor.is-same-object`, `descriptor.metadata-hash`, `descriptor.metadata-hash-at` |
+| `wasi:http/client@0.3.3` | `send` |
+| `wasi:http/handler@0.3.3` | `handle` |
+| `wasi:http/types@0.3.3` | `fields.constructor`, `fields.from-list`, `fields.get`, `fields.has`, `fields.set`, `fields.delete`, `fields.get-and-delete`, `fields.append`, `fields.copy-all`, `fields.clone`, `request.new`, `request.get-method`, `request.set-method`, `request.get-path-with-query`, `request.set-path-with-query`, `request.get-scheme`, `request.set-scheme`, `request.get-authority`, `request.set-authority`, `request.get-options`, `request.get-headers`, `request.consume-body`, `request-options.constructor`, `request-options.get-connect-timeout`, `request-options.set-connect-timeout`, `request-options.get-first-byte-timeout`, `request-options.set-first-byte-timeout`, `request-options.get-between-bytes-timeout`, `request-options.set-between-bytes-timeout`, `request-options.clone`, `response.new`, `response.get-status-code`, `response.set-status-code`, `response.get-headers`, `response.consume-body` |
+| `wasi:random/insecure@0.3.3` | `get-insecure-random-bytes`, `get-insecure-random-u64` |
+| `wasi:random/insecure-seed@0.3.3` | `get-insecure-seed` |
+| `wasi:random/random@0.3.3` | `get-random-bytes`, `get-random-u64` |
+| `wasi:sockets/ip-name-lookup@0.3.3` | `resolve-addresses` |
+| `wasi:sockets/types@0.3.3` | `tcp-socket.create`, `tcp-socket.bind`, `tcp-socket.connect`, `tcp-socket.listen`, `tcp-socket.send`, `tcp-socket.receive`, `tcp-socket.get-local-address`, `tcp-socket.get-remote-address`, `tcp-socket.get-is-listening`, `tcp-socket.get-address-family`, `tcp-socket.set-listen-backlog-size`, `tcp-socket.get-keep-alive-enabled`, `tcp-socket.set-keep-alive-enabled`, `tcp-socket.get-keep-alive-idle-time`, `tcp-socket.set-keep-alive-idle-time`, `tcp-socket.get-keep-alive-interval`, `tcp-socket.set-keep-alive-interval`, `tcp-socket.get-keep-alive-count`, `tcp-socket.set-keep-alive-count`, `tcp-socket.get-hop-limit`, `tcp-socket.set-hop-limit`, `tcp-socket.get-receive-buffer-size`, `tcp-socket.set-receive-buffer-size`, `tcp-socket.get-send-buffer-size`, `tcp-socket.set-send-buffer-size`, `udp-socket.create`, `udp-socket.bind`, `udp-socket.connect`, `udp-socket.disconnect`, `udp-socket.send`, `udp-socket.receive`, `udp-socket.get-local-address`, `udp-socket.get-remote-address`, `udp-socket.get-address-family`, `udp-socket.get-unicast-hop-limit`, `udp-socket.set-unicast-hop-limit`, `udp-socket.get-receive-buffer-size`, `udp-socket.set-receive-buffer-size`, `udp-socket.get-send-buffer-size`, `udp-socket.set-send-buffer-size` |
 <!-- wasi-functions:end -->

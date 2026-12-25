@@ -30,7 +30,7 @@ namespace
 {
 
 /// The vendored WIT's directory.
-constexpr auto VendoredWit = std::string_view { ISOLINE_SOURCE_DIR "/wit/wasi/0.3.2/" };
+constexpr auto VendoredWit = std::string_view { ISOLINE_SOURCE_DIR "/wit/wasi/0.3.3/" };
 
 /// One vendored file and how many functions it declares: freestanding ones, methods, static functions
 /// and constructors, in interfaces and worlds alike.
@@ -58,7 +58,7 @@ constexpr auto VendoredFileRows = std::to_array<VendoredFileRow>({
     { "filesystem/types.wit", 25 },
     { "filesystem/world.wit", 0 },
     { "http/types.wit", 35 },
-    { "http/worlds.wit", 2 },
+    { "http/worlds.wit", 4 },
     { "random/insecure-seed.wit", 1 },
     { "random/insecure.wit", 2 },
     { "random/random.wit", 2 },
@@ -157,12 +157,12 @@ TEST_CASE("Parser.everyVendoredFileParses")
         if (document->package)
         {
             CHECK(document->package->packageNamespace == "wasi");
-            CHECK(document->package->version == version("0.3.2"));
+            CHECK(document->package->version == version("0.3.3"));
         }
         CHECK(functionsOf(*document) == row.functions);
         total += functionsOf(*document);
     }
-    CHECK(total == 130);
+    CHECK(total == 132);
 }
 
 TEST_CASE("Parser.gatesRecorded")

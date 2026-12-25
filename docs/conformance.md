@@ -184,12 +184,12 @@ were mapped function by function against that tag. wasi:sockets' name lookup mak
 
 | Interface | Repository | Tag | Commit |
 |---|---|---|---|
-| WASI 0.3 WIT (`proposals/<package>/wit/*.wit`, every package `@0.3.2`) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.3.2` | `bdadbbb8cadd287cc5014c4b5a0bf76efc60291c` |
+| WASI 0.3 WIT (`proposals/<package>/wit/*.wit`, every package `@0.3.3`) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.3.3` | `b21c0a17b777e13af68e2a34dd4e3b4ec4523b3e` |
 | WASI 0.2.9 WIT, narrowed to D13's exception (below) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.2.9` | `34c0258951fbd31b2e7591c5d4cdc5ebc760bcfc` |
 | wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
 | wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
 
-**Scope: all of WASI 0.3.** This build implements every package of WASI 0.3.2, `wasi:cli`, `wasi:clocks`,
+**Scope: all of WASI 0.3.** This build implements every package of WASI 0.3.3, `wasi:cli`, `wasi:clocks`,
 `wasi:random`, `wasi:filesystem` (P14a), `wasi:sockets` and `wasi:http` (P14b: the client, the `wasi:http/service`
 world through `isoline serve`, and the middleware world's imported handler), whole but for `wasi:clocks/timezone`
 (`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are dropped unless their feature is
@@ -255,7 +255,7 @@ Every bound function is an obligation, one per (path, direction): `Coverage.witE
 requires each to be reached by the suite's run (its `--wasi-call-log`) or covered by a row of
 `tests/wasi/Substitutes.hpp` whose test passed in that OS's JUnit report, over native services where
 `ServiceRequirementRows` says the function touches the host (every `wasi:filesystem`, standard-stream, terminal,
-`wasi:sockets` and `wasi:http` one). The obligations are two tables, never one count: WASI 0.3.2's, all six packages in
+`wasi:sockets` and `wasi:http` one). The obligations are two tables, never one count: WASI 0.3.3's, all six packages in
 scope since P14b Task 18 (`--scope all`, the default; 128 obligations: `wasi:cli` 12, `wasi:clocks` 6, `wasi:filesystem`
 26, `wasi:http` 38, `wasi:random` 5, `wasi:sockets` 41, `wasi:http/handler#handle` counted as export and import), and the
 33 functions of D13's 14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a
@@ -276,7 +276,7 @@ own hosts: wasi:io's streams and error and the standard-stream and terminal gett
 files of a temporary directory (`testing/NativeStandardStreams.hpp`; a file is a blocking handle on every OS, its reads
 and writes run on the fixture's loop, and a standard output opened for reading only gives the OS's own write failure),
 and the monotonic clock and the environment over the fixture's doubles. Three dummy worlds (`tests/wasi/worlds/dummy.wit`:
-P14a's WASI 0.3.2 packages without `wasi:sockets`, P14b's `wasi:sockets` and `wasi:http` imports, and the 14 interfaces
+P14a's WASI 0.3.3 packages without `wasi:sockets`, P14b's `wasi:sockets` and `wasi:http` imports, and the 14 interfaces
 of the 0.2.9 layer) are checked in as components made by the pinned wasm-tools (`tests/wasi/worlds/make-dummy-worlds.sh`,
 reproducible byte for byte), and `Coverage.linkerSatisfiesEveryImport` (P14a's and the layer's) and
 `CoverageHttp.linkerSatisfiesEveryImport` (P14b's, its linker with wasi:http and the forwarding handler a middleware imports defined too) hold the host's linker to
@@ -304,7 +304,7 @@ the exception shrinks row by row, to nothing, once the toolchains stop linking t
 |---|---|
 | `wasi:io/error` | an error resource carrying the failure's description (`to-debug-string`) |
 | `wasi:io/poll` | `pollable` over what it waits for (a deadline on the loop, room in an output, standard input); `poll` and `block` wait on the guest's thread |
-| `wasi:io/streams` | `output-stream` over the context's ordered standard output or error, which `wasi:cli/stdout@0.3.2`'s pumps share (one order, one write in flight); `input-stream` over standard input's claim and remainder, which `wasi:cli/stdin@0.3.2`'s streams share |
+| `wasi:io/streams` | `output-stream` over the context's ordered standard output or error, which `wasi:cli/stdout@0.3.3`'s pumps share (one order, one write in flight); `input-stream` over standard input's claim and remainder, which `wasi:cli/stdin@0.3.3`'s streams share |
 | `wasi:clocks/monotonic-clock` | 0.3's clock (the loop's); `subscribe-instant`/`-duration` are pollables over its deadlines |
 | `wasi:cli/environment` | 0.3's: the granted arguments, environment and working directory |
 | `wasi:cli/exit` | 0.3's: the context's exit request |
@@ -315,13 +315,13 @@ the exception shrinks row by row, to nothing, once the toolchains stop linking t
 What blocks in WASI 0.2 (`poll`, `pollable.block`, the `blocking-*` methods) is a task over a synchronous type, which
 the bindings generate from the `--blocking` rows of `tests/wasi/WasiBindings_test.cmake`: the linker takes an
 asynchronous body for a sync type (a blocking host function), whose wait is a sync lower's of an async-typed function:
-the guest's task (`wasi:cli/run@0.3.2#run` is async-lifted) waits on its own fiber, never the store or the loop. Writes are queued and never
+the guest's task (`wasi:cli/run@0.3.3#run` is async-lifted) waits on its own fiber, never the store or the loop. Writes are queued and never
 block (`check-write` permits `WasiLimits::maxOutputBacklog` bytes queued); a write past the permit, a blocking write
 of more than 4096 bytes and a `poll` of nothing trap, as the WIT says (`WasiHostFailure::IoContractBroken`).
 
-**`wasi:cli/run@0.2.0`.** `isoline run` calls `wasi:cli/run@0.3.2#run` and nothing else: a guest exporting both is
-run through 0.3.2, its 0.2.0 export never called, and a guest exporting only 0.2.0 is refused as no
-`wasi:cli/command@0.3.2` component. The 0.2.0 export is the same program's entry point for a WASI 0.2 host, so calling
+**`wasi:cli/run@0.2.0`.** `isoline run` calls `wasi:cli/run@0.3.3#run` and nothing else: a guest exporting both is
+run through 0.3.3, its 0.2.0 export never called, and a guest exporting only 0.2.0 is refused as no
+`wasi:cli/command@0.3.3` component. The 0.2.0 export is the same program's entry point for a WASI 0.2 host, so calling
 it as well would run the program twice; and a component that only a 0.2 host can start is a WASI 0.2 command, which
 the exception does not cover.
 

@@ -9,7 +9,7 @@ build or an offline `ctest`. The runner's Python packages are pinned by hash in 
 
 `wasm-tools component wit` (the pinned 1.263.0) over each of the 55 guests of
 `tests/rust/testsuite/wasm32-wasip3/` at `prod/testsuite-base` `de056c60`, recorded on 2026-12-19. Interfaces are
-named without their `wasi:` prefix; every WASI 0.3 one is `@0.3.2`.
+named without their `wasi:` prefix; every WASI 0.3 one is `@0.3.3`.
 
 **Every guest also imports WASI 0.2.9 interfaces and exports `wasi:cli/run@0.2.0`**, besides its WASI 0.3 ones:
 Rust's `wasm32-wasip3` target still reaches its standard library through WASI 0.2. The 0.2.9 imports are the same
@@ -21,7 +21,7 @@ ones included: the adapter (`isoline_adapter.py`) runs them under `isoline serve
 grants the network by proposal (`sockets`: `--inherit-network`; `http`: the runner's loopback servers and
 `localhost`).
 
-| Guest | Exports (0.3.2) | Imports (0.3.2) | 0.2.x imports | 0.2.x exports |
+| Guest | Exports (0.3.3) | Imports (0.3.3) | 0.2.x imports | 0.2.x exports |
 |---|---|---|---|---|
 | `cli-env` | cli/run | cli/environment | 14 | cli/run@0.2.0 |
 | `cli-exit` | cli/run | cli/exit | 14 | cli/run@0.2.0 |
@@ -91,5 +91,5 @@ from the fetched venv with `isoline_adapter.py` (`isoline run [--env K=V]… [--
 the markers of a `SKIP_REASONS` row is reported as that skip; `wasi-suite-skips-are-zero` fails on any skip.
 
 The 14 WASI 0.2.9 interfaces are D13's exception (`docs/conformance.md`), served from the 0.3 host; a guest that
-stopped at a 0.2 import outside it would be held as `NeedsWasi029Layer`. `isoline run` calls `wasi:cli/run@0.3.2`
+stopped at a 0.2 import outside it would be held as `NeedsWasi029Layer`. `isoline run` calls `wasi:cli/run@0.3.3`
 only, never the `run@0.2.0` export beside it.

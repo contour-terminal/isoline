@@ -32,7 +32,7 @@ inline constexpr auto FilesystemGuest = std::string_view { R"((component
   (type $dt (variant (case "block-device") (case "character-device") (case "directory") (case "fifo") (case "symbolic-link") (case "regular-file") (case "socket") (case "other" (option string))))
   (type $de (record (field "type" $dt) (field "name" string)))
   (type $ds (stream $de))
-  (import "wasi:filesystem/types@0.3.2" (instance $types
+  (import "wasi:filesystem/types@0.3.3" (instance $types
     (export "descriptor" (type $d (sub resource)))
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))

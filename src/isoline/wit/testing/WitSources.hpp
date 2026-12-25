@@ -44,7 +44,7 @@ namespace isoline::wit::testing
     return source;
 }
 
-/// The six vendored WASI 0.3.2 packages and, with HostWorld::Included, wit/isoline/host.wit.
+/// The six vendored WASI 0.3.3 packages and, with HostWorld::Included, wit/isoline/host.wit.
 enum class HostWorld : uint8_t
 {
     Excluded,
@@ -60,7 +60,7 @@ enum class HostWorld : uint8_t
 {
     auto packages = std::vector<PackageSource> {};
     for (auto const name: { "cli", "clocks", "filesystem", "http", "random", "sockets" })
-        packages.push_back(packageDirectory(root / "wit" / "wasi" / "0.3.2" / name));
+        packages.push_back(packageDirectory(root / "wit" / "wasi" / "0.3.3" / name));
     if (hostWorld == HostWorld::Included)
     {
         // The union world imports the WASI 0.2.9 interfaces wasip3 toolchains still link (D13's exception).

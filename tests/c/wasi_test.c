@@ -114,7 +114,7 @@ typedef struct c_test_rig_t
 static c_test_rig_t c_test_rig(isoline_wasi_options_t const* options)
 {
     c_test_rig_t rig = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
-    static char const runPath[] = "wasi:cli/run@0.3.2#run";
+    static char const runPath[] = "wasi:cli/run@0.3.3#run";
     rig.engine = wasm_engine_new();
     rig.features = c_test_wasi_features();
     rig.component = c_test_component(rig.engine, rig.features, "command-hello");

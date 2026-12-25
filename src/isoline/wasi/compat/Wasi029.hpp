@@ -82,7 +82,7 @@ class HostCli029 final: public cli029::environment::IHost, public cli029::exit::
 };
 
 /// wasi:cli/stdin@0.2.9, stdout@0.2.9 and stderr@0.2.9: streams over the context's standard streams, which
-/// wasi:cli/std*@0.3.2 share.
+/// wasi:cli/std*@0.3.3 share.
 class HostStdio029 final:
     public cli029::stdinInterface::IHost,
     public cli029::stdoutInterface::IHost,

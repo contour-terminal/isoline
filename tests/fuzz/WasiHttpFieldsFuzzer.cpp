@@ -70,7 +70,7 @@ constexpr auto MaxRequests = std::size_t { 4 };
 
 /// A guest that imports wasi:http/types' resources and nothing else: its store holds the host's objects.
 constexpr auto HttpTypesGuest = std::string_view { R"((component
-  (import "wasi:http/types@0.3.2" (instance $http
+  (import "wasi:http/types@0.3.3" (instance $http
     (export "fields" (type (sub resource)))
     (export "request" (type (sub resource)))
     (export "request-options" (type (sub resource)))

@@ -21,7 +21,7 @@ namespace isoline::wasi
 {
 
 /// The export a wasi:cli/command component runs by (D10).
-inline constexpr auto CommandRunExport = std::string_view { "wasi:cli/run@0.3.2#run" };
+inline constexpr auto CommandRunExport = std::string_view { "wasi:cli/run@0.3.3#run" };
 
 /// The start of the name of the interface a wasi:cli/command component exports.
 inline constexpr auto CommandInterface = std::string_view { "wasi:cli/run@" };

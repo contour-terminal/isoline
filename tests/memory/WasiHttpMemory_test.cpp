@@ -54,7 +54,7 @@ namespace
 /// before the next read, so that its memory is two pages whatever the body: what an echo holds beyond that is
 /// the host's. (The pinned suite's http-service-echo collects the whole body in its own memory first.)
 constexpr auto StreamingEchoGuest = std::string_view { R"((component
-  (import "wasi:http/types@0.3.2" (instance $types
+  (import "wasi:http/types@0.3.3" (instance $types
     (export "fields" (type $fields (sub resource)))
     (export "request" (type $request (sub resource)))
     (export "response" (type $response (sub resource)))
@@ -233,7 +233,7 @@ constexpr auto StreamingEchoGuest = std::string_view { R"((component
   (func $handle async (param "request" (own $request)) (result $answer)
     (canon lift (core func $i "handle") async (memory $mem) (realloc $realloc)))
   (instance $handler (export "handle" (func $handle)))
-  (export "wasi:http/handler@0.3.2" (instance $handler)))
+  (export "wasi:http/handler@0.3.3" (instance $handler)))
 )" };
 
 /// What a hostile server answers every connection with: a prefix, one line repeated, and a suffix, written a

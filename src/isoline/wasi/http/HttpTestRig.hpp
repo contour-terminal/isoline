@@ -44,7 +44,7 @@ namespace isoline::wasi::http::testing
 /// A guest that imports wasi:http/types' four resources and nothing else: the store's instantiation of it is
 /// what lets the store hold the host's objects of those types.
 constexpr auto HttpTypesGuest = std::string_view { R"((component
-  (import "wasi:http/types@0.3.2" (instance $http
+  (import "wasi:http/types@0.3.3" (instance $http
     (export "fields" (type (sub resource)))
     (export "request" (type (sub resource)))
     (export "request-options" (type (sub resource)))

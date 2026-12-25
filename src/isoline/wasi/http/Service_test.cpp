@@ -10,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -100,10 +101,30 @@ TEST_CASE("Service.handlerOfACompatibleVersion")
 {
     // A toolchain's guest exports the 0.3 release it was built against, not this host's.
     auto text = std::string { HttpServiceGuest };
-    auto const hosts = std::string_view { "(export \"wasi:http/handler@0.3.2\"" };
+    auto const hosts = std::string_view { "(export \"wasi:http/handler@0.3.3\"" };
     auto const at = text.find(hosts);
     REQUIRE(at != std::string::npos);
     text.replace(at, hosts.size(), "(export \"wasi:http/handler@0.3.0\"");
+    auto world = ServiceWorld { componentBytes(text) };
+    auto const served = world.ask(Asked { .target = "/ok" });
+    CHECK(served.status == 200);
+    CHECK(served.body == "ok\n");
+}
+
+TEST_CASE("Service.guestOfWasi032Links")
+{
+    // A guest built against WASI 0.3.2, every import and its export, links to this 0.3.3 host by the
+    // semver-compatible rule (validate::highestCompatibleName) and is served.
+    auto text = std::string {};
+    auto pieces = std::size_t { 0 };
+    for (auto const piece:
+         std::string_view { HttpServiceGuest } | std::views::split(std::string_view { "@0.3.3" }))
+    {
+        if (pieces++ > 0)
+            text += "@0.3.2";
+        text += std::string_view { piece.begin(), piece.end() };
+    }
+    REQUIRE(pieces > 2);
     auto world = ServiceWorld { componentBytes(text) };
     auto const served = world.ask(Asked { .target = "/ok" });
     CHECK(served.status == 200);

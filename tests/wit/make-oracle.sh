@@ -10,7 +10,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 wasmTools="$(python3 -I "$root/scripts/fetch-tools.py" --tool wasm-tools)"
-release=0.3.2
+release=0.3.3
 packages=(cli clocks filesystem http random sockets)
 tree="$(mktemp -d)"
 trap 'rm -rf "$tree"' EXIT

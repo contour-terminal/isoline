@@ -222,7 +222,7 @@ TEST_CASE("Wasi029.blockingReadSharesStdinsRemainder")
     CHECK(valueOf(rig.call("read-in", { 3 })) == 3);
     CHECK(valueOf(rig.call("byte-read", { 0 })) == 'h');
     CHECK(valueOf(rig.call("byte-read", { 2 })) == 'l');
-    // The rest stays in the context's remainder, which wasi:cli/stdin@0.3.2's next stream would get first.
+    // The rest stays in the context's remainder, which wasi:cli/stdin@0.3.3's next stream would get first.
     CHECK(rig.context().standardInput()->hasRemainder());
     CHECK(valueOf(rig.call("read-in", { 16 })) == 2);
     CHECK(valueOf(rig.call("byte-read", { 1 })) == 'o');

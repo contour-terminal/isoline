@@ -191,7 +191,7 @@ TEST_CASE("Generator.unionWorldEmitsEachInterfaceOnce")
     auto const rows =
         std::ranges::find(files, std::string_view { "BoundFunctions.cpp" }, &GeneratedFile::path)->contents;
     auto const count = std::ranges::count(rows, '\n');
-    // 128 of WASI 0.3.2, 33 of the 0.2.9 interfaces wasip3 toolchains still link.
+    // 128 of WASI 0.3.3, 33 of the 0.2.9 interfaces wasip3 toolchains still link.
     CHECK(rows.contains("std::array<BoundFunction, 161>"));
     CHECK(count > 161);
 }

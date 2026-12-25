@@ -119,7 +119,7 @@ namespace
             REQUIRE(opened.has_value());
             store.emplace(std::move(*opened));
             instance.emplace(api::testing::instanceOf(store->instantiate(component, linker)));
-            auto const run = api::testing::lookup(*instance, "wasi:cli/run@0.3.2#run");
+            auto const run = api::testing::lookup(*instance, "wasi:cli/run@0.3.3#run");
             REQUIRE(run.has_value());
             auto arguments = instance->argumentsFor(*run);
             REQUIRE(arguments.has_value());

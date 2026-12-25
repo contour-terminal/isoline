@@ -90,7 +90,7 @@ constexpr auto DescriptorGuest = std::string_view { R"((component
   (type $pf (flags "symlink-follow"))
   (type $of (flags "create" "directory" "exclusive" "truncate"))
   (type $df (flags "read" "write" "file-integrity-sync" "data-integrity-sync" "requested-write-sync" "mutate-directory"))
-  (import "wasi:filesystem/types@0.3.2" (instance $types
+  (import "wasi:filesystem/types@0.3.3" (instance $types
     (export "descriptor" (type $d (sub resource)))
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))

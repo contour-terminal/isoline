@@ -25,7 +25,7 @@ namespace api = component::api;
 namespace
 {
     /// The export every request calls (D9).
-    constexpr auto HandleExport = std::string_view { "wasi:http/handler@0.3.2#handle" };
+    constexpr auto HandleExport = std::string_view { "wasi:http/handler@0.3.3#handle" };
 
     /// Its path in the bound functions (generated::boundFunctions()), without the package's version.
     constexpr auto HandleExportPath = std::string_view { "wasi:http/handler#handle" };

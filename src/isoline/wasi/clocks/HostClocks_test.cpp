@@ -117,7 +117,7 @@ TEST_CASE("Clocks.timezoneNotDefined")
     auto fixture = WasiFixture {};
     auto harness = api::testing::ApiHarness {};
     auto const component = harness.load(isoline::component::runtime::testing::componentOfText(R"((component
-  (import "wasi:clocks/timezone@0.3.2" (instance $tz
+  (import "wasi:clocks/timezone@0.3.3" (instance $tz
     (export "to-debug-string" (func (result string))))))
 )"));
     auto const host = WasiHost { fixture.services(), WasiLimits {} };

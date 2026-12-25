@@ -220,15 +220,15 @@ TEST_CASE("CallRecorder.recordsReachedFunctions")
 {
     namespace typed = isoline::component::api::typed;
     auto log = CallLog {};
-    auto const call = typed::BoundFunction { .path = "wasi:random/random@0.3.2#get-random-u64",
+    auto const call = typed::BoundFunction { .path = "wasi:random/random@0.3.3#get-random-u64",
                                              .direction = typed::BindingDirection::Import,
                                              .asyncness = typed::BindingAsyncness::Sync };
     log.reached(call);
     log.reached(call);
-    log.reached(typed::BoundFunction { .path = "wasi:cli/run@0.3.2#run",
+    log.reached(typed::BoundFunction { .path = "wasi:cli/run@0.3.3#run",
                                        .direction = typed::BindingDirection::Export,
                                        .asyncness = typed::BindingAsyncness::Async });
-    CHECK(log.lines() == "wasi:cli/run@0.3.2#run export\nwasi:random/random@0.3.2#get-random-u64 import\n");
+    CHECK(log.lines() == "wasi:cli/run@0.3.3#run export\nwasi:random/random@0.3.3#get-random-u64 import\n");
 }
 
 TEST_CASE("WasiHost.definesOnALinker")

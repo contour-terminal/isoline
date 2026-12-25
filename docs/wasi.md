@@ -1,11 +1,16 @@
 # WASI
 
-Isoline's WASI host (`isoline::wasi`, `src/isoline/wasi/`) implements WASI 0.3, pinned to the WIT of the `v0.3.2`
+Isoline's WASI host (`isoline::wasi`, `src/isoline/wasi/`) implements WASI 0.3, pinned to the WIT of the `v0.3.3`
 tag (pins and the suite's results: [conformance.md](conformance.md#wasi)). `isoline run` serves it to a
 `wasi:cli/command` component ([cli.md](cli.md#components-wasiclicommand)), `isoline serve` a `wasi:http/service`
 one ([cli.md](cli.md#serve-input-options)); an application serves it to its own
 stores through `WasiHost` ([embedding.md](embedding.md#the-wasi-host)). This page says what the host implements, what
 a guest is allowed, and what it is told when something fails.
+
+A guest built against an earlier 0.3 release (0.3.0 to 0.3.2) links as it is: an import or export of
+`wasi:…@0.3.N` resolves to this host's 0.3.3 interface by the semver-compatible rule
+(`validate::highestCompatibleName`). From 0.3.3, WASI also adopts the component model's cooperative threading
+(🧵), which `ComponentFeatureSet::wasi03()` therefore enables; 🧵② (shared-everything threads) stays out.
 
 ## What is implemented
 
@@ -16,12 +21,12 @@ manifest (`src/isoline/wasi/generated/BoundFunctions.cpp`; every function by nam
 <!-- wasi-packages:begin -->
 | Package | Interfaces with functions | Functions |
 | --- | --- | --- |
-| `wasi:cli@0.3.2` | `environment`, `exit`, `run` (export), `stderr`, `stdin`, `stdout`, `terminal-stderr`, `terminal-stdin`, `terminal-stdout` | 12 |
-| `wasi:clocks@0.3.2` | `monotonic-clock`, `system-clock` | 6 |
-| `wasi:filesystem@0.3.2` | `preopens`, `types` | 26 |
-| `wasi:http@0.3.2` | `client`, `handler` (export and import), `types` | 38 |
-| `wasi:random@0.3.2` | `insecure`, `insecure-seed`, `random` | 5 |
-| `wasi:sockets@0.3.2` | `ip-name-lookup`, `types` | 41 |
+| `wasi:cli@0.3.3` | `environment`, `exit`, `run` (export), `stderr`, `stdin`, `stdout`, `terminal-stderr`, `terminal-stdin`, `terminal-stdout` | 12 |
+| `wasi:clocks@0.3.3` | `monotonic-clock`, `system-clock` | 6 |
+| `wasi:filesystem@0.3.3` | `preopens`, `types` | 26 |
+| `wasi:http@0.3.3` | `client`, `handler` (export and import), `types` | 38 |
+| `wasi:random@0.3.3` | `insecure`, `insecure-seed`, `random` | 5 |
+| `wasi:sockets@0.3.3` | `ip-name-lookup`, `types` | 41 |
 | all |  | 128 |
 <!-- wasi-packages:end -->
 
@@ -51,12 +56,13 @@ pinned wasi-testsuite or covered by a named unit test on every OS: the mechanica
 ### `@unstable` is excluded
 
 WIT's `@unstable(feature = …)` items are dropped when the WIT is read unless their feature is enabled
-(`isoline-wit-generator --features a,b`), and the host's bindings enable none. At the pin one feature gates
+(`isoline-wit-generator --features a,b`), and the host's bindings enable none. At the pin two features gate
 anything:
 
 | Feature | What it gates | Status |
 | --- | --- | --- |
 | `clocks-timezone` | `wasi:clocks/timezone` (`iana-id`, `utc-offset`, `to-debug-string`) and its import in `wasi:clocks/imports` | not implemented, and not counted by the 100 % check |
+| `http-filter` | `wasi:http/types`' `filter-action`, the `wasi:http/filter-handler` interface and the `wasi:http/filter` world (new in 0.3.3) | not implemented, and not counted by the 100 % check |
 
 A component importing `wasi:clocks/timezone` is refused at instantiation, as an import of an interface not in
 this build is.
@@ -273,7 +279,7 @@ holds its own share, never the guest's handle or a pointer to it. Dropping a des
 is still being read is legal WIT: the stream goes on, and the file closes with its last share. Standard input is
 claimed by one stream at a time; bytes a stream read but its guest never took (it dropped the stream) go to the
 next stream first, up to `WasiLimits::maxStdinRemainder`. Standard output and error are each one ordered queue,
-which `wasi:cli/stdout@0.3.2`'s streams and the 0.2.9 layer's `output-stream` share.
+which `wasi:cli/stdout@0.3.3`'s streams and the 0.2.9 layer's `output-stream` share.
 
 The network is held the same way (P14b D4, D5): a TCP socket, its connection or its listener is held by share, and
 `send`'s and `receive`'s pumps and the accept stream each hold one, so the streams complete after the guest dropped

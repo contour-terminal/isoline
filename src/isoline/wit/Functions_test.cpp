@@ -165,14 +165,14 @@ constexpr auto MapPaths = std::to_array<std::string_view>({
 
 /// Every vendored world but the union world, by name.
 constexpr auto VendoredWorlds = std::to_array<std::string_view>({
-    "wasi:cli/command@0.3.2",
-    "wasi:cli/imports@0.3.2",
-    "wasi:clocks/imports@0.3.2",
-    "wasi:filesystem/imports@0.3.2",
-    "wasi:http/service@0.3.2",
-    "wasi:http/middleware@0.3.2",
-    "wasi:random/imports@0.3.2",
-    "wasi:sockets/imports@0.3.2",
+    "wasi:cli/command@0.3.3",
+    "wasi:cli/imports@0.3.3",
+    "wasi:clocks/imports@0.3.3",
+    "wasi:filesystem/imports@0.3.3",
+    "wasi:http/service@0.3.3",
+    "wasi:http/middleware@0.3.3",
+    "wasi:random/imports@0.3.3",
+    "wasi:sockets/imports@0.3.3",
 });
 
 Resolve resolveVendored(GateConfig const& gates = {})
@@ -236,7 +236,7 @@ TEST_CASE("Functions.obligationsByDirection")
     auto obligations = std::set<std::pair<std::string, Direction>> {};
     for (auto const& function: functionsOf(graph, *world))
         obligations.emplace(function.path, function.direction);
-    // 128 of WASI 0.3.2; D13's 0.2.9 interfaces add 33 functions, 7 of them on a path 0.3.2 has too
+    // 128 of WASI 0.3.3; D13's 0.2.9 interfaces add 33 functions, 7 of them on a path 0.3.3 has too
     // (functionsOf() spells no version: get-environment, get-arguments, exit, now and the three
     // get-terminal-*).
     CHECK(obligations.size() == 154);

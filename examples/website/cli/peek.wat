@@ -22,18 +22,18 @@
   ;; --8<-- [start:imports]
   ;; What it asks the host for: its environment and arguments, standard output and error, and the file system's
   ;; descriptors and preopened directories. The types it names ($ioe, $ec, ...) are declared above.
-  (import "wasi:cli/environment@0.3.2" (instance $environment
+  (import "wasi:cli/environment@0.3.3" (instance $environment
     (export "get-environment" (func (result (list (tuple string string)))))
     (export "get-arguments" (func (result (list string))))))
-  (import "wasi:cli/stdout@0.3.2" (instance $stdout
+  (import "wasi:cli/stdout@0.3.3" (instance $stdout
     (export "error-code" (type $e (eq $ioe)))
     (type $fe (future (result (error $e))))
     (export "write-via-stream" (func (param "data" (stream u8)) (result $fe)))))
-  (import "wasi:cli/stderr@0.3.2" (instance $stderr
+  (import "wasi:cli/stderr@0.3.3" (instance $stderr
     (export "error-code" (type $e (eq $ioe)))
     (type $fe (future (result (error $e))))
     (export "write-via-stream" (func (param "data" (stream u8)) (result $fe)))))
-  (import "wasi:filesystem/types@0.3.2" (instance $types
+  (import "wasi:filesystem/types@0.3.3" (instance $types
     (export "descriptor" (type $d (sub resource)))
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))
@@ -46,7 +46,7 @@
     (export "[method]descriptor.read-via-stream"
       (func (param "self" (borrow $d)) (param "offset" u64) (result (tuple (stream u8) $fe))))))
   (alias export $types "descriptor" (type $descriptor))
-  (import "wasi:filesystem/preopens@0.3.2" (instance $preopens
+  (import "wasi:filesystem/preopens@0.3.3" (instance $preopens
     (export "descriptor" (type $pd (eq $descriptor)))
     (export "get-directories" (func (result (list (tuple (own $pd) string)))))))
   ;; --8<-- [end:imports]
@@ -302,4 +302,4 @@
     (export "wait" (func $wait))))))
   (func $run async (result (result)) (canon lift (core func $i "run") async))
   (instance $run-instance (export "run" (func $run)))
-  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+  (export "wasi:cli/run@0.3.3" (instance $run-instance)))

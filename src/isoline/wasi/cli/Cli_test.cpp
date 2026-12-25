@@ -300,8 +300,8 @@ namespace
 
 /// A guest that imports the terminal types, and nothing else: a store that may hold terminals.
 constexpr auto TerminalGuest = std::string_view { R"((component
-  (import "wasi:cli/terminal-input@0.3.2" (instance (export "terminal-input" (type (sub resource)))))
-  (import "wasi:cli/terminal-output@0.3.2" (instance (export "terminal-output" (type (sub resource)))))
+  (import "wasi:cli/terminal-input@0.3.3" (instance (export "terminal-input" (type (sub resource)))))
+  (import "wasi:cli/terminal-output@0.3.3" (instance (export "terminal-output" (type (sub resource)))))
 ))" };
 
 } // namespace

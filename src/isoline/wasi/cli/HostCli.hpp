@@ -160,7 +160,7 @@ class HostStderr final: public generated::cli::stderrInterface::IHost
 };
 
 /// A handle of @p Object as an own of @p type when @p presence says Present; none otherwise: what a
-/// get-terminal-* function returns, of WASI 0.3.2's terminal types or 0.2.9's.
+/// get-terminal-* function returns, of WASI 0.3.3's terminal types or 0.2.9's.
 template <typename Interface, typename Object>
 [[nodiscard]] typed::HostResult<std::optional<typed::Own<Interface>>> terminalOf(
     typed::HostCall& call, component::api::HostResourceType const& type, Terminal presence) noexcept

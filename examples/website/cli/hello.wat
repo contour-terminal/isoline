@@ -3,7 +3,7 @@
 (component
   (type $s (stream u8))
   (type $ec (enum "io" "illegal-byte-sequence" "pipe"))
-  (import "wasi:cli/stdout@0.3.2" (instance $stdout
+  (import "wasi:cli/stdout@0.3.3" (instance $stdout
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))
     (export "write-via-stream" (func (param "data" (stream u8)) (result $fe)))))
@@ -70,4 +70,4 @@
     (export "wait" (func $wait))))))
   (func $run async (result (result)) (canon lift (core func $i "run") async))
   (instance $run-instance (export "run" (func $run)))
-  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+  (export "wasi:cli/run@0.3.3" (instance $run-instance)))

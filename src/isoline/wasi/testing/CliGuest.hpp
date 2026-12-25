@@ -51,15 +51,15 @@ inline constexpr auto CliGuest = std::string_view { R"((component
   (type $ec (enum "io" "illegal-byte-sequence" "pipe"))
   (type $r (result (error $ec)))
   (type $f (future $r))
-  (import "wasi:cli/stdin@0.3.2" (instance $stdin
+  (import "wasi:cli/stdin@0.3.3" (instance $stdin
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))
     (export "read-via-stream" (func (result (tuple (stream u8) $fe))))))
-  (import "wasi:cli/stdout@0.3.2" (instance $stdout
+  (import "wasi:cli/stdout@0.3.3" (instance $stdout
     (export "error-code" (type $e (eq $ec)))
     (type $fe (future (result (error $e))))
     (export "write-via-stream" (func (param "data" (stream u8)) (result $fe)))))
-  (import "wasi:cli/exit@0.3.2" (instance $exit
+  (import "wasi:cli/exit@0.3.3" (instance $exit
     (export "exit" (func (param "status" (result))))
     (export "exit-with-code" (func (param "status-code" u8)))))
   (alias export $stdin "read-via-stream" (func $read-via-stream))

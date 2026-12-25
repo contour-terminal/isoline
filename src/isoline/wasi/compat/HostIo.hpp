@@ -2,8 +2,8 @@
 #pragma once
 // WASI 0.2.9's wasi:io (D13's exception, docs/conformance.md): error, poll and streams, served from the 0.3
 // host. Its streams are a context's standard streams only (wasi:cli/std*@0.2.9): an output-stream queues on
-// the context's OrderedOutput, which wasi:cli/stdout@0.3.2's pumps share; an input-stream reads its
-// StandardInputReader, over the claim and remainder wasi:cli/stdin@0.3.2's streams use. What waits (poll,
+// the context's OrderedOutput, which wasi:cli/stdout@0.3.3's pumps share; an input-stream reads its
+// StandardInputReader, over the claim and remainder wasi:cli/stdin@0.3.3's streams use. What waits (poll,
 // block, the blocking-* methods) is a task over a synchronous type: the guest's thread waits, not the store.
 
 #include <core/async/Task.hpp>

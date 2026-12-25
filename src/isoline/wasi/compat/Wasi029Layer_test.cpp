@@ -239,7 +239,7 @@ TEST_CASE("Wasi029Layer.writeFailureDescribed")
 TEST_CASE("Wasi029Layer.terminalsOfFilesAreAbsent")
 {
     // core-cpp sees no terminal in a file, so the 0.2.9 getters give none (a terminal's handle is
-    // TerminalPresence's, as wasi:cli@0.3.2's, and needs a terminal, which a test has none of).
+    // TerminalPresence's, as wasi:cli@0.3.3's, and needs a terminal, which a test has none of).
     auto layer = Layer { "", OutputAccess::Writable };
     auto made = layer.call();
     CHECK(layer.streams->terminals().input == Terminal::Absent);

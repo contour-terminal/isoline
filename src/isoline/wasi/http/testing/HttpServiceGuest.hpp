@@ -23,7 +23,7 @@ namespace isoline::wasi::http::testing
 /// The task.return of `result<own<response>, error-code>` is flat: the case, the own or the error's case,
 /// then the error's payload (i32, i64, and four i32), zero here.
 inline constexpr auto HttpServiceGuest = std::string_view { R"((component
-  (import "wasi:http/types@0.3.2" (instance $types
+  (import "wasi:http/types@0.3.3" (instance $types
     (export "fields" (type $fields (sub resource)))
     (export "request" (type $request (sub resource)))
     (export "response" (type $response (sub resource)))
@@ -57,7 +57,7 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
       (func (param "self" (borrow $request)) (result (option string))))
     (export "[static]response.new" (func (param "headers" (own $fields)) (param "contents" (option (stream u8)))
       (param "trailers" $tf) (result (tuple (own $response) $rf))))))
-  (import "wasi:clocks/monotonic-clock@0.3.2" (instance $clock
+  (import "wasi:clocks/monotonic-clock@0.3.3" (instance $clock
     (export "wait-for" (func async (param "how-long" u64)))))
   (alias export $types "fields" (type $fields))
   (alias export $types "request" (type $request))
@@ -190,13 +190,13 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
   (func $handle async (param "request" (own $request)) (result $answer)
     (canon lift (core func $i "handle") async (memory $mem) (realloc $realloc)))
   (instance $handler (export "handle" (func $handle)))
-  (export "wasi:http/handler@0.3.2" (instance $handler)))
+  (export "wasi:http/handler@0.3.3" (instance $handler)))
 )" };
 
 /// A middleware: its `handle` passes the request to the `handle` it imports (an async lower), and returns
 /// what that returned: the response, or the error's case (every case the tests forward has no payload).
 inline constexpr auto HttpMiddlewareGuest = std::string_view { R"((component
-  (import "wasi:http/types@0.3.2" (instance $types
+  (import "wasi:http/types@0.3.3" (instance $types
     (export "fields" (type $fields (sub resource)))
     (export "request" (type $request (sub resource)))
     (export "response" (type $response (sub resource)))
@@ -227,7 +227,7 @@ inline constexpr auto HttpMiddlewareGuest = std::string_view { R"((component
   (alias export $types "response" (type $response))
   (alias export $types "error-code" (type $e))
   (type $answer (result (own $response) (error $e)))
-  (import "wasi:http/handler@0.3.2" (instance $upstream
+  (import "wasi:http/handler@0.3.3" (instance $upstream
     (export "handle" (func async (param "request" (own $request)) (result $answer)))))
   (alias export $upstream "handle" (func $forward))
   (core module $libc
@@ -289,7 +289,7 @@ inline constexpr auto HttpMiddlewareGuest = std::string_view { R"((component
   (func $handle async (param "request" (own $request)) (result $answer)
     (canon lift (core func $i "handle") async (memory $mem) (realloc $realloc)))
   (instance $handler (export "handle" (func $handle)))
-  (export "wasi:http/handler@0.3.2" (instance $handler)))
+  (export "wasi:http/handler@0.3.3" (instance $handler)))
 )" };
 
 } // namespace isoline::wasi::http::testing

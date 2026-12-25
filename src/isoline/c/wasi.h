@@ -441,7 +441,7 @@ extern "C"
         ISOLINE_NOEXCEPT;
 
     /**
-     * Runs the wasi:cli/command @p instance exports (its `wasi:cli/run@0.3.2#run`) to its end on @p host's
+     * Runs the wasi:cli/command @p instance exports (its `wasi:cli/run@0.3.3#run`) to its end on @p host's
      * loop, as isoline_wasi_host_run_until() drives it, for at most @p timeoutNanoseconds.
      * @param store The store of @p instance, which @p host serves.
      * @param outOutcome Receives how it ended; its struct_size set by the caller.

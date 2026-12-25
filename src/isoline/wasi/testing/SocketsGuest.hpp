@@ -38,7 +38,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (type $f (future $r))
   (type $v4sa (record (field "port" u16) (field "address" (tuple u8 u8 u8 u8))))
   (type $v6sa (record (field "port" u16) (field "flow-info" u32) (field "address" (tuple u16 u16 u16 u16 u16 u16 u16 u16)) (field "scope-id" u32)))
-  (import "wasi:sockets/types@0.3.2" (instance $types
+  (import "wasi:sockets/types@0.3.3" (instance $types
     (export "tcp-socket" (type $tcp (sub resource)))
     (export "udp-socket" (type $udp (sub resource)))
     (export "error-code" (type $e (eq $ec)))

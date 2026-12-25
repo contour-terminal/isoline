@@ -387,12 +387,12 @@ mull-ir-frontend.executable.aarch64-macos = lib/mull-ir-frontend-23
 mull-ir-frontend.sha256.aarch64-macos = f06028620ea2bc3ca1513d2e3d060a27b22857becc86daedfbbdf0bf895ae94d
 
 # WASI 0.3's WIT (wit/wasi/<release>/, docs/conformance.md): WebAssembly/WASI's proposals/<package>/wit/*.wit at the
-# commit the tag v0.3.2 names, vendored verbatim by scripts/vendor-wasi-wit.py from GitHub's archive of the commit.
-# The SHA-256 is of that archive, fetched on 2026-12-19.
-wasi-wit.release = 0.3.2
-wasi-wit.commit = bdadbbb8cadd287cc5014c4b5a0bf76efc60291c
+# commit the tag v0.3.3 names, vendored verbatim by scripts/vendor-wasi-wit.py from GitHub's archive of the commit.
+# The SHA-256 is of that archive, fetched on 2026-12-25.
+wasi-wit.release = 0.3.3
+wasi-wit.commit = b21c0a17b777e13af68e2a34dd4e3b4ec4523b3e
 wasi-wit.source.url = https://github.com/WebAssembly/WASI/archive/{commit}.tar.gz
-wasi-wit.source.sha256 = 2c574ac360c3694cdf6a1047dcff6295e299dc60f694bfa6c9f0b4614700dd94
+wasi-wit.source.sha256 = 0adeff7e59af7b5bb5fb830847b85361b944a8331d72b2fc0299fd48c769d242
 
 # WASI 0.2.9's WIT, narrowed to the interfaces Rust's wasm32-wasip3 target still links (D13's exception,
 # docs/conformance.md): wit/wasi/0.2.9/, the files scripts/vendor-wasi-wit.py's RELEASES row lists, verbatim from

@@ -290,7 +290,7 @@ struct WasiRig
     std::vector<isoline_component_func_t*> funcs;
 };
 
-constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.2#run" };
+constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.3#run" };
 
 } // namespace
 

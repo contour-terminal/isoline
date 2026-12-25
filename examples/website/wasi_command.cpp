@@ -41,7 +41,7 @@ namespace
 {
 
 /// The export a wasi:cli/command component runs by.
-constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.2#run" };
+constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.3#run" };
 
 /// The longest the store's drive waits on the event loop while the guest awaits the host.
 constexpr auto HostWait = std::chrono::milliseconds { 1 };

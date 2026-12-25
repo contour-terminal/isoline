@@ -27,7 +27,7 @@ inline constexpr uint32_t AuthorityRefused = 0x2'0000;
 inline constexpr auto HttpClientGuest = std::string_view { R"((component
   (type $mv (variant (case "get") (case "head") (case "post") (case "put") (case "delete") (case "connect")
     (case "options") (case "trace") (case "patch") (case "other" string)))
-  (import "wasi:http/types@0.3.2" (instance $types
+  (import "wasi:http/types@0.3.3" (instance $types
     (export "fields" (type $fields (sub resource)))
     (export "request" (type $request (sub resource)))
     (export "request-options" (type $options (sub resource)))
@@ -71,7 +71,7 @@ inline constexpr auto HttpClientGuest = std::string_view { R"((component
   (alias export $types "request" (type $request))
   (alias export $types "response" (type $response))
   (alias export $types "error-code" (type $e))
-  (import "wasi:http/client@0.3.2" (instance $client
+  (import "wasi:http/client@0.3.3" (instance $client
     (export "send" (func async (param "request" (own $request)) (result (result (own $response) (error $e)))))))
   (type $s (stream u8))
   (type $tf (future (result (option (own $fields)) (error $e))))

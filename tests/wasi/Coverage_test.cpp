@@ -2,7 +2,7 @@
 // The mechanical 100 % check's static half (P14a D11, Task 19): the WIT's functions, the generator's bound
 // functions and the substitutes agree. Which obligations a run reached is scripts/wasi-coverage.py's half.
 //
-// The obligations are two tables: WASI 0.3.2's functions, and those of the WASI 0.2.9 interfaces D13's
+// The obligations are two tables: WASI 0.3.3's functions, and those of the WASI 0.2.9 interfaces D13's
 // exception serves (BoundFunctions spells them `…@0.2.9#…`, and wasi:io, which has one version, bare).
 
 #include <catch2/catch_test_case_info.hpp>
@@ -104,7 +104,7 @@ using Obligation = std::pair<std::string, BindingDirection>;
     });
 }
 
-/// One WASI 0.3.2 package and its obligations: every function, wasi:http/handler#handle both ways, without
+/// One WASI 0.3.3 package and its obligations: every function, wasi:http/handler#handle both ways, without
 /// the `@unstable` clocks-timezone (Coverage.excludedAreUnstable).
 struct PackageCount
 {
@@ -126,7 +126,7 @@ constexpr auto PackageCounts = std::to_array<PackageCount>({
 
 TEST_CASE("Coverage.linkerSatisfiesEveryImport")
 {
-    // Each dummy world imports every interface of what Isoline implements: P14a's WASI 0.3.2 packages, and
+    // Each dummy world imports every interface of what Isoline implements: P14a's WASI 0.3.3 packages, and
     // the 0.2.9 layer. The host's linker satisfies every import of each, by a definition or by types alone.
     // P14b's packages are CoverageHttp.linkerSatisfiesEveryImport's, in the binary that links wasi:http.
     namespace api = isoline::component::api;
@@ -156,9 +156,9 @@ TEST_CASE("Coverage.witEqualsBound")
     for (auto const& [path, direction]: bound)
         if (!fromWit.contains({ path, direction }))
             FAIL_CHECK("bound, not in the WIT: " << path);
-    // The split (D11, D13): 128 obligations of WASI 0.3.2, over six packages (127 functions,
+    // The split (D11, D13): 128 obligations of WASI 0.3.3, over six packages (127 functions,
     // wasi:http/handler#handle both ways), and 33 of the 0.2.9 layer, which share 7 unversioned paths with
-    // 0.3.2 (hence the WIT's 154).
+    // 0.3.3 (hence the WIT's 154).
     CHECK(fromWit.size() == 154);
     CHECK(current.size() == 128);
     CHECK(layer.size() == 33);

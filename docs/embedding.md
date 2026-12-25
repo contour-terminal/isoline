@@ -1029,7 +1029,7 @@ resource name not in UTF-8. Once built, a linker is read by any number of stores
 
 An export is asked for by the same paths (`ComponentInstance::function`, `module`, `resource`, and the typed
 bindings over them) and found by the same rule as an import's definition: the exact name, else the highest
-semver-compatible version of the interface. A host that asks for `wasi:cli/run@0.3.2#run` so runs a guest built
+semver-compatible version of the interface. A host that asks for `wasi:cli/run@0.3.3#run` so runs a guest built
 against 0.3.0.
 
 An import matches the definition of its exact name; else, for an interface name, the highest
@@ -1687,7 +1687,7 @@ handles.
 ### The WASI host
 
 The WASI 0.3 host (`isoline::wasi`, library `isoline::wasi`) serves `wasi:cli`, `wasi:clocks`, `wasi:random`,
-`wasi:filesystem` and `wasi:sockets` at 0.3.2, and the WASI 0.2.9 interfaces of D13's exception; `wasi:http` is its
+`wasi:filesystem` and `wasi:sockets` at 0.3.3, and the WASI 0.2.9 interfaces of D13's exception; `wasi:http` is its
 own library (`isoline::wasi_http`, below); [wasi.md](wasi.md) says what it
 implements, what a guest is granted and what it is told on failure. Serving it takes four pieces, each made once
 and fully configured at construction:
@@ -1758,7 +1758,7 @@ deadline), and calls the guest's `handle` export. `src/isoline/cli/ServeVerb.cpp
 
 `isoline run` (`src/isoline/cli/ComponentRun.cpp`) is the reference: native services over its loop, the key
 guard, a `WasiHost` defined on a linker, a `ComponentStore` holding the context, and `callAsync` of
-`wasi:cli/run@0.3.2#run`, driven by `tick()` from a task of the loop.
+`wasi:cli/run@0.3.3#run`, driven by `tick()` from a task of the loop.
 
 #### The store's thread
 

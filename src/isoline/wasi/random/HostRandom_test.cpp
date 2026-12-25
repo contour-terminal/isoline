@@ -31,11 +31,11 @@ namespace
 
 /// A guest calling wasi:random's and wasi:clocks' scalar functions.
 constexpr auto Guest = std::string_view { R"((component
-  (import "wasi:random/random@0.3.2" (instance $random
+  (import "wasi:random/random@0.3.3" (instance $random
     (export "get-random-u64" (func (result u64)))))
-  (import "wasi:random/insecure@0.3.2" (instance $insecure
+  (import "wasi:random/insecure@0.3.3" (instance $insecure
     (export "get-insecure-random-u64" (func (result u64)))))
-  (import "wasi:clocks/monotonic-clock@0.3.2" (instance $monotonic
+  (import "wasi:clocks/monotonic-clock@0.3.3" (instance $monotonic
     (export "now" (func (result u64)))))
   (alias export $random "get-random-u64" (func $u64))
   (alias export $insecure "get-insecure-random-u64" (func $insecure-u64))

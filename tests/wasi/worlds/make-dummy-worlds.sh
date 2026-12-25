@@ -6,7 +6,7 @@
 #
 #   tests/wasi/worlds/make-dummy-worlds.sh <wasm-tools>
 #
-# wasm-tools is the one scripts/tools.lock pins (1.263.0). The output is checked in; rerun after a WIT re-vendor.
+# wasm-tools is the one scripts/tools.lock pins (1.264.0). The output is checked in; rerun after a WIT re-vendor.
 set -eu
 tool=${1:?usage: make-dummy-worlds.sh <wasm-tools>}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/deps"
 cp "$here/dummy.wit" "$work/"
-for version in 0.3.2 0.2.9; do
+for version in 0.3.3 0.2.9; do
     for package in "$root/wit/wasi/$version"/*/; do
         name=$(basename "$package")
         mkdir -p "$work/deps/$name-$version"
