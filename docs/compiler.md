@@ -1489,6 +1489,39 @@ fills it: one allocation of 4 bytes an entry, no growth and no sort): 7 bytes pe
 doubling table's 14 with half again of headroom. The function's whole allocation stays within its bound and the charge;
 under the default budget it is refused `BudgetExceeded` in its liveness.
 
+## Lowering as data
+
+A row of either target's `Selection.def` says what it emits, as data, and what that computes (#528,
+[docs/design/528-lowering-as-data.md](design/528-lowering-as-data.md)), so that a solver can check it (#531) and a new
+target or instruction form is a matter of rows.
+
+- **Steps** (`machine/Steps.hpp`). A converted row names `steps(Name)`, whose row in the target's `StepRows.def`
+  lists its steps in order: instructions, traps, constants, derived operands and the address a guard binds. Each
+  step applies under the **facts** it names (`when`, `unless`), which the selector computes once per instruction
+  before the first step: the offset is zero or fits a displacement, its end fits, the Spectre guard, the
+  speculation barrier, the index clamp, a known-zero high half, a folded address. CPU features stay in the row's
+  `requirement`, decided when the row is chosen.
+- **Slots** name the values: the instruction's operands and result, temporaries of each register class, an
+  immediate of the instruction, a condition, a memory operand made of slots, the function's zero. A register is
+  created at the step that defines it, so the order of virtual registers is the handwritten code's.
+- **Derived operands** keep the memos the handwritten code kept: `ZeroExtended` (the block's zero-extending copy),
+  `BoundLess`.
+- **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
+  defined once before it is read, and each operand's role is its form's.
+- **Meanings** (`machine/Meaning.hpp`) are expressions over bit vectors: per IR operation in
+  `intermediate/OperationMeanings.def` (a result, and where it traps its condition and `TrapCode`; a guard's meaning
+  is built from `intermediate/Guards.hpp`'s own functions), and per instruction in each target's `Meanings.def`
+  (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
+  an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
+- **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
+  rows that still name a C++ emitter and those without a meaning. The lists only shrink, and #528 ends with both
+  empty.
+
+**Adding a row.** Write its steps in the target's `StepRows.def` and name them from `Selection.def` with
+`steps(Name)`; give its operation a row in `OperationMeanings.def` and each instruction it emits one in `Meanings.def`;
+take it off `lowering-data-lists.txt`. The build refuses a row that is not well formed; the goldens (below) refuse
+one that changes code it was not meant to.
+
 ## Code goldens
 
 `tests/determinism/` holds the SHA-256 of the code each target generates for the corpus: every committed spec
