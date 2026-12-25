@@ -1246,8 +1246,6 @@ struct SequenceProbe
 constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
     { isoline::compiler::x86_64::Sequence::TruncateChecked, "trapping conversions and divisions" },
     { isoline::compiler::x86_64::Sequence::TruncateSaturating, "remainders and saturating conversions" },
-    { isoline::compiler::x86_64::Sequence::ConvertU32, "unsigned conversions to floats" },
-    { isoline::compiler::x86_64::Sequence::ConvertU64, "unsigned conversions to floats" },
 });
 
 /// A row of StepRows.def that was a lowering sequence until it became steps (#536), and the weight probe that
@@ -1275,6 +1273,9 @@ constexpr auto StepRowProbes = std::to_array<StepRowProbe>({
     { isoline::compiler::x86_64::StepRowId::FloatNeg64, "float minima, maxima and signs" },
     { isoline::compiler::x86_64::StepRowId::FloatCopysign64, "float minima, maxima and signs" },
     { isoline::compiler::x86_64::StepRowId::CanonicalizeNan, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::StepRowId::ConvertU32, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::StepRowId::ConvertU64To32, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::StepRowId::ConvertU64To64, "unsigned conversions to floats" },
 });
 
 /// Whether SequenceProbes holds one row per Sequence, at its enumerator's index.

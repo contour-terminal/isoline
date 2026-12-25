@@ -2925,6 +2925,14 @@ TEST_CASE("X86_64Steps.floatMinMaxEmitsTheOldCode")
     checkVectorFamily("floatMinMax");
 }
 
+TEST_CASE("X86_64Steps.unsignedConversionsEmitTheOldCode")
+{
+    // f32 and f64 convert_i32_u and convert_i64_u (#538): a u32 zero-extended and converted signed at 64
+    // bits; a u64 directly, or as its rounding-preserving half doubled where its sign is set (cmovs on the
+    // bits).
+    checkVectorFamily("floatConvert");
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32

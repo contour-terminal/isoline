@@ -1212,7 +1212,10 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Xor64RR", "UcomisdRR", "Cmovcc64RR",  "Mov64RI",    "MovqXR",    "Mov64RI32",   "Mov32RI",
             "Mov32RI", "MovqXR",    "UcomisdRR",   "Cmovcc64RR", "UcomisdRR", "Cmovcc64RR" } },
         { "convertU64ToF32",
-          [&](Writer const& w) { std::ignore = x64::convertU64ToF32(w, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::floatResultOf(w, x64::StepRowId::ConvertU64To32, std::array { general(w) });
+          },
           { "Mov64RR",
             "Shr64RI8",
             "Mov64RR",
