@@ -79,3 +79,58 @@ ISOLINE_ARM64_STEP_ROW(I64Extend8S, instruction(SbfmX, { def(Result), use(Operan
 ISOLINE_ARM64_STEP_ROW(I64Extend16S, instruction(SbfmX, { def(Result), use(Operand0), imm(0), imm(15) }))
 ISOLINE_ARM64_STEP_ROW(I64Extend32S, instruction(SbfmX, { def(Result), use(Operand0), imm(0), imm(31) }))
 
+// Two or more instructions of the operands' registers, each into a temporary of its own.
+// ctz is clz of the bits reversed.
+ISOLINE_ARM64_STEP_ROW(I32Ctz,
+    instruction(RbitW, { def(General0), use(Operand0) }),
+    instruction(ClzW, { def(Result), use(General0) }))
+ISOLINE_ARM64_STEP_ROW(I64Ctz,
+    instruction(RbitX, { def(General0), use(Operand0) }),
+    instruction(ClzX, { def(Result), use(General0) }))
+// popcnt: the value into a vector register, a count per byte, their sum, back.
+ISOLINE_ARM64_STEP_ROW(I32Popcnt,
+    instruction(FmovSW, { def(Float0), use(Operand0) }),
+    instruction(CntEightBytes, { def(Float1), use(Float0) }),
+    instruction(AddvEightBytes, { def(Float2), use(Float1) }),
+    instruction(FmovWS, { def(Result), use(Float2) }))
+ISOLINE_ARM64_STEP_ROW(I64Popcnt,
+    instruction(FmovDX, { def(Float0), use(Operand0) }),
+    instruction(CntEightBytes, { def(Float1), use(Float0) }),
+    instruction(AddvEightBytes, { def(Float2), use(Float1) }),
+    instruction(FmovWS, { def(Result), use(Float2) }))
+// rotl by k is rotr by −k: rorv takes the amount modulo the width, as Wasm does.
+ISOLINE_ARM64_STEP_ROW(I32Rotl,
+    instruction(SubW, { def(General0), use(Zero), use(Operand1) }),
+    instruction(RorvW, { def(Result), use(Operand0), use(General0) }))
+ISOLINE_ARM64_STEP_ROW(I64Rotl,
+    instruction(SubX, { def(General0), use(Zero), use(Operand1) }),
+    instruction(RorvX, { def(Result), use(Operand0), use(General0) }))
+// The wide arithmetic: the low half, then the high half, each into a temporary, the results bound to them. A
+// carry chain's high halves are read after the low result is written, so the allocator keeps them out of its
+// register; a second high half of constant 0 (ZeroSecondHigh) is xzr. Both factors of a wide product are read
+// again by its high half's instruction.
+ISOLINE_ARM64_STEP_ROW(I64Add128ZeroHigh,
+    instruction(AddsX, { def(General0), use(Operand0), use(Operand2) }),
+    instruction(AdcX, { def(General1), use(Operand1), use(Zero) }),
+    bind({ def(Result), use(General0), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64Add128,
+    instruction(AddsX, { def(General0), use(Operand0), use(Operand2) }),
+    instruction(AdcX, { def(General1), use(Operand1), use(Operand3) }),
+    bind({ def(Result), use(General0), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64Sub128ZeroHigh,
+    instruction(SubsX, { def(General0), use(Operand0), use(Operand2) }),
+    instruction(SbcX, { def(General1), use(Operand1), use(Zero) }),
+    bind({ def(Result), use(General0), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64Sub128,
+    instruction(SubsX, { def(General0), use(Operand0), use(Operand2) }),
+    instruction(SbcX, { def(General1), use(Operand1), use(Operand3) }),
+    bind({ def(Result), use(General0), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64MulWideS,
+    instruction(MaddX, { def(General0), use(Operand0), use(Operand1), use(Zero) }),
+    instruction(SmulhX, { def(General1), use(Operand0), use(Operand1) }),
+    bind({ def(Result), use(General0), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64MulWideU,
+    instruction(MaddX, { def(General0), use(Operand0), use(Operand1), use(Zero) }),
+    instruction(UmulhX, { def(General1), use(Operand0), use(Operand1) }),
+    bind({ def(Result), use(General0), use(General1) }))
+

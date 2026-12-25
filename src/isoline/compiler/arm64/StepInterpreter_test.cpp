@@ -885,6 +885,160 @@ B ?3
 )" },
 });
 
+/// Pairs
+constexpr auto Pairs = std::to_array<OldCode>({
+    { "i32.ctz",
+      SelectionRowId::I32Ctz,
+      R"((module (func (param i32) (result i32) (i32.ctz (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+RbitW vg1:d vg0:u
+ClzW vg2:d vg1:u
+B ?3
+B ?3
+)" },
+    { "i64.ctz",
+      SelectionRowId::I64Ctz,
+      R"((module (func (param i64) (result i64) (i64.ctz (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+RbitX vg1:d vg0:u
+ClzX vg2:d vg1:u
+B ?3
+B ?3
+)" },
+    { "i32.popcnt",
+      SelectionRowId::I32Popcnt,
+      R"((module (func (param i32) (result i32) (i32.popcnt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+FmovSW vf1:d vg0:u
+CntEightBytes vf2:d vf1:u
+AddvEightBytes vf3:d vf2:u
+FmovWS vg4:d vf3:u
+B ?3
+B ?3
+)" },
+    { "i64.popcnt",
+      SelectionRowId::I64Popcnt,
+      R"((module (func (param i64) (result i64) (i64.popcnt (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+FmovDX vf1:d vg0:u
+CntEightBytes vf2:d vf1:u
+AddvEightBytes vf3:d vf2:u
+FmovWS vg4:d vf3:u
+B ?3
+B ?3
+)" },
+    { "i32.rotl",
+      SelectionRowId::I32Rotl,
+      R"((module (func (param i32 i32) (result i32) (i32.rotl (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubW vg2:d pg32:u vg1:u
+RorvW vg3:d vg0:u vg2:u
+B ?3
+B ?3
+)" },
+    { "i64.rotl",
+      SelectionRowId::I64Rotl,
+      R"((module (func (param i64 i64) (result i64) (i64.rotl (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubX vg2:d pg32:u vg1:u
+RorvX vg3:d vg0:u vg2:u
+B ?3
+B ?3
+)" },
+    { "i64.add128",
+      SelectionRowId::I64Add128,
+      R"((module (func (param i64 i64 i64 i64) (result i64 i64) (i64.add128 (local.get 0) (local.get 1) (local.get 2) (local.get 3)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+AddsX vg4:d vg0:u vg2:u
+AdcX vg5:d vg1:u vg3:u
+B ?3
+B ?3
+)" },
+    { "i64.add128 zero high",
+      SelectionRowId::I64Add128ZeroHigh,
+      R"((module (func (param i64 i64 i64) (result i64 i64) (i64.add128 (local.get 0) (local.get 1) (local.get 2) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+AddsX vg3:d vg0:u vg2:u
+AdcX vg4:d vg1:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.sub128",
+      SelectionRowId::I64Sub128,
+      R"((module (func (param i64 i64 i64 i64) (result i64 i64) (i64.sub128 (local.get 0) (local.get 1) (local.get 2) (local.get 3)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+OrrX vg3:d pg32:u pg3:u
+B ?3
+SubsX vg4:d vg0:u vg2:u
+SbcX vg5:d vg1:u vg3:u
+B ?3
+B ?3
+)" },
+    { "i64.sub128 zero high",
+      SelectionRowId::I64Sub128ZeroHigh,
+      R"((module (func (param i64 i64 i64) (result i64 i64) (i64.sub128 (local.get 0) (local.get 1) (local.get 2) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+SubsX vg3:d vg0:u vg2:u
+SbcX vg4:d vg1:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.mul_wide_s",
+      SelectionRowId::I64MulWideS,
+      R"((module (func (param i64 i64) (result i64 i64) (i64.mul_wide_s (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MaddX vg2:d vg0:u vg1:u pg32:u
+SmulhX vg3:d vg0:u vg1:u
+B ?3
+B ?3
+)" },
+    { "i64.mul_wide_u",
+      SelectionRowId::I64MulWideU,
+      R"((module (func (param i64 i64) (result i64 i64) (i64.mul_wide_u (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MaddX vg2:d vg0:u vg1:u pg32:u
+UmulhX vg3:d vg0:u vg1:u
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -895,4 +1049,9 @@ TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
 TEST_CASE("Arm64Steps.singleInstructionsEmitTheOldCode")
 {
     checkOldCode(SingleInstructions);
+}
+
+TEST_CASE("Arm64Steps.pairsEmitTheOldCode")
+{
+    checkOldCode(Pairs);
 }
