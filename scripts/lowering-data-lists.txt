@@ -38,14 +38,6 @@ arm64:F64x2MulSplat
 arm64:Fence
 arm64:HeapBase
 arm64:I31Get
-arm64:I32TruncF32S
-arm64:I32TruncF32U
-arm64:I32TruncF64S
-arm64:I32TruncF64U
-arm64:I64TruncF32S
-arm64:I64TruncF32U
-arm64:I64TruncF64S
-arm64:I64TruncF64U
 arm64:InterruptFlagAddress
 arm64:Jump
 arm64:LeaveFrame

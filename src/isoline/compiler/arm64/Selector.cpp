@@ -169,15 +169,6 @@ namespace
           .view = MemoryViewField::Bytes },
     });
 
-    /// Whether every TruncateChecked row's root is a trapping truncation with bounds, which its emitter
-    /// reads.
-    constexpr auto EveryCheckedTruncationHasBounds =
-        std::ranges::all_of(SelectionTable, [](SelectionRow const& row) {
-            return row.emitter.kind != EmitterKind::TruncateChecked
-                   || intermediate::truncationBoundsOf(row.root).has_value();
-        });
-    static_assert(EveryCheckedTruncationHasBounds);
-
     static_assert(
         [] {
             if (ContextValueTable.size()
@@ -1913,7 +1904,6 @@ namespace
                     return ConditionCode::Equal;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::TruncateChecked:
                 case EmitterKind::Jump:
                 case EmitterKind::Branch:
                 case EmitterKind::BitTestBranch:
@@ -3868,18 +3858,6 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::TruncateChecked: {
-                // Every TruncateChecked row's root has bounds (EveryCheckedTruncationHasBounds).
-                auto const bounds = intermediate::truncationBoundsOf(instruction.operation)
-                                        .value_or(intermediate::TruncationBoundRow {});
-                auto const truncation =
-                    CheckedTruncation { .source = floatWidthOf(_function.typeOf(operands[0])),
-                                        .convert = emitter.form,
-                                        .lowerBits = bounds.lower,
-                                        .upperBits = bounds.upper };
-                define(index, truncateChecked(_writer, truncation, registerOf(operands[0])));
-            }
-                return;
             case EmitterKind::LoadContext: emitLoadContext(index); return;
             case EmitterKind::StoreContext: {
                 auto const& context = ContextValueTable[immediatesOf(index)[0]];

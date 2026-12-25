@@ -763,72 +763,8 @@ class Writer
     std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
 };
 
-/// The width of a float a sequence works on.
-enum class FloatWidth : uint8_t
-{
-    Single, ///< F32: the S forms.
-    Double, ///< F64: the D forms.
-};
-
-/// The forms and constants of the sequences over a float of one width: a row of FloatFormTable.
-struct FloatForms
-{
-    FloatWidth width;       ///< The width; equal to the row's index.
-    OperandWidth bits;      ///< The General register width that holds its bits.
-    Mnemonic compare;       ///< fcmp.
-    Mnemonic toFloat;       ///< fmov of a General register's bits into it.
-    Mnemonic fromImmediate; ///< fmov of an 8-bit float immediate.
-};
-
-/// Every float width's forms, in FloatWidth order.
-inline constexpr auto FloatFormTable = std::to_array<FloatForms>({
-    { .width = FloatWidth::Single,
-      .bits = OperandWidth::W32,
-      .compare = Mnemonic::FcmpS,
-      .toFloat = Mnemonic::FmovSW,
-      .fromImmediate = Mnemonic::FmovSImmediate },
-    { .width = FloatWidth::Double,
-      .bits = OperandWidth::X64,
-      .compare = Mnemonic::FcmpD,
-      .toFloat = Mnemonic::FmovDX,
-      .fromImmediate = Mnemonic::FmovDImmediate },
-});
-
-static_assert(std::to_underlying(FloatFormTable[0].width) == 0
-                  && std::to_underlying(FloatFormTable[1].width) == 1,
-              "FloatFormTable must hold Single's forms, then Double's");
-
-/// The forms of @p width.
-[[nodiscard]] constexpr FloatForms const& floatFormsOf(FloatWidth width) noexcept
-{
-    return FloatFormTable[std::to_underlying(width)];
-}
-
-/// The float width of @p type (Require: F32 or F64).
-[[nodiscard]] FloatWidth floatWidthOf(intermediate::Type type) noexcept;
-
 /// The trap at a trap site of @p code, taken on @p condition of the flags before it (Pseudo::TrapIf).
 void trapIf(Writer const& writer, ConditionCode condition, runtime::TrapCode code);
-
-/// The float constant of @p bits at @p width into @p result: fmov's immediate where it stands for the bits
-/// exactly, the zero register's for +0, else the bits synthesized in a General register and moved.
-void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, machine::VirtualRegister result);
-
-/// A trapping float-to-integer truncation: its conversion and the open interval it converts.
-struct CheckedTruncation
-{
-    FloatWidth source = FloatWidth::Single; ///< The float it reads.
-    Mnemonic convert = Mnemonic::FcvtzsWS;  ///< fcvtzs or fcvtzu at the result's width.
-    uint64_t lowerBits = 0; ///< The exclusive lower bound's bits (intermediate::TruncationBoundTable).
-    uint64_t upperBits = 0; ///< The exclusive upper bound's bits.
-};
-
-/// The trapping truncation @p truncation of @p value: a NaN traps InvalidConversionToInteger, a value at or
-/// below the lower bound or at or above the upper one IntegerOverflow, in that order, as numerics:: checks;
-/// then fcvtz*, exact on every value left.
-[[nodiscard]] machine::VirtualRegister truncateChecked(Writer const& writer,
-                                                       CheckedTruncation const& truncation,
-                                                       machine::VirtualRegister value);
 
 // --- Memories, tables, references and the Spectre guard (P6 Task 11)
 // ---------------------------------------------------------------------------------------------------
