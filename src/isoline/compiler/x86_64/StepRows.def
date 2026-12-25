@@ -675,4 +675,37 @@ ISOLINE_X86_64_STEP_ROW(FloatBinaryConstantLeft,
     rowForm({ useDef(Result), floatConstantOperand(0) }, {}, Facts { VexEncoding }),
     rowAlternate({ def(Result), use(Operand1), floatConstantOperand(0) }, Facts { VexEncoding }))
 
+// A float ordering comparison of two registers into an I32 (#538): the row's ucomiss or ucomisd of operand 0
+// and operand 1, then setcc of the row's condition (an above-or-equal-style one, false on unordered) and
+// movzx. CompareIntoBranch, CompareIntoSelect and CompareIntoTrap fold it (isFoldableComparison()).
+ISOLINE_X86_64_STEP_ROW(FloatCompare,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// The same of the operands exchanged: lt and le as gt and ge of operand 1 and operand 0.
+ISOLINE_X86_64_STEP_ROW(FloatCompareSwapped,
+    rowForm({ use(Operand1), use(Operand0) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// Float equality: the row's ucomis, then ZF set and PF clear (ordered and equal), each flag by setcc and movzx,
+// and'd.
+ISOLINE_X86_64_STEP_ROW(FloatEqual,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }),
+    instruction(Mnemonic::Setcc8R, { condition(NoParity), def(General1) }),
+    instruction(Mnemonic::Movzx32R8, { def(General2), use(General1) }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General2) }))
+
+// Float inequality: ZF clear or PF set (unequal, or unordered), or'd.
+ISOLINE_X86_64_STEP_ROW(FloatNotEqual,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { condition(NotEqual), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }),
+    instruction(Mnemonic::Setcc8R, { condition(Parity), def(General1) }),
+    instruction(Mnemonic::Movzx32R8, { def(General2), use(General1) }),
+    instruction(Mnemonic::Or32RR, { useDef(Result), use(General2) }))
+
 // clang-format on

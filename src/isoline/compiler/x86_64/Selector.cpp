@@ -289,7 +289,9 @@ namespace
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
         auto const& baseline = table[range.end - 1].emitter;
         return isStepRow(baseline, StepRowId::Compare) || isStepRow(baseline, StepRowId::TestZero)
-               || baseline.kind == EmitterKind::FloatCompare || baseline.kind == EmitterKind::RefIsNull;
+               || isStepRow(baseline, StepRowId::FloatCompare)
+               || isStepRow(baseline, StepRowId::FloatCompareSwapped)
+               || baseline.kind == EmitterKind::RefIsNull;
     }
 
     /// Whether @p operation's baseline row in @p table is a zero test (i32.eqz, i64.eqz).
@@ -1919,13 +1921,18 @@ namespace
                                              .left = operandOf(operands[0]),
                                              .right = {},
                                              .operands = machine::registerClassOf(type) };
-            // Read for every kind, though only a float compare's parameter is an order: a case without a
-            // block of its own leaves no closing brace after its return, which coverage counts as a line
-            // never run.
-            auto const swapped = static_cast<OperandOrder>(baseline.parameter) == OperandOrder::Swapped;
             if (isStepRow(baseline, StepRowId::TestZero))
             {
                 folded.right = folded.left;
+                return folded;
+            }
+            // A float ordering's operands, in order or exchanged (FloatCompareSwapped).
+            if (isStepRow(baseline, StepRowId::FloatCompare)
+                || isStepRow(baseline, StepRowId::FloatCompareSwapped))
+            {
+                auto const swapped = isStepRow(baseline, StepRowId::FloatCompareSwapped);
+                folded.left = operandOf(operands[swapped ? 1 : 0]);
+                folded.right = operandOf(operands[swapped ? 0 : 1]);
                 return folded;
             }
             switch (baseline.kind)
@@ -1935,10 +1942,6 @@ namespace
                     folded.form = Mnemonic::Test8RR;
                     folded.condition = ConditionCode::Equal;
                     folded.right = folded.left;
-                    return folded;
-                case EmitterKind::FloatCompare:
-                    folded.left = operandOf(operands[swapped ? 1 : 0]);
-                    folded.right = operandOf(operands[swapped ? 0 : 1]);
                     return folded;
                 default: break;
             }
@@ -3390,27 +3393,6 @@ namespace
         {
             case EmitterKind::Nothing: return;
             case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
-            case EmitterKind::FloatCompare: {
-                auto const swapped = static_cast<OperandOrder>(emitter.parameter) == OperandOrder::Swapped;
-                auto const first = registerOf(operands[swapped ? 1 : 0]);
-                auto const second = registerOf(operands[swapped ? 0 : 1]);
-                _writer.emit(emitter.form, { _writer.use(first), _writer.use(second) });
-                define(index, flagOf(emitter.condition));
-            }
-                return;
-            case EmitterKind::FloatEqual:
-            case EmitterKind::FloatNotEqual: {
-                // Equal: ZF set and PF clear; not equal: ZF clear or PF set (unordered).
-                auto const isEqual = emitter.kind == EmitterKind::FloatEqual;
-                _writer.emit(emitter.form,
-                             { _writer.use(registerOf(operands[0])), _writer.use(registerOf(operands[1])) });
-                auto const zero = flagOf(isEqual ? ConditionCode::Equal : ConditionCode::NotEqual);
-                auto const parity = flagOf(isEqual ? ConditionCode::NoParity : ConditionCode::Parity);
-                _writer.emit(isEqual ? Mnemonic::And32RR : Mnemonic::Or32RR,
-                             { _writer.useDef(zero), _writer.use(parity) });
-                define(index, zero);
-            }
-                return;
             case EmitterKind::Rounding:
                 define(index,
                        nearestSse41(_writer,
