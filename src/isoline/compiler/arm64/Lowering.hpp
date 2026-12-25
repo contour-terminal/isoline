@@ -829,12 +829,6 @@ static_assert(std::to_underlying(FloatFormTable[0].width) == 0
 /// The trap at a trap site of @p code, taken on @p condition of the flags before it (Pseudo::TrapIf).
 void trapIf(Writer const& writer, ConditionCode condition, runtime::TrapCode code);
 
-/// The trap at a trap site of @p code, taken when @p value, at @p width, is zero: cbz (Pseudo::TrapIfZero).
-void trapIfZero(Writer const& writer,
-                OperandWidth width,
-                machine::VirtualRegister value,
-                runtime::TrapCode code);
-
 /// The float constant of @p bits at @p width into @p result: fmov's immediate where it stands for the bits
 /// exactly, the zero register's for +0, else the bits synthesized in a General register and moved.
 void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, machine::VirtualRegister result);
@@ -867,25 +861,6 @@ struct CheckedTruncation
 [[nodiscard]] machine::VirtualRegister truncateChecked(Writer const& writer,
                                                        CheckedTruncation const& truncation,
                                                        machine::VirtualRegister value);
-
-/// An integer division or remainder: arm64's sdiv and udiv trap on nothing, so the sequence checks.
-struct Division
-{
-    OperandWidth width = OperandWidth::W32;                  ///< The operands' width.
-    Mnemonic divide = Mnemonic::SdivW;                       ///< sdiv or udiv.
-    std::optional<Mnemonic> remainder {};                    ///< msub, for a remainder: a − quotient × b.
-    DivisionOverflow overflow = DivisionOverflow::Unchecked; ///< Whether the minimum by −1 traps.
-};
-
-/// @p a divided by @p b as @p division says: a zero @p b traps IntegerDivideByZero (cbz); under
-/// DivisionOverflow::Trapped, the minimum by −1 traps IntegerOverflow (cmn b, #1; csel of a or 0; cmp of it
-/// with #1, whose subtraction overflows exactly for the minimum; b.vs); then the division, and for a
-/// remainder msub. The minimum rem −1 is 0 with no special case: sdiv gives the minimum, and the minimum less
-/// itself is 0.
-[[nodiscard]] machine::VirtualRegister divide(Writer const& writer,
-                                              Division const& division,
-                                              machine::VirtualRegister a,
-                                              machine::VirtualRegister b);
 
 /// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): no
 /// udiv and no trap (the divisor is nonzero), and a's low word alone read. A power of two is a lsr, or an and

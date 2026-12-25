@@ -60,41 +60,6 @@ namespace
         return machine::RegisterOperand { .name = machine::RegisterName::of(physical(GeneralRegister::Zero)),
                                           .role = role };
     }
-
-    /// The forms of a division's overflow check, by its width.
-    struct OverflowCheckForms
-    {
-        OperandWidth width;        ///< The width; equal to the row's index.
-        Mnemonic compareNegated;   ///< adds into the zero register: cmn.
-        Mnemonic select;           ///< csel.
-        Mnemonic compareImmediate; ///< subs into the zero register: cmp.
-    };
-
-    constexpr auto OverflowCheckFormTable = std::to_array<OverflowCheckForms>({
-        { .width = OperandWidth::W32,
-          .compareNegated = Mnemonic::AddsImmediateW,
-          .select = Mnemonic::CselW,
-          .compareImmediate = Mnemonic::SubsImmediateW },
-        { .width = OperandWidth::X64,
-          .compareNegated = Mnemonic::AddsImmediateX,
-          .select = Mnemonic::CselX,
-          .compareImmediate = Mnemonic::SubsImmediateX },
-    });
-
-    static_assert(std::to_underlying(OverflowCheckFormTable[0].width) == 0
-                      && std::to_underlying(OverflowCheckFormTable[1].width) == 1,
-                  "OverflowCheckFormTable must hold W32's forms, then X64's");
-
-    /// The flags of @p value compared with @p constant (an add/sub immediate, unshifted) by @p form, into the
-    /// zero register.
-    void compareImmediate(Writer const& writer, Mnemonic form, VirtualRegister value, int64_t constant)
-    {
-        writer.emit(form,
-                    { zeroRegister(machine::OperandRole::Def),
-                      writer.use(value),
-                      immediate(constant),
-                      immediate(0) });
-    }
 } // namespace
 
 FloatWidth floatWidthOf(intermediate::Type type) noexcept
@@ -127,12 +92,6 @@ void Writer::emitTrap(Pseudo pseudo, std::span<machine::MachineOperand const> op
 void trapIf(Writer const& writer, ConditionCode condition, TrapCode code)
 {
     writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), codeOperand(code) });
-}
-
-void trapIfZero(Writer const& writer, OperandWidth width, VirtualRegister value, TrapCode code)
-{
-    writer.emitTrap(Pseudo::TrapIfZero,
-                    { writer.use(value), codeOperand(code), immediate(std::to_underlying(width)) });
 }
 
 void floatConstant(Writer const& writer, FloatWidth width, uint64_t bits, VirtualRegister result)
@@ -227,34 +186,6 @@ VirtualRegister truncateChecked(Writer const& writer,
     auto const result = writer.create(RegisterClass::General);
     writer.emit(truncation.convert, { writer.def(result), writer.use(value) });
     return result;
-}
-
-VirtualRegister divide(Writer const& writer, Division const& division, VirtualRegister a, VirtualRegister b)
-{
-    trapIfZero(writer, division.width, b, TrapCode::IntegerDivideByZero);
-    if (division.overflow == DivisionOverflow::Trapped)
-    {
-        // b == −1 sets Z (cmn b, #1); then t = a there and 0 elsewhere, and t − 1 overflows exactly for t the
-        // minimum: one trap on V for the one overflowing quotient.
-        auto const& forms = OverflowCheckFormTable[std::to_underlying(division.width)];
-        compareImmediate(writer, forms.compareNegated, b, 1);
-        auto const dividend = writer.create(RegisterClass::General);
-        writer.emit(forms.select,
-                    { writer.def(dividend),
-                      writer.use(a),
-                      zeroRegister(machine::OperandRole::Use),
-                      conditionOperand(ConditionCode::Equal) });
-        compareImmediate(writer, forms.compareImmediate, dividend, 1);
-        trapIf(writer, ConditionCode::Overflow, TrapCode::IntegerOverflow);
-    }
-    auto const quotient = writer.create(RegisterClass::General);
-    writer.emit(division.divide, { writer.def(quotient), writer.use(a), writer.use(b) });
-    if (!division.remainder)
-        return quotient;
-    auto const remainder = writer.create(RegisterClass::General);
-    writer.emit(*division.remainder,
-                { writer.def(remainder), writer.use(quotient), writer.use(b), writer.use(a) });
-    return remainder;
 }
 
 VirtualRegister divideUnsignedByConstant(Writer const& writer,

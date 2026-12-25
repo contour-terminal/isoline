@@ -215,8 +215,6 @@ enum class EmitterKind : uint8_t
     ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
     RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
                          ///< parameter's direction (rotl by k is ror by (width − k) mod width).
-    Divide,    ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
-    Remainder, ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
     /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
     /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
     DivideByConstant,
@@ -376,8 +374,8 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
-                           ///< DivisionResult, an AccessAddress, an AtomicInstructions or a lane's bits.
+    uint8_t parameter = 0; ///< A ShiftDirection, a DivisionResult, an AccessAddress, an AtomicInstructions, a
+                           ///< lane's bits or a StepRowId.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -442,14 +440,6 @@ namespace emitters
         return Emission { .kind = EmitterKind::RotateImmediate,
                           .form = form,
                           .parameter = static_cast<uint8_t>(direction) };
-    }
-
-    /// A Divide by @p form (sdiv or udiv), checking @p overflow.
-    constexpr Emission divide(Mnemonic form, DivisionOverflow overflow) noexcept
-    {
-        return Emission { .kind = EmitterKind::Divide,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(overflow) };
     }
 
     /// A DivideByConstant computing @p result.
@@ -569,7 +559,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum EmitterKind;                                                  \
                        using enum ConditionCode;                                                \
                        using enum ShiftDirection;                                               \
-                       using enum DivisionOverflow;                                             \
                        using enum AtomicInstructions;                                           \
                        return rowEmitter;                                                       \
                    }() },

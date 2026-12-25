@@ -2035,8 +2035,6 @@ namespace
                 case EmitterKind::MultiplyAccumulate:
                 case EmitterKind::ShiftImmediate:
                 case EmitterKind::RotateImmediate:
-                case EmitterKind::Divide:
-                case EmitterKind::Remainder:
                 case EmitterKind::DivideByConstant:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
@@ -3888,18 +3886,6 @@ namespace
                              { _writer.def(resultOf(index)),
                                use(operands[0]),
                                immediate(static_cast<int64_t>(count)) });
-            }
-                return;
-            case EmitterKind::Divide:
-            case EmitterKind::Remainder: {
-                auto const division =
-                    Division { .width = width,
-                               .divide = emitter.form,
-                               .remainder = emitter.kind == EmitterKind::Remainder
-                                                ? std::optional { emitter.alternate }
-                                                : std::nullopt,
-                               .overflow = static_cast<DivisionOverflow>(emitter.parameter) };
-                define(index, divide(_writer, division, registerOf(operands[0]), registerOf(operands[1])));
             }
                 return;
             case EmitterKind::DivideByConstant: {

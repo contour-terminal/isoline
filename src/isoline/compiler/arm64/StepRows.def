@@ -134,3 +134,51 @@ ISOLINE_ARM64_STEP_ROW(I64MulWideU,
     instruction(UmulhX, { def(General1), use(Operand0), use(Operand1) }),
     bind({ def(Result), use(General0), use(General1) }))
 
+// A division: the trap on a zero divisor, then for div_s the one overflowing quotient's: a divisor of −1 sets Z
+// (cmn b, #1); then t = a there and 0 elsewhere, and t − 1 overflows exactly for t the minimum, one trap on V.
+// Then the quotient, into a temporary the result is bound to; a remainder is a − quotient · b (msub), which
+// gives 0 for the overflowing pair, as Wasm does.
+ISOLINE_ARM64_STEP_ROW(I32DivS,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(W32) }),
+    instruction(AddsImmediateW, { def(Zero), use(Operand1), imm(1), imm(0) }),
+    instruction(CselW, { def(General0), use(Operand0), use(Zero), cond(Equal) }),
+    instruction(SubsImmediateW, { def(Zero), use(General0), imm(1), imm(0) }),
+    trap(Pseudo::TrapIf, IntegerOverflow, { cond(Overflow) }),
+    instruction(SdivW, { def(General1), use(Operand0), use(Operand1) }),
+    bind({ def(Result), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I32DivU,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(W32) }),
+    instruction(UdivW, { def(General0), use(Operand0), use(Operand1) }),
+    bind({ def(Result), use(General0) }))
+ISOLINE_ARM64_STEP_ROW(I32RemS,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(W32) }),
+    instruction(SdivW, { def(General0), use(Operand0), use(Operand1) }),
+    instruction(MsubW, { def(General1), use(General0), use(Operand1), use(Operand0) }),
+    bind({ def(Result), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I32RemU,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(W32) }),
+    instruction(UdivW, { def(General0), use(Operand0), use(Operand1) }),
+    instruction(MsubW, { def(General1), use(General0), use(Operand1), use(Operand0) }),
+    bind({ def(Result), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64DivS,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(X64) }),
+    instruction(AddsImmediateX, { def(Zero), use(Operand1), imm(1), imm(0) }),
+    instruction(CselX, { def(General0), use(Operand0), use(Zero), cond(Equal) }),
+    instruction(SubsImmediateX, { def(Zero), use(General0), imm(1), imm(0) }),
+    trap(Pseudo::TrapIf, IntegerOverflow, { cond(Overflow) }),
+    instruction(SdivX, { def(General1), use(Operand0), use(Operand1) }),
+    bind({ def(Result), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64DivU,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(X64) }),
+    instruction(UdivX, { def(General0), use(Operand0), use(Operand1) }),
+    bind({ def(Result), use(General0) }))
+ISOLINE_ARM64_STEP_ROW(I64RemS,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(X64) }),
+    instruction(SdivX, { def(General0), use(Operand0), use(Operand1) }),
+    instruction(MsubX, { def(General1), use(General0), use(Operand1), use(Operand0) }),
+    bind({ def(Result), use(General1) }))
+ISOLINE_ARM64_STEP_ROW(I64RemU,
+    trap(Pseudo::TrapIfZero, IntegerDivideByZero, { use(Operand1), imm(X64) }),
+    instruction(UdivX, { def(General0), use(Operand0), use(Operand1) }),
+    instruction(MsubX, { def(General1), use(General0), use(Operand1), use(Operand0) }),
+    bind({ def(Result), use(General1) }))
