@@ -16,7 +16,9 @@
 // Choice a relaxed operation's choice of numerics/RelaxedResults.hpp (RelaxedChoiceTable's index for its
 //        operator) that the row's meaning computes: one row per choice a target's RelaxedChoices.hpp names, kept
 //        in RelaxedOperationMeaningTable beside the operations' (#528's E11); a relaxed row is not the operation's
-//        meaning, which a deterministic profile's choice is not either.
+//        meaning, which a deterministic profile's choice is not either. Its Name is the operator's Production
+//        operation (translation/RelaxedTranslation.hpp), whose rows take a target's choice; the operator's
+//        deterministic operation has an ordinary row, the text's deterministic profile (#537).
 // Build  a lambda, in parentheses, from a MeaningBuilder<Nodes>& to its OperationTerms: operationTerms(result),
 //        or for a trapping row trappingTerms(result, condition), the 1-bit condition under which it traps, or
 //        resultlessTerms(condition) for one without a result. Its variables are operationVariableOf() an

@@ -183,14 +183,17 @@ TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
 
 TEST_CASE("OperationMeanings.relaxedRowsAreKeptApart")
 {
-    // ISOLINE_RELAXED_OPERATION_MEANING (#528's E11) rows go to RelaxedOperationMeaningTable, one per (operation,
-    // choice), never to OperationMeaningTable: a relaxed operation's meaning is a target's choice's. Stage 3 adds
-    // the first; until then the table is empty and a lookup finds none.
-    using isoline::compiler::intermediate::RelaxedOperationMeaningTable;
+    // ISOLINE_RELAXED_OPERATION_MEANING (#528's E11) rows go to RelaxedOperationMeaningTable, one per
+    // (operation, choice), never to OperationMeaningTable: a production operation's meaning is a target's
+    // choice's (#537). The operator's deterministic operation has an ordinary meaning, the text's profile,
+    // and no relaxed row.
     using isoline::compiler::intermediate::relaxedMeaningOf;
-    STATIC_REQUIRE(RelaxedOperationMeaningTable.empty());
+    using isoline::compiler::intermediate::RelaxedOperationMeaningTable;
+    STATIC_REQUIRE_FALSE(RelaxedOperationMeaningTable.empty());
+    STATIC_REQUIRE(relaxedMeaningOf(Operation::I8x16RelaxedSwizzleProduction, 1).has_value());
     STATIC_REQUIRE_FALSE(relaxedMeaningOf(Operation::I8x16RelaxedSwizzle, 0).has_value());
-    CHECK_FALSE(meaningOf(Operation::I8x16RelaxedSwizzle).has_value());
+    CHECK_FALSE(meaningOf(Operation::I8x16RelaxedSwizzleProduction).has_value());
+    CHECK(meaningOf(Operation::I8x16RelaxedSwizzle).has_value());
     for (auto const& row: RelaxedOperationMeaningTable)
     {
         CHECK_FALSE(meaningOf(row.meaning.operation).has_value());
