@@ -243,3 +243,23 @@ TEST_CASE("Steps.appliesUnderItsFacts")
     CHECK(appliesUnder(Clamp, Facts { Fact::SpectreGuard }));
     CHECK_FALSE(appliesUnder(Clamp, Facts {}));
 }
+
+TEST_CASE("Steps.slotsAreClassifiedByKindNotPosition")
+{
+    // Each target's additions move the enumerators (x86-64's General8 to Result1 after Pool, arm64's Folded0
+    // and Folded1 after them): a slot's class is its SlotKinds row, never its place beside Vector0.
+    using isoline::compiler::machine::isRegisterSlot;
+    using isoline::compiler::machine::SlotKind;
+    using isoline::compiler::machine::slotKindOf;
+    CHECK(slotKindOf(Slot::General8) == SlotKind::General);
+    CHECK(slotKindOf(Slot::Result1) == SlotKind::General);
+    CHECK(slotKindOf(Slot::Float3) == SlotKind::Float);
+    CHECK(slotKindOf(Slot::Vector7) == SlotKind::Vector);
+    CHECK(slotKindOf(Slot::Folded0) == SlotKind::Entry);
+    CHECK(isRegisterSlot(Slot::General11));
+    CHECK(isRegisterSlot(Slot::Operand3));
+    CHECK_FALSE(isRegisterSlot(Slot::Folded1));
+    CHECK_FALSE(isRegisterSlot(Slot::FoldedLoad));
+    CHECK_FALSE(isRegisterSlot(Slot::OperandAddress));
+    CHECK_FALSE(isRegisterSlot(Slot::None));
+}

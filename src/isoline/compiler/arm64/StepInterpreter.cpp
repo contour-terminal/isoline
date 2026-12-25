@@ -135,13 +135,17 @@ namespace
             if (slot == Slot::Result)
                 return _writer.create(machine::registerClassOf(_inputs.resultType),
                                       machine::valueWidthOf(_inputs.resultType));
-            auto const value = std::to_underlying(slot);
-            if (value >= std::to_underlying(Slot::Vector0))
-                return _writer.createVector();
-            if (value >= std::to_underlying(Slot::Float0))
-                return _writer.create(machine::RegisterClass::Float);
-            Require(value
-                    >= std::to_underlying(Slot::General0)); // an operand is defined before the first step
+            switch (machine::slotKindOf(slot))
+            {
+                case machine::SlotKind::Vector: return _writer.createVector();
+                case machine::SlotKind::Float: return _writer.create(machine::RegisterClass::Float);
+                case machine::SlotKind::General: return _writer.create(machine::RegisterClass::General);
+                case machine::SlotKind::Result:
+                case machine::SlotKind::Operand:
+                case machine::SlotKind::Entry:
+                case machine::SlotKind::Value: break;
+            }
+            Require(false); // uncovered(exhaustive-switch)
             return _writer.create(machine::RegisterClass::General);
         }
 

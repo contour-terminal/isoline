@@ -945,7 +945,7 @@ enum class IndexWidening : uint8_t
     Widened, ///< A W write's register, or the widening its checks share (Derivation::WidenedIndex).
 };
 
-/// The facts of @p check that StepRows.def's CheckMemory row branches on: its index an i64 (IndexIsWide);
+/// The facts of @p check that StepRows.def's CheckMemory row branches on: its index an i64 (Index64);
 /// else its form, index-clamped (IndexClamp, indexClampsOf()), its end one W add (EndIsAWordAdd), its end an
 /// add immediate (SpanEncodes), its index widened already (IndexWidened, by @p widening); its address folded
 /// into its user (AddressFolded); and its clamp and barrier (SpectreGuard, SpeculationBarrier).

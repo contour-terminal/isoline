@@ -154,7 +154,7 @@ machine::Facts memoryCheckFactsOf(MemoryCheck const& check,
     using machine::Fact;
     auto facts = machine::Facts {};
     if (indexType == intermediate::Type::I64)
-        facts = facts.with(Fact::IndexIsWide);
+        facts = facts.with(Fact::Index64);
     else if (indexClampsOf(check.clamp, check.offset, check.address))
         facts = facts.with(Fact::IndexClamp);
     else if (endIsAWordAdd(check))

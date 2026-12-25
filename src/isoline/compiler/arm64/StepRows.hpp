@@ -350,16 +350,29 @@ enum class ImmediateSource : uint8_t
 }
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
-inline constexpr auto ComputedFacts = machine::Facts {
-    machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier,  machine::Fact::ImmediateEncodes,
-    machine::Fact::DivisionByShift,    machine::Fact::DivisionAddsBack,    machine::Fact::DivisorIsOne,
-    machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,        machine::Fact::ResultIsFloat,
-    machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,        machine::Fact::OffsetEncodes,
-    machine::Fact::SpanIsOne,          machine::Fact::OffsetAlignedToSpan, machine::Fact::IndexIsWide,
-    machine::Fact::HighHalfZero,       machine::Fact::TrapHasSubject,      machine::Fact::ReferenceNonNull,
-    machine::Fact::IndexClamp,         machine::Fact::AddressFolded,       machine::Fact::EndIsAWordAdd,
-    machine::Fact::SpanEncodes,        machine::Fact::IndexWidened
-};
+inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGuard,
+                                                       machine::Fact::SpeculationBarrier,
+                                                       machine::Fact::ImmediateEncodes,
+                                                       machine::Fact::DivisionByShift,
+                                                       machine::Fact::DivisionAddsBack,
+                                                       machine::Fact::DivisorIsOne,
+                                                       machine::Fact::FirstOperandFolded,
+                                                       machine::Fact::ResultIsWide,
+                                                       machine::Fact::ResultIsFloat,
+                                                       machine::Fact::ResultIsVector,
+                                                       machine::Fact::OffsetIsZero,
+                                                       machine::Fact::OffsetEncodes,
+                                                       machine::Fact::SpanIsOne,
+                                                       machine::Fact::OffsetAlignedToSpan,
+                                                       machine::Fact::Index64,
+                                                       machine::Fact::HighHalfZero,
+                                                       machine::Fact::TrapNamesSubject,
+                                                       machine::Fact::ReferenceTestedNonNull,
+                                                       machine::Fact::IndexClamp,
+                                                       machine::Fact::AddressFolded,
+                                                       machine::Fact::EndIsAWordAdd,
+                                                       machine::Fact::SpanEncodes,
+                                                       machine::Fact::IndexWidened };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().

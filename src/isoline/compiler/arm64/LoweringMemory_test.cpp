@@ -1499,9 +1499,9 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                     providers.give(arm64::Derivation::TableView, view);
                     auto facts = isoline::compiler::machine::Facts {};
                     if (edge.indexType == Type::I64)
-                        facts = facts.with(isoline::compiler::machine::Fact::IndexIsWide);
+                        facts = facts.with(isoline::compiler::machine::Fact::Index64);
                     if (arm64::trapNamesASubject(code))
-                        facts = facts.with(isoline::compiler::machine::Fact::TrapHasSubject);
+                        facts = facts.with(isoline::compiler::machine::Fact::TrapNamesSubject);
                     if (spectre == SpectreGuard::Enabled)
                         facts = facts.with(isoline::compiler::machine::Fact::SpectreGuard);
                     if (barrier == SpeculationBarrier::AfterClamp)
@@ -1864,8 +1864,8 @@ TEST_CASE("Arm64Steps.checkTableClampIsTheTrapCondition")
     // The slot pointer's csel keeps it exactly where the index is below the size: lo, the trap's hs inverted.
     using isoline::compiler::machine::Fact;
     for (auto const facts: { isoline::compiler::machine::Facts { Fact::SpectreGuard },
-                             isoline::compiler::machine::Facts { Fact::SpectreGuard, Fact::TrapHasSubject },
-                             isoline::compiler::machine::Facts { Fact::SpectreGuard, Fact::IndexIsWide } })
+                             isoline::compiler::machine::Facts { Fact::SpectreGuard, Fact::TrapNamesSubject },
+                             isoline::compiler::machine::Facts { Fact::SpectreGuard, Fact::Index64 } })
         checkClampIsTheTrapCondition(arm64::StepRowId::CheckTable, facts);
 }
 
@@ -1875,7 +1875,7 @@ TEST_CASE("Arm64Steps.checkMemoryClampIsTheTrapCondition")
     // trap's hi inverted), and an index-clamped check's hs of the limit against the index (its lo inverted).
     using isoline::compiler::machine::Fact;
     using isoline::compiler::machine::Facts;
-    for (auto const facts: { Facts { Fact::SpectreGuard, Fact::IndexIsWide },
+    for (auto const facts: { Facts { Fact::SpectreGuard, Fact::Index64 },
                              Facts { Fact::SpectreGuard, Fact::EndIsAWordAdd },
                              Facts { Fact::SpectreGuard, Fact::SpanEncodes },
                              Facts { Fact::SpectreGuard, Fact::SpanEncodes, Fact::IndexWidened },
