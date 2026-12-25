@@ -253,10 +253,10 @@ wamr.source.sha256 = 4ea552d9d979f3c3d5f9e298a1594150820d2b76e8328ad68779578edea
 
 # The JavaScript engine of the QuickJS guests (tests/guests/quickjs/build-guest.sh): QuickJS-ng's release
 # amalgamation, a source archive like WAMR's, so no `.version` row. The SHA-256 equals the digest GitHub
-# reports for the release asset (tag v0.18.0, commit d7215b0a).
-quickjs.release = 0.18.0
+# reports for the release asset (tag v0.19.0, commit 1be9d97b).
+quickjs.release = 0.19.0
 quickjs.source.url = https://github.com/quickjs-ng/quickjs/releases/download/v{release}/quickjs-amalgam.zip
-quickjs.source.sha256 = 6c05066a6b62b483e2ba0f83d7a16688c6958182b214bfd693529434cef84a9e
+quickjs.source.sha256 = 755a7a2f1c432402e31d7b7e903be09ce30d73a3be6ed4c9f219e1c0621946c7
 
 # The third-party code of the Sightglass SIMD guests (benchmarks/sources/sightglass/, P5b D20), at the commits
 # Sightglass's own benchmarks build (their Dockerfiles at Sightglass f0d2040f1b): BLAKE3's C implementation, which
