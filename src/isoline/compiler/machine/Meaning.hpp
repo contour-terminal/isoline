@@ -17,8 +17,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <vector>
 
 namespace isoline::compiler::machine
 {
@@ -586,16 +588,28 @@ namespace detail
         return isNegative(value) ? negated(value) : value;
     }
 
-    /// The evaluator's recursion over the nodes of one meaning.
+    /// The evaluator's recursion over the nodes of one meaning: each node it reaches computed once, so that
+    /// a node shared by many parents (a DAG's) is not computed again for each.
     struct Evaluation
     {
         std::span<MeaningNode const> nodes;
         std::span<BitVector const> variables;
         std::span<uint8_t const> memory;
+        std::vector<std::optional<BitVector>> computed = std::vector<std::optional<BitVector>>(nodes.size());
 
-        [[nodiscard]] constexpr BitVector at(uint16_t index) const
+        /// @return The value of node @p index, computed the first time it is reached.
+        [[nodiscard]] constexpr BitVector at(uint16_t index)
         {
             Require(index < nodes.size());
+            auto& value = computed[index];
+            if (!value.has_value())
+                value = computedAt(index);
+            return *value;
+        }
+
+        /// @return The value of node @p index, from its children's.
+        [[nodiscard]] constexpr BitVector computedAt(uint16_t index)
+        {
             auto const& node = nodes[index];
             auto const width = node.width;
             switch (node.op)
@@ -742,7 +756,8 @@ namespace detail
                                            std::span<BitVector const> variables,
                                            std::span<uint8_t const> memory)
 {
-    return detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory }.at(root);
+    auto evaluation = detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory };
+    return evaluation.at(root);
 }
 
 /// What a meaning without a Load computes on given values of its variables.
