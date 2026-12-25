@@ -32,6 +32,7 @@ module;
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 
 export module isoline;
 
