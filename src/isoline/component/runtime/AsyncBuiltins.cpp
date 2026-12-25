@@ -112,6 +112,9 @@ namespace
                                     binding.options.pointer,
                                     store.instanceState(binding.instance),
                                     MemoryViewing::None };
+        // Both words' room first, as definitions.py checks it before either store (component-model 2e7895c).
+        if (auto checked = canonical::checkRange(pointer, 8, 4, memory.size()); !checked)
+            return std::unexpected { std::move(checked.error()) };
         for (auto const& [offset, value]:
              std::to_array<std::pair<uint64_t, uint32_t>>({ { 0, event.p1 }, { 4, event.p2 } }))
         {
@@ -482,17 +485,16 @@ std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
             : isoline::api::Value { isoline::api::I32 { .bits = static_cast<uint32_t>(closure) } };
     auto made = store.scheduler().createThread(
         *task,
-        [&store, start = *function, argument, registration](Thread& self) -> std::expected<void, CallError> {
+        [&store, start = *function, argument, registration](
+            Thread& /*self*/) -> std::expected<void, CallError> {
             auto const args = std::array { argument };
             if (auto called = store.coreStore().call(start, args, {}); !called)
                 return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
             if (auto checked = recheckStore(store); !checked)
                 return checked;
-            // definitions.py's unregister_thread: it leaves the table, and a task's last thread may not leave
-            // it unresolved.
+            // definitions.py's thread_func: it leaves the table; a task its last thread leaves unresolved
+            // stays so (component-model 9ff90fd).
             registration->leave();
-            if (self.task().threadCount() == 1 && self.task().state() != Task::State::Resolved)
-                return std::unexpected { CallError { trapOf(TrapCode::TaskUnresolved) } };
             return {};
         });
     if (!made)

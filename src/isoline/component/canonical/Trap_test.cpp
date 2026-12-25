@@ -102,7 +102,6 @@ TEST_CASE("Trap.asyncRows")
           == "`task.wait` called by a synchronous task");
     CHECK(trapOf(TrapCode::TaskReturnMismatch).message()
           == "invalid `task.return` signature and/or options for current task");
-    CHECK(trapOf(TrapCode::TaskUnresolved).message() == "task exited without resolving");
     CHECK(trapOf(TrapCode::FiberUnavailable, "out of memory").message()
           == "fiber stack unavailable: out of memory");
     CHECK(trapOf(TrapCode::Unwound).message() == "thread unwound by its store");

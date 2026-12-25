@@ -395,13 +395,6 @@ namespace
         return lowerArguments(callee.context, callee.handles, type, std::move(*started));
     }
 
-    /// definitions.py's exit_implicit_thread: its task's last thread may not leave it unresolved.
-    [[nodiscard]] std::expected<void, CallError> exitImplicitThread(Task const& task)
-    {
-        if (task.threadCount() == 1 && task.state() != Task::State::Resolved)
-            return std::unexpected { CallError { trapOf(TrapCode::TaskUnresolved) } };
-        return {};
-    }
 
     /// An implicit thread of a stackful or synchronous lift, on its own fiber: definitions.py's thread_func
     /// (2057-2117) without the callback loop. It enters at once: one that had to wait to enter was staged
@@ -460,7 +453,8 @@ namespace
             if (auto checked = recheckStore(store); !checked)
                 return checked;
         }
-        return exitImplicitThread(task);
+        // definitions.py's exit_implicit_thread: a task left unresolved stays so (component-model 9ff90fd).
+        return {};
     }
 
     /// Checks that a call starting to enter its instance, after it waited with no fiber (staged, or parked at
@@ -623,7 +617,7 @@ namespace
                 if (code > MaxCallbackCode)
                     return std::unexpected { CallError { trapOf(TrapCode::CallbackCode) } };
                 if (static_cast<CallbackCode>(code) == CallbackCode::Exit)
-                    return exitImplicitThread(task).transform([] { return std::optional<Park> {}; });
+                    return std::optional<Park> {};
                 if (task.deliverPendingCancel() == CancelDelivery::Delivered)
                 {
                     auto next = callback(Event { .code = EventCode::TaskCancelled, .p1 = 0, .p2 = 0 });

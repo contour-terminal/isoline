@@ -451,7 +451,7 @@ TEST_CASE("StreamBuiltins.zeroLengthCopiesOnBothEnds")
 TEST_CASE("StreamBuiltins.buffersOutsideMemoryTrap")
 {
     // GuestBuffer.__init__: a buffer past the memory's end, or misaligned for its elements, traps before any
-    // copy; a zero-length one anywhere does not.
+    // copy, a zero-length one too (component-model 36b9b95).
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     CHECK(trapCodeOf(callStreams("(call $pair) (call $read (global.get $r) (i32.const 65534) (i32.const 4))",
@@ -463,8 +463,14 @@ TEST_CASE("StreamBuiltins.buffersOutsideMemoryTrap")
     CHECK(trapCodeOf(callStreams("(call $pair32) (call $read32 (global.get $r) (i32.const 2) (i32.const 1))",
                                  engine))
           == TrapCode::UnalignedPointer);
-    CHECK(u32Result(
+    CHECK(trapCodeOf(
               callStreams("(call $pair) (call $read (global.get $r) (i32.const -1) (i32.const 0))", engine))
+          == TrapCode::OutOfBounds);
+    CHECK(trapCodeOf(callStreams("(call $pair32) (call $read32 (global.get $r) (i32.const 2) (i32.const 0))",
+                                 engine))
+          == TrapCode::UnalignedPointer);
+    CHECK(u32Result(callStreams("(call $pair) (call $read (global.get $r) (i32.const 65536) (i32.const 0))",
+                                engine))
           == CopyBlocked);
 }
 

@@ -57,7 +57,6 @@ enum class TrapCode : uint8_t
     TaskResolved,       ///< A task resolved (`task.return`, or cancelled) a second time.
     TaskSynchronous,    ///< A built-in only an async task may call, called by a synchronous one.
     TaskReturnMismatch, ///< `task.return`'s type or options are not the current task's.
-    TaskUnresolved,     ///< A task's last thread exited before the task resolved.
     Threads,            ///< The store's threads would pass ComponentLimits::maxThreads.
     FiberStackBytes,    ///< The store's fiber stacks would pass ComponentLimits::maxFiberStackBytes.
     FiberUnavailable,   ///< The host refused a fiber stack's mapping (not deterministic, like running out of
@@ -167,7 +166,6 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::TaskSynchronous, .format = "`{}` called by a synchronous task" },
     { .code = TrapCode::TaskReturnMismatch,
       .format = "invalid `task.return` signature and/or options for current task" },
-    { .code = TrapCode::TaskUnresolved, .format = "task exited without resolving" },
     { .code = TrapCode::Threads,
       .format = LimitTable[static_cast<std::size_t>(ComponentLimit::Threads)].message },
     { .code = TrapCode::FiberStackBytes,

@@ -595,7 +595,7 @@ TEST_CASE("Streams.pendingBufferSurvivesMemoryGrow")
 TEST_CASE("Streams.guestBufferChecksItsRange")
 {
     // GuestBuffer.__init__'s traps: a count past Buffer.MAX_LENGTH, then a misaligned or out-of-bounds range
-    // of a typed buffer that is not empty.
+    // of a typed buffer, an empty one too (component-model 36b9b95).
     auto harness = Harness { memoryComponent() };
     auto& store = *harness.store;
     auto const instance = harness.instance();
@@ -610,8 +610,13 @@ TEST_CASE("Streams.guestBufferChecksItsRange")
           == TrapCode::UnalignedPointer);
     CHECK(trapCodeIn(makeGuestBuffer(store, site, u32, CopyDirection::Write, 65'532, 2))
           == TrapCode::OutOfBounds);
-    // An empty buffer, or one of no payload, is in range wherever it points.
-    CHECK(makeGuestBuffer(store, site, u32, CopyDirection::Read, 3, 0).has_value());
+    // An empty typed buffer is held to its alignment and to the memory's end; one of no payload is in range
+    // wherever it points.
+    CHECK(trapCodeIn(makeGuestBuffer(store, site, u32, CopyDirection::Read, 3, 0))
+          == TrapCode::UnalignedPointer);
+    CHECK(trapCodeIn(makeGuestBuffer(store, site, u32, CopyDirection::Read, 65'540, 0))
+          == TrapCode::OutOfBounds);
+    CHECK(makeGuestBuffer(store, site, u32, CopyDirection::Read, 65'536, 0).has_value());
     auto const none = ElementType { .arena = grow.side.arena, .element = std::nullopt };
     CHECK(makeGuestBuffer(store, site, none, CopyDirection::Write, 1'000'000, 5).has_value());
 }

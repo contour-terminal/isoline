@@ -38,6 +38,10 @@ inline constexpr auto ComponentWording = std::to_array<WordingRow>({
     { .stage = Stage::Execute,
       .pattern = "^out of bounds of memory: ",
       .wording = "string pointer/length out of bounds of memory" },
+    // A stream's or future's buffer, a zero-length one too (component-model 36b9b95).
+    { .stage = Stage::Execute,
+      .pattern = "^out of bounds of memory: ",
+      .wording = "buffer pointer out of bounds of memory" },
     // canonical::TrapCode::UnalignedPointer: environ/src/trap_encoding.rs (UnalignedPointer),
     // component/func/options.rs (realloc), func/typed.rs, func.rs and values.rs (pointers).
     { .stage = Stage::Execute,
@@ -52,6 +56,9 @@ inline constexpr auto ComponentWording = std::to_array<WordingRow>({
     { .stage = Stage::Execute,
       .pattern = "^unaligned pointer [0-9]+ for an alignment of [0-9]+$",
       .wording = "list pointer is not aligned" },
+    { .stage = Stage::Execute,
+      .pattern = "^unaligned pointer [0-9]+ for an alignment of [0-9]+$",
+      .wording = "buffer pointer not aligned" },
     { .stage = Stage::Execute,
       .pattern = "^unaligned pointer [0-9]+ for an alignment of ([0-9]+)$",
       .wording = "string pointer not aligned to $1" },

@@ -339,10 +339,12 @@ TEST_CASE("AsyncCalls.taskReturnWrongOptions")
 
 TEST_CASE("AsyncCalls.exitWithoutResolving")
 {
+    // component-model 9ff90fd: a task whose last thread exits unresolved is left so, no trap where it exits;
+    // the host waiting for it waits for what nothing can bring.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto harness = asyncHarness(callbackComponent("(i32.const 0)"), engine);
-    CHECK(trapCodeOf(callF(harness)) == TrapCode::TaskUnresolved);
+    CHECK(trapCodeOf(callF(harness)) == TrapCode::Deadlock);
 }
 
 TEST_CASE("AsyncCalls.startFunctionBlockingTraps")

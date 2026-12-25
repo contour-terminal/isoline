@@ -859,8 +859,7 @@ enum class ProbeImport : uint8_t
 TEST_CASE("AsyncBuiltins.newIndirectInStartFunction")
 {
     // newIndirectInDestructor's twin: the thread joins the start function's task, which resolved once the
-    // function returned, so the thread runs on a later tick and ends the task rather than trap
-    // TaskUnresolved.
+    // function returned, so the thread runs on a later tick and ends the task.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto harness = Harness { componentOfText(startRunning(
@@ -1927,14 +1926,15 @@ namespace
 
 TEST_CASE("AsyncBuiltins.lastThreadLeavesItsTaskResolved")
 {
-    // definitions.py's unregister_thread: a task's last thread may not leave it unresolved.
+    // A task's last thread leaves it resolved, or unresolved for good (component-model 9ff90fd), which the
+    // host waiting for it sees as a deadlock.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto resolving = Harness { componentOfText(leavingItsTaskToAThread("(call $task.return (i32.const 7))")),
                                threadingOptions(engine) };
     CHECK(u32Result(call(*resolving.store, resolving.instance(), "f")) == 7);
     auto leaving = Harness { componentOfText(leavingItsTaskToAThread("")), threadingOptions(engine) };
-    CHECK(trapCodeOf(call(*leaving.store, leaving.instance(), "f")) == TrapCode::TaskUnresolved);
+    CHECK(trapCodeOf(call(*leaving.store, leaving.instance(), "f")) == TrapCode::Deadlock);
 }
 
 TEST_CASE("AsyncBuiltins.threadInAStoreItsCallerLockedDownTraps")

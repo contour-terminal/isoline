@@ -990,6 +990,14 @@ traps partway differs: the chunks before the trap are already written, and their
 reader's table, where the reference has written nothing. The store locks down on the trap, so no guest
 code sees the difference; only an embedder that reads guest memory afterwards could.
 
+### `thread.new-indirect` never returns -1
+
+The pinned definitions.py (`canon_thread_new_indirect`, component-model 38db7ee) lets a host return -1 from
+`thread.new-indirect` nondeterministically, outside the deterministic profile, in case of resource
+exhaustion. Isoline never does: a new thread past the instance's room traps, in every execution mode, so a
+guest that would have handled the -1 traps instead. The deterministic profile never returns -1 either, and
+no assertion of the suites reaches it.
+
 ### Annotations beyond the reference
 
 The reference interpreter's `@name` handler (`interpreter/custom/handler_name.ml` at `wg-3.0`) names

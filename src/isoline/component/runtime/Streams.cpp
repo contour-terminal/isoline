@@ -392,16 +392,15 @@ std::expected<std::unique_ptr<GuestBuffer>, canonical::Trap> makeGuestBuffer(Com
         auto const& layout = (*site.side.layouts)[*type.element];
         auto const pointerType = site.options->pointer;
         elementBytes = canonical::elementSize(layout, pointerType);
-        if (length > 0)
-        {
-            auto memory = memoryAt(store, site);
-            if (auto inRange = canonical::checkRange(pointer,
-                                                     length * elementBytes,
-                                                     canonical::elementAlignment(layout, pointerType),
-                                                     memory.size());
-                !inRange)
-                return std::unexpected { std::move(inRange.error()) };
-        }
+        // definitions.py's GuestBuffer: a typed buffer's pointer is aligned and in bounds, a zero-length
+        // one's too (component-model 36b9b95).
+        auto memory = memoryAt(store, site);
+        if (auto inRange = canonical::checkRange(pointer,
+                                                 length * elementBytes,
+                                                 canonical::elementAlignment(layout, pointerType),
+                                                 memory.size());
+            !inRange)
+            return std::unexpected { std::move(inRange.error()) };
     }
     auto const count = static_cast<uint32_t>(length);
     if (direction == CopyDirection::Write)
@@ -478,11 +477,12 @@ std::expected<void, canonical::Trap> End::copyLinked(std::unique_ptr<IElementBuf
         return {};
     }
     auto& theirs = *_other->_buffer;
+    // definitions.py's End.copy: a copy within one instance moves numbers only, a zero-length one too
+    // (component-model 36b9b95).
+    if (_owner && _owner == _other->_owner && !isNoneOrNumber(_type))
+        return std::unexpected { trapOf(TrapCode::IntraComponentNonNumeric) };
     if (buffer->remain() > 0 && theirs.remain() > 0)
     {
-        // definitions.py:966: a copy within one instance moves numbers only.
-        if (_owner && _owner == _other->_owner && !isNoneOrNumber(_type))
-            return std::unexpected { trapOf(TrapCode::IntraComponentNonNumeric) };
         auto const count = std::min(buffer->remain(), theirs.remain());
         auto* const from = dynamic_cast<IReadableBuffer*>(reading ? &theirs : buffer.get());
         auto* const to = dynamic_cast<IWritableBuffer*>(reading ? buffer.get() : &theirs);
