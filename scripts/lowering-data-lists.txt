@@ -151,8 +151,6 @@ arm64:PollCountdown
 arm64:PollStored
 arm64:PollStoredAtEntry
 arm64:Removed
-arm64:ReserveArray
-arm64:ReserveObject
 arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
@@ -160,7 +158,6 @@ arm64:ReturnCallReference
 arm64:StoreContext
 arm64:StoreLane
 arm64:Switch
-arm64:TestCast
 arm64:Throw
 arm64:ThrowReference
 arm64:Trap
@@ -200,8 +197,6 @@ x86_64:PollCountdown
 x86_64:PollStored
 x86_64:PollStoredAtEntry
 x86_64:Removed
-x86_64:ReserveArray
-x86_64:ReserveObject
 x86_64:Return
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect
@@ -212,7 +207,6 @@ x86_64:StoreContext
 x86_64:StoreLane
 x86_64:StoreLaneSse41
 x86_64:Switch
-x86_64:TestCast
 x86_64:Throw
 x86_64:ThrowReference
 x86_64:Trap

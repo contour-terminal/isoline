@@ -28,9 +28,12 @@
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/TypeId.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
 #include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::compiler::intermediate
@@ -134,6 +137,12 @@ enum class OperationContext : uint8_t
     /// No record: the memory's declared minimum in bytes (minimumBytesOf()), 0 where unknown, which a memory
     /// check's clamp form reads (memoryClampOf()).
     MemoryMinimum,
+    /// No record: the reference kind of the type the instruction's TypeIndex immediate names in the module's
+    /// type section (#540), a runtime::RefKind: Struct, Array or Func. What an allocation's word and a cast
+    /// to a defined type read of the module, which no operand or immediate holds.
+    TypeKind,
+    /// No record: that type's supertype depth, its declared supertypes (D11, supertypeDepthOf()).
+    TypeDepth,
 };
 
 /// The variable of an operation's meaning that holds the address @p context names, 64 bits: after the
@@ -919,6 +928,76 @@ template <std::size_t N>
     auto const bound = heapViewField(build, GcHeapViewField::Bound);
     auto const relative = meaning::zeroExtend(meaning::sub(meaning::extract(objectOffset, 31, 0), start), 64);
     return meaning::unsignedLess(bound, meaning::add(relative, reach));
+}
+
+/// What an allocation's inline fast path (reserve_object, reserve_array) gives and writes for an object of
+/// @p bytes (P20b, D5): where the GC heap view's bump pointer plus the bytes stays within its limit, the
+/// stored step countdown holds the steps they charge (⌈bytes / runtime::AllocationStepBytes⌉,
+/// runtime::stepsCharged()) and the interrupt flag is clear, the object's Ref word, its offset (the bump
+/// pointer) above the kind of its type (OperationContext::TypeKind) viewed by any, and the bump pointer
+/// advanced and the countdown less the steps are stored; elsewhere a null's word, 0, and both are stored as
+/// they were.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> reservationTerms(machine::MeaningBuilder<N>& build,
+                                                           machine::MeaningTerm<N> bytes)
+{
+    namespace meaning = machine::meaning;
+    static_assert(std::has_single_bit(runtime::AllocationStepBytes),
+                  "an allocation step's bytes are a shift");
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const view = wordAt(state, layoutOf(ExecutionStateField::GcHeap).offset);
+    auto const bump = wordAt(view, layoutOf(GcHeapViewField::Bump).offset);
+    auto const end = meaning::add(bump, bytes);
+    auto const steps = wordAt(state, layoutOf(ExecutionStateField::StepsLeft).offset);
+    auto const charged = meaning::lshr(
+        meaning::add(bytes, build.constant(runtime::AllocationStepBytes - 1, 64)),
+        build.constant(static_cast<uint64_t>(std::countr_zero(runtime::AllocationStepBytes)), 64));
+    auto const flag = meaning::load(wordAt(state, layoutOf(ExecutionStateField::InterruptFlag).offset), 1);
+    auto const fits =
+        meaning::bitAnd(meaning::bitAnd(meaning::bitNot(meaning::unsignedLess(
+                                            wordAt(view, layoutOf(GcHeapViewField::Limit).offset), end)),
+                                        meaning::bitNot(meaning::unsignedLess(steps, charged))),
+                        meaning::equal(flag, build.constant(0, 8)));
+    auto const kind = meaning::bitOr(
+        build.variable(operationVariableOf(OperationContext::TypeKind), 64),
+        build.constant(uint64_t { std::to_underlying(binary::AbstractHeapType::Any) } << RefWordHeapKindShift,
+                       64));
+    auto const word = meaning::bitOr(meaning::shl(bump, build.constant(RefWordAddressShift, 64)), kind);
+    auto terms = operationTerms(meaning::ifThenElse(fits, word, build.constant(0, 64)));
+    terms = withEffect(
+        terms,
+        meaning::store(meaning::add(view, build.constant(layoutOf(GcHeapViewField::Bump).offset, 64)),
+                       meaning::ifThenElse(fits, end, bump)));
+    return withEffect(
+        terms,
+        meaning::store(
+            meaning::add(state, build.constant(layoutOf(ExecutionStateField::StepsLeft).offset, 64)),
+            meaning::ifThenElse(fits, meaning::sub(steps, charged), steps)));
+}
+
+/// The reference kinds a cast to the abstract heap @p heap passes, bit k for runtime::RefKind k, a null's
+/// where @p nullable: its hierarchy's top every non-null kind, a bottom none, a heap between them the kinds
+/// runtime::CastTable lists for it (D2). 0 for a defined heap, whose cast reads the referent's type.
+[[nodiscard]] constexpr uint64_t kindsPassingCastTo(binary::AbstractHeapType heap, bool nullable) noexcept
+{
+    auto const bitOf = [](runtime::RefKind kind) {
+        return uint64_t { 1 } << std::to_underlying(kind);
+    };
+    auto kinds = nullable ? bitOf(runtime::RefKind::Null) : uint64_t { 0 };
+    switch (validate::HeapTable[static_cast<std::size_t>(heap)].rank)
+    {
+        case validate::HeapRank::Top:
+            return kinds | (((bitOf(runtime::LastRefKind) << 1U) - 1U) & ~bitOf(runtime::RefKind::Null));
+        case validate::HeapRank::Abstract:
+            for (auto const& row: runtime::CastTable)
+                if (row.heap == heap)
+                    kinds |= bitOf(row.kind);
+            return kinds;
+        case validate::HeapRank::Bottom:
+        case validate::HeapRank::BelowAll:
+        case validate::HeapRank::Defined: break;
+    }
+    return kinds;
 }
 
 namespace detail

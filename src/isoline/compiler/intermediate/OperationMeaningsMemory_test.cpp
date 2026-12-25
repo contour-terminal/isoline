@@ -2,6 +2,8 @@
 // The meanings of the atomic operations (#539, OperationMeaningsAtomic.def) and of the memory, table, global,
 // reference and heap operations (#540, OperationMeaningsMemory.def), held to what the runtime does: the value
 // each returns and the bytes each writes (#528's E7), on small memory images.
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -17,15 +19,20 @@
 
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/AtomicKernels.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 using isoline::binary::AtomicOperation;
 using isoline::compiler::intermediate::Extension;
@@ -629,8 +636,9 @@ TEST_CASE("OperationMeanings.memoryEffectsAgreeWithTheInterpreter")
 TEST_CASE("OperationMeanings.everyMemoryOperationHasAMeaning")
 {
     // Stage 6's operations (#540) but those whose lowering calls a stub (allocateStruct, allocateArray,
-    // bulkArray, copyArrayInline: their contracts are #541's), those a module's types decide (reserveObject's
-    // and reserveArray's kind and steps, testCast's display depth) and the vector accesses (stage 3's).
+    // bulkArray, copyArrayInline: their contracts are #541's) and the vector accesses (stage 3's). What a
+    // module's types decide (reserveObject's and reserveArray's kind, testCast's referent and display depth)
+    // their meanings read as OperationContext::TypeKind and ::TypeDepth.
     for (auto const operation: { Operation::Load,
                                  Operation::Store,
                                  Operation::MemoryBase,
@@ -653,18 +661,237 @@ TEST_CASE("OperationMeanings.everyMemoryOperationHasAMeaning")
                                  Operation::RefEq,
                                  Operation::RefI31,
                                  Operation::I31Get,
-                                 Operation::ConvertView })
+                                 Operation::ConvertView,
+                                 Operation::ReserveObject,
+                                 Operation::ReserveArray,
+                                 Operation::TestCast })
     {
         CAPTURE(isoline::compiler::intermediate::nameOf(operation));
         auto const row = meaningOf(operation);
         REQUIRE(row.has_value());
         CHECK(row->order == MemoryOrder::Plain);
-        // What writes memory states its writes; a write barrier (BarrierKind::None's) writes nothing.
-        auto const writes = isoline::compiler::intermediate::effectOf(operation)
-                            == isoline::compiler::intermediate::Effect::WritesMemory;
+        // What writes memory states its writes; a write barrier (BarrierKind::None's) writes nothing; an
+        // allocation's fast path, a Poll, writes the heap's bump pointer and the stored countdown.
+        auto const reserves = operation == Operation::ReserveObject || operation == Operation::ReserveArray;
+        auto const writes = reserves
+                            || isoline::compiler::intermediate::effectOf(operation)
+                                   == isoline::compiler::intermediate::Effect::WritesMemory;
         CHECK(row->effects.empty() == (!writes || operation == Operation::WriteBarrier));
     }
     auto const barrier = rowOf(Operation::WriteBarrier);
     CHECK_FALSE(barrier.result.has_value());
     CHECK_FALSE(barrier.trapsWhen.has_value());
+}
+
+TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
+{
+    // reserve_object and reserve_array (#540): the object's word, the bump pointer and the countdown as the
+    // runtime's allocation charges them (runtime::stepsCharged(), D5), where the heap's room, the countdown
+    // and the interrupt flag allow it, and nothing moved elsewhere; test_cast: an abstract heap's kinds as
+    // runtime::CastTable and the lowering's kindsAcceptedBy() name them, a defined type's by the referent's
+    // supertype display (D11), its header's reach held to the heap's bound.
+    using isoline::binary::AbstractHeapType;
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::GcHeapViewField;
+    using isoline::compiler::InstanceContextField;
+    using isoline::compiler::layoutOf;
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    using isoline::runtime::wordOf;
+    constexpr auto FlagAt = std::size_t { 6400 };      // the interrupt flag
+    constexpr auto DisplaysAt = std::size_t { 6464 };  // the display entries, by TypeId
+    constexpr auto AncestorsAt = std::size_t { 6592 }; // their ancestors, four TypeIds each
+    constexpr auto RowsAt = std::size_t { 6720 };      // the store's dispatch rows
+    constexpr auto TypeIdsAt = std::size_t { 2560 };   // the instance's TypeIds, by type index
+    constexpr auto HeapAt = std::size_t { 7168 };      // the GC heap's base
+    auto records = Records {};
+    records.put(StateAt + layoutOf(ExecutionStateField::GcHeap).offset, HeapViewAt);
+    records.put(StateAt + layoutOf(ExecutionStateField::InterruptFlag).offset, FlagAt);
+    records.put(FlagAt, 0, 1);
+    auto variables = contextVariables();
+
+    SECTION("reserve_object and reserve_array")
+    {
+        constexpr auto Bump = uint64_t { 0x200 };
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Bump).offset, Bump);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Limit).offset, 0x260);
+        records.put(StateAt + layoutOf(ExecutionStateField::StepsLeft).offset, 100);
+        auto const bumpAfter = [&](Records const& written) {
+            return written.get(HeapViewAt + layoutOf(GcHeapViewField::Bump).offset);
+        };
+        auto const stepsAfter = [&](Records const& written) {
+            return written.get(StateAt + layoutOf(ExecutionStateField::StepsLeft).offset);
+        };
+        struct Case
+        {
+            Operation operation;
+            RefKind kind;
+            uint64_t bytes;
+        };
+        for (auto const& each: { Case { Operation::ReserveObject, RefKind::Struct, 24 },
+                                 Case { Operation::ReserveObject, RefKind::Array, 0x60 },
+                                 Case { Operation::ReserveArray, RefKind::Array, 40 },
+                                 Case { Operation::ReserveArray, RefKind::Array, 0x61 } })
+        {
+            CAPTURE(std::to_underlying(each.kind), each.bytes);
+            auto const row = rowOf(each.operation);
+            variables[operationVariableOf(OperationContext::TypeKind)] = word(std::to_underlying(each.kind));
+            variables[operationVariableOf(ImmediateField::Bytes)] = word(each.bytes);
+            variables[operationVariableOf(0)] = word(each.bytes);
+            auto const fits = Bump + each.bytes <= 0x260;
+            auto const steps =
+                isoline::runtime::stepsCharged(isoline::runtime::StepCharge::PerAllocationUnit, each.bytes);
+            auto const expected = fits ? wordOf(Ref { .kind = each.kind,
+                                                      .heap = { .kind = AbstractHeapType::Any },
+                                                      .address = static_cast<uint32_t>(Bump) })
+                                       : 0;
+            CHECK(resultOn(row, variables, records) == word(expected));
+            auto const written = writtenOn(row, variables, records);
+            CHECK(bumpAfter(written) == (fits ? Bump + each.bytes : Bump));
+            CHECK(stepsAfter(written) == (fits ? 100 - steps : 100));
+            // Steps short of the charge, or an interrupt flagged: no object, nothing moved.
+            auto starved = records;
+            starved.put(StateAt + layoutOf(ExecutionStateField::StepsLeft).offset, steps - 1);
+            CHECK(resultOn(row, variables, starved) == word(0));
+            CHECK(stepsAfter(writtenOn(row, variables, starved)) == steps - 1);
+            auto interrupted = records;
+            interrupted.put(FlagAt, 1, 1);
+            CHECK(resultOn(row, variables, interrupted) == word(0));
+            CHECK(bumpAfter(writtenOn(row, variables, interrupted)) == Bump);
+        }
+    }
+
+    SECTION("test_cast to an abstract heap")
+    {
+        auto const row = rowOf(Operation::TestCast);
+        for (auto const& heap: isoline::validate::HeapTable)
+        {
+            if (heap.rank == isoline::validate::HeapRank::Defined)
+                continue;
+            variables[operationVariableOf(ImmediateField::CastHeap)] = word(std::to_underlying(heap.kind));
+            for (auto const nullable: { isoline::binary::Nullable::No, isoline::binary::Nullable::Yes })
+            {
+                variables[operationVariableOf(ImmediateField::Nullable)] = word(std::to_underlying(nullable));
+                auto const accepted = isoline::compiler::kindsAcceptedBy(heap.kind, nullable);
+                for (auto const kind:
+                     std::views::iota(0U, std::to_underlying(isoline::runtime::LastRefKind) + 1U))
+                {
+                    CAPTURE(std::to_underlying(heap.kind), std::to_underlying(nullable), kind);
+                    variables[operationVariableOf(1)] = word((uint64_t { 0x30 } << 32U) | kind);
+                    auto const passes = ((accepted >> kind) & 1U) != 0;
+                    CHECK(resultOn(row, variables, records) == bitsOf(passes ? 1 : 0, 32));
+                    CHECK(evaluate(row.nodes, *row.trapsWhen, variables, records.bytes) == bitsOf(0, 1));
+                    // An abstract heap between the top and the bottom passes what runtime::CastTable lists.
+                    if (heap.rank == isoline::validate::HeapRank::Abstract && kind != 0)
+                        CHECK(passes
+                              == std::ranges::any_of(isoline::runtime::CastTable, [&](auto const& cast) {
+                                     return cast.heap == heap.kind && std::to_underlying(cast.kind) == kind;
+                                 }));
+                }
+            }
+        }
+    }
+
+    SECTION("test_cast to a defined type")
+    {
+        // TypeIds 1 (A), 2 (B, declared below A), 3 (C, an array type) and 4 (F, a function type), at type
+        // indices 0 to 3; 0 is the zero word's, which no type has.
+        struct Type
+        {
+            uint32_t id;
+            RefKind kind;
+            std::vector<uint32_t> ancestors;
+        };
+        auto const types = std::array { Type { 0, RefKind::Null, { 0 } },
+                                        Type { 1, RefKind::Struct, { 1 } },
+                                        Type { 2, RefKind::Struct, { 1, 2 } },
+                                        Type { 3, RefKind::Array, { 3 } },
+                                        Type { 4, RefKind::Func, { 4 } } };
+        records.put(ContextAt + layoutOf(InstanceContextField::TypeIds).offset, TypeIdsAt);
+        for (auto const& type: types)
+        {
+            auto const ancestors = AncestorsAt + (type.id * 16U);
+            for (auto const [depth, ancestor]: core::views::enumerate(type.ancestors))
+                records.put(ancestors + (depth * sizeof(isoline::runtime::TypeId)), ancestor, 4);
+            auto const entry = DisplaysAt + (type.id * sizeof(isoline::runtime::DisplayEntry));
+            records.put(entry + layoutOf(isoline::compiler::DisplayEntryField::Ancestors).offset, ancestors);
+            records.put(entry + layoutOf(isoline::compiler::DisplayEntryField::Depth).offset,
+                        type.ancestors.size() - 1,
+                        4);
+            if (type.id != 0)
+                records.put(TypeIdsAt + ((type.id - 1) * sizeof(isoline::runtime::TypeId)), type.id, 4);
+        }
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Displays).offset, DisplaysAt);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Zero).offset, 0);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::ActiveHalfStart).offset, 0x10, 4);
+        records.put(HeapViewAt + layoutOf(GcHeapViewField::Bound).offset, 0x100);
+        records.put(StateAt + layoutOf(ExecutionStateField::DispatchRows).offset, RowsAt);
+        // A struct of B at heap offset 0x20, an array of C at 0x40, a struct of A past the bound at 0x200,
+        // and function 1 of F.
+        records.put(HeapAt + 0x20 + isoline::garbagecollection::ObjectTypeIdOffset, 2, 4);
+        records.put(HeapAt + 0x40 + isoline::garbagecollection::ObjectTypeIdOffset, 3, 4);
+        records.put(HeapAt + 0x200 + isoline::garbagecollection::ObjectTypeIdOffset, 1, 4);
+        records.put(RowsAt + sizeof(isoline::runtime::FunctionDispatch)
+                        + layoutOf(isoline::compiler::FunctionDispatchField::TypeId).offset,
+                    4,
+                    4);
+        struct Referent
+        {
+            uint64_t word;
+            uint32_t id; ///< Its TypeId; 0 for none.
+            bool beyondBound = false;
+        };
+        auto const referents = std::array {
+            Referent { wordOf(Ref { .kind = RefKind::Struct,
+                                    .heap = { .kind = AbstractHeapType::Any },
+                                    .address = 0x20 }),
+                       2 },
+            Referent { wordOf(Ref { .kind = RefKind::Array,
+                                    .heap = { .kind = AbstractHeapType::Any },
+                                    .address = 0x40 }),
+                       3 },
+            Referent { wordOf(Ref {
+                           .kind = RefKind::Func, .heap = { .kind = AbstractHeapType::Func }, .address = 1 }),
+                       4 },
+            Referent {
+                wordOf(Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeapType::Any }, .address = 5 }),
+                0 },
+            Referent { wordOf(Ref {
+                           .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None }, .address = 0 }),
+                       0 },
+            Referent { wordOf(Ref { .kind = RefKind::Struct,
+                                    .heap = { .kind = AbstractHeapType::Any },
+                                    .address = 0x200 }),
+                       1,
+                       true },
+        };
+        auto const row = rowOf(Operation::TestCast);
+        variables[operationVariableOf(0)] = word(HeapAt);
+        variables[operationVariableOf(ImmediateField::CastHeap)] =
+            word(std::to_underlying(AbstractHeapType::Concrete));
+        for (auto const& target: std::span(types).subspan(1))
+            for (auto const nullable: { isoline::binary::Nullable::No, isoline::binary::Nullable::Yes })
+                for (auto const& referent: referents)
+                {
+                    CAPTURE(target.id, std::to_underlying(nullable), referent.word);
+                    variables[operationVariableOf(ImmediateField::TypeIndex)] = word(target.id - 1);
+                    variables[operationVariableOf(ImmediateField::Nullable)] =
+                        word(std::to_underlying(nullable));
+                    variables[operationVariableOf(OperationContext::TypeKind)] =
+                        word(std::to_underlying(target.kind));
+                    variables[operationVariableOf(OperationContext::TypeDepth)] =
+                        word(target.ancestors.size() - 1);
+                    variables[operationVariableOf(1)] = word(referent.word);
+                    // The display check (runtime::isSubtypeByDisplay()): B is declared below A.
+                    auto const below = referent.id == target.id || (referent.id == 2 && target.id == 1);
+                    auto const isNull = (referent.word & 0xFFU) == 0;
+                    auto const passes = isNull ? nullable == isoline::binary::Nullable::Yes : below;
+                    CHECK(resultOn(row, variables, records) == bitsOf(passes ? 1 : 0, 32));
+                    // An object's header past the heap's bound traps HeapCorrupted, but under a function's
+                    // cast.
+                    auto const traps = referent.beyondBound && target.kind != RefKind::Func;
+                    CHECK(evaluate(row.nodes, *row.trapsWhen, variables, records.bytes)
+                          == bitsOf(traps ? 1 : 0, 1));
+                }
+    }
 }

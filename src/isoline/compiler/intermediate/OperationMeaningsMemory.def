@@ -227,3 +227,82 @@ ISOLINE_OPERATION_MEANING(ConvertView, 128, ([](auto& build) {
     auto const view = meaning::ifThenElse(refIsNull(reference), bottom, top);
     return operationTerms(meaning::bitOr(withoutView(reference), meaning::shl(view, build.constant(RefWordHeapKindShift, 64))));
 }))
+
+// reserve_object [type_index, bytes] and reserve_array(bytes) [type_index]: an allocation's inline fast path of
+// its bytes (reservationTerms()): the object's word where the heap's room, the stored step countdown and the
+// interrupt flag allow it, the kind of its type the module's type section's (OperationContext::TypeKind).
+ISOLINE_OPERATION_MEANING(ReserveObject, 96, ([](auto& build) {
+    return reservationTerms(build, build.variable(operationVariableOf(ImmediateField::Bytes), 64));
+}))
+ISOLINE_OPERATION_MEANING(ReserveArray, 96, ([](auto& build) {
+    return reservationTerms(build, build.variable(operationVariableOf(0), 64));
+}))
+
+// test_cast(base, reference) [cast_heap, type_index, nullable]: 1 where the reference is of the cast's type, else
+// 0 (D11). A null passes where the cast is nullable. To an abstract heap, by the reference's kind alone
+// (kindsPassingCastTo()). To a defined type, by the referent's TypeId where its kind keeps one, of the kind of the
+// target's type (OperationContext::TypeKind): an object's header at base + its heap offset, a function's dispatch
+// row (the store's rows, ExecutionStateField::DispatchRows, + its address rows of sizeof(FunctionDispatch)); any
+// other kind's the heap view's zero word, and it fails. It passes where the TypeId's display entry
+// (GcHeapViewField::Displays, 16 bytes a TypeId) is as deep as the target (OperationContext::TypeDepth) and its
+// ancestor at that depth is the target's TypeId (InstanceContextField::TypeIds). It traps HeapCorrupted where an
+// object's header passes the heap's bound (D12), which valid code never meets; the function row's Spectre clamp
+// (an address past the rows' capacity, which a store-issued address never is) is not stated here.
+ISOLINE_TRAPPING_OPERATION_MEANING(TestCast, 768, HeapCorrupted, ([](auto& build) {
+    auto const base = build.variable(operationVariableOf(0), 64);
+    auto const reference = build.variable(operationVariableOf(1), 64);
+    auto const heap = build.variable(operationVariableOf(ImmediateField::CastHeap), 64);
+    auto const nullable = meaning::equal(build.variable(operationVariableOf(ImmediateField::Nullable), 64),
+                                         build.constant(std::to_underlying(binary::Nullable::Yes), 64));
+    auto const kind = meaning::zeroExtend(meaning::extract(reference, 7, 0), 64);
+    auto const isKind = [&](runtime::RefKind candidate) {
+        return meaning::equal(kind, build.constant(std::to_underlying(candidate), 64));
+    };
+    // To an abstract heap: the kind's bit of the kinds it passes.
+    auto kinds = build.constant(0, 64);
+    for (auto const& row: validate::HeapTable)
+        if (row.rank != validate::HeapRank::Defined)
+            kinds = meaning::ifThenElse(meaning::equal(heap, build.constant(std::to_underlying(row.kind), 64)),
+                                        meaning::ifThenElse(nullable, build.constant(kindsPassingCastTo(row.kind, true), 64),
+                                                            build.constant(kindsPassingCastTo(row.kind, false), 64)),
+                                        kinds);
+    auto const abstractPasses = meaning::extract(meaning::lshr(kinds, kind), 0, 0);
+    // To a defined type: the referent's TypeId and its display.
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const view = wordAt(state, layoutOf(ExecutionStateField::GcHeap).offset);
+    auto const zero = meaning::add(view, build.constant(layoutOf(GcHeapViewField::Zero).offset, 64));
+    auto const toFunction = meaning::equal(build.variable(operationVariableOf(OperationContext::TypeKind), 64),
+                                           build.constant(std::to_underlying(runtime::RefKind::Func), 64));
+    auto const isObject = meaning::bitOr(isKind(runtime::RefKind::Struct), isKind(runtime::RefKind::Array));
+    auto const isFunction = isKind(runtime::RefKind::Func);
+    auto const address = refAddressOf(reference);
+    auto const row = meaning::add(wordAt(state, layoutOf(ExecutionStateField::DispatchRows).offset),
+                                  meaning::mul(address, build.constant(sizeof(runtime::FunctionDispatch), 64)));
+    auto const isReferent = meaning::ifThenElse(toFunction, isFunction, isObject);
+    auto const pointer = meaning::ifThenElse(
+        isReferent,
+        meaning::ifThenElse(toFunction, meaning::add(row, build.constant(layoutOf(FunctionDispatchField::TypeId).offset, 64)),
+                            meaning::add(meaning::add(base, address), build.constant(garbagecollection::ObjectTypeIdOffset, 64))),
+        zero);
+    auto const actual = meaning::zeroExtend(meaning::load(pointer, sizeof(runtime::TypeId)), 64);
+    auto const entry = meaning::add(wordAt(view, layoutOf(GcHeapViewField::Displays).offset),
+                                    meaning::mul(actual, build.constant(sizeof(runtime::DisplayEntry), 64)));
+    auto const depth = meaning::zeroExtend(fieldAt(entry, layoutOf(DisplayEntryField::Depth).offset, 4), 64);
+    auto const targetDepth = build.variable(operationVariableOf(OperationContext::TypeDepth), 64);
+    auto const deepEnough = meaning::bitNot(meaning::unsignedLess(depth, targetDepth));
+    auto const at = meaning::ifThenElse(deepEnough, targetDepth, build.constant(0, 64));
+    auto const ancestor = meaning::load(
+        meaning::add(wordAt(entry, layoutOf(DisplayEntryField::Ancestors).offset),
+                     meaning::mul(at, build.constant(sizeof(runtime::TypeId), 64))),
+        sizeof(runtime::TypeId));
+    auto const target = contextEntryOf(build, InstanceContextField::TypeIds, indexImmediate(build, ImmediateField::TypeIndex),
+                                       sizeof(runtime::TypeId));
+    auto const definedPasses = meaning::bitAnd(meaning::bitAnd(deepEnough, meaning::equal(ancestor, target)), isReferent);
+    auto const isDefined = meaning::equal(heap, build.constant(std::to_underlying(binary::AbstractHeapType::Concrete), 64));
+    auto const passes = meaning::ifThenElse(
+        isDefined, meaning::bitOr(definedPasses, meaning::bitAnd(nullable, isKind(runtime::RefKind::Null))), abstractPasses);
+    auto const corrupt = meaning::bitAnd(
+        meaning::bitAnd(isDefined, meaning::bitNot(toFunction)),
+        meaning::bitAnd(isObject, passesHeapBound(address, build.constant(garbagecollection::ObjectHeaderBytes, 64))));
+    return trappingTerms(truthOf(passes), corrupt);
+}))
