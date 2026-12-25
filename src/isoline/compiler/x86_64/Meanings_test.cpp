@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -575,4 +576,180 @@ TEST_CASE("X86_64Meanings.vectorAgreeWithTheCpu")
     }
     CAPTURE(skipped);
     CHECK(checked > 0);
+}
+
+namespace
+{
+
+/// Whether @p kind is a General memory operand's.
+bool isGeneralMemory(isoline::compiler::x86_64::OperandKind kind)
+{
+    using isoline::compiler::x86_64::OperandKind;
+    return kind == OperandKind::Memory8 || kind == OperandKind::Memory16 || kind == OperandKind::Memory32
+           || kind == OperandKind::Memory64;
+}
+
+/// Whether @p encoding is X86_64Meanings.memoryAgreeWithTheCpu's: a form with a General memory operand, every
+/// other operand implicit, a General register or an 8- or 32-bit immediate, none a vector.
+bool isGeneralMemoryForm(isoline::compiler::x86_64::EncodingRow const& encoding)
+{
+    using isoline::compiler::x86_64::OperandKind;
+    using isoline::compiler::x86_64::Placement;
+    auto const isTaken = [](auto const& slot) {
+        return slot.placement == Placement::Implicit || isGeneralMemory(slot.kind)
+               || isoline::compiler::x86_64::isRegisterKind(slot.kind) || slot.kind == OperandKind::Signed8
+               || slot.kind == OperandKind::Unsigned8 || slot.kind == OperandKind::Signed32
+               || slot.kind == OperandKind::Unsigned32;
+    };
+    return std::ranges::any_of(encoding.slots, [](auto const& slot) { return isGeneralMemory(slot.kind); })
+           && std::ranges::all_of(encoding.slots, isTaken)
+           && std::ranges::none_of(encoding.slots,
+                                   [](auto const& slot) { return slot.kind == OperandKind::Vector; });
+}
+
+/// Where X86_64Meanings.memoryAgreeWithTheCpu's memory operand points: 16 bytes into its buffer.
+constexpr auto MemoryAccessOffset = uint64_t { 16 };
+
+/// The operands of a memory form's sample, and the register its result goes to.
+struct MemoryOperands
+{
+    std::vector<MachineOperand> operands; ///< Its explicit operands, in order.
+    std::size_t destination = 0;          ///< The register place it writes: rax, unless it defines one.
+};
+
+/// @p encoding's explicit operands for one sample: its memory operand [rcx] at the access offset, its General
+/// registers rdx then rbx of @p input, an immediate drawn from @p state; each operand's value in @p
+/// variables.
+MemoryOperands boundMemoryOperands(isoline::compiler::x86_64::EncodingRow const& encoding,
+                                   MachineState const& input,
+                                   uint64_t& state,
+                                   std::array<BitVector, 32>& variables)
+{
+    using isoline::compiler::machine::MemoryOperand;
+    using isoline::compiler::machine::OperandRole;
+    using isoline::compiler::x86_64::OperandKind;
+    using isoline::compiler::x86_64::Placement;
+    constexpr auto AccessOffset = MemoryAccessOffset;
+    constexpr auto RegisterPlaces = std::array<std::size_t, 2> { 2, 3 };
+    constexpr auto Registers = std::array { Gpr::Rdx, Gpr::Rbx };
+    auto operands = std::vector<MachineOperand> {};
+    auto registers = std::size_t { 0 };
+    auto destination = std::size_t { 0 }; // rax, unless an explicit register is defined
+    auto position = std::size_t { 0 };
+    for (auto const& slot: encoding.slots)
+    {
+        if (slot.placement == Placement::Implicit)
+            continue;
+        if (isGeneralMemory(slot.kind))
+        {
+            variables[position] = BitVector { .low = AccessOffset, .width = 64 };
+            operands.emplace_back(MemoryOperand { .base = RegisterName::of(physical(Gpr::Rcx)) });
+        }
+        else if (isoline::compiler::x86_64::isRegisterKind(slot.kind))
+        {
+            auto const place = RegisterPlaces[registers];
+            if (slot.role != OperandRole::Use)
+                destination = place;
+            variables[position] = BitVector { .low = input.registers[place], .width = 64 };
+            operands.emplace_back(
+                RegisterOperand { .name = RegisterName::of(physical(Registers[registers])) });
+            ++registers;
+        }
+        else
+        {
+            auto const value = slot.kind == OperandKind::Signed8 || slot.kind == OperandKind::Unsigned8
+                                   ? static_cast<int64_t>(static_cast<int8_t>(splitMix(state)))
+                                   : static_cast<int64_t>(static_cast<int32_t>(splitMix(state)));
+            auto const taken = slot.kind == OperandKind::Unsigned32
+                                   ? static_cast<int64_t>(static_cast<uint32_t>(value))
+                                   : value;
+            variables[position] = BitVector { .low = static_cast<uint64_t>(taken), .width = 64 };
+            operands.emplace_back(Immediate { .value = taken });
+        }
+        ++position;
+    }
+    return { .operands = std::move(operands), .destination = destination };
+}
+
+} // namespace
+
+TEST_CASE("X86_64Meanings.memoryAgreeWithTheCpu")
+{
+    // Every form with a General memory operand and a meaning (the loads and stores, the lock-prefixed
+    // read-modify-writes, xadd, xchg and cmpxchg): its memory operand [rcx] 16 bytes into a buffer of random
+    // bytes, its General registers rdx then rbx, rax its implicit one; an immediate drawn at random. What it
+    // writes to its register (its explicit one it defines, else rax), the flags its meaning states, every
+    // other register and the buffer are compared with its meaning, the buffer its memory from address 0.
+    using isoline::compiler::machine::applyEffects;
+    if (isoline::HostArchitecture != Architecture::X64)
+        SKIP("the code is x86-64's");
+    constexpr auto AccessOffset = MemoryAccessOffset;
+    constexpr auto MemoryPlace = std::size_t { 1 }; // rcx
+    auto state = uint64_t { 5390 };
+    auto checked = 0U;
+    for (auto const& row: isoline::compiler::x86_64::InstructionMeaningTable)
+    {
+        auto const& encoding =
+            isoline::compiler::x86_64::EncodingTable[static_cast<std::size_t>(row.mnemonic)];
+        if (!isGeneralMemoryForm(encoding))
+            continue;
+        CAPTURE(encoding.name);
+        auto const writesFlags =
+            std::ranges::any_of(row.flags, [](auto const& node) { return node.has_value(); });
+        auto failures = 0U;
+        for (auto const sample: std::views::iota(0U, 128U))
+        {
+            alignas(16) auto buffer = std::array<uint8_t, 64> {};
+            for (auto& byte: buffer)
+                byte = static_cast<uint8_t>(splitMix(state));
+            auto const before = buffer;
+            auto input = MachineState {};
+            input.registers = { splitMix(state), 0, splitMix(state), splitMix(state) };
+            // Half the samples make cmpxchg's rax the bytes it finds.
+            if (sample % 2 == 0)
+                std::memcpy(input.registers.data(), buffer.data() + AccessOffset, 8);
+            input.registers[MemoryPlace] =
+                static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(buffer.data() + AccessOffset));
+            input.flags = splitMix(state) & isoline::compiler::machine::testing::X64ArithmeticFlags;
+            auto variables = std::array<BitVector, 32> {};
+            for (auto const& [flag, bit]: FlagBits)
+                variables[flagVariableOf(flag)] = BitVector { .low = (input.flags >> bit) & 1U, .width = 1 };
+            variables[implicitVariableOf(Gpr::Rax)] = BitVector { .low = input.registers[0], .width = 64 };
+            auto const [operands, destination] = boundMemoryOperands(encoding, input, state, variables);
+            auto const output = executeOne(Architecture::X64, bytesOf(row.mnemonic, operands), input);
+            REQUIRE(output.has_value());
+            auto expected = input;
+            if (row.result)
+                expected.registers[destination] = evaluate(row.nodes, *row.result, variables, before).low;
+            auto comparedFlags =
+                writesFlags ? uint64_t { 0 } : isoline::compiler::machine::testing::X64ArithmeticFlags;
+            for (auto const [index, node]: core::views::enumerate(row.flags))
+            {
+                if (!node)
+                    continue;
+                auto const bit = FlagBits[static_cast<std::size_t>(index)].second;
+                comparedFlags |= uint64_t { 1 } << bit;
+                expected.flags = (expected.flags & ~(uint64_t { 1 } << bit))
+                                 | (evaluate(row.nodes, *node, variables, before).low << bit);
+            }
+            auto expectedBuffer = before;
+            applyEffects(row.nodes, row.effects, variables, expectedBuffer);
+            if ((output->registers != expected.registers
+                 || (output->flags & comparedFlags) != (expected.flags & comparedFlags)
+                 || buffer != expectedBuffer)
+                && failures++ < 3)
+            {
+                CAPTURE(sample,
+                        input.registers,
+                        output->registers,
+                        expected.registers,
+                        output->flags,
+                        expected.flags);
+                CHECK(false);
+            }
+        }
+        CHECK(failures == 0);
+        ++checked;
+    }
+    CHECK(checked >= 60);
 }

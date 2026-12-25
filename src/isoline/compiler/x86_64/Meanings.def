@@ -2197,3 +2197,461 @@ ISOLINE_X86_64_MEANING(Vcvttpd2udqRR, 40, ([](auto& build) {
     }));
 }))
 // clang-format on
+
+// The memory and atomic forms (#539, #540): a memory operand's variable is its effective address, 64 bits; a load
+// reads it, a store writes it (#528's E7), each little-endian. The register a form writes is its result, written as
+// its width writes it (writtenInto(): a 32-bit form zero-extends, an 8- or 16-bit one keeps the bits above). A lock
+// prefix, and xchg's implicit one, make the access SequentiallyConsistent; a read-modify-write sets the flags its
+// operation sets of the old bytes and the operand.
+// clang-format off
+ISOLINE_X86_64_MEANING(Mov64RM, 2, ([](auto& build) { return writing(meaning::load(operand(build, 1), 8)); }))
+ISOLINE_X86_64_MEANING(Mov32RM, 3, ([](auto& build) { return writing(meaning::zeroExtend(meaning::load(operand(build, 1), 4), 64)); }))
+ISOLINE_X86_64_MEANING(Mov64MR, 3, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::extract(operand(build, 1), 63, 0)));
+}))
+ISOLINE_X86_64_MEANING(Mov32MR, 3, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::extract(operand(build, 1), 31, 0)));
+}))
+ISOLINE_X86_64_MEANING(Mov16MR, 3, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::extract(operand(build, 1), 15, 0)));
+}))
+ISOLINE_X86_64_MEANING(Mov8MR, 3, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::extract(operand(build, 1), 7, 0)));
+}))
+ISOLINE_X86_64_MEANING(Mov64MI32, 4, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::signExtend(meaning::extract(operand(build, 1), 31, 0), 64)));
+}))
+ISOLINE_X86_64_MEANING(Mov32MI, 3, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::extract(operand(build, 1), 31, 0)));
+}))
+ISOLINE_X86_64_MEANING(Mov8MI, 3, ([](auto& build) {
+    return storing(meaning::store(operand(build, 0), meaning::extract(operand(build, 1), 7, 0)));
+}))
+ISOLINE_X86_64_MEANING(Movzx32M8, 4, ([](auto& build) { return writing(meaning::zeroExtend(meaning::zeroExtend(meaning::load(operand(build, 1), 1), 32), 64)); }))
+ISOLINE_X86_64_MEANING(Movzx32M16, 4, ([](auto& build) { return writing(meaning::zeroExtend(meaning::zeroExtend(meaning::load(operand(build, 1), 2), 32), 64)); }))
+ISOLINE_X86_64_MEANING(Movsx32M8, 4, ([](auto& build) { return writing(meaning::zeroExtend(meaning::signExtend(meaning::load(operand(build, 1), 1), 32), 64)); }))
+ISOLINE_X86_64_MEANING(Movsx64M8, 4, ([](auto& build) { return writing(meaning::signExtend(meaning::load(operand(build, 1), 1), 64)); }))
+ISOLINE_X86_64_MEANING(Movsx32M16, 4, ([](auto& build) { return writing(meaning::zeroExtend(meaning::signExtend(meaning::load(operand(build, 1), 2), 32), 64)); }))
+ISOLINE_X86_64_MEANING(Movsx64M16, 4, ([](auto& build) { return writing(meaning::signExtend(meaning::load(operand(build, 1), 2), 64)); }))
+ISOLINE_X86_64_MEANING(Movsxd64M32, 4, ([](auto& build) { return writing(meaning::signExtend(meaning::load(operand(build, 1), 4), 64)); }))
+// lock xadd [m], r: the old bytes into r, their sum with r's low bytes into [m], and add's flags.
+ISOLINE_X86_64_MEANING(Xadd64MR, 48, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const old = meaning::load(address, 8);
+    auto const flags = additionOf(old, meaning::extract(reg, 63, 0));
+    auto const terms = writingAndSetting(writtenInto(reg, old), flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Xadd32MR, 48, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const old = meaning::load(address, 4);
+    auto const flags = additionOf(old, meaning::extract(reg, 31, 0));
+    auto const terms = writingAndSetting(writtenInto(reg, old), flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Xadd16MR, 48, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const old = meaning::load(address, 2);
+    auto const flags = additionOf(old, meaning::extract(reg, 15, 0));
+    auto const terms = writingAndSetting(writtenInto(reg, old), flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Xadd8MR, 48, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const old = meaning::load(address, 1);
+    auto const flags = additionOf(old, meaning::extract(reg, 7, 0));
+    auto const terms = writingAndSetting(writtenInto(reg, old), flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+// lock cmpxchg [m], r: rax's low bytes compared with the old ones (cmp's flags); equal, r's low bytes into [m],
+// else the old bytes into rax. Its result is rax's.
+ISOLINE_X86_64_MEANING(Cmpxchg64MR, 64, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const rax = build.variable(implicitVariableOf(Gpr::Rax), 64);
+    auto const old = meaning::load(address, 8);
+    auto const flags = subtractionOf(meaning::extract(rax, 63, 0), old);
+    auto const terms = writingAndSetting(meaning::ifThenElse(flags.zero, rax, writtenInto(rax, old)), flags);
+    return ordered(withStore(terms, meaning::storeWhen(flags.zero, address, meaning::extract(operand(build, 1), 63, 0))),
+                   machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Cmpxchg32MR, 64, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const rax = build.variable(implicitVariableOf(Gpr::Rax), 64);
+    auto const old = meaning::load(address, 4);
+    auto const flags = subtractionOf(meaning::extract(rax, 31, 0), old);
+    auto const terms = writingAndSetting(meaning::ifThenElse(flags.zero, rax, writtenInto(rax, old)), flags);
+    return ordered(withStore(terms, meaning::storeWhen(flags.zero, address, meaning::extract(operand(build, 1), 31, 0))),
+                   machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Cmpxchg16MR, 64, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const rax = build.variable(implicitVariableOf(Gpr::Rax), 64);
+    auto const old = meaning::load(address, 2);
+    auto const flags = subtractionOf(meaning::extract(rax, 15, 0), old);
+    auto const terms = writingAndSetting(meaning::ifThenElse(flags.zero, rax, writtenInto(rax, old)), flags);
+    return ordered(withStore(terms, meaning::storeWhen(flags.zero, address, meaning::extract(operand(build, 1), 15, 0))),
+                   machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Cmpxchg8MR, 64, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const rax = build.variable(implicitVariableOf(Gpr::Rax), 64);
+    auto const old = meaning::load(address, 1);
+    auto const flags = subtractionOf(meaning::extract(rax, 7, 0), old);
+    auto const terms = writingAndSetting(meaning::ifThenElse(flags.zero, rax, writtenInto(rax, old)), flags);
+    return ordered(withStore(terms, meaning::storeWhen(flags.zero, address, meaning::extract(operand(build, 1), 7, 0))),
+                   machine::MemoryOrder::SequentiallyConsistent);
+}))
+// xchg [m], r: the old bytes into r, r's low bytes into [m]; its lock is implicit.
+ISOLINE_X86_64_MEANING(Xchg64MR, 8, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const terms = writing(writtenInto(reg, meaning::load(address, 8)));
+    return ordered(withStore(terms, meaning::store(address, meaning::extract(reg, 63, 0))), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Xchg32MR, 8, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const terms = writing(writtenInto(reg, meaning::load(address, 4)));
+    return ordered(withStore(terms, meaning::store(address, meaning::extract(reg, 31, 0))), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Xchg16MR, 8, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const terms = writing(writtenInto(reg, meaning::load(address, 2)));
+    return ordered(withStore(terms, meaning::store(address, meaning::extract(reg, 15, 0))), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(Xchg8MR, 8, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const reg = operand(build, 1);
+    auto const terms = writing(writtenInto(reg, meaning::load(address, 1)));
+    return ordered(withStore(terms, meaning::store(address, meaning::extract(reg, 7, 0))), machine::MemoryOrder::SequentiallyConsistent);
+}))
+// lock <op> [m], r|imm: the old bytes and the operand's low bytes (an immediate's sign-extended value) under the
+// operation, written back, and its flags; no register written.
+ISOLINE_X86_64_MEANING(LockAdd64MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd32MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd16MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd8MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd64MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd32MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd16MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAdd8MI, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = additionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub64MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub32MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub16MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub8MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub64MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub32MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub16MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockSub8MI, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = subtractionOf(old, value);
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd64MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd32MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd16MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd8MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd64MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd32MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd16MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockAnd8MI, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = logicalOf(meaning::bitAnd(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr64MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr32MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr16MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr8MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr64MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr32MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr16MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockOr8MI, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = logicalOf(meaning::bitOr(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor64MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor32MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor16MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor8MR, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor64MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 8);
+    auto const value = meaning::extract(operand(build, 1), 63, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor32MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 4);
+    auto const value = meaning::extract(operand(build, 1), 31, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor16MI8, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 2);
+    auto const value = meaning::extract(operand(build, 1), 15, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+ISOLINE_X86_64_MEANING(LockXor8MI, 40, ([](auto& build) {
+    auto const address = operand(build, 0);
+    auto const old = meaning::load(address, 1);
+    auto const value = meaning::extract(operand(build, 1), 7, 0);
+    auto const flags = logicalOf(meaning::bitXor(old, value));
+    auto const terms = flagsOnly(flags);
+    return ordered(withStore(terms, meaning::store(address, flags.result)), machine::MemoryOrder::SequentiallyConsistent);
+}))
+// mfence: no access of its own, sequentially consistent.
+ISOLINE_X86_64_MEANING(Mfence, 1, ([](auto& build) { return fencing(build, machine::MemoryOrder::SequentiallyConsistent); }))
+// clang-format on

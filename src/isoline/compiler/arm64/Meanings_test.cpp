@@ -6,13 +6,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/HostArchitecture.hpp>
@@ -200,6 +203,135 @@ std::vector<uint8_t> bytesOf(Mnemonic mnemonic, std::span<MachineOperand const> 
     return { buffer.bytes().begin(), buffer.bytes().end() };
 }
 
+/// Whether @p row is Arm64Meanings.vectorAgreeWithTheCpu's: a form of a SIMD and floating-point register,
+/// every operand a register, an immediate or a condition, whose meaning applies no kernel.
+bool isVectorRegisterForm(isoline::compiler::arm64::InstructionMeaning const& row)
+{
+    using isoline::compiler::arm64::OperandRole;
+    auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
+    auto const isRegisterOrImmediate = [](auto const& slot) {
+        return slot.role == OperandRole::Float || slot.role == OperandRole::GeneralOrZero
+               || slot.role == OperandRole::Immediate || slot.role == OperandRole::Condition;
+    };
+    return std::ranges::any_of(encoding.slots,
+                               [](auto const& slot) { return slot.role == OperandRole::Float; })
+           && std::ranges::all_of(encoding.slots, isRegisterOrImmediate)
+           && std::ranges::all_of(row.nodes, [](auto const& node) {
+                  return isoline::compiler::machine::evaluateInterprets(node.op);
+              });
+}
+
+/// One sample of a vector form: its code, its meaning's variables and where it writes its result.
+struct VectorSample
+{
+    std::vector<uint8_t> bytes;                            ///< Its encoding; empty if none took.
+    std::array<BitVector, InstructionVariables> variables; ///< Its operands' values.
+    /// Where it writes its result: v<n> (Float) or x<n> (GeneralOrZero).
+    std::optional<std::pair<isoline::compiler::arm64::OperandRole, std::size_t>> destination;
+};
+
+/// @p row's form encoded with the registers of @p input (Float ones v0 …, General ones x0 …) and immediates
+/// drawn from @p state until the encoder takes them (a shift's range, a lane's, ext's index).
+VectorSample encodedVectorSample(isoline::compiler::arm64::InstructionMeaning const& row,
+                                 MachineState const& input,
+                                 uint64_t& state)
+{
+    using isoline::compiler::arm64::OperandRole;
+    auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
+    auto bytes = std::vector<uint8_t> {};
+    auto variables = std::array<BitVector, InstructionVariables> {};
+    auto destination = std::optional<std::pair<OperandRole, std::size_t>> {};
+    for (auto const attempt: std::views::iota(0U, 512U))
+    {
+        auto operands = std::vector<MachineOperand> {};
+        auto floats = std::size_t { 0 };
+        auto generals = std::size_t { 0 };
+        destination.reset();
+        for (auto const [index, slot]: core::views::enumerate(encoding.slots))
+        {
+            auto const position = static_cast<std::size_t>(index);
+            if (slot.role == OperandRole::Float)
+            {
+                destination = destination.value_or(std::pair { slot.role, floats });
+                variables[position] = BitVector { .low = input.vectors[floats][0],
+                                                  .high = input.vectors[floats][1],
+                                                  .width = 128 };
+                // A table of two registers reads the next one too, unnamed: the meaning's operand
+                // after the explicit ones (TblTwoRegisters).
+                if (slot.view == isoline::compiler::arm64::RegisterView::TableOfTwo)
+                    variables[encoding.slots.size()] = BitVector { .low = input.vectors[floats + 1][0],
+                                                                   .high = input.vectors[floats + 1][1],
+                                                                   .width = 128 };
+                operands.emplace_back(
+                    RegisterOperand { .name = RegisterName::of(physical(
+                                          static_cast<isoline::compiler::arm64::FloatRegister>(floats))) });
+                ++floats;
+                continue;
+            }
+            if (slot.role == OperandRole::GeneralOrZero)
+            {
+                destination = destination.value_or(std::pair { slot.role, generals });
+                variables[position] = BitVector { .low = input.registers[generals], .width = 64 };
+                operands.emplace_back(RegisterOperand {
+                    .name = RegisterName::of(physical(static_cast<GeneralRegister>(generals))) });
+                ++generals;
+                continue;
+            }
+            auto const value = static_cast<int64_t>(splitMix(state) % (attempt < 256 ? 17U : 65U));
+            variables[position] = BitVector { .low = static_cast<uint64_t>(value), .width = 64 };
+            operands.emplace_back(Immediate { .value = value });
+        }
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto buffer = CodeBuffer { memory };
+        if (isoline::compiler::arm64::encode(row.mnemonic, operands, EncodeLabels {}, buffer).has_value())
+        {
+            bytes.assign(buffer.bytes().begin(), buffer.bytes().end());
+            break;
+        }
+    }
+    return { .bytes = std::move(bytes), .variables = variables, .destination = destination };
+}
+
+/// Whether @p row is Arm64Meanings.memoryAgreeWithTheCpu's: a form with a memory operand, but the pairs (ldp,
+/// stp: the frame's, #541) and the literal load.
+bool isMemoryForm(isoline::compiler::arm64::InstructionMeaning const& row)
+{
+    using isoline::compiler::arm64::Field;
+    using isoline::compiler::arm64::OperandRole;
+    auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
+    auto const memorySlot =
+        std::ranges::find(encoding.slots, OperandRole::Memory, &isoline::compiler::arm64::OperandSlot::role);
+    return memorySlot != encoding.slots.end()
+           && std::ranges::none_of(encoding.fields,
+                                   [](auto const& use) { return use.field == Field::SecondTransfer; })
+           && row.mnemonic != Mnemonic::LdrQPageOffset;
+}
+
+/// @return The fields @p row's operands encode into, in operand order.
+std::vector<isoline::compiler::arm64::Field> operandFieldsOf(
+    isoline::compiler::arm64::InstructionMeaning const& row)
+{
+    auto fields = std::vector<isoline::compiler::arm64::Field> {};
+    for (auto const& use: isoline::compiler::arm64::encodingRow(row.mnemonic).fields)
+        if (use.binding == isoline::compiler::arm64::FieldBinding::Operand)
+            fields.push_back(use.field);
+    return fields;
+}
+
+/// @return The operand a memory form @p row writes its result to: stlxr's status, casal's comparand, a load's
+/// or an LSE form's transfer register; none for a form without a result.
+std::optional<std::size_t> memoryDestinationOf(isoline::compiler::arm64::InstructionMeaning const& row)
+{
+    using isoline::compiler::arm64::Field;
+    if (!row.result.has_value())
+        return std::nullopt;
+    auto const fields = operandFieldsOf(row);
+    for (auto const wanted: { Field::Status, Field::Comparand, Field::Transfer })
+        if (auto const found = std::ranges::find(fields, wanted); found != fields.end())
+            return static_cast<std::size_t>(found - fields.begin());
+    return std::nullopt;
+}
+
 } // namespace
 
 TEST_CASE("Arm64Meanings.agreeWithTheCpu")
@@ -285,16 +417,7 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
     for (auto const& row: isoline::compiler::arm64::InstructionMeaningTable)
     {
         auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
-        auto const isRegisterOrImmediate = [](auto const& slot) {
-            return slot.role == OperandRole::Float || slot.role == OperandRole::GeneralOrZero
-                   || slot.role == OperandRole::Immediate || slot.role == OperandRole::Condition;
-        };
-        if (std::ranges::none_of(encoding.slots,
-                                 [](auto const& slot) { return slot.role == OperandRole::Float; })
-            || !std::ranges::all_of(encoding.slots, isRegisterOrImmediate)
-            || !std::ranges::all_of(row.nodes, [](auto const& node) {
-                   return isoline::compiler::machine::evaluateInterprets(node.op);
-               }))
+        if (!isVectorRegisterForm(row))
             continue;
         CAPTURE(encoding.name);
         auto failures = 0U;
@@ -308,59 +431,7 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
             }
             input.registers = { splitMix(state), splitMix(state), splitMix(state), splitMix(state) };
             input.flags = (splitMix(state) & 0xFU) << 28U;
-            auto bytes = std::vector<uint8_t> {};
-            auto variables = std::array<BitVector, InstructionVariables> {};
-            auto destination = std::optional<std::pair<OperandRole, std::size_t>> {};
-            for (auto const attempt: std::views::iota(0U, 512U))
-            {
-                auto operands = std::vector<MachineOperand> {};
-                auto floats = std::size_t { 0 };
-                auto generals = std::size_t { 0 };
-                destination.reset();
-                for (auto const [index, slot]: core::views::enumerate(encoding.slots))
-                {
-                    auto const position = static_cast<std::size_t>(index);
-                    if (slot.role == OperandRole::Float)
-                    {
-                        destination = destination.value_or(std::pair { slot.role, floats });
-                        variables[position] = BitVector { .low = input.vectors[floats][0],
-                                                          .high = input.vectors[floats][1],
-                                                          .width = 128 };
-                        // A table of two registers reads the next one too, unnamed: the meaning's operand
-                        // after the explicit ones (TblTwoRegisters).
-                        if (slot.view == isoline::compiler::arm64::RegisterView::TableOfTwo)
-                            variables[encoding.slots.size()] =
-                                BitVector { .low = input.vectors[floats + 1][0],
-                                            .high = input.vectors[floats + 1][1],
-                                            .width = 128 };
-                        operands.emplace_back(RegisterOperand {
-                            .name = RegisterName::of(
-                                physical(static_cast<isoline::compiler::arm64::FloatRegister>(floats))) });
-                        ++floats;
-                        continue;
-                    }
-                    if (slot.role == OperandRole::GeneralOrZero)
-                    {
-                        destination = destination.value_or(std::pair { slot.role, generals });
-                        variables[position] = BitVector { .low = input.registers[generals], .width = 64 };
-                        operands.emplace_back(RegisterOperand {
-                            .name = RegisterName::of(physical(static_cast<GeneralRegister>(generals))) });
-                        ++generals;
-                        continue;
-                    }
-                    auto const value = static_cast<int64_t>(splitMix(state) % (attempt < 256 ? 17U : 65U));
-                    variables[position] = BitVector { .low = static_cast<uint64_t>(value), .width = 64 };
-                    operands.emplace_back(Immediate { .value = value });
-                }
-                auto memory = std::pmr::monotonic_buffer_resource {};
-                auto buffer = CodeBuffer { memory };
-                if (isoline::compiler::arm64::encode(row.mnemonic, operands, EncodeLabels {}, buffer)
-                        .has_value())
-                {
-                    bytes.assign(buffer.bytes().begin(), buffer.bytes().end());
-                    break;
-                }
-            }
+            auto [bytes, variables, destination] = encodedVectorSample(row, input, state);
             REQUIRE_FALSE(bytes.empty());
             REQUIRE(destination.has_value());
             variables[FlagsVariable] = BitVector { .low = input.flags >> 28U, .width = 4 };
@@ -394,4 +465,119 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
         ++checked;
     }
     CHECK(checked > 130);
+}
+
+TEST_CASE("Arm64Meanings.memoryAgreeWithTheCpu")
+{
+    // Every form with a memory operand and a meaning but the pairs (ldp, stp: the frame's, #541) and the
+    // literal load: its memory operand [x1] (and [x1, x2] where the form takes an index, x2 0) 16 bytes into
+    // a buffer of random bytes, its General registers x0 then x3, its Float one v0. What it writes to its
+    // destination (a load's transfer register, stlxr's status, casal's comparand, an LSE form's transfer
+    // register), every other register and the buffer are compared with its meaning, the buffer its memory
+    // from address 0. stlxr runs with no reservation, so its monitor's verdict is 0.
+    using isoline::compiler::arm64::Field;
+    using isoline::compiler::arm64::FloatRegister;
+    using isoline::compiler::arm64::OperandRole;
+    using isoline::compiler::machine::applyEffects;
+    using isoline::compiler::machine::MemoryOperand;
+    if (isoline::HostArchitecture != Architecture::Arm64)
+        SKIP("the code is arm64's");
+    constexpr auto AccessOffset = uint64_t { 16 };
+    auto state = uint64_t { 5400 };
+    auto checked = 0U;
+    for (auto const& row: isoline::compiler::arm64::InstructionMeaningTable)
+    {
+        auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
+        if (!isMemoryForm(row))
+            continue;
+        CAPTURE(encoding.name);
+        auto const operandFields = operandFieldsOf(row);
+        auto const isIndexed = std::ranges::find(operandFields, Field::SecondSource) != operandFields.end()
+                               && encoding.slots.size() == 2;
+        auto const destination = memoryDestinationOf(row);
+        auto failures = 0U;
+        for (auto const sample: std::views::iota(0U, 64U))
+        {
+            alignas(16) auto buffer = std::array<uint8_t, 64> {};
+            for (auto& byte: buffer)
+                byte = static_cast<uint8_t>(splitMix(state));
+            // Half the samples make a compare-exchange's comparand the bytes it finds.
+            auto const before = buffer;
+            auto input = MachineState {};
+            input.registers = { splitMix(state), 0, 0, splitMix(state) };
+            if (sample % 2 == 0)
+                std::memcpy(input.registers.data(), buffer.data() + AccessOffset, 8);
+            input.registers[1] =
+                static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(buffer.data() + AccessOffset));
+            input.vectors[0] = { splitMix(state), splitMix(state) };
+            input.flags = (splitMix(state) & 0xFU) << 28U;
+            auto variables = std::array<BitVector, InstructionVariables + 1> {};
+            variables[FlagsVariable] = BitVector { .low = input.flags >> 28U, .width = 4 };
+            auto operands = std::vector<MachineOperand> {};
+            auto generals = std::array { std::size_t { 0 }, std::size_t { 3 } };
+            auto nextGeneral = std::size_t { 0 };
+            auto registerOf = std::vector<std::optional<std::size_t>> {};
+            for (auto const [index, slot]: core::views::enumerate(encoding.slots))
+            {
+                auto const position = static_cast<std::size_t>(index);
+                if (slot.role == OperandRole::Memory)
+                {
+                    variables[position] = BitVector { .low = AccessOffset, .width = 64 };
+                    auto memoryOperand =
+                        MemoryOperand { .base = RegisterName::of(physical(GeneralRegister::X1)) };
+                    if (isIndexed)
+                        memoryOperand.index = RegisterName::of(physical(GeneralRegister::X2));
+                    operands.emplace_back(memoryOperand);
+                    registerOf.emplace_back(std::nullopt);
+                    continue;
+                }
+                if (slot.role == OperandRole::Float)
+                {
+                    variables[position] =
+                        BitVector { .low = input.vectors[0][0], .high = input.vectors[0][1], .width = 128 };
+                    operands.emplace_back(RegisterOperand {
+                        .name = RegisterName::of(physical(static_cast<FloatRegister>(0))) });
+                    registerOf.emplace_back(std::nullopt);
+                    continue;
+                }
+                REQUIRE(slot.role == OperandRole::GeneralOrZero);
+                REQUIRE(nextGeneral < generals.size());
+                auto const reg = generals[nextGeneral++];
+                variables[position] = BitVector { .low = input.registers[reg], .width = 64 };
+                operands.emplace_back(RegisterOperand {
+                    .name = RegisterName::of(physical(static_cast<GeneralRegister>(reg))) });
+                registerOf.emplace_back(reg);
+            }
+            auto const output = executeOne(Architecture::Arm64, bytesOf(row.mnemonic, operands), input);
+            REQUIRE(output.has_value());
+            auto expected = input;
+            if (row.result.has_value())
+            {
+                REQUIRE(destination.has_value());
+                auto const value = evaluate(row.nodes, *row.result, variables, before);
+                if (registerOf[*destination].has_value())
+                    expected.registers[*registerOf[*destination]] = value.low;
+                else
+                    expected.vectors[0] = { value.low, value.high };
+            }
+            auto expectedBuffer = before;
+            applyEffects(row.nodes, row.effects, variables, expectedBuffer);
+            if ((output->registers != expected.registers || output->vectors != expected.vectors
+                 || output->flags != expected.flags || buffer != expectedBuffer)
+                && failures++ < 3)
+            {
+                CAPTURE(sample,
+                        input.registers,
+                        output->registers,
+                        expected.registers,
+                        before,
+                        buffer,
+                        expectedBuffer);
+                CHECK(false);
+            }
+        }
+        CHECK(failures == 0);
+        ++checked;
+    }
+    CHECK(checked >= 90);
 }
