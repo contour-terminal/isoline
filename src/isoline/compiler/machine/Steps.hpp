@@ -36,7 +36,8 @@ enum class Fact : uint8_t
     HighHalfZero,           ///< The index register's high half is known to be zero.
     AddressFolded,          ///< The guarded address folds into its access: the guard emits nothing.
     SharedLimit,            ///< The memory's bound is read from its shared limit.
-    /// The offset plus the access's span fits the target's address displacement (x86-64's checkMemory end).
+    /// The offset plus the access's span, saturated at 2^64 - 1 (intermediate::staticEndOverflows()), fits
+    /// the target's address displacement (x86-64's checkMemory end).
     EndFitsDisplacement,
     DivisionByShift,         ///< A division by a constant is a shift: the divisor is a power of two.
     DivisionAddsBack,        ///< A division by a constant multiplies, then adds the dividend back.
@@ -45,6 +46,7 @@ enum class Fact : uint8_t
     FloatType,               ///< The instruction's type is a scalar float's (f32, f64).
     VectorType,              ///< The instruction's type is v128.
     VexEncoding,             ///< The function's vector forms are VEX's, not the legacy SSE ones.
+    Index64,                 ///< The guard's index is an i64: its memory's address type is I64.
 };
 
 /// A set of Facts: one bit per Fact.

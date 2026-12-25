@@ -1365,7 +1365,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc64RM" } },
         { "checkMemory64 (Enabled): the carry folded into the one compare",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory64(
+              std::ignore = x64::testing::checkMemory64(
                   w,
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
@@ -1623,7 +1623,7 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                                                       .spectre = spectre };
                 auto const address = edge.indexType == Type::I32
                                          ? x64::testing::checkMemory32(scratch.writer, check)
-                                         : x64::checkMemory64(scratch.writer, check);
+                                         : x64::testing::checkMemory64(scratch.writer, check);
                 auto const evaluation = evaluate(scratch.function,
                                                  scratch.block,
                                                  { { std::to_underlying(index), edge.index },
@@ -1919,7 +1919,7 @@ TEST_CASE("Lowering.indexClampStaysWithinTheMinimum")
                                                           .clamp = MemoryClamp::Index };
                     auto const checked = shape.indexType == Type::I32
                                              ? x64::testing::checkMemory32(scratch.writer, check)
-                                             : x64::checkMemory64(scratch.writer, check);
+                                             : x64::testing::checkMemory64(scratch.writer, check);
                     auto const address = delta == 0 ? checked : x64::movedOn(checked, delta);
                     auto const evaluation = evaluate(scratch.function,
                                                      scratch.block,

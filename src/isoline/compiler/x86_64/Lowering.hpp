@@ -6,8 +6,8 @@
 // Two kinds, by when they run:
 //  - Selection-time sequences append machine instructions over virtual registers to a block (a Writer): the
 //    exact float lowerings (min, max, the truncations and unsigned conversions, canonicalization), the bit
-//    counts' baselines, division, and every guard (checkMemory64, guardAddress, checkTable, loadTableRow,
-//    checkFunctionReference; the 32-bit memory checks are StepRows.def's steps). A trap is a TrapIf
+//    and the guards not yet StepRows.def's steps (guardAddress, checkTable, loadTableRow,
+//    checkFunctionReference). A trap is a TrapIf
 //    pseudo-instruction: a branch to a trap site the encoder places out of line, so no sequence adds a block.
 //    Where a sequence's flags must reach a later instruction (a compare and its cmov), only moves may come
 //    between, and every move the register allocator inserts (mov, movsd, push and pop) leaves the flags as
@@ -760,12 +760,6 @@ struct GuardedAddress
 /// access (guardCovers()), clamped or not, and so does the minimum that check's clamp was chosen by.
 /// @param delta At most the dominating access's width (guardCovers()).
 [[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept;
-
-/// checkMemory of a 64-bit memory: the end (MemoryClamp::Pointer: index + offset + size; MemoryClamp::Index:
-/// index + offset, against bound - size) with the carry folded in (cmovb to all ones), so one `cmp; ja
-/// trap` and one `cmova` cover both the overflow and the bound.
-/// @return The guarded address.
-[[nodiscard]] GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check);
 
 /// clampAddress of a 32-bit memory: [@p base + the dominating guard's index + @p offset], the index that
 /// guard's select left (StepRows.def's CheckMemoryIndex or clampAddress32()), so no instruction of its own.

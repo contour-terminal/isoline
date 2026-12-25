@@ -518,8 +518,6 @@ x86_64:CaughtValue
 x86_64:CheckAlignment
 x86_64:CheckArrayIndex
 x86_64:CheckFunctionReference
-x86_64:CheckMemory
-x86_64:CheckMemoryContained
 x86_64:CheckTable
 x86_64:ClampAddress
 x86_64:ConvertView

@@ -42,28 +42,42 @@ ISOLINE_X86_64_STEP_ROW(CheckMemoryIndex,
     instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General0), clampZero() }, Facts { SpectreGuard }),
     bind(memory(Operand1, General0, 1, displacementOf(1))))
 
-// checkMemory(index, base, bound) [memory, offset, span] of a 32-bit memory, the index zero-extended
-// (Guards.hpp); index + offset + span < 2^34 never wraps in 64 bits.
+// checkMemory(index, base, bound) [memory, offset, span] (Guards.hpp).
 //
+// Of a 32-bit memory the index is zero-extended; index + offset + span < 2^34 never wraps in 64 bits.
 // IndexClamp (intermediate::MemoryClamp::Index, the access within the memory's declared minimum): reach =
 // index + offset, `cmp reach, bound - span; ja trap`, then under SpectreGuard `cmova reach, 0`, and the
 // access reads [base + reach]. Without an offset reach is a whole copy of the index, which the allocator may
 // coalesce and the encoder then leaves out, not a lea of the register alone; an offset past INT32_MAX is
-// mov, mov imm and add.
+// mov, mov imm and add. Otherwise (MemoryClamp::Pointer): end = index + offset + span and pointer = base +
+// index + offset, each a lea where its constant fits a displacement, else mov, add and mov imm, add;
+// `cmp end, bound; ja trap`, then under SpectreGuard `cmova pointer, 0`, and the access reads [pointer].
 //
-// Otherwise (MemoryClamp::Pointer): end = index + offset + span and pointer = base + index + offset, each a
-// lea where its constant fits a displacement, else mov, add and mov imm, add; `cmp end, bound; ja trap`, then
-// under SpectreGuard `cmova pointer, 0`, and the access reads [pointer].
-ISOLINE_X86_64_STEP_ROW(CheckMemory32,
-    derive(ZeroExtended, { def(General0), use(Operand0) }),
-    instruction(Mnemonic::Mov64RR, { def(General1), use(General0) }, Facts { IndexClamp, OffsetIsZero }),
+// Of a 64-bit memory (Index64) the carry is folded in: reach (IndexClamp: index + offset, an add imm32 or a
+// register's constant) or end (index + offset + span, saturated at 2^64 - 1 where the sum wraps) is a copy of
+// the index added to, and cmovb replaces a wrapped one by all ones, past every bound, so the one compare is
+// the trap's condition and the clamp's alike. The pointer comes before the end.
+ISOLINE_X86_64_STEP_ROW(CheckMemory,
+    derive(ZeroExtended, { def(General0), use(Operand0) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(General0) }, Facts { IndexClamp, OffsetIsZero }, Facts { Index64 }),
     instruction(Mnemonic::Lea64RM, { def(General1), memory(General0, None, 1, displacementOf(1)) },
-                Facts { IndexClamp, OffsetFitsDisplacement }, Facts { OffsetIsZero }),
+                Facts { IndexClamp, OffsetFitsDisplacement }, Facts { OffsetIsZero, Index64 }),
     instruction(Mnemonic::Mov64RR, { def(General1), use(General0) },
-                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
-    constant(General2, 1, Itself, Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement, Index64 }),
+    constant(General2, 1, Itself, Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement, Index64 }),
     instruction(Mnemonic::Add64RR, { useDef(General1), use(General2) },
-                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement, Index64 }),
+
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, Facts { IndexClamp, Index64 }),
+    instruction(Mnemonic::Add64RI, { useDef(General1), immediateOf(1) },
+                Facts { IndexClamp, Index64, OffsetFitsDisplacement }, Facts { OffsetIsZero }),
+    constant(General2, 1, Itself, Facts { IndexClamp, Index64 }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General1), use(General2) },
+                Facts { IndexClamp, Index64 }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    constantValue(Bits64, General8, immediateValue(-1), Facts { IndexClamp, Index64 }, Facts { OffsetIsZero }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(General1), use(General8) },
+                Facts { IndexClamp, Index64 }, Facts { OffsetIsZero }),
+
     derive(BoundLess, { def(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp }),
     instruction(Mnemonic::Cmp64RR, { use(General1), use(General3) }, Facts { IndexClamp }),
     trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, Facts { IndexClamp }),
@@ -72,16 +86,31 @@ ISOLINE_X86_64_STEP_ROW(CheckMemory32,
     bind(memory(Operand1, General1, 1, NoDisplacement), Facts { IndexClamp }),
 
     instruction(Mnemonic::Lea64RM, { def(General4), memory(General0, None, 1, displacementOf(1, PlusNext)) },
-                Facts { EndFitsDisplacement }, Facts { IndexClamp }),
-    instruction(Mnemonic::Mov64RR, { def(General4), use(General0) }, {}, Facts { IndexClamp, EndFitsDisplacement }),
-    constant(General5, 1, PlusNext, {}, Facts { IndexClamp, EndFitsDisplacement }),
-    instruction(Mnemonic::Add64RR, { useDef(General4), use(General5) }, {}, Facts { IndexClamp, EndFitsDisplacement }),
+                Facts { EndFitsDisplacement }, Facts { IndexClamp, Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General4), use(General0) }, {}, Facts { IndexClamp, EndFitsDisplacement, Index64 }),
+    constant(General5, 1, PlusNext, {}, Facts { IndexClamp, EndFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General4), use(General5) }, {}, Facts { IndexClamp, EndFitsDisplacement, Index64 }),
     instruction(Mnemonic::Lea64RM, { def(General6), memory(Operand1, General0, 1, displacementOf(1)) },
-                Facts { OffsetFitsDisplacement }, Facts { IndexClamp }),
-    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
-    instruction(Mnemonic::Add64RR, { useDef(General6), use(General0) }, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
-    constant(General7, 1, Itself, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
-    instruction(Mnemonic::Add64RR, { useDef(General6), use(General7) }, {}, Facts { IndexClamp, OffsetFitsDisplacement }),
+                Facts { OffsetFitsDisplacement }, Facts { IndexClamp, Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General0) }, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+    constant(General7, 1, Itself, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General7) }, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+
+    instruction(Mnemonic::Lea64RM, { def(General6), memory(Operand1, Operand0, 1, displacementOf(1)) },
+                Facts { Index64, OffsetFitsDisplacement }, Facts { IndexClamp }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(Operand0) }, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    constant(General7, 1, Itself, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General7) }, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Mov64RR, { def(General4), use(Operand0) }, Facts { Index64 }, Facts { IndexClamp }),
+    instruction(Mnemonic::Add64RI, { useDef(General4), immediateOf(1, SaturatedEnd) },
+                Facts { Index64, EndFitsDisplacement }, Facts { IndexClamp }),
+    constant(General5, 1, SaturatedEnd, Facts { Index64 }, Facts { IndexClamp, EndFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General4), use(General5) }, Facts { Index64 }, Facts { IndexClamp, EndFitsDisplacement }),
+    constantValue(Bits64, General9, immediateValue(-1), Facts { Index64 }, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(General4), use(General9) }, Facts { Index64 }, Facts { IndexClamp }),
+
     instruction(Mnemonic::Cmp64RR, { use(General4), use(Operand2) }, {}, Facts { IndexClamp }),
     trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, {}, Facts { IndexClamp }),
     instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General6), clampZero() },

@@ -223,7 +223,6 @@ enum class EmitterKind : uint8_t
     /// A relaxed fused multiply-add below the FMA tier (P5b D14, ruled 2026-12-11): the
     /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
     FusedMultiplyAddStub,
-    CheckMemory,                 ///< StepRows.def's CheckMemory32 or checkMemory64(), by the index's type.
     GuardAddress,                ///< guardAddress().
     InBoundsAddress,             ///< inBoundsAddress().
     ClampAddress,                ///< clampAddress32().
