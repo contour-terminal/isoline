@@ -462,13 +462,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Compare:
         case EmitterKind::FloatCompare:
             return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
-        case EmitterKind::UnaryPair:
-        case EmitterKind::HighHalf:
-        case EmitterKind::RotateLeft:
-        case EmitterKind::CarryChain:
-        case EmitterKind::WideProduct: return { { form }, { alternate } };
-        case EmitterKind::PopulationCount:
-            return { { form }, { "CntEightBytes" }, { "AddvEightBytes" }, { "FmovWS" } };
+        case EmitterKind::HighHalf: return { { form }, { alternate } };
         case EmitterKind::Divide: return { { "TrapIfZero" }, { form } };
         case EmitterKind::Remainder: return { { "TrapIfZero" }, { form }, { alternate } };
         case EmitterKind::DivideByConstant:
@@ -739,13 +733,9 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Store:
             return emitters::access(emitter.kind,
                                     static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
-        case EmitterKind::UnaryPair:
         case EmitterKind::HighHalf:
         case EmitterKind::Remainder:
         case EmitterKind::ArithmeticImmediate:
-        case EmitterKind::RotateLeft:
-        case EmitterKind::CarryChain:
-        case EmitterKind::WideProduct:
         case EmitterKind::Select:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         case EmitterKind::CompareZero:

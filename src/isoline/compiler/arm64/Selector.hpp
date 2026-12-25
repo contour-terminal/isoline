@@ -207,17 +207,12 @@ enum class EmitterKind : uint8_t
     Compare,             ///< subs of two registers (form), then cset of condition.
     FloatCompare,        ///< fcmp (form), then cset of condition.
     Unary,               ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
-    UnaryPair,           ///< Two of them through a temporary: form, then alternate (rbit, clz).
-    PopulationCount,     ///< fmov into a vector (form), cnt v.8b, addv b, fmov back.
     Binary,              ///< Three registers: form.
     ArithmeticImmediate, ///< A register and an immediate: form, or alternate for the negated value.
     LogicalImmediate,    ///< A register and a bit mask: form.
     ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
     MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
-    CarryChain,          ///< adds or subs (form) of the low halves, adc or sbc (alternate) of the high.
-    WideProduct,         ///< madd (form) of the zero register, then umulh or smulh (alternate).
     ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
-    RotateLeft,          ///< The amount negated, then a rotate right (form).
     RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
                          ///< parameter's direction (rotl by k is ror by (width − k) mod width).
     Divide,    ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).

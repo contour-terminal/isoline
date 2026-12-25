@@ -2028,17 +2028,12 @@ namespace
                 case EmitterKind::Nothing:
                 case EmitterKind::FloatConstant:
                 case EmitterKind::Unary:
-                case EmitterKind::UnaryPair:
-                case EmitterKind::PopulationCount:
                 case EmitterKind::Binary:
                 case EmitterKind::ArithmeticImmediate:
                 case EmitterKind::LogicalImmediate:
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
-                case EmitterKind::CarryChain:
-                case EmitterKind::WideProduct:
                 case EmitterKind::ShiftImmediate:
-                case EmitterKind::RotateLeft:
                 case EmitterKind::RotateImmediate:
                 case EmitterKind::Divide:
                 case EmitterKind::Remainder:
@@ -2140,22 +2135,6 @@ namespace
                     // uncovered-end(flags-of-a-non-comparison)
             }
             return emitter.condition;
-        }
-
-        /// Emits a CarryChain row at @p index (i64.add128, i64.sub128): the low halves' flag-setting form,
-        /// then the high halves' carrying one. The high halves are read after the low result is written: each
-        /// is a use of the second instruction, so the allocator keeps it out of the low result's register. A
-        /// second high half of constant 0 (ZeroSecondHigh: a 64-bit addend widened) is xzr.
-        void emitCarryChain(uint32_t index, Emission const& emitter, std::span<ValueId const> operands)
-        {
-            auto const halves =
-                std::array { _writer.create(RegisterClass::General), _writer.create(RegisterClass::General) };
-            _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
-            auto const high = _table[_rows[index]].pattern == Pattern::ZeroSecondHigh
-                                  ? zeroRegister(machine::OperandRole::Use)
-                                  : use(operands[3]);
-            _writer.emit(emitter.alternate, { _writer.def(halves[1]), use(operands[1]), high });
-            defineAll(index, halves);
         }
 
         /// Emits a multiply-accumulate row at @p index: the folded mul is the second operand where it may be
@@ -3869,23 +3848,6 @@ namespace
             case EmitterKind::Unary:
                 _writer.emit(emitter.form, { _writer.def(resultOf(index)), use(operands[0]) });
                 return;
-            case EmitterKind::UnaryPair: {
-                auto const step = _writer.create(RegisterClass::General);
-                _writer.emit(emitter.form, { _writer.def(step), use(operands[0]) });
-                _writer.emit(emitter.alternate, { _writer.def(resultOf(index)), _writer.use(step) });
-            }
-                return;
-            case EmitterKind::PopulationCount: {
-                // The value into a vector register, a count per byte, their sum, back.
-                auto const vector = _writer.create(RegisterClass::Float);
-                _writer.emit(emitter.form, { _writer.def(vector), use(operands[0]) });
-                auto const counts = _writer.create(RegisterClass::Float);
-                _writer.emit(Mnemonic::CntEightBytes, { _writer.def(counts), _writer.use(vector) });
-                auto const sum = _writer.create(RegisterClass::Float);
-                _writer.emit(Mnemonic::AddvEightBytes, { _writer.def(sum), _writer.use(counts) });
-                _writer.emit(Mnemonic::FmovWS, { _writer.def(resultOf(index)), _writer.use(sum) });
-            }
-                return;
             case EmitterKind::Binary:
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)), use(operands[0]), use(operands[1]) });
@@ -3901,22 +3863,6 @@ namespace
                 return;
             case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
             case EmitterKind::MultiplyAccumulate: emitMultiplyAccumulate(index, emitter, operands); return;
-            case EmitterKind::CarryChain: emitCarryChain(index, emitter, operands); return;
-            case EmitterKind::WideProduct: {
-                // Both factors are read again by the high half's instruction, so the low result's register
-                // holds neither.
-                auto const halves = std::array { _writer.create(RegisterClass::General),
-                                                 _writer.create(RegisterClass::General) };
-                _writer.emit(emitter.form,
-                             { _writer.def(halves[0]),
-                               use(operands[0]),
-                               use(operands[1]),
-                               zeroRegister(machine::OperandRole::Use) });
-                _writer.emit(emitter.alternate,
-                             { _writer.def(halves[1]), use(operands[0]), use(operands[1]) });
-                defineAll(index, halves);
-            }
-                return;
             case EmitterKind::ShiftImmediate: {
                 // Wasm masks the amount to the width; then lsl #k is ubfm #(-k mod w), #(w-1-k), and lsr or
                 // asr #k is ubfm or sbfm #k, #(w-1).
@@ -3942,16 +3888,6 @@ namespace
                              { _writer.def(resultOf(index)),
                                use(operands[0]),
                                immediate(static_cast<int64_t>(count)) });
-            }
-                return;
-            case EmitterKind::RotateLeft: {
-                // rotl by k is rotr by -k: rorv takes the amount modulo the width, as Wasm does.
-                auto const negated = _writer.create(RegisterClass::General);
-                _writer.emit(
-                    emitter.alternate,
-                    { _writer.def(negated), zeroRegister(machine::OperandRole::Use), use(operands[1]) });
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)), use(operands[0]), _writer.use(negated) });
             }
                 return;
             case EmitterKind::Divide:
