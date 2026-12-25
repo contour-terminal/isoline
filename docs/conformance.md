@@ -951,8 +951,6 @@ sha256:<digest> <reason>`.
 
 <!-- parity-divergences:begin -->
 ```text
-wasm3 core/gc/type-subtyping:290: 0x18 sha256:b45171669dba4808fd0caea5d13b6fbf5e55d494c9c2227134cf8757aae1a489 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t2
-wasm3 core/gc/type-subtyping:319: 0x24 sha256:d6c5605c0bae65a39c291b26feface6da6fae9f12f0f845f5ae6175f531a8fd4 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t4
 wasm3 core/type-rec:45: 0x9 sha256:f42d91f12f80836a8e2d8ca253dcb1231f54d64a8bbabe338adde402ac811711 wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $ft
 wasm3 core/type-rec:185: 0x9 sha256:6a1e443ba9cbe7844b86d121207b766e28d7dc5fc13b8537bf5f0f5244d4e18b wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $f2
 wasm3 core/type-rec:197: 0x9 sha256:da5252406cfe8cc3f7b57689ee2126eb59cd6f7e124e04a027eb414e5b3f0aca wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $t
