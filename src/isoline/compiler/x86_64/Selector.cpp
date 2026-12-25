@@ -2470,6 +2470,12 @@ namespace
             { .operation = Operation::F64Const,
               .fact = machine::Fact::ImmediateIsZero,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 0; } },
+            { .operation = Operation::CanonicalizeNanVector,
+              .fact = machine::Fact::LaneIsWord,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return static_cast<Type>(immediates[0]) == Type::F32;
+                  } },
             { .operation = Operation::CheckAlignment,
               .fact = machine::Fact::SpanIsOne,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[2] == 1; } },
@@ -3100,7 +3106,7 @@ namespace
             emitStubCall(static_cast<StubRowId>(row.emitter.parameter), index);
         else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
             emitAggregate(row, index);
-        else if (kind <= EmitterKind::CanonicalizeNanVector)
+        else if (kind <= EmitterKind::VectorSequence)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::TableSize)
             emitMemory(row, index);
@@ -3379,7 +3385,6 @@ namespace
     void FunctionSelection::emitArithmetic(SelectionRow const& row, uint32_t index)
     {
         auto const& emitter = row.emitter;
-        auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
             case EmitterKind::Nothing: return;
@@ -3396,13 +3401,6 @@ namespace
                 emitVectorSequence(
                     static_cast<VectorSequence>(emitter.parameter), emitter.encoding, index, context);
             }
-                return;
-            case EmitterKind::CanonicalizeNanVector:
-                emitVectorSequence(static_cast<Type>(immediates[0]) == Type::F32
-                                       ? VectorSequence::CanonicalizeNanSingles
-                                       : VectorSequence::CanonicalizeNanDoubles,
-                                   emitter.encoding,
-                                   index);
                 return;
             default: Require(false); // uncovered(kind-of-another-group)
         }

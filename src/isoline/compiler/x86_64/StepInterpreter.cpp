@@ -311,6 +311,12 @@ namespace
                 }
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };
                 case Slot::Pool:
+                    if (operand.b == VectorPoolEntry)
+                    {
+                        auto const half = WideConstantValues[static_cast<std::size_t>(operand.value)];
+                        return MachineOperand { _writer.function().addVectorConstant(
+                            machine::VectorConstant { .low = half, .high = half }) };
+                    }
                     if (operand.b == ImmediatePoolEntry)
                         return MachineOperand { _writer.function().addConstant(
                             immediateValueOf(operand.a, ImmediateTransform::Itself)) };

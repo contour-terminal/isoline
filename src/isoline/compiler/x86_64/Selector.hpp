@@ -305,9 +305,6 @@ enum class EmitterKind : uint8_t
     Nothing, ///< Emits nothing: a removed instruction.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
-    /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
-    /// its immediate names, in the row's VectorEncoding (P5b Decision D13).
-    CanonicalizeNanVector,
     /// The vector sequence VectorChoiceTable chooses for the instruction's shape and lane at the row's
     /// VectorTier (its parameter), in the function's encoding: a vector load, a lane's load, store, extract
     /// or replace (P5b Task 23).
@@ -537,12 +534,6 @@ namespace emitters
             .parameter = std::to_underlying(sequence),
             .encoding = VectorEncoding::Evex,
         };
-    }
-
-    /// canonicalizeNanVector in @p encoding.
-    constexpr Emission canonicalizeNanVector(VectorEncoding encoding) noexcept
-    {
-        return Emission { .kind = EmitterKind::CanonicalizeNanVector, .encoding = encoding };
     }
 
     /// VectorChoice at @p tier.
