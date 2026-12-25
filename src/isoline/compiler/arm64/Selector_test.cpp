@@ -591,10 +591,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::LoadTableElement: return { { "LdurX" } };
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
-        case EmitterKind::CheckFunctionReference:
-            return {
-                { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "UbfmX" }, { "AddShiftedX" }
-            }; // the null test, then the row of the address: rows + address * 24
         case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
         case EmitterKind::RefNull: return { { "MoveConstant" } };

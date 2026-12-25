@@ -503,3 +503,22 @@ ISOLINE_ARM64_STEP_ROW(CheckTable,
     instruction(CselX, { def(General5), use(General4), use(Zero), cond(CarryClear) }).when(SpectreGuard),
     instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
     bind({ def(Result), use(General5) }).when(SpectreGuard))
+
+// checkFunctionReference: a null reference (operand 0, its kind byte 0) traps with the code the instruction
+// carries (immediate 0: NullFunctionReference), tst of the byte and b.eq, unless a test earlier ruled it out
+// (ReferenceNonNull); then the row of its address (word >> 32, ubfm) among the store's dispatch rows, four words
+// each (a shifted add). Under SpectreGuard::Enabled the row is 0 where the address is at or past the rows'
+// capacity, which only a misspeculated path forms (cmp, csel lo), then csdb under SpeculationBarrier. The rows,
+// and the capacity where it is compared, are the selector's (Derivation::DispatchRows, DispatchCapacity).
+ISOLINE_ARM64_STEP_ROW(CheckFunctionReference,
+    derive(Derivation::DispatchRows, { def(General0) }),
+    derive(Derivation::DispatchCapacity, { def(General1) }).when(SpectreGuard),
+    instruction(AndsImmediateX, { def(Zero), use(Operand0), imm(RefKindMask) }).unless(ReferenceNonNull),
+    trap(Pseudo::TrapIf, { cond(Equal), trapCodeOf(0) }).unless(ReferenceNonNull),
+    instruction(UbfmX, { def(General2), use(Operand0), imm(RefAddressShift), imm(63) }),
+    instruction(AddShiftedX, { def(General3), use(General0), use(General2), imm(0), imm(DispatchRowShift) }),
+    bind({ def(Result), use(General3) }).unless(SpectreGuard),
+    instruction(SubsX, { def(Zero), use(General2), use(General1) }).when(SpectreGuard),
+    instruction(CselX, { def(General4), use(General3), use(Zero), cond(CarryClear) }).when(SpectreGuard),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    bind({ def(Result), use(General4) }).when(SpectreGuard))

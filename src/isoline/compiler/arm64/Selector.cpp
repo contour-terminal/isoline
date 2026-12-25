@@ -1952,7 +1952,6 @@ namespace
                 case EmitterKind::StoreTableElement:
                 case EmitterKind::TableSize:
                 case EmitterKind::LoadDispatchType:
-                case EmitterKind::CheckFunctionReference:
                 case EmitterKind::TypeId:
                 case EmitterKind::RefNull:
                 case EmitterKind::RefFunc:
@@ -2705,6 +2704,10 @@ namespace
                 facts = facts.with(machine::Fact::IndexIsWide);
             if (named.contains(machine::Fact::HighHalfZero) && isZeroExtendedI32(operandsOf(index)[0]))
                 facts = facts.with(machine::Fact::HighHalfZero);
+            // A test earlier ruled the reference out as null.
+            if (named.contains(machine::Fact::ReferenceNonNull)
+                && isKnownNonNull(operandsOf(index)[0], index))
+                facts = facts.with(machine::Fact::ReferenceNonNull);
             // The trap code the instruction carries names a subject.
             if (named.contains(machine::Fact::TrapHasSubject)
                 && trapNamesASubject(static_cast<runtime::TrapCode>(
@@ -2734,6 +2737,8 @@ namespace
             switch (derivation)
             {
                 case Derivation::TableView: return tableViewOf(immediatesOf(index)[0]);
+                case Derivation::DispatchRows: return dispatchRows();
+                case Derivation::DispatchCapacity: return dispatchCapacity();
                 case Derivation::GuardedIndex:
                 case Derivation::Reserved:
                 case Derivation::SameAs: break;
@@ -4038,21 +4043,6 @@ namespace
                                  tableViewOf(immediatesOf(index)[0]),
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
-                return;
-            case EmitterKind::CheckFunctionReference:
-                define(
-                    index,
-                    checkFunctionReference(_writer,
-                                           FunctionReferenceCheck {
-                                               .reference = registerOf(operands[0]),
-                                               .nullness = isKnownNonNull(operands[0], index)
-                                                               ? ReferenceNullness::KnownNonNull
-                                                               : ReferenceNullness::Unknown,
-                                               .rows = dispatchRows(),
-                                               .capacity = dispatchCapacity(),
-                                               .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
-                                               .spectre = _context.config.spectre,
-                                               .barrier = _context.config.speculationBarrier }));
                 return;
             case EmitterKind::LoadDispatchType:
                 define(index,
