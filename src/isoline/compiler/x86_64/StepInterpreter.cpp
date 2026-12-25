@@ -431,6 +431,14 @@ namespace
     };
 } // namespace
 
+bool operandHighHalfIsZero(Writer const& writer,
+                           uint8_t operandsRead,
+                           std::span<VirtualRegister const> registers)
+{
+    return (operandsRead & 1U) != 0 && !registers.empty()
+           && writer.highHalfOf(registers[0]) == HighHalf::Zero;
+}
+
 StepBindings emitSteps(Writer const& writer, std::span<Step const> steps, StepInputs const& inputs)
 {
     auto run = StepRun { writer, inputs };

@@ -598,6 +598,17 @@ static_assert(stepRowsAreWellFormed(),
     return StepRowTable[std::to_underlying(row)].steps;
 }
 
+/// Whether Fact::HighHalfZero holds of an instruction: its row reads its operand 0 as a register (bit 0 of
+/// @p operandsRead, operandsReadBy()'s), whose high half @p writer knows to be zero. An operand the row does
+/// not read has no register, so nothing is known of it.
+/// @param writer The block's Writer, which knows each register's high half.
+/// @param operandsRead The operands the row reads as registers, bit k for operand k.
+/// @param registers The registers of the operands it reads, operand 0 first.
+/// @return Whether the fact holds.
+[[nodiscard]] bool operandHighHalfIsZero(Writer const& writer,
+                                         uint8_t operandsRead,
+                                         std::span<machine::VirtualRegister const> registers);
+
 /// What a row's steps reach of the selection beyond the instruction's operands: the loads and comparisons
 /// its pattern folds into it.
 class IStepSelection
