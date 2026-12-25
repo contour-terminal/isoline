@@ -103,6 +103,9 @@ enum class ImmediateTransform : uint8_t
     // runtime::RefWordHeapKindShift.
     ViewBits,       ///< The heap itself, a hierarchy's top: convertView's view of a non-null word.
     BottomViewBits, ///< Its hierarchy's bottom (validate::HeapTable's): convertView's view of a null.
+    /// The steps an inline allocation of immediate `a`'s bytes charges (runtime::stepsCharged() of
+    /// StepCharge::PerAllocationUnit, D5): a reserveObject's.
+    AllocationSteps,
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -564,6 +567,8 @@ inline constexpr auto LaneStoreForms = std::to_array(
         case ImmediateTransform::TimesFunctionAddress:
             return static_cast<int64_t>(value * sizeof(runtime::FuncAddr));
         case ImmediateTransform::Negated: return -static_cast<int64_t>(value);
+        case ImmediateTransform::AllocationSteps:
+            return static_cast<int64_t>(runtime::stepsCharged(runtime::StepCharge::PerAllocationUnit, value));
         case ImmediateTransform::ViewBits:
             return static_cast<int64_t>(value << runtime::RefWordHeapKindShift);
         case ImmediateTransform::BottomViewBits:
@@ -635,7 +640,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::ObjectChecked,
                                                        machine::Fact::ReachGrows,
                                                        machine::Fact::ElementAccess,
-                                                       machine::Fact::ReachEncodes };
+                                                       machine::Fact::ReachEncodes,
+                                                       machine::Fact::TypeIsArray };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -791,6 +797,14 @@ namespace stepRows
     inline constexpr auto General9 = machine::Slot::General9;   ///< A tenth General temporary.
     inline constexpr auto General10 = machine::Slot::General10; ///< An eleventh General temporary.
     inline constexpr auto General11 = machine::Slot::General11; ///< A twelfth General temporary.
+    inline constexpr auto General12 = machine::Slot::General12; ///< A thirteenth General temporary.
+    inline constexpr auto General13 = machine::Slot::General13; ///< A fourteenth General temporary.
+    inline constexpr auto General14 = machine::Slot::General14; ///< A fifteenth General temporary.
+    inline constexpr auto General15 = machine::Slot::General15; ///< A sixteenth General temporary.
+    inline constexpr auto General16 = machine::Slot::General16; ///< A seventeenth General temporary.
+    inline constexpr auto General17 = machine::Slot::General17; ///< An eighteenth General temporary.
+    inline constexpr auto General18 = machine::Slot::General18; ///< A nineteenth General temporary.
+    inline constexpr auto General19 = machine::Slot::General19; ///< A twentieth General temporary.
     inline constexpr auto Float0 = machine::Slot::Float0;       ///< A Float temporary.
     inline constexpr auto Float1 = machine::Slot::Float1;       ///< A second Float temporary.
     inline constexpr auto Float2 = machine::Slot::Float2;       ///< A third Float temporary.
@@ -860,6 +874,26 @@ namespace stepRows
         static_cast<int32_t>(layoutOf(GcHeapViewField::ActiveHalfStart).offset);
     /// Where it holds the heap's bound.
     inline constexpr auto GcHeapViewBound = static_cast<int32_t>(layoutOf(GcHeapViewField::Bound).offset);
+    /// Where the GC heap's view holds its bump pointer (GcHeapViewField::Bump).
+    inline constexpr auto GcHeapViewBump = static_cast<int32_t>(layoutOf(GcHeapViewField::Bump).offset);
+    /// Where it holds the limit of the inline allocations' window.
+    inline constexpr auto GcHeapViewLimit = static_cast<int32_t>(layoutOf(GcHeapViewField::Limit).offset);
+    static_assert(std::has_single_bit(runtime::AllocationStepBytes),
+                  "an allocation's step is a shift of its bytes");
+    /// An allocation's bytes rounded up to its steps (D5): AllocationStepBytes − 1 added, then this shift
+    /// right.
+    inline constexpr auto AllocationStepShift =
+        static_cast<int64_t>(std::countr_zero(runtime::AllocationStepBytes));
+    /// AllocationStepBytes − 1: the bytes rounded up to a step.
+    inline constexpr auto AllocationStepRounding = static_cast<int64_t>(runtime::AllocationStepBytes - 1);
+    /// A new struct's Ref word but its address: its kind runtime::RefKind::Struct, viewed by any (D2).
+    inline constexpr auto StructKindBits = static_cast<int64_t>(
+        uint64_t { std::to_underlying(runtime::RefKind::Struct) }
+        | (uint64_t { std::to_underlying(binary::AbstractHeapType::Any) } << runtime::RefWordHeapKindShift));
+    /// A new array's: its kind runtime::RefKind::Array, viewed by any.
+    inline constexpr auto ArrayKindBits = static_cast<int64_t>(
+        uint64_t { std::to_underlying(runtime::RefKind::Array) }
+        | (uint64_t { std::to_underlying(binary::AbstractHeapType::Any) } << runtime::RefWordHeapKindShift));
     /// A function Ref's word but its address: its kind runtime::RefKind::Func, its heap kind func's.
     inline constexpr auto RefFuncBits = static_cast<int64_t>(
         uint64_t { std::to_underlying(runtime::RefKind::Func) }
@@ -1404,9 +1438,10 @@ inline constexpr auto StepRowTable = [] {
                                });
 }
 
-/// The rows each part of the well-formedness check takes: it runs in four parts, each within the build's
-/// constexpr budget (#528's split), since the ForEach checks made each row's dearer.
-inline constexpr auto StepRowCheckPart = (StepRowTable.size() + 3) / 4;
+/// The rows each part of the well-formedness check takes: it runs in eight parts, each within the build's
+/// constexpr budget (#528's split), since the ForEach checks and #541's facts and slot sets of 128 bits made
+/// each row's dearer.
+inline constexpr auto StepRowCheckPart = (StepRowTable.size() + 7) / 8;
 
 static_assert(stepRowsAreWellFormed(0 * StepRowCheckPart, 1 * StepRowCheckPart),
               "every row of StepRows.def must be well formed under every combination of its facts (part 1)");
@@ -1416,6 +1451,14 @@ static_assert(stepRowsAreWellFormed(2 * StepRowCheckPart, 3 * StepRowCheckPart),
               "every row of StepRows.def must be well formed under every combination of its facts (part 3)");
 static_assert(stepRowsAreWellFormed(3 * StepRowCheckPart, 4 * StepRowCheckPart),
               "every row of StepRows.def must be well formed under every combination of its facts (part 4)");
+static_assert(stepRowsAreWellFormed(4 * StepRowCheckPart, 5 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 5)");
+static_assert(stepRowsAreWellFormed(5 * StepRowCheckPart, 6 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 6)");
+static_assert(stepRowsAreWellFormed(6 * StepRowCheckPart, 7 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 7)");
+static_assert(stepRowsAreWellFormed(7 * StepRowCheckPart, 8 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 8)");
 static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, StepRowTable.size()),
                                   [](std::size_t index) {
                                       return std::to_underlying(StepRowTable[index].row) == index;

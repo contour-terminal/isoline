@@ -548,8 +548,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
         case EmitterKind::Shuffle:
-        case EmitterKind::TestCast:
-        case EmitterKind::ReserveObject: return emitters::special(emitter.kind);
+        case EmitterKind::TestCast: return emitters::special(emitter.kind);
         case EmitterKind::Steps:
             if (emitter.forms != isoline::compiler::arm64::FormTable::None)
                 return emitters::steps(static_cast<StepRowId>(emitter.parameter), emitter.forms);

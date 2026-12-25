@@ -28,8 +28,6 @@ arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
 arm64:PollStoredAtEntry
-arm64:ReserveArray
-arm64:ReserveObject
 arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect

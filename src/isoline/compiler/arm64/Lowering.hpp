@@ -1267,28 +1267,6 @@ struct DefinedCast
 /// @return 1 or 0, an I32.
 [[nodiscard]] machine::VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast);
 
-/// reserveObject (P20b): the inline fast path of an allocation of @p reservation's bytes, without a branch.
-/// Where the view's bump pointer plus the bytes stays within its limit, the step countdown the execution
-/// state holds is at least the allocation's steps, and the interrupt flag is clear, it stores the bump
-/// pointer advanced and the countdown less the steps (csel of the old values elsewhere, so that both are
-/// stored either way) and is the new object's Ref word; elsewhere a null's word, 0.
-/// @param writer Where the instructions go.
-/// @param reservation The object's bytes, steps and word bits.
-/// @return The Ref word, or 0.
-[[nodiscard]] machine::VirtualRegister reserveObject(Writer const& writer,
-                                                     ObjectReservation const& reservation);
-
-/// reserveArray (P20b): reserveObject's fast path for an array of a length the guest computes, its bytes in
-/// @p bytes and its steps worked out from them, ⌈bytes / runtime::AllocationStepBytes⌉ (D5), as the runtime's
-/// poll at PollSite::Allocation charges them.
-/// @param writer Where the instructions go.
-/// @param bytes The array's bytes, an i64 translation keeps from wrapping.
-/// @param kindBits The Ref word's kind and view (ObjectReservation::kindBits).
-/// @return The Ref word, or 0.
-[[nodiscard]] machine::VirtualRegister reserveArray(Writer const& writer,
-                                                    machine::VirtualRegister bytes,
-                                                    uint64_t kindBits);
-
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------
 //

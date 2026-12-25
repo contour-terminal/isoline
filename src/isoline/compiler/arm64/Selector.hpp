@@ -305,8 +305,6 @@ enum class EmitterKind : uint8_t
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from TestCast to CopyArrayInline one group.
     TestCast, ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
-    /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
-    ReserveObject,
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
     // The control group, which starts here, branches; every kind before it computes a value.

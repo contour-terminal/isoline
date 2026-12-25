@@ -2046,7 +2046,6 @@ namespace
                 case EmitterKind::Throw:
                 case EmitterKind::ThrowReference:
                 case EmitterKind::TestCast:
-                case EmitterKind::ReserveObject:
                 case EmitterKind::CopyArrayInline:
                 case EmitterKind::Unlowered:
                 case EmitterKind::StubCall:
@@ -2623,6 +2622,17 @@ namespace
         /// v128.const's constant as a vector modified immediate; or a float constant as fmov's immediate.
         [[nodiscard]] machine::Facts immediateFactsOf(uint32_t index) const
         {
+            // reserveObject's bytes (immediate 1): an add immediate as they are.
+            if (_function.instruction(index).operation == Operation::ReserveObject)
+            {
+                auto const bytes = immediatesOf(index)[1];
+                auto const encoded = bytes <= Int64Maximum
+                                         ? encodeArithmeticImmediate(static_cast<int64_t>(bytes))
+                                         : std::nullopt;
+                return encoded && encoded->sign == ImmediateSign::AsIs
+                           ? machine::Facts { machine::Fact::ImmediateEncodes }
+                           : machine::Facts {};
+            }
             if (auto const operation = _function.instruction(index).operation;
                 operation == Operation::F32Const || operation == Operation::F64Const)
             {
@@ -2953,6 +2963,16 @@ namespace
             return facts;
         }
 
+        /// The type the instruction's immediate 0 names is an array's (an allocation's Ref word is
+        /// RefKind::Array's).
+        [[nodiscard]] machine::Facts typeSectionFactsOf(uint32_t index) const
+        {
+            return std::holds_alternative<binary::ArrayType>(
+                       _context.module.module().types.at(immediatesOf(index)[0]).composite)
+                       ? machine::Facts { machine::Fact::TypeIsArray }
+                       : machine::Facts {};
+        }
+
         /// One row of FactPredicates: the facts one predicate computes, and the predicate.
         struct FactPredicate
         {
@@ -3030,6 +3050,8 @@ namespace
                                             machine::Fact::ReachEncodes,
                                             machine::Fact::OffsetFitsDisplacement },
                   .holds = &FunctionSelection::fieldAccessFactsOf },
+                { .facts = machine::Facts { machine::Fact::TypeIsArray },
+                  .holds = &FunctionSelection::typeSectionFactsOf },
             });
 
             static_assert(
@@ -4146,7 +4168,6 @@ namespace
                 return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::TestCast:
-            case EmitterKind::ReserveObject:
             case EmitterKind::CopyArrayInline: emitAggregate(emitter, index); return;
             // uncovered-begin(unlowered-refused-before-emission)
             case EmitterKind::Unlowered:
@@ -4306,22 +4327,6 @@ namespace
                                       .capacity = isFunction ? dispatchCapacity() : VirtualRegister {},
                                       .spectre = spectre,
                                       .barrier = _context.config.speculationBarrier }));
-                return;
-            }
-            case EmitterKind::ReserveObject: {
-                auto const typeIndex = static_cast<uint32_t>(immediates[0]);
-                if (_function.instruction(index).operation == Operation::ReserveArray)
-                {
-                    // An array of a length the guest computes: its bytes an operand, its steps worked out.
-                    define(index,
-                           reserveArray(_writer,
-                                        registerOf(ownOperandsOf(index)[0]),
-                                        reservationOf(_context.module.module(), typeIndex, 0).kindBits));
-                    return;
-                }
-                define(index,
-                       reserveObject(_writer,
-                                     reservationOf(_context.module.module(), typeIndex, immediates[1])));
                 return;
             }
             case EmitterKind::CopyArrayInline: {
