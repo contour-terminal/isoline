@@ -58,6 +58,9 @@ enum class Fact : uint8_t
     /// multiply-accumulate forms of a commuting root).
     FirstOperandFolded,
     ResultIsWide, ///< The instruction's result is 64 bits wide: an i64, an f64, a reference or a pointer.
+    /// The instruction's static offset encodes as an add immediate as it is (arm64's 12-bit field, shifted or
+    /// not).
+    OffsetEncodes,
     DivisorIsOne = ShiftIsZero,  ///< arm64's synonym, until the reconciliation (#536).
     ResultIsFloat = FloatType,   ///< arm64's synonym, until the reconciliation (#536).
     ResultIsVector = VectorType, ///< arm64's synonym, until the reconciliation (#536).

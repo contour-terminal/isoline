@@ -185,13 +185,18 @@ enum class Derivation : uint8_t
     /// The index register of the guarded address its operand (an earlier guard's result) holds: the index
     /// that guard's clamp selected, which a clampAddress dominated by it reuses.
     GuardedIndex,
+    /// A new register for the slot its operand names (an Immediate of the Slot's value), created here, before
+    /// the step that defines it: where the handwritten code created a register before an earlier step's.
+    Reserved,
 };
 
-/// @return Whether @p transform reads an operand's constant rather than an immediate of the instruction.
-[[nodiscard]] constexpr bool readsOperandConstant(ImmediateTransform transform) noexcept
+/// What an InstructionImmediate operand's value is read from, before its transform: its `value`.
+enum class ImmediateSource : uint8_t
 {
-    return transform != ImmediateTransform::AsIs && transform != ImmediateTransform::MaskedToWidth;
-}
+    Immediate,       ///< The IR instruction's immediate `a`.
+    OperandConstant, ///< The constant its operand `a` holds (FoldedConstantBase on: the folded
+                     ///< instruction's).
+};
 
 /// The value of @p value under @p transform, at @p bits (32 or 64).
 /// @param transform The transform.
@@ -245,12 +250,12 @@ enum class Derivation : uint8_t
 }
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
-inline constexpr auto ComputedFacts =
-    machine::Facts { machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier,
-                     machine::Fact::ImmediateEncodes,   machine::Fact::DivisionByShift,
-                     machine::Fact::DivisionAddsBack,   machine::Fact::DivisorIsOne,
-                     machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,
-                     machine::Fact::ResultIsFloat,      machine::Fact::ResultIsVector };
+inline constexpr auto ComputedFacts = machine::Facts {
+    machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier, machine::Fact::ImmediateEncodes,
+    machine::Fact::DivisionByShift,    machine::Fact::DivisionAddsBack,   machine::Fact::DivisorIsOne,
+    machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,       machine::Fact::ResultIsFloat,
+    machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,       machine::Fact::OffsetEncodes
+};
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -383,7 +388,8 @@ namespace stepRows
         return { .slot = machine::Slot::InstructionImmediate,
                  .role = machine::Role::Value,
                  .a = which,
-                 .b = std::to_underlying(transform) };
+                 .b = std::to_underlying(transform),
+                 .value = std::to_underlying(ImmediateSource::Immediate) };
     }
 
     /// The constant the IR instruction's operand @p which holds (a folded constant), or the folded
@@ -398,7 +404,8 @@ namespace stepRows
         return { .slot = machine::Slot::InstructionImmediate,
                  .role = machine::Role::Value,
                  .a = static_cast<uint8_t>(position),
-                 .b = std::to_underlying(transform) };
+                 .b = std::to_underlying(transform),
+                 .value = std::to_underlying(ImmediateSource::OperandConstant) };
     }
 
     /// The field @p transform (FoldedShiftType or FoldedShiftAmount) of the shift the row folds: Folded0
@@ -473,6 +480,13 @@ namespace stepRows
     constexpr RowStep cset(ConditionCode condition) noexcept
     {
         return instruction(CsincW, { def(Result), use(Zero), use(Zero), cond(*inverse(condition)) });
+    }
+
+    /// A new register for @p slot, created before the step that defines it (Derivation::Reserved): where the
+    /// register's definition follows a register created after it.
+    constexpr RowStep reserve(machine::Slot slot) noexcept
+    {
+        return derive(Derivation::Reserved, { imm(std::to_underlying(slot)) });
     }
 
     /// A constant into a register the register allocator may materialize again: def(slot), its value, its

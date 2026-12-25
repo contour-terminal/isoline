@@ -437,3 +437,29 @@ ISOLINE_ARM64_STEP_ROW(Select,
     instruction(CsinvX, { def(General0), use(Zero), use(Zero), cond(Equal) }).when(ResultIsVector),
     instruction(DupGeneralTwoDoublewords, { def(Result), use(General0) }).when(ResultIsVector),
     instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Operand1) }).when(ResultIsVector))
+
+// inBoundsAddress: base + offset (its immediate 1), an address the verifier holds within the memory's minimum, so
+// neither checked nor clamped; at offset 0 the base's own register. The offset is added as an add immediate where
+// it encodes as one (OffsetEncodes), else from a constant's register, made after the sum's (reserve()).
+ISOLINE_ARM64_STEP_ROW(InBoundsAddress,
+    bind({ def(Result), use(Operand0) }).when(OffsetIsZero),
+    reserve(General0).unless(OffsetIsZero),
+    instruction(AddImmediateX, { def(General0), use(Operand0), immediateOf(1, ImmediateTransform::ArithmeticImmediate12), immediateOf(1, ImmediateTransform::ArithmeticImmediateShift) }).when(OffsetEncodes).unless(OffsetIsZero),
+    pseudo(Pseudo::MoveConstant, { def(General1), immediateOf(1), imm(X64) }).unless(OffsetIsZero, OffsetEncodes),
+    instruction(AddX, { def(General0), use(Operand0), use(General1) }).unless(OffsetIsZero, OffsetEncodes),
+    bind({ def(Result), use(General0) }).unless(OffsetIsZero))
+
+// guardAddress: a checked pointer moved forward by its offset (immediate 0), as inBoundsAddress adds it (#0
+// included). Where its root guard clamps (SpectreGuard, guardAddressSpectreOf()), the moved pointer is clamped
+// again, to 0 where the pointer is 0 (the root's clamp left it so): ne of the pointer against #0, csel of the sum
+// and xzr, then csdb under SpeculationBarrier.
+ISOLINE_ARM64_STEP_ROW(GuardAddress,
+    reserve(General0),
+    instruction(AddImmediateX, { def(General0), use(Operand0), immediateOf(0, ImmediateTransform::ArithmeticImmediate12), immediateOf(0, ImmediateTransform::ArithmeticImmediateShift) }).when(OffsetEncodes),
+    pseudo(Pseudo::MoveConstant, { def(General1), immediateOf(0), imm(X64) }).unless(OffsetEncodes),
+    instruction(AddX, { def(General0), use(Operand0), use(General1) }).unless(OffsetEncodes),
+    bind({ def(Result), use(General0) }).unless(SpectreGuard),
+    instruction(SubsImmediateX, { def(Zero), use(Operand0), imm(0), imm(0) }).when(SpectreGuard),
+    instruction(CselX, { def(General2), use(General0), use(Zero), cond(NotEqual) }).when(SpectreGuard),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    bind({ def(Result), use(General2) }).when(SpectreGuard))

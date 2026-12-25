@@ -471,14 +471,15 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
         case EmitterKind::Steps: {
             // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
-            // site's or a pseudo's name; a Bind leaves nothing. A comparison's cset is the branch, trap or
-            // select that folds it, where one does.
+            // site's or a pseudo's name; a Bind and a Derive leave nothing. A comparison's cset is the
+            // branch, trap or select that folds it, where one does.
             auto names = std::vector<std::vector<std::string_view>> {};
             for (auto const& step:
                  isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
             {
                 if (!step.when.empty() || !step.unless.empty()
-                    || step.kind == isoline::compiler::machine::StepKind::Bind)
+                    || step.kind == isoline::compiler::machine::StepKind::Bind
+                    || step.kind == isoline::compiler::machine::StepKind::Derive)
                     continue;
                 if (isoline::compiler::arm64::isComparisonResult(step))
                 {
@@ -559,8 +560,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                      { "AddExtendedX", "AddsX", "AddImmediateX" },
                      { "SubsX" },
                      { "TrapIf" } };
-        case EmitterKind::GuardAddress:
-        case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
         case EmitterKind::Load:
         case EmitterKind::Store: {
             // One of the forms of its table, addressed as its parameter says: a guard-page address's access
@@ -662,8 +661,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
         case EmitterKind::CheckMemory:
-        case EmitterKind::GuardAddress:
-        case EmitterKind::InBoundsAddress:
         case EmitterKind::MemoryBase:
         case EmitterKind::MemoryBound:
         case EmitterKind::CheckTable:
