@@ -69,7 +69,9 @@ namespace
             switch (step.kind)
             {
                 case StepKind::Instruction:
-                    _writer.emit(static_cast<Mnemonic>(step.form), operandsOf(step, 0));
+                    // Its own form, or the selection row's (a row form).
+                    _writer.emit(machine::resolveRowForm(step.form, _inputs.form, _inputs.alternate),
+                                 operandsOf(step, 0));
                     return;
                 case StepKind::Pseudo:
                     _writer.emit(static_cast<Pseudo>(step.form), operandsOf(step, 0));

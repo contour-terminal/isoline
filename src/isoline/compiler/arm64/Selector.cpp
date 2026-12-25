@@ -1904,7 +1904,7 @@ namespace
                     auto const row = static_cast<StepRowId>(emitter.parameter);
                     auto const condition = comparisonConditionOf(row);
                     Require(condition.has_value()); // compareMatch() folds comparisons only
-                    std::ignore = emitStepsOf(row, comparisonFlagSteps(row), compare);
+                    std::ignore = emitStepsOf(emitter, comparisonFlagSteps(row), compare);
                     return *condition;
                 }
                 case EmitterKind::FloatCompare:
@@ -2879,10 +2879,12 @@ namespace
             uint32_t _index;
         };
 
-        /// @p steps, a Single row's (machine::StepRowShape), for the instruction at @p index: its operands'
-        /// registers only, which is all its one plain instruction reads; no facts, constants or providers.
+        /// @p steps, a Single row's (machine::StepRowShape), for the instruction at @p index of the selection
+        /// row of @p emitter: its operands' registers and the row's forms only, which is all its one plain
+        /// instruction reads; no facts, constants or providers.
         /// @return What the step defined.
         [[nodiscard]] StepBindings emitSingleStepOf(StepRow const& named,
+                                                    Emission const& emitter,
                                                     std::span<machine::Step const> steps,
                                                     uint32_t index)
         {
@@ -2906,20 +2908,22 @@ namespace
                                           .operandType = operands.empty() ? std::nullopt
                                                                           : std::optional { _function.typeOf(
                                                                                 operands[0]) },
-                                          .providers = nullptr });
+                                          .providers = nullptr,
+                                          .form = emitter.form,
+                                          .alternate = emitter.alternate });
         }
 
-        /// @p steps, of the row @p row, for the instruction at @p index (StepInterpreter.hpp): its operands'
-        /// registers, in operand order, before the first step.
+        /// @p steps, of the Steps row of @p emitter, for the instruction at @p index (StepInterpreter.hpp):
+        /// its operands' registers, in operand order, before the first step, and the selection row's forms.
         /// @return What the steps defined.
-        [[nodiscard]] StepBindings emitStepsOf(StepRowId row,
+        [[nodiscard]] StepBindings emitStepsOf(Emission const& emitter,
                                                std::span<machine::Step const> steps,
                                                uint32_t index)
         {
-            auto const& named = stepRow(row);
+            auto const& named = stepRow(static_cast<StepRowId>(emitter.parameter));
             auto const operands = operandsOf(index);
             if (named.shape == machine::StepRowShape::Single)
-                return emitSingleStepOf(named, steps, index);
+                return emitSingleStepOf(named, emitter, steps, index);
             // A row reading the condition of a comparison it folds: that comparison's flags first.
             auto foldedCondition = std::optional<ConditionCode> {};
             if (named.conditions == ConditionSource::Folded)
@@ -2975,14 +2979,17 @@ namespace
                                           .operandType = operands.empty() ? std::nullopt
                                                                           : std::optional { _function.typeOf(
                                                                                 operands[0]) },
-                                          .providers = &providers });
+                                          .providers = &providers,
+                                          .form = emitter.form,
+                                          .alternate = emitter.alternate });
         }
 
-        /// The row @p row's steps for the instruction at @p index (emitStepsOf()), then its result, a
-        /// register or a guarded address.
-        void emitStepRow(StepRowId row, uint32_t index)
+        /// The steps of the Steps row of @p emitter for the instruction at @p index (emitStepsOf()), then its
+        /// result, a register or a guarded address.
+        void emitStepRow(Emission const& emitter, uint32_t index)
         {
-            auto const bindings = emitStepsOf(row, stepRow(row).used(), index);
+            auto const bindings =
+                emitStepsOf(emitter, stepRow(static_cast<StepRowId>(emitter.parameter)).used(), index);
             if (bindings.address.has_value())
             {
                 indexedResult(index, *bindings.address);
@@ -4382,7 +4389,7 @@ namespace
             case EmitterKind::VectorSequence:
                 emitSequence(static_cast<VectorSequence>(emitter.parameter), index);
                 return;
-            case EmitterKind::Steps: emitStepRow(static_cast<StepRowId>(emitter.parameter), index); return;
+            case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:
                 // uncovered-begin(stub-row-none-yet)
                 emitStubCall(static_cast<StubRowId>(emitter.parameter), index);

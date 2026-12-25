@@ -507,6 +507,16 @@ namespace emitters
         return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row) };
     }
 
+    /// The steps of the shared row @p row (StepRows.def, #528's E2), its row form @p form and its row
+    /// alternate @p alternate (machine::rowForm(), rowAlternate()).
+    constexpr Emission steps(StepRowId row, Mnemonic form, Mnemonic alternate = Mnemonic::Brk) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps,
+                          .form = form,
+                          .alternate = alternate,
+                          .parameter = std::to_underlying(row) };
+    }
+
     /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
     constexpr Emission atomic(EmitterKind kind, AtomicInstructions instructions) noexcept
     {
@@ -519,6 +529,13 @@ namespace emitters
         return Emission { .kind = kind, .parameter = static_cast<uint8_t>(address) };
     }
 } // namespace emitters
+
+/// The form an Instruction step @p step of a Steps row emits for the selection row of @p emitter: its own, or
+/// the selection row's where it names a row form (machine::resolveRowForm()).
+[[nodiscard]] constexpr Mnemonic formOf(machine::Step const& step, Emission const& emitter) noexcept
+{
+    return machine::resolveRowForm(step.form, emitter.form, emitter.alternate);
+}
 
 /// @return Whether @p emitter leaves its result a guard-page address (IndexedAddress) that its accesses read:
 /// a
