@@ -1087,6 +1087,7 @@ if(ISOLINE_TESTING)
         "ObjectLayout"
         "Opcode"
         "OpcodeNames"
+        "OperationMeanings"
         "OperationTable|interpreter"
         "OwnedRoot"
         "Optimization|300"

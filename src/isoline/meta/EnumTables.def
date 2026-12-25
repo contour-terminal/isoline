@@ -371,6 +371,7 @@ ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastExtension, "Extension indexe
 ISOLINE_KEYED_TABLE(compiler::intermediate::CountdownRuleTable, "the operations whose countdown rule is not their effect's, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::GuardTable, "one row per operation that returns a guarded Pointer, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::GuardedUseTable, "one row per operation that uses a guarded Pointer, a subset of Operation")
+ISOLINE_KEYED_TABLE(compiler::intermediate::OperationMeaningTable, "one row per operation with a meaning (OperationMeanings.def), a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::MemoryClampTable, "the clamps in the order they are tried, the first whose reach holds taken")
 ISOLINE_KEYED_TABLE(compiler::intermediate::HeapAddressTable, "the operations whose result is a GC heap address, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::HeapAccessTable, "the operations that reach the GC heap through a pointer operand, a subset of Operation")
