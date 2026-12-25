@@ -3203,12 +3203,6 @@ namespace
         {
             case EmitterKind::Nothing: return;
             case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
-            case EmitterKind::Binary: {
-                auto const result = twoAddressCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
-                define(index, result);
-            }
-                return;
             case EmitterKind::BinaryImmediate: {
                 auto const result = twoAddressCopyOf(operands[0]);
                 auto const value = immediateOperand(operands[1], type);
@@ -3277,12 +3271,6 @@ namespace
                              { _writer.def(result),
                                _writer.use(registerOf(operands[0])),
                                immediate(immediateOperand(operands[1], type)) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::Shift: {
-                auto const result = twoAddressCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
                 define(index, result);
             }
                 return;
