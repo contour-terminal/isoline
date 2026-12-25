@@ -13,6 +13,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -1006,10 +1007,11 @@ TEST_CASE("Validator.instantiationSizeCapped")
     auto const refused = refusal(levels(7));
     CHECK(specMessage(refused) == "effective type size exceeds the limit of 1000000");
     CHECK(exceededLimit(refused) == ComponentLimit::TypeSize);
-    // At the tenth export of $m6, which takes its component type past the limit: an instance type
-    // measures what its component exports, which the component's type already bounds.
+    // At $m6's eighth instantiation (definition 15, after the alias and seven instantiations and exports):
+    // every instantiation of the binary charges its component's type size to one budget (wasm-tools 1.264's
+    // instantiate_type_size), which reaches the limit before $m6's own type does at its tenth export.
     CHECK(refused.position
-          == isoline::component::binary::DefinitionPosition { .scope = 7, .definition = 18 });
+          == isoline::component::binary::DefinitionPosition { .scope = 7, .definition = 15 });
 }
 
 TEST_CASE("Validator.coreTypesShareOneSpace")
@@ -1298,6 +1300,12 @@ TEST_CASE("Validator.coreMatchingBudget")
     // refuses it at its 50th instantiation, a budget of 10^6, which keeps the suite quick and counts the
     // same, at its fifth. Definitions 0-12 are withLibrary()'s eleven, the inline exports and the module.
     limits.maxCoreMatchingSteps = 1'000'000;
+    // The instantiations' type sizes (wasm-tools 1.264's instantiate_type_size) refuse it at that very
+    // instantiation too; with that budget out of the way, the matching steps do.
+    auto const sized = refusal(coreInstantiations(100'000, 4'095), limits);
+    CHECK(exceededLimit(sized) == ComponentLimit::TypeSize);
+    CHECK(sized.position.definition == 13 + 4);
+    limits.maxTypeSize = std::numeric_limits<uint32_t>::max();
     auto const crafted = refusal(coreInstantiations(100'000, 4'095), limits);
     CHECK(exceededLimit(crafted) == ComponentLimit::CoreMatchingSteps);
     CHECK(crafted.position.definition == 13 + 4);
@@ -2018,8 +2026,11 @@ TEST_CASE("Validator.everyCapRefusesAtEveryCount")
     //
     // The measured caps, by the definition that binds each (a size or depth cap accepts at one past the
     // largest measure, as it refuses `size >= cap` and `depth > cap`):
-    // - TypeSize 15: everyKindLibrary()'s module type, 1 + 1 each for t, g and m, 2 for the tag e (sized
-    //   as its function type [] -> []), and 2 + 1 + 1 for floats and 2 + 2 + 0 for refs: 14.
+    // - TypeSize 27: the type sizes the instantiations charge to one budget (wasm-tools 1.264's
+    //   instantiate_type_size), 26, outgrow the largest type, everyKindLibrary()'s module type (1 + 1 each
+    //   for t, g and m, 2 for the tag e, sized as its function type [] -> [], and 2 + 1 + 1 for floats and
+    //   2 + 2 + 0 for refs: 14), which its instantiation charges with the importer's and the nested
+    //   component's types.
     // - TypeDepth 4: the root's export "i" of the inline instance, which is 3 deep over the instantiated
     //   instance's 2 over its resource "r"'s 1; the root's own measure takes in each export, so 4.
     // - Types 7: the three core types, the resource, the function type `promote`, the component type and
@@ -2037,7 +2048,7 @@ TEST_CASE("Validator.everyCapRefusesAtEveryCount")
     auto const pool = everyCountedDefinition();
     REQUIRE(accepted(pool));
     auto const rows = std::vector<CapRow> {
-        { .limit = ComponentLimit::TypeSize, .field = &ComponentLimits::maxTypeSize, .needed = 15 },
+        { .limit = ComponentLimit::TypeSize, .field = &ComponentLimits::maxTypeSize, .needed = 27 },
         { .limit = ComponentLimit::TypeDepth, .field = &ComponentLimits::maxTypeDepth, .needed = 4 },
         { .limit = ComponentLimit::Types, .field = &ComponentLimits::maxTypes, .needed = 7 },
         { .limit = ComponentLimit::ResourceTypes, .field = &ComponentLimits::maxResourceTypes, .needed = 5 },
@@ -2872,18 +2883,21 @@ TEST_CASE("ValidatorDefinitions.asyncBuiltins")
                            0)
           == FuncType { .params = { I32, isoline::binary::I64 }, .results = { I32 } });
 
-    // thread.new-indirect: a start function of one i32 (or i64 under 🐘) returning nothing, a funcref table.
+    // thread.new-indirect: a start function of one i32 (or i64 under 🐘) returning nothing, a funcref table;
+    // any other type is one refusal (wasm-tools 1.264 matches it against that function type).
     CHECK(coreTypeOf(newIndirectOver("(func (param i32))", "1 funcref"), threadingFeatures())
           == FuncType { .params = { I32, I32 }, .results = { I32 } });
-    CHECK(refusedText(newIndirectOver("(func (param i64))", "1 funcref"), threadingFeatures())
-          == std::pair { ValidationErrorCode::ThreadStartParams,
-                         std::string { "start function must take a single `i32` argument (currently)" } });
+    auto const incorrect = std::pair { ValidationErrorCode::ThreadStartType,
+                                       std::string { "start function has an incorrect type" } };
+    CHECK(refusedText(newIndirectOver("(func (param i64))", "1 funcref"), threadingFeatures()) == incorrect);
+    CHECK(refusedText(newIndirectOver("(func)", "1 funcref"), threadingFeatures()) == incorrect);
+    CHECK(refusedText(newIndirectOver("(func (param i32 i32))", "1 funcref"), threadingFeatures())
+          == incorrect);
     CHECK(coreTypeOf(newIndirectOver("(func (param i64))", "1 funcref"),
                      threadingFeatures().with(ComponentFeature::Memory64))
           == FuncType { .params = { I32, isoline::binary::I64 }, .results = { I32 } });
     CHECK(refusedText(newIndirectOver("(func (param i32) (result i32))", "1 funcref"), threadingFeatures())
-          == std::pair { ValidationErrorCode::ThreadStartResults,
-                         std::string { "start function must not return any values" } });
+          == incorrect);
     CHECK(refusedText(newIndirectOver("(func (param i32))", "1 externref"), threadingFeatures())
           == std::pair { ValidationErrorCode::ThreadTable,
                          std::string { "table is not a 32-bit table of (ref null (func))\nexpected table "
@@ -3223,4 +3237,73 @@ TEST_CASE("Validator.cancelAsyncNeedsMoreAsyncBuiltins")
             CHECK(
                 validatedUnder(poolOfText(endBuiltin(type, copy + " $t")), threadingFeatures()).has_value());
         }
+}
+
+TEST_CASE("Validator.instantiationsAreBudgeted")
+{
+    // wasm-tools 1.264 (instantiate-type-size.wast): every instantiation charges the type size of what it
+    // instantiates, a component's or a core module's, to one budget of maxTypeSize per binary component,
+    // which a nested component inherits and hands back when it ends. An empty one's size is 1.
+    auto limits = ComponentLimits {};
+    limits.maxTypeSize = 3;
+    auto const refused = std::string { "effective type size exceeds the limit of 3" };
+    CHECK(validated(poolOfText(
+                        "(component (component $c) (instance (instantiate $c)) (instance (instantiate $c)))"),
+                    limits)
+              .has_value());
+    CHECK(refusalText(
+              poolOfText("(component (component $c) (instance (instantiate $c)) (instance (instantiate $c))"
+                         " (instance (instantiate $c)))"),
+              limits)
+          == refused);
+    CHECK(refusalText(poolOfText("(component (core module $m) (core instance (instantiate $m))"
+                                 " (core instance (instantiate $m)) (core instance (instantiate $m)))"),
+                      limits)
+          == refused);
+    // Into a nested component, and back out of one.
+    CHECK(refusalText(
+              poolOfText(
+                  "(component (component $c) (instance (instantiate $c))"
+                  " (component (component $d) (instance (instantiate $d)) (instance (instantiate $d))))"),
+              limits)
+          == refused);
+    CHECK(refusalText(
+              poolOfText("(component (component $c)"
+                         " (component (component $d) (instance (instantiate $d)) (instance (instantiate $d)))"
+                         " (instance (instantiate $c)))"),
+              limits)
+          == refused);
+}
+
+TEST_CASE("Validator.namesOfANestedInstanceLastForItsInstanceType")
+{
+    // wasm-tools 1.264 (type-export-restrictions.wast): a type an instance exported from an instance type
+    // exports is named for the rest of that instance type, not only within the nested instance.
+    CHECK(accepted(poolOfText(R"((component
+        (type $I (instance
+          (type $J (instance (type $r (record (field "a" u32))) (export "t" (type (eq $r)))))
+          (export "inner" (instance $inner (type $J)))
+          (alias export $inner "t" (type $t))
+          (export "f" (func (param "x" $t)))))
+        (import "i" (type (eq $I)))
+        (export "j" (type $I))))")));
+    CHECK(accepted(poolOfText(R"((component
+        (type $I (instance
+          (type $K (instance (type $r (record (field "a" u32))) (export "t" (type (eq $r)))))
+          (type $J (instance (export "k" (instance (type $K)))))
+          (export "inner" (instance $inner (type $J)))
+          (alias export $inner "k" (instance $k))
+          (alias export $k "t" (type $t))
+          (export "f" (func (param "x" $t)))))
+        (export "i" (type $I))))")));
+    // A type that names it without being exported itself is still unnamed.
+    CHECK(refusalText(poolOfText(R"((component
+        (type $I (instance
+          (type $J (instance (type $r (record (field "a" u32))) (export "t" (type (eq $r)))))
+          (export "inner" (instance $inner (type $J)))
+          (alias export $inner "t" (type $t))
+          (type $r2 (record (field "b" $t)))
+          (export "f" (func (param "x" $r2)))))
+        (export "i" (type $I))))"))
+          == "type not valid to be used as export");
 }

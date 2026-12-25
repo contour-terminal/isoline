@@ -1207,7 +1207,7 @@ TEST_CASE("Validator.outerAliasResource")
         return builder.type(
             defined(TupleType { .elements = { PrimitiveValueType::U32, PrimitiveValueType::U32 } }));
     })));
-    // Within the same component, or into a type scope, nothing crosses a component boundary.
+    // Within the same component, or into an instance type, nothing crosses a component boundary.
     auto declarations = TypeScopeBuilder {};
     std::ignore = declarations.aliasOuter(Sort::Type, 1, 0);
     auto local = ComponentBuilder {};
@@ -1215,6 +1215,52 @@ TEST_CASE("Validator.outerAliasResource")
     std::ignore = local.instanceType(std::move(declarations));
     std::ignore = local.aliasOuter(Sort::Type, 0, 0);
     CHECK(accepted(local.pool()));
+}
+
+TEST_CASE("Validator.outerAliasResourceIntoComponentType")
+{
+    // wasm-tools 1.264 (component-model 9e93a7a): a component type is a component boundary too, crossed by
+    // an alias out of it or out of any scope within it.
+    auto const refused =
+        "cannot alias outer type which transitively refers to resources not defined in the current "
+        "component";
+    // (component (type $r (resource (rep i32))) (type (component (alias outer 1 $r (type)))))
+    auto direct = ComponentBuilder {};
+    auto const resource = direct.resource();
+    auto aliasing = TypeScopeBuilder {};
+    std::ignore = aliasing.aliasOuter(Sort::Type, 1, resource);
+    std::ignore = direct.componentType(std::move(aliasing));
+    CHECK(refusalText(direct.pool()) == refused);
+
+    // (component (type $r ...) (type (component (type (instance (alias outer 2 $r (type))))))): out of an
+    // instance type within the component type.
+    auto throughInstance = ComponentBuilder {};
+    auto const outer = throughInstance.resource();
+    auto inner = TypeScopeBuilder {};
+    std::ignore = inner.aliasOuter(Sort::Type, 2, outer);
+    auto component = TypeScopeBuilder {};
+    std::ignore = component.instanceType(std::move(inner));
+    std::ignore = throughInstance.componentType(std::move(component));
+    CHECK(refusalText(throughInstance.pool()) == refused);
+
+    // An instance type within the component type still names the component type's own resource.
+    auto own = TypeScopeBuilder {};
+    auto const imported =
+        own.import("r", ExternDesc { .sort = Sort::Type, .index = 0, .bound = TypeBound::SubResource });
+    auto nested = TypeScopeBuilder {};
+    std::ignore = nested.aliasOuter(Sort::Type, 1, imported);
+    std::ignore = own.instanceType(std::move(nested));
+    auto local = ComponentBuilder {};
+    std::ignore = local.componentType(std::move(own));
+    CHECK(accepted(local.pool()));
+
+    // A type without resources crosses freely.
+    auto plain = ComponentBuilder {};
+    auto const u32 = plain.type(defined(PrimitiveValueType::U32));
+    auto aliasingPlain = TypeScopeBuilder {};
+    std::ignore = aliasingPlain.aliasOuter(Sort::Type, 1, u32);
+    std::ignore = plain.componentType(std::move(aliasingPlain));
+    CHECK(accepted(plain.pool()));
 }
 
 TEST_CASE("Validator.limitsAtEachDeclaration")

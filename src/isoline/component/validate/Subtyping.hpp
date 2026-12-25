@@ -261,6 +261,8 @@ class TypeRelation
         Instance,
         Component,
         Open,
+        EqualInstance,  ///< An instance type bound as a type: compared one way, then the other.
+        EqualComponent, ///< A component type bound as a type: compared one way, then the other.
     };
 
     /// How far a Component frame is: its imports are opened first, then its exports.
@@ -381,6 +383,9 @@ class TypeRelation
     [[nodiscard]] Outcome<Progress> startAny(Side actualSide,
                                              types::AnyTypeId actual,
                                              types::AnyTypeId expected);
+    [[nodiscard]] Outcome<Progress> startTypeBinding(Side actualSide,
+                                                     types::AnyTypeId actual,
+                                                     types::AnyTypeId expected);
     [[nodiscard]] Outcome<Progress> startValue(Side actualSide,
                                                types::TypeId actual,
                                                types::TypeId expected,

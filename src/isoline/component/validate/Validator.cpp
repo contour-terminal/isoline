@@ -137,6 +137,10 @@ namespace
         TypeMeasure measure {};                                ///< Its own measure, as a type.
         /// The effective sizes of the types aliased into it from outside it (a component's only).
         uint64_t outerAliasTypeSize = 0;
+        /// The type sizes of the components and core modules the binary component instantiated so far
+        /// (wasm-tools 1.264's instantiate_type_size; a component's only): a nested component starts from
+        /// its parent's and hands its own back when it ends.
+        uint64_t instantiateTypeSize = 0;
         LabelSet importNames {};      ///< Its import names, for strong uniqueness.
         LabelSet exportNames {};      ///< Its export names, for strong uniqueness.
         LabelSet exactImportNames {}; ///< Its import names, for exact uniqueness.
@@ -705,6 +709,7 @@ namespace
                                                           uint32_t index,
                                                           DefinitionPosition position);
         [[nodiscard]] Result<Frame*> outerFrame(uint32_t count, DefinitionPosition position);
+        [[nodiscard]] Result<void> chargeInstantiation(uint32_t typeSize, DefinitionPosition position);
         [[nodiscard]] TypeIdentity withUnique(TypeIdentity type);
 
         // Types.
@@ -968,7 +973,21 @@ namespace
     {
         Require(scope > position.scope && scope < _pool.components.size());
         Require(_pool.components[scope].kind == kind);
+        auto const inherited =
+            kind == binary::ScopeKind::Component ? current().instantiateTypeSize : uint64_t { 0 };
         _frames.push_back(Frame { .scope = scope, .kind = kind, .origin = position });
+        current().instantiateTypeSize = inherited;
+        return {};
+    }
+
+    Result<void> ComponentValidator::chargeInstantiation(uint32_t typeSize, DefinitionPosition position)
+    {
+        // combine_type_sizes into instantiate_type_size (component.rs, wasm-tools 1.264).
+        auto& budget = current().instantiateTypeSize;
+        auto const charged = budget + typeSize;
+        if (charged >= _limits.maxTypeSize)
+            return std::unexpected { capError(ComponentLimit::TypeSize, _limits, position) };
+        budget = charged;
         return {};
     }
 
@@ -976,6 +995,8 @@ namespace
     {
         auto frame = std::move(_frames.back());
         _frames.pop_back();
+        if (frame.kind == binary::ScopeKind::Component && !_frames.empty())
+            current().instantiateTypeSize = frame.instantiateTypeSize;
         if (frame.kind != binary::ScopeKind::InstanceType)
         {
             // finish (component.rs:4560-4651): no import may name a resource the scope defines.
@@ -2337,6 +2358,9 @@ namespace
         auto const module = moduleAt(current(), instantiate.module, position);
         if (!module)
             return std::unexpected { module.error() };
+        // The module's type size covers checking its imports and typing its exports (wasm-tools 1.264).
+        if (auto charged = chargeInstantiation(_arena[*module].measure.effectiveSize, position); !charged)
+            return std::unexpected { charged.error() };
         auto arguments = std::map<std::string_view, CoreInstanceTypeId> {};
         for (auto const& argument: instantiate.arguments)
         {
@@ -2963,9 +2987,15 @@ namespace
     bool ComponentValidator::instanceNamed(types::InstanceTypeId instance,
                                            std::set<TypeIdentity>& named) const
     {
-        // all_valtypes_named_in_instance (component.rs:941-977): the types an instance type exports are
-        // named within it, so they join @p named while it is checked and leave it after. An explicit
-        // stack of the instance types open.
+        // all_valtypes_named_in_instance (component.rs, wasm-tools 1.264): the types an instance type exports
+        // are named within it, so they join @p named while it is checked and leave it after; those of an
+        // instance it exports, as an instance, are named for the rest of it too, but those of an instance
+        // type it binds as a type only within that type. An explicit stack of the instance types open.
+        enum class NamesEnd : uint8_t
+        {
+            WithIt,       ///< The instance's names leave @p named when it is checked.
+            WithItParent, ///< They stay named while its parent is checked: an instance exported as one.
+        };
         struct Open
         {
             types::InstanceTypeId instance;
@@ -2973,6 +3003,7 @@ namespace
             std::vector<TypeIdentity> added {};
             /// The entry the instance was exported as, which its parent names once it is checked.
             std::optional<TypeIdentity> exportedAs {};
+            NamesEnd namesEnd = NamesEnd::WithIt;
         };
         auto stack = std::vector<Open> { Open { .instance = instance } };
         auto const unwind = [&] {
@@ -2988,12 +3019,16 @@ namespace
             auto const& exports = _arena[top.instance].exports;
             if (top.next == exports.size())
             {
-                for (auto const& entry: top.added)
-                    named.erase(entry);
-                auto const exportedAs = top.exportedAs;
+                auto finished = std::move(top);
                 stack.pop_back();
-                if (exportedAs && !stack.empty() && named.insert(*exportedAs).second)
-                    stack.back().added.push_back(*exportedAs);
+                if (finished.namesEnd == NamesEnd::WithItParent && !stack.empty())
+                    stack.back().added.insert(
+                        stack.back().added.end(), finished.added.begin(), finished.added.end());
+                else
+                    for (auto const& entry: finished.added)
+                        named.erase(entry);
+                if (finished.exportedAs && !stack.empty() && named.insert(*finished.exportedAs).second)
+                    stack.back().added.push_back(*finished.exportedAs);
                 continue;
             }
             auto const& entry = exports[top.next++].type;
@@ -3004,7 +3039,7 @@ namespace
                 isNamed = definedNamed(value->type, named); // uncovered(value-entity)
             else if (auto const* nested = std::get_if<types::InstanceTypeId>(&entry))
             {
-                stack.push_back(Open { .instance = *nested });
+                stack.push_back(Open { .instance = *nested, .namesEnd = NamesEnd::WithItParent });
                 continue;
             }
             else if (auto const* bound = std::get_if<types::TypeExtern>(&entry))
@@ -3459,11 +3494,18 @@ namespace
         auto const type = types[alias.outerIndex];
         if (alias.outerCount > 0)
         {
-            // A type crossing into a component may not refer to a resource defined outside it; the walk
-            // that checks it is charged to that component's budget of maxTypeSize first.
-            auto& crossed = _frames[_frames.size() - alias.outerCount];
-            if (crossed.kind == binary::ScopeKind::Component)
+            // A type crossing a component boundary, into a component or a component type (wasm-tools 1.264,
+            // component-model 9e93a7a), may not refer to a resource defined outside it; the walk that checks
+            // it is charged first to the budget of maxTypeSize of the outermost scope it crosses into.
+            auto const crossedScopes =
+                std::span { _frames }.subspan(_frames.size() - alias.outerCount, alias.outerCount);
+            auto const crossesComponent = std::ranges::any_of(crossedScopes, [](auto const& frame) {
+                return frame.kind == binary::ScopeKind::Component
+                       || frame.kind == binary::ScopeKind::ComponentType;
+            });
+            if (crossesComponent)
             {
+                auto& crossed = crossedScopes.front();
                 auto const charged = crossed.outerAliasTypeSize + _arena.measure(type.type).effectiveSize;
                 if (charged >= _limits.maxTypeSize)
                     return std::unexpected { capError(ComponentLimit::TypeSize, _limits, position) };
@@ -3549,6 +3591,9 @@ namespace
         auto const component = componentAt(current(), instantiate.component, position);
         if (!component)
             return std::unexpected { component.error() };
+        // The component's type size covers checking its imports and remapping its exports (wasm-tools 1.264).
+        if (auto charged = chargeInstantiation(_arena[*component].measure.effectiveSize, position); !charged)
+            return std::unexpected { charged.error() };
         auto arguments = std::vector<types::NamedExtern> {};
         arguments.reserve(instantiate.arguments.size());
         auto names = std::map<std::string_view, std::string_view> {};
@@ -3986,14 +4031,14 @@ namespace
         auto const* function = std::get_if<types::CoreFunctionTypeId>(&*type);
         if (function == nullptr)
             return std::unexpected { plainError(ValidationErrorCode::NotCoreFunctionType, position) };
+        // wasm-tools 1.264 matches the type against [closure] -> [] exactly, with one refusal for any other.
         auto const& start = _arena[*function];
         auto const memory64 = validationAdmits(_features, ComponentFeature::Memory64);
-        if (start.params.size() != 1
-            || (start.params[0] != isoline::binary::I32
-                && (start.params[0] != isoline::binary::I64 || !memory64)))
-            return std::unexpected { plainError(ValidationErrorCode::ThreadStartParams, position) };
-        if (!start.results.empty())
-            return std::unexpected { plainError(ValidationErrorCode::ThreadStartResults, position) };
+        auto const closure = start.params.size() == 1 && start.params[0] == isoline::binary::I64 && memory64
+                                 ? isoline::binary::I64
+                                 : isoline::binary::I32;
+        if (start != isoline::binary::FuncType { .params = { closure }, .results = {} })
+            return std::unexpected { plainError(ValidationErrorCode::ThreadStartType, position) };
         auto const& tables = current().spaces.coreTables;
         if (canon.immediates[1] >= tables.size())
             return std::unexpected { indexError(

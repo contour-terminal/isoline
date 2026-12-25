@@ -133,8 +133,7 @@ enum class ValidationErrorCode : uint8_t
     ContextType,
     ContextTypeMismatch,
     NotCoreFunctionType,
-    ThreadStartParams,
-    ThreadStartResults,
+    ThreadStartType,
     ThreadTable,
     CoreFeatureDisabled,
     BorrowInPayload,
@@ -448,9 +447,8 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
       .text = "`{0}` type must match previous context type",
       .detail = ValidationErrorDetail::Named },
     { .code = ValidationErrorCode::NotCoreFunctionType, .text = "expected a core function type" },
-    { .code = ValidationErrorCode::ThreadStartParams,
-      .text = "start function must take a single `i32` argument (currently)" },
-    { .code = ValidationErrorCode::ThreadStartResults, .text = "start function must not return any values" },
+    // thread.new-indirect's start function, of any type but [i32] -> [] (or [i64] -> [] under 🐘).
+    { .code = ValidationErrorCode::ThreadStartType, .text = "start function has an incorrect type" },
     // SubtypeCx::table_type's refusal under its context; the name is the table's element type.
     { .code = ValidationErrorCode::ThreadTable,
       .text =

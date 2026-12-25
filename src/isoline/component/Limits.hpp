@@ -186,8 +186,9 @@ inline constexpr auto LimitTable = std::to_array<ComponentLimitRow>({
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxTypeDepth; } },
     { .limit = ComponentLimit::TypeSize,
       .name = "maxTypeSize",
-      .rule = "effective type size of one type, and the sum of the effective sizes of the types aliased "
-              "into one component from outside it, as wasm-tools measures them; refused when reached",
+      .rule = "effective type size of one type, the sum of the effective sizes of the types aliased "
+              "into one component from outside it, and the sum of the type sizes of the components and core "
+              "modules one binary component instantiates, as wasm-tools measures them; refused when reached",
       .message = "effective type size exceeds the limit of {}",
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxTypeSize; } },
     { .limit = ComponentLimit::Types,

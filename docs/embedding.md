@@ -1811,7 +1811,7 @@ Every cap a component, its store and its calls are held to, with its default:
 - `maxComponentBytes` (268435456): bytes of one encoded component, refused before the decoder copies it.
 - `maxNesting` (100): scopes open at once, the outermost component counted: nested components, component and instance types, nested scopes, in the binary and the text format.
 - `maxTypeDepth` (100): nesting depth of one value, function, component or instance type, refused where it is defined.
-- `maxTypeSize` (1000000): effective type size of one type, and the sum of the effective sizes of the types aliased into one component from outside it, as wasm-tools measures them; refused when reached.
+- `maxTypeSize` (1000000): effective type size of one type, the sum of the effective sizes of the types aliased into one component from outside it, and the sum of the type sizes of the components and core modules one binary component instantiates, as wasm-tools measures them; refused when reached.
 - `maxTypes` (1000000): entries of every index space of sort type, per component.
 - `maxDefinitions` (1000000): definitions of every section, custom sections included, per component.
 - `maxDecodedItems` (1000000): items of one decoded component and every component nested in it: definitions, nested components, and the elements of the vectors inside definitions (arguments, inline exports, attributes), charged before each is read.

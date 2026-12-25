@@ -459,6 +459,25 @@ TypeRelation::Outcome<TypeRelation::Progress> TypeRelation::advance(Frame& frame
             return inChild(startEntity(
                 frame.actualSide, frame.arguments[frame.matched[index]].type, entities[index].type));
         }
+        case FrameKind::EqualInstance:
+        case FrameKind::EqualComponent: {
+            // The provided type a subtype of the required one first, then the required one of the provided.
+            auto const anyOf = [&](uint32_t value) {
+                return frame.kind == FrameKind::EqualInstance
+                           ? types::AnyTypeId { types::InstanceTypeId { .value = value } }
+                           : types::AnyTypeId { types::ComponentTypeId { .value = value } };
+            };
+            auto const provided = anyOf(frame.actual);
+            auto const required = anyOf(frame.expected);
+            auto const providedSide = frame.actualSide;
+            switch (frame.next++)
+            {
+                case 0: return inChild(startAny(providedSide, provided, required));
+                // The sides swapped: the required type is the one provided now.
+                case 1: return inChild(startAny(opposite(providedSide), required, provided));
+                default: return Progress::Done;
+            }
+        }
     }
     Require(false);
     return Progress::Done; // uncovered(exhaustive-switch)
@@ -595,7 +614,9 @@ std::optional<std::string> TypeRelation::context(Frame const& frame) const
                 arena(opposite(actualSide))[types::InstanceTypeId { .value = frame.expected }];
             return contextLine(RelationContext::InstanceExport, expected.exports[index].name.str());
         }
-        case FrameKind::Component: return std::nullopt;
+        case FrameKind::Component:
+        case FrameKind::EqualInstance:
+        case FrameKind::EqualComponent: return std::nullopt;
         case FrameKind::Open: {
             auto const& component =
                 arena(opposite(actualSide))[types::ComponentTypeId { .value = frame.expected }];
@@ -626,7 +647,7 @@ TypeRelation::Outcome<TypeRelation::Progress> TypeRelation::startEntity(Side act
             else if constexpr (std::is_same_v<Alternative, types::ValueExtern>)
                 return startValue(actualSide, provided.type, required.type, PrimitiveSpelling::Inline);
             else if constexpr (std::is_same_v<Alternative, types::TypeExtern>)
-                return startAny(actualSide, provided.type, required.type);
+                return startTypeBinding(actualSide, provided.type, required.type);
             else if constexpr (std::is_same_v<Alternative, types::InstanceTypeId>)
                 return startInstance(actualSide, provided, required);
             else if constexpr (std::is_same_v<Alternative, types::CoreModuleTypeId>)
@@ -755,6 +776,38 @@ TypeRelation::Outcome<TypeRelation::Progress> TypeRelation::startAny(Side actual
                 return startComponent(actualSide, provided, required);
         },
         actual);
+}
+
+TypeRelation::Outcome<TypeRelation::Progress> TypeRelation::startTypeBinding(Side actualSide,
+                                                                             types::AnyTypeId actual,
+                                                                             types::AnyTypeId expected)
+{
+    // component_entity_type's type case (component_types.rs, wasm-tools 1.264): a type import is
+    // `eq`-bounded. A resource, value or function type that is a subtype is an equal one, but an instance
+    // or a component type need not be, so those are compared the other way too, the sides swapped.
+    auto kind = std::optional<FrameKind> {};
+    if (std::holds_alternative<types::InstanceTypeId>(actual))
+        kind = FrameKind::EqualInstance;
+    else if (std::holds_alternative<types::ComponentTypeId>(actual))
+        kind = FrameKind::EqualComponent;
+    if (!kind || actual.index() != expected.index())
+        return startAny(actualSide, actual, expected);
+    auto const indexOf = [](types::AnyTypeId id) {
+        return std::visit([](auto const typed) { return typed.value; }, id);
+    };
+    auto const key = MemoKey { .kind = *kind,
+                               .actualSide = actualSide,
+                               .actual = indexOf(actual),
+                               .expected = indexOf(expected),
+                               .epoch = memoEpoch(actualSide, actual, expected) };
+    if (memoised(key))
+        return Progress::Done;
+    _frames.push_back(Frame { .kind = *kind,
+                              .actualSide = actualSide,
+                              .actual = key.actual,
+                              .expected = key.expected,
+                              .memoEpoch = key.epoch });
+    return Progress::Pushed;
 }
 
 TypeRelation::Outcome<TypeRelation::Progress> TypeRelation::startValue(Side actualSide,

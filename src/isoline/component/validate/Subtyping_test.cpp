@@ -711,10 +711,36 @@ TEST_CASE("Subtyping.entityKinds")
     CHECK(mismatchText(arena, empty, component) == "expected component, found func");
     auto relation = TypeRelation { arena, arena, ResourceMapping {}, ComponentLimits {} };
     CHECK(relation.isSubtype(TypeExtern { .type = empty }, TypeExtern { .type = empty }).has_value());
-    auto const exportsOne = instance(arena, { NamedExtern { .name = "f", .type = empty } });
-    CHECK(relation.isSubtype(TypeExtern { .type = exportsOne }, TypeExtern { .type = instance(arena, {}) })
-              .has_value());
     CHECK(relation.isSubtype(TypeExtern { .type = component }, TypeExtern { .type = component }).has_value());
+}
+
+TEST_CASE("Subtyping.typeBindingsAreEqual")
+{
+    // A type import is `eq`-bounded: an instance or component type bound to it must match it both ways,
+    // as one way does not imply the other for them (wasm-tools 1.264, import.wast); a function's, a
+    // value's or a resource's one way does.
+    auto arena = TypeArena { ComponentLimits {} };
+    auto const empty = function(arena, {});
+    auto const exportsOne = instance(arena, { NamedExtern { .name = "f", .type = empty } });
+    auto const exportsNone = instance(arena, {});
+    auto relation = TypeRelation { arena, arena, ResourceMapping {}, ComponentLimits {} };
+    auto const refusal = [&](AnyTypeId sub, AnyTypeId super) {
+        auto const related = relation.isSubtype(TypeExtern { .type = sub }, TypeExtern { .type = super });
+        REQUIRE_FALSE(related.has_value());
+        return related.error().message;
+    };
+    CHECK(refusal(exportsOne, exportsNone) == "missing expected export `f`");
+    CHECK(refusal(exportsNone, exportsOne) == "missing expected export `f`");
+    CHECK(
+        relation.isSubtype(TypeExtern { .type = exportsOne }, TypeExtern { .type = exportsOne }).has_value());
+    // As an instance, not a type, one that exports more still satisfies one that exports less.
+    CHECK(relation.isSubtype(exportsOne, exportsNone).has_value());
+
+    auto const componentExportsOne =
+        held(arena.add(ComponentTypeInfo { .exports = { NamedExtern { .name = "f", .type = empty } } }));
+    auto const componentExportsNone = held(arena.add(ComponentTypeInfo {}));
+    CHECK(refusal(componentExportsOne, componentExportsNone) == "missing export named `f`");
+    CHECK(relation.isSubtype(componentExportsOne, componentExportsNone).has_value());
 }
 
 namespace
