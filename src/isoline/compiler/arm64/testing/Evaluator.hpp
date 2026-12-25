@@ -242,6 +242,12 @@ class Evaluator
             case Mnemonic::SubsX:
                 setFlags(operands[0], valueOf(operands[1]), ~valueOf(operands[2]), 1);
                 return;
+            case Mnemonic::SubsExtendedX:
+                // uxtw, the one extension the lowerings take: checkMemoryIndex's bound − uxtw(index).
+                if (valueOf(operands[3]) != 0b010)
+                    ++_evaluation.misunderstood;
+                setFlags(operands[0], valueOf(operands[1]), ~(valueOf(operands[2]) & 0xFFFF'FFFFU), 1);
+                return;
             case Mnemonic::SubsImmediateX:
                 setFlags(operands[0],
                          valueOf(operands[1]),

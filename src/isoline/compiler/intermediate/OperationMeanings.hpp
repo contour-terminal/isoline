@@ -36,6 +36,22 @@ enum class TrapCodeSource : uint8_t
     TrapImmediate, ///< Its instruction's `trap` immediate (ImmediateField::Trap): a guard's.
 };
 
+/// Where a guard's lowering selects under SpectreGuard::Enabled, so that an access run ahead of a
+/// mispredicted trap branch reaches nothing the guest chose: its pointer, or the index it forms it from
+/// (#536).
+enum class ClampRule : uint8_t
+{
+    /// It selects nothing of its own: it is no guard, its pointer needs no select (needsNoSelect()), or
+    /// another guard's select clamps what it forms (clampAddress's dominating check, loadTableRow's slot).
+    None,
+    /// It selects exactly where its trap condition (OperationMeaning::trapsWhen) holds, bit for bit: the
+    /// clamp is the trap's condition, so a target's clamp is checked against the meaning's trap.
+    OnTrapCondition,
+    /// It selects under a condition of its own, which no trap of it shares: guardAddress's address 0, kept 0;
+    /// checkFunctionReference's address at or past the store's dispatch capacity, which never traps.
+    OwnCondition,
+};
+
 /// The meaning of one operation.
 struct OperationMeaning
 {
@@ -49,6 +65,7 @@ struct OperationMeaning
     /// overflow after its zero divisor); none if it has no second one.
     std::optional<uint16_t> secondTrapsWhen;
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
+    ClampRule clamp = ClampRule::None; ///< Where its lowering selects under SpectreGuard::Enabled.
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
@@ -113,6 +130,7 @@ struct OperationTerms
     std::optional<machine::MeaningTerm<N>> trapsWhen; ///< The 1-bit trap condition; none if it never traps.
     std::optional<machine::MeaningTerm<N>> secondTrapsWhen; ///< The 1-bit second trap condition, if any.
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What it traps with there.
+    ClampRule clamp = ClampRule::None; ///< Where its lowering selects under SpectreGuard::Enabled.
 };
 
 /// The terms of a row that never traps.
@@ -124,7 +142,8 @@ template <std::size_t N>
     return { .result = result,
              .trapsWhen = std::nullopt,
              .secondTrapsWhen = std::nullopt,
-             .secondTrap = runtime::TrapCode::Unreachable };
+             .secondTrap = runtime::TrapCode::Unreachable,
+             .clamp = ClampRule::None };
 }
 
 /// The terms of a row that traps.
@@ -138,7 +157,8 @@ template <std::size_t N>
     return { .result = result,
              .trapsWhen = trapsWhen,
              .secondTrapsWhen = std::nullopt,
-             .secondTrap = runtime::TrapCode::Unreachable };
+             .secondTrap = runtime::TrapCode::Unreachable,
+             .clamp = ClampRule::None };
 }
 
 /// The terms of a row that has no result and traps.
@@ -150,7 +170,8 @@ template <std::size_t N>
     return { .result = std::nullopt,
              .trapsWhen = trapsWhen,
              .secondTrapsWhen = std::nullopt,
-             .secondTrap = runtime::TrapCode::Unreachable };
+             .secondTrap = runtime::TrapCode::Unreachable,
+             .clamp = ClampRule::None };
 }
 
 /// The terms of a row that traps two ways: with the row's Trap where @p trapsWhen holds, else with
@@ -166,9 +187,33 @@ template <std::size_t N>
                                                               machine::MeaningTerm<N> secondTrapsWhen,
                                                               runtime::TrapCode secondTrap) noexcept
 {
-    return {
-        .result = result, .trapsWhen = trapsWhen, .secondTrapsWhen = secondTrapsWhen, .secondTrap = secondTrap
-    };
+    return { .result = result,
+             .trapsWhen = trapsWhen,
+             .secondTrapsWhen = secondTrapsWhen,
+             .secondTrap = secondTrap,
+             .clamp = ClampRule::None };
+}
+
+/// The terms @p terms of a guard whose lowering selects exactly where its trap condition holds.
+/// @param terms A guard's terms, which trap.
+/// @return The same terms, clamped on their trap condition (ClampRule::OnTrapCondition).
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> clampedOnTrap(OperationTerms<N> terms)
+{
+    Require(terms.trapsWhen.has_value());
+    terms.clamp = ClampRule::OnTrapCondition;
+    return terms;
+}
+
+/// The terms @p terms of a guard whose lowering selects under a condition of its own
+/// (ClampRule::OwnCondition).
+/// @param terms A guard's terms.
+/// @return The same terms, so clamped.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> clampedOnItsOwnCondition(OperationTerms<N> terms) noexcept
+{
+    terms.clamp = ClampRule::OwnCondition;
+    return terms;
 }
 
 /// A row's meaning, built at build time.
@@ -181,6 +226,7 @@ struct BuiltOperationMeaning
     std::optional<uint16_t> trapsWhen; ///< The node of its trap condition, if any.
     std::optional<uint16_t> secondTrapsWhen;                       ///< The node of its second, if any.
     runtime::TrapCode secondTrap = runtime::TrapCode::Unreachable; ///< What the second traps with.
+    ClampRule clamp = ClampRule::None;                             ///< Where its lowering selects.
 };
 
 /// Builds a row's meaning with @p build.
@@ -204,7 +250,8 @@ template <std::size_t N, typename Build>
              .result = terms.result.transform(indexOf),
              .trapsWhen = terms.trapsWhen.transform(indexOf),
              .secondTrapsWhen = terms.secondTrapsWhen.transform(indexOf),
-             .secondTrap = terms.secondTrap };
+             .secondTrap = terms.secondTrap,
+             .clamp = terms.clamp };
 }
 
 // The integer operations' building blocks (Task 8 of #536): what Wasm's integer instructions share.
@@ -315,7 +362,8 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
       .trap = runtime::TrapCode::Trap,                          \
       .trapSource = TrapCodeSource::Source,                     \
       .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen, \
-      .secondTrap = detail::Name##Meaning.secondTrap },
+      .secondTrap = detail::Name##Meaning.secondTrap,           \
+      .clamp = detail::Name##Meaning.clamp },
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
     ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row)
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row)
