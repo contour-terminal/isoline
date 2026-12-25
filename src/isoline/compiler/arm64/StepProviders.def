@@ -49,3 +49,11 @@ ISOLINE_ARM64_STEP_PROVIDER(ArrayRelative, EmitsCode,
 ISOLINE_ARM64_STEP_PROVIDER(GuardedBase, EmitsNothing,
     "The base register of the guarded address its operand (an earlier guard's result) holds: the memory's base, "
     "which an access of the address reads.")
+ISOLINE_ARM64_STEP_PROVIDER(HeapOf, EmitsNothing,
+    "The registers of the GC heap of the heapBase the instruction's operand 0 is (StepInputs::heap, which heapBase's "
+    "row loaded): its four Def operands, in order, the heap's view, its base, the active half's start and the heap's "
+    "bound.")
+ISOLINE_ARM64_STEP_PROVIDER(CheckedObject, EmitsNothing,
+    "The registers of the block's check of the instruction's object (StepInputs::checked, the CheckedObject memo), "
+    "where Fact::ObjectChecked holds: its Def operands, in order, the object's offset, its half-relative offset and, "
+    "where a third is named, its pointer, which an earlier row of the block made.")

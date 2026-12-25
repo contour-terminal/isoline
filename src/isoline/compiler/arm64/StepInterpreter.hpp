@@ -77,6 +77,12 @@ struct StepInputs
     /// The selector's values of the instruction (SelectedValue), which ImmediateSource::Selected reads: none
     /// for a row that reads none.
     std::span<uint64_t const> selected = {};
+    /// The GC heap of the heapBase its operand 0 is, which Derivation::HeapOf reads: none for a row that
+    /// reads none, or an operand 0 that is no heapBase.
+    HeapRegisters const* heap = nullptr;
+    /// The block's check of its object (the CheckedObject memo), which Derivation::CheckedObject reads: none
+    /// where the block has none (Fact::ObjectChecked).
+    CheckedObject const* checked = nullptr;
 };
 
 /// A Steps row's forms out of a FormTable (emitters::steps(row, FormTable)).

@@ -416,6 +416,13 @@ enum class FormTable : uint8_t
     VectorLoad,
     LaneLoad,  ///< A loadLane's ld1 of a lane of its width (immediate 1: 1, 2, 4 or 8 bytes).
     LaneStore, ///< A storeLane's st1 of a lane of its width.
+    /// A loadField's LoadFormTable row (immediates 3, 1 and 2: its type, a Ref's an I64's, its size and its
+    /// extension, none where the size is the type's), a V128's ldur q or ldr q, in the column its
+    /// displacement (immediate 0) takes: scaled past an unscaled access's reach where a scaled one reaches
+    /// it, else unscaled.
+    FieldLoad,
+    FieldStore, ///< A storeField's StoreFormTable row (its value's type, a Ref's an I64's, and size), as
+                ///< FieldLoad's.
 };
 
 /// The rows a loadVector takes by its VectorLoad, from StepRowId::LoadVector on (VectorLoadFormTable).
@@ -609,7 +616,12 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::GuardedOffsetUnscaled,
                                                        machine::Fact::GuardedOffsetScaled,
                                                        machine::Fact::PointerBiasUnscaled,
-                                                       machine::Fact::StoredValueIsZero };
+                                                       machine::Fact::StoredValueIsZero,
+                                                       machine::Fact::OffsetFitsDisplacement,
+                                                       machine::Fact::ObjectChecked,
+                                                       machine::Fact::ReachGrows,
+                                                       machine::Fact::ElementAccess,
+                                                       machine::Fact::ReachEncodes };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -748,31 +760,35 @@ namespace stepRows
     using enum machine::Fact;
 
     // The slots a row names, by their names alone.
-    inline constexpr auto Result = machine::Slot::Result;     ///< The instruction's result.
-    inline constexpr auto Operand0 = machine::Slot::Operand0; ///< Its first operand.
-    inline constexpr auto Operand1 = machine::Slot::Operand1; ///< Its second operand.
-    inline constexpr auto Operand2 = machine::Slot::Operand2; ///< Its third operand.
-    inline constexpr auto Operand3 = machine::Slot::Operand3; ///< Its fourth operand.
-    inline constexpr auto General0 = machine::Slot::General0; ///< A General temporary.
-    inline constexpr auto General1 = machine::Slot::General1; ///< A second General temporary.
-    inline constexpr auto General2 = machine::Slot::General2; ///< A third General temporary.
-    inline constexpr auto General3 = machine::Slot::General3; ///< A fourth General temporary.
-    inline constexpr auto General4 = machine::Slot::General4; ///< A fifth General temporary.
-    inline constexpr auto General5 = machine::Slot::General5; ///< A sixth General temporary.
-    inline constexpr auto General6 = machine::Slot::General6; ///< A seventh General temporary.
-    inline constexpr auto General7 = machine::Slot::General7; ///< An eighth General temporary.
-    inline constexpr auto Float0 = machine::Slot::Float0;     ///< A Float temporary.
-    inline constexpr auto Float1 = machine::Slot::Float1;     ///< A second Float temporary.
-    inline constexpr auto Float2 = machine::Slot::Float2;     ///< A third Float temporary.
-    inline constexpr auto Vector0 = machine::Slot::Vector0;   ///< A vector temporary.
-    inline constexpr auto Vector1 = machine::Slot::Vector1;   ///< A second vector temporary.
-    inline constexpr auto Vector2 = machine::Slot::Vector2;   ///< A third vector temporary.
-    inline constexpr auto Vector3 = machine::Slot::Vector3;   ///< A fourth vector temporary.
-    inline constexpr auto Vector4 = machine::Slot::Vector4;   ///< A fifth vector temporary.
-    inline constexpr auto Vector5 = machine::Slot::Vector5;   ///< A sixth vector temporary.
-    inline constexpr auto Zero = ZeroSlot;                    ///< arm64's zero register.
-    inline constexpr auto Folded0 = machine::Slot::Folded0;   ///< The folded instruction's first operand.
-    inline constexpr auto Folded1 = machine::Slot::Folded1;   ///< Its second operand.
+    inline constexpr auto Result = machine::Slot::Result;       ///< The instruction's result.
+    inline constexpr auto Operand0 = machine::Slot::Operand0;   ///< Its first operand.
+    inline constexpr auto Operand1 = machine::Slot::Operand1;   ///< Its second operand.
+    inline constexpr auto Operand2 = machine::Slot::Operand2;   ///< Its third operand.
+    inline constexpr auto Operand3 = machine::Slot::Operand3;   ///< Its fourth operand.
+    inline constexpr auto General0 = machine::Slot::General0;   ///< A General temporary.
+    inline constexpr auto General1 = machine::Slot::General1;   ///< A second General temporary.
+    inline constexpr auto General2 = machine::Slot::General2;   ///< A third General temporary.
+    inline constexpr auto General3 = machine::Slot::General3;   ///< A fourth General temporary.
+    inline constexpr auto General4 = machine::Slot::General4;   ///< A fifth General temporary.
+    inline constexpr auto General5 = machine::Slot::General5;   ///< A sixth General temporary.
+    inline constexpr auto General6 = machine::Slot::General6;   ///< A seventh General temporary.
+    inline constexpr auto General7 = machine::Slot::General7;   ///< An eighth General temporary.
+    inline constexpr auto General8 = machine::Slot::General8;   ///< A ninth General temporary.
+    inline constexpr auto General9 = machine::Slot::General9;   ///< A tenth General temporary.
+    inline constexpr auto General10 = machine::Slot::General10; ///< An eleventh General temporary.
+    inline constexpr auto General11 = machine::Slot::General11; ///< A twelfth General temporary.
+    inline constexpr auto Float0 = machine::Slot::Float0;       ///< A Float temporary.
+    inline constexpr auto Float1 = machine::Slot::Float1;       ///< A second Float temporary.
+    inline constexpr auto Float2 = machine::Slot::Float2;       ///< A third Float temporary.
+    inline constexpr auto Vector0 = machine::Slot::Vector0;     ///< A vector temporary.
+    inline constexpr auto Vector1 = machine::Slot::Vector1;     ///< A second vector temporary.
+    inline constexpr auto Vector2 = machine::Slot::Vector2;     ///< A third vector temporary.
+    inline constexpr auto Vector3 = machine::Slot::Vector3;     ///< A fourth vector temporary.
+    inline constexpr auto Vector4 = machine::Slot::Vector4;     ///< A fifth vector temporary.
+    inline constexpr auto Vector5 = machine::Slot::Vector5;     ///< A sixth vector temporary.
+    inline constexpr auto Zero = ZeroSlot;                      ///< arm64's zero register.
+    inline constexpr auto Folded0 = machine::Slot::Folded0;     ///< The folded instruction's first operand.
+    inline constexpr auto Folded1 = machine::Slot::Folded1;     ///< Its second operand.
 
     // The trap codes a row traps with.
     inline constexpr auto OutOfBoundsMemoryAccess = runtime::TrapCode::OutOfBoundsMemoryAccess; ///< Its code.
@@ -823,6 +839,13 @@ namespace stepRows
     inline constexpr auto MemoryViewBase = static_cast<int32_t>(layoutOf(MemoryViewField::Base).offset);
     /// Where a memory's view holds its length in bytes.
     inline constexpr auto MemoryViewBytes = static_cast<int32_t>(layoutOf(MemoryViewField::Bytes).offset);
+    /// Where the GC heap's view holds its base (GcHeapViewField::Base).
+    inline constexpr auto GcHeapViewBase = static_cast<int32_t>(layoutOf(GcHeapViewField::Base).offset);
+    /// Where it holds the active half's start.
+    inline constexpr auto GcHeapViewStart =
+        static_cast<int32_t>(layoutOf(GcHeapViewField::ActiveHalfStart).offset);
+    /// Where it holds the heap's bound.
+    inline constexpr auto GcHeapViewBound = static_cast<int32_t>(layoutOf(GcHeapViewField::Bound).offset);
     /// A function Ref's word but its address: its kind runtime::RefKind::Func, its heap kind func's.
     inline constexpr auto RefFuncBits = static_cast<int64_t>(
         uint64_t { std::to_underlying(runtime::RefKind::Func) }
@@ -1168,6 +1191,13 @@ static_assert(MnemonicCount < machine::RowFormFirstValue && PseudoCount < machin
 /// The most steps one arm64 row has: checkMemory's, by its forms.
 inline constexpr auto MaxRowSteps = std::size_t { 32 };
 
+/// What the selector passes a row besides the instruction's operands, immediates and constants.
+enum class SelectorInputs : uint8_t
+{
+    None, ///< Nothing.
+    Heap, ///< The GC heap of the heapBase its operand 0 is, and the block's check of its object.
+};
+
 /// One row of StepRows.def.
 struct StepRow
 {
@@ -1183,6 +1213,9 @@ struct StepRow
     ConditionSource conditions = ConditionSource::AsWritten;
     /// Single where it is one plain instruction, which the selector emits without the step loop's inputs.
     machine::StepRowShape shape = machine::StepRowShape::Steps;
+    /// Heap where a step derives the GC heap's registers or the block's check of an object
+    /// (Derivation::HeapOf, CheckedObject), which the selector passes (StepInputs::heap, checked); else None.
+    SelectorInputs inputs = SelectorInputs::None;
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -1199,6 +1232,10 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     for (auto const& [step]: steps)
     {
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
+        if (step.kind == machine::StepKind::Derive
+            && (step.derive == std::to_underlying(Derivation::HeapOf)
+                || step.derive == std::to_underlying(Derivation::CheckedObject)))
+            row.inputs = SelectorInputs::Heap;
         // A Derive step reads its operand's value through its provider, not its register; SameAs reads its
         // register.
         if (step.kind == machine::StepKind::Derive && step.derive != std::to_underlying(Derivation::SameAs))

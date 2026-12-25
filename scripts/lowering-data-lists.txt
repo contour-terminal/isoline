@@ -7,7 +7,6 @@
 [emitter]
 arm64:AllocateArray
 arm64:AllocateStruct
-arm64:ArrayLength
 arm64:Branch
 arm64:BranchBitTest
 arm64:BranchCompare
@@ -25,12 +24,10 @@ arm64:CopyArrayInline
 arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
-arm64:HeapBase
 arm64:InterruptFlagAddress
 arm64:Jump
 arm64:LeaveFrame
 arm64:LoadContext
-arm64:LoadField
 arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
@@ -42,7 +39,6 @@ arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:StoreContext
-arm64:StoreField
 arm64:Switch
 arm64:TestCast
 arm64:Throw

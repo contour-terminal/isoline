@@ -1518,3 +1518,66 @@ ISOLINE_ARM64_STEP_ROW(StoreLane, ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64
 #undef ISOLINE_ARM64_VECTOR_BASE_ACCESS
 #undef ISOLINE_ARM64_VECTOR_UNSCALED_ACCESS
 #undef ISOLINE_ARM64_VECTOR_GUARDED_BASE
+
+// The GC heap (#540). heapBase: the heap's view through the execution state, its base (the result), the active half's
+// start and the heap's bound, their registers made before the loads; the selector keeps them for the accesses under
+// it (HeapRegisters, keepBindings()).
+ISOLINE_ARM64_STEP_ROW(HeapBase,
+    reserve(General0),
+    reserve(General1),
+    reserve(General2),
+    reserve(General3),
+    instruction(LdrX, { def(General0), stateAt(ExecutionStateField::GcHeap) }),
+    instruction(LdrX, { def(General1), memoryAtOffset(General0, GcHeapViewBase) }),
+    instruction(LdrW, { def(General2), memoryAtOffset(General0, GcHeapViewStart) }),
+    instruction(LdrX, { def(General3), memoryAtOffset(General0, GcHeapViewBound) }),
+    bind({ def(Result), use(General1) }))
+
+// load_field(address, object) [offset, size, extension, type] and store_field(address, object, value) [offset, size]:
+// the field at [pointer, #offset], pointer = address + uxtw(the object's offset), the row's form FormTable::FieldLoad
+// or FieldStore gives.
+// - A struct's (address its heapBase): the object's offset (its word's lsr #32) and, less the active half's start, its
+//   reach past the field's end (offset + size: an add immediate where it encodes, ReachEncodes) checked against the
+//   heap's bound (HeapCorrupted, D12), then the pointer: the block's offsets and pointer where it checked the object
+//   (ObjectChecked: the CheckedObject memo, Review Focus 2), the check extended only where the field reaches further
+//   (ReachGrows); the selector records a new check or its reach (keepBindings()).
+// - An array element's (ElementAccess, address its checkArrayIndex's, which checked the element): the block's offset
+//   of the array where it checked it, else made here, and the pointer made from it.
+// The displacement within an unscaled or a scaled access's reach (OffsetFitsDisplacement) is the access's own, else
+// added to the pointer first (an add immediate where it encodes, else from a constant's register).
+#define ISOLINE_ARM64_FIELD_ACCESS(Access) \
+    derive(Derivation::CheckedObject, { def(General0), def(General1), def(General8) }).when(ObjectChecked).unless(ElementAccess), \
+    derive(Derivation::CheckedObject, { def(General0), def(General1) }).when(ObjectChecked, ElementAccess), \
+    instruction(UbfmX, { def(General0), use(Operand1), imm(RefAddressShift), imm(63) }).unless(ObjectChecked), \
+    derive(Derivation::HeapOf, { def(General4), def(General5), def(General6), def(General7) }).unless(ElementAccess), \
+    instruction(SubW, { def(General1), use(General0), use(General6) }).unless(ObjectChecked, ElementAccess), \
+    instruction(AddImmediateX, { def(General2), use(General1), immediateOf(0, ImmediateTransform::StaticEnd12), immediateOf(0, ImmediateTransform::StaticEndShift) }).when(ReachGrows, ReachEncodes).unless(ElementAccess), \
+    reserve(General2).when(ReachGrows).unless(ReachEncodes, ElementAccess), \
+    pseudo(Pseudo::MoveConstant, { def(General3), immediateOf(0, ImmediateTransform::StaticEnd), imm(X64) }).when(ReachGrows).unless(ReachEncodes, ElementAccess), \
+    instruction(AddX, { def(General2), use(General1), use(General3) }).when(ReachGrows).unless(ReachEncodes, ElementAccess), \
+    instruction(SubsX, { def(Zero), use(General2), use(General7) }).when(ReachGrows).unless(ElementAccess), \
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }).when(ReachGrows).unless(ElementAccess), \
+    instruction(AddExtendedX, { def(General8), use(Operand0), use(General0), imm(UnsignedExtendWord) }).unless(ObjectChecked), \
+    instruction(AddExtendedX, { def(General8), use(Operand0), use(General0), imm(UnsignedExtendWord) }).when(ObjectChecked, ElementAccess), \
+    Access(memoryAt(General8, 0), .when(OffsetFitsDisplacement)), \
+    instruction(AddImmediateX, { def(General9), use(General8), immediateOf(0, ImmediateTransform::ArithmeticImmediate12), immediateOf(0, ImmediateTransform::ArithmeticImmediateShift) }).when(OffsetEncodes).unless(OffsetFitsDisplacement), \
+    reserve(General9).unless(OffsetFitsDisplacement, OffsetEncodes), \
+    pseudo(Pseudo::MoveConstant, { def(General10), immediateOf(0), imm(X64) }).unless(OffsetFitsDisplacement, OffsetEncodes), \
+    instruction(AddX, { def(General9), use(General8), use(General10) }).unless(OffsetFitsDisplacement, OffsetEncodes), \
+    Access(memoryAtOffset(General9, 0), .unless(OffsetFitsDisplacement))
+
+#define ISOLINE_ARM64_FIELD_LOAD(Address, ...) rowForm({ def(Result), Address }) __VA_ARGS__
+#define ISOLINE_ARM64_FIELD_STORE(Address, ...) rowForm({ use(Operand2), Address }) __VA_ARGS__
+
+ISOLINE_ARM64_STEP_ROW(LoadField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIELD_LOAD))
+ISOLINE_ARM64_STEP_ROW(StoreField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIELD_STORE), noResult())
+
+#undef ISOLINE_ARM64_FIELD_STORE
+#undef ISOLINE_ARM64_FIELD_LOAD
+#undef ISOLINE_ARM64_FIELD_ACCESS
+
+// array.len: the array checked against its heap and its length read, as the block's check left them
+// (Derivation::ArrayLength).
+ISOLINE_ARM64_STEP_ROW(ArrayLength,
+    derive(Derivation::ArrayLength, { def(General0) }),
+    bind({ def(Result), use(General0) }))

@@ -1994,10 +1994,6 @@ namespace
                 case EmitterKind::CaughtValue:
                 case EmitterKind::Throw:
                 case EmitterKind::ThrowReference:
-                case EmitterKind::HeapBase:
-                case EmitterKind::LoadField:
-                case EmitterKind::StoreField:
-                case EmitterKind::ArrayLength:
                 case EmitterKind::TestCast:
                 case EmitterKind::AllocateObject:
                 case EmitterKind::ReserveObject:
@@ -2844,6 +2840,71 @@ namespace
                        : machine::Facts {};
         }
 
+        /// The checkArrayIndex whose address a field access at @p index takes, where it is an array element's
+        /// (its operand 0 is that check's result, a struct's its heapBase).
+        [[nodiscard]] std::optional<uint32_t> elementCheckOf(uint32_t index) const
+        {
+            auto const definition = definitionOf(operandsOf(index)[0]);
+            Require(definition.has_value()); // a heapBase's or a checkArrayIndex's result
+            return _function.instruction(*definition).operation == Operation::CheckArrayIndex ? definition
+                                                                                              : std::nullopt;
+        }
+
+        /// The heapBase the object of the field access at @p index is checked under: its address's, or its
+        /// checkArrayIndex's.
+        [[nodiscard]] ValueId checkedBaseOf(uint32_t index) const
+        {
+            auto const check = elementCheckOf(index);
+            return check ? operandsOf(*check)[0] : operandsOf(index)[0];
+        }
+
+        /// The block's check of @p object under the heapBase @p base (the CheckedObject memo); none where it
+        /// has made none.
+        [[nodiscard]] CheckedObject const* checkedObjectOf(ValueId base, ValueId object) const
+        {
+            auto const found = std::ranges::find_if(_checkedAccesses, [&](auto const& access) {
+                return access.base == base && access.object == object;
+            });
+            return found == _checkedAccesses.end() ? nullptr : &found->checked;
+        }
+
+        /// The GC heap's registers of @p base, where it is a heapBase's result; none else.
+        [[nodiscard]] HeapRegisters const* heapIfAny(ValueId base) const
+        {
+            auto const position = static_cast<std::size_t>(std::to_underlying(base));
+            return position < _heaps.size() && _heaps[position].has_value() ? &*_heaps[position] : nullptr;
+        }
+
+        /// A GC field access (load_field, store_field): an array element's; the block's check of its object
+        /// under the same heapBase; a struct's reach, its offset + size, past that check (or with none); its
+        /// reach an add immediate; its offset within an unscaled access's reach or a scaled one's of its
+        /// size.
+        [[nodiscard]] machine::Facts fieldAccessFactsOf(uint32_t index) const
+        {
+            auto facts = machine::Facts {};
+            auto const immediates = immediatesOf(index);
+            auto const reach = staticEndOf(immediates[0], immediates[1]);
+            auto const isElement = elementCheckOf(index).has_value();
+            auto const* const checked = checkedObjectOf(checkedBaseOf(index), operandsOf(index)[1]);
+            if (isElement)
+                facts = facts.with(machine::Fact::ElementAccess);
+            if (checked != nullptr)
+                facts = facts.with(machine::Fact::ObjectChecked);
+            if (!isElement && (checked == nullptr || reach > checked->reach))
+                facts = facts.with(machine::Fact::ReachGrows);
+            if (auto const encoded = reach <= Int64Maximum
+                                         ? encodeArithmeticImmediate(static_cast<int64_t>(reach))
+                                         : std::nullopt;
+                encoded && encoded->sign == ImmediateSign::AsIs)
+                facts = facts.with(machine::Fact::ReachEncodes);
+            auto const displacement = immediates[0];
+            auto const size = immediates[1];
+            if (displacement <= UnscaledHighest
+                || (displacement % size == 0 && displacement / size <= ScaledEntryReach))
+                facts = facts.with(machine::Fact::OffsetFitsDisplacement);
+            return facts;
+        }
+
         /// One row of FactPredicates: the facts one predicate computes, and the predicate.
         struct FactPredicate
         {
@@ -2915,6 +2976,12 @@ namespace
                   .holds = &FunctionSelection::entryFactsOf },
                 { .facts = machine::Facts { machine::Fact::ReferenceValue },
                   .holds = &FunctionSelection::referenceValueFactsOf },
+                { .facts = machine::Facts { machine::Fact::ObjectChecked,
+                                            machine::Fact::ReachGrows,
+                                            machine::Fact::ElementAccess,
+                                            machine::Fact::ReachEncodes,
+                                            machine::Fact::OffsetFitsDisplacement },
+                  .holds = &FunctionSelection::fieldAccessFactsOf },
             });
 
             static_assert(
@@ -2965,7 +3032,9 @@ namespace
                 case Derivation::GuardedIndex:
                 case Derivation::GuardedBase:
                 case Derivation::Reserved:
-                case Derivation::SameAs: break;
+                case Derivation::SameAs:
+                case Derivation::HeapOf:
+                case Derivation::CheckedObject: break;
             }
             Require(false); // the interpreter derives the others itself
             return {};
@@ -3126,6 +3195,15 @@ namespace
                 emitter.forms == FormTable::None
                     ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
                     : tableFormsOf(emitter.forms, immediatesOf(index), movedTypeOf(index), facts);
+            // The GC heap and the block's check of the object, where a step derives them.
+            auto const* heap = static_cast<HeapRegisters const*>(nullptr);
+            auto const* checked = static_cast<CheckedObject const*>(nullptr);
+            if (named.inputs == SelectorInputs::Heap)
+            {
+                heap = heapIfAny(operands[0]);
+                if (facts.contains(machine::Fact::ObjectChecked))
+                    checked = checkedObjectOf(checkedBaseOf(index), operands[1]);
+            }
             auto providers = InstructionProviders { *this, index };
             return emitSteps(_writer,
                              steps,
@@ -3145,7 +3223,62 @@ namespace
                                           .form = forms.form,
                                           .alternate = forms.alternate,
                                           .laneBits = emitter.lanes,
-                                          .selected = selected });
+                                          .selected = selected,
+                                          .heap = heap,
+                                          .checked = checked });
+        }
+
+        /// What the selector keeps of the registers @p bindings the row @p row's steps for the instruction at
+        /// @p index left: a heapBase's HeapRegisters, for the accesses under it; a struct field access's
+        /// check of its object (the CheckedObject memo) where it made one, or the reach it extended it to.
+        void keepBindings(StepRowId row, uint32_t index, StepBindings const& bindings)
+        {
+            auto const registerAt = [&](machine::Slot slot) {
+                auto const& reg = bindings.registers[std::to_underlying(slot)];
+                Require(reg.has_value()); // the row defines it
+                return *reg;
+            };
+            switch (row)
+            {
+                case StepRowId::HeapBase: {
+                    if (_heaps.empty())
+                        _heaps.resize(_function.valueCount());
+                    auto const result = _function.operands(_function.instruction(index).results)[0];
+                    _heaps[static_cast<std::size_t>(std::to_underlying(result))] =
+                        HeapRegisters { .view = registerAt(machine::Slot::General0),
+                                        .base = registerAt(machine::Slot::General1),
+                                        .start = registerAt(machine::Slot::General2),
+                                        .bound = registerAt(machine::Slot::General3) };
+                    return;
+                }
+                case StepRowId::LoadField:
+                case StepRowId::StoreField: {
+                    if (elementCheckOf(index))
+                        return; // its checkArrayIndex checked the element
+                    auto const operands = operandsOf(index);
+                    auto const immediates = immediatesOf(index);
+                    auto const reach = staticEndOf(immediates[0], immediates[1]);
+                    auto const found =
+                        std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+                            return access.base == operands[0] && access.object == operands[1];
+                        });
+                    if (found != _checkedAccesses.end())
+                    {
+                        found->checked.reach = std::max(found->checked.reach, reach);
+                        return;
+                    }
+                    _checkedAccesses.push_back(CheckedAccess {
+                        .base = operands[0],
+                        .object = operands[1],
+                        .checked = CheckedObject { .offset = registerAt(machine::Slot::General0),
+                                                   .relative = registerAt(machine::Slot::General1),
+                                                   .reach = reach,
+                                                   .pointer = registerAt(machine::Slot::General8),
+                                                   .length = std::nullopt } });
+                    return;
+                }
+                default: return;
+            }
         }
 
         /// The steps of the Steps row of @p emitter for the instruction at @p index (emitStepsOf()), then its
@@ -3154,6 +3287,7 @@ namespace
         {
             auto const row = chosenStepRow(emitter, index);
             auto const bindings = emitStepsOf(emitter, row, stepRow(row).used(), index);
+            keepBindings(row, index, bindings);
             if (bindings.address.has_value())
             {
                 indexedResult(index, *bindings.address);
@@ -3355,7 +3489,6 @@ namespace
         // ---------------------------------------------------------------------------------------------
 
         void emitAggregate(Emission const& emitter, uint32_t index);
-        void emitFieldAccess(EmitterKind kind, uint32_t index);
         void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
         /// A call of stub @p stub on the execution state, the instance context and @p words, each one 64-bit
         /// word, as CallStub's; a failed status to the trap exit.
@@ -3372,11 +3505,6 @@ namespace
         /// The array @p array checked under the heapBase @p base, its length loaded: once per array and
         /// heapBase in a block (checkedObject()).
         [[nodiscard]] CheckedObject& checkedArray(ValueId base, ValueId array);
-        /// The offset of the array @p array whose element an access reaches through a checkArrayIndex under
-        /// the heapBase @p base: the one this block checked it with, else computed afresh from @p reference.
-        [[nodiscard]] VirtualRegister elementObjectOffset(ValueId base,
-                                                          ValueId array,
-                                                          VirtualRegister reference);
 
         /// i8x16.shuffle at @p index (shufflePattern()): ShufflePatternTable's cheapest pattern
         /// (selectShuffle()), emitted by the steps of its shape's ShuffleShapeTable row in the pattern's
@@ -3969,10 +4097,6 @@ namespace
                 return;
                 // uncovered-end(stub-row-none-yet)
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::HeapBase:
-            case EmitterKind::LoadField:
-            case EmitterKind::StoreField:
-            case EmitterKind::ArrayLength:
             case EmitterKind::TestCast:
             case EmitterKind::AllocateObject:
             case EmitterKind::ReserveObject:
@@ -4010,16 +4134,6 @@ namespace
         auto& checked = checkedObject(base, array, garbagecollection::ArrayHeaderBytes);
         std::ignore = checkedArrayLength(_writer, heapOf(base), checked);
         return checked;
-    }
-
-    VirtualRegister FunctionSelection::elementObjectOffset(ValueId base,
-                                                           ValueId array,
-                                                           VirtualRegister reference)
-    {
-        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
-            return access.base == base && access.object == array;
-        });
-        return found == _checkedAccesses.end() ? objectOffsetOf(_writer, reference) : found->checked.offset;
     }
 
     HeapRegisters const& FunctionSelection::heapOf(ValueId base)
@@ -4112,61 +4226,6 @@ namespace
         return results[1];
     }
 
-    void FunctionSelection::emitFieldAccess(EmitterKind kind, uint32_t index)
-    {
-        // [address + uxtw(object's offset) + offset]: a struct's field off heapBase, its object checked here;
-        // an array's element off checkArrayIndex's address, which checked the element.
-        auto const operands = operandsOf(index);
-        auto const immediates = immediatesOf(index);
-        auto const address = operands[0];
-        auto const object = registerOf(operands[1]);
-        auto const fieldOffset = immediates[0];
-        auto const size = static_cast<uint8_t>(immediates[1]);
-        auto const definition = definitionOf(address);
-        Require(definition.has_value());
-        auto const& defining = _function.instruction(*definition);
-        auto pointer = VirtualRegister {};
-        if (defining.operation == Operation::CheckArrayIndex)
-        {
-            // An element's array was checked by its checkArrayIndex, under that check's heapBase: its offset
-            // is reused where this block holds it.
-            auto const offset =
-                elementObjectOffset(_function.operands(defining.operands)[0], operands[1], object);
-            pointer = objectPointer(_writer, registerOf(address), offset);
-        }
-        else
-        {
-            auto& checked = checkedObject(address, operands[1], fieldOffset + size);
-            if (!checked.pointer)
-                checked.pointer = objectPointer(_writer, registerOf(address), checked.offset);
-            pointer = *checked.pointer;
-        }
-        auto const field = fieldOperand(_writer, pointer, fieldOffset, size);
-        if (kind == EmitterKind::StoreField)
-        {
-            // A Ref field is its word, stored as an I64's; a vector's 16 bytes by stur q or str q.
-            auto const valueType = _function.typeOf(operands[2]);
-            auto const& form = storeFormOf(valueType == Type::Ref ? Type::I64 : valueType, size);
-            _writer.emit(mnemonicOf(form, field.form), { use(operands[2]), field.operand });
-            return;
-        }
-        auto const loaded = static_cast<Type>(immediates[3]);
-        auto const result = resultOf(index);
-        if (loaded == Type::V128)
-        {
-            _writer.emit(field.form == AccessForm::Scaled ? Mnemonic::LdrQ : Mnemonic::LdurQ,
-                         { _writer.def(result), field.operand });
-            return;
-        }
-        // A Ref is its word, an I64's; a full-width field, a float's among them, has nothing to extend.
-        auto const type = loaded == Type::Ref ? Type::I64 : loaded;
-        auto extension = static_cast<intermediate::Extension>(immediates[2]);
-        if (size == intermediate::typeRow(type).bytes)
-            extension = intermediate::Extension::Zero;
-        _writer.emit(mnemonicOf(loadFormOf(type, size, extension), field.form),
-                     { _writer.def(result), field.operand });
-    }
-
     void FunctionSelection::emitAggregate(Emission const& emitter, uint32_t index)
     {
         using binary::Opcode;
@@ -4175,20 +4234,6 @@ namespace
         auto const spectre = _context.config.spectre;
         switch (emitter.kind)
         {
-            case EmitterKind::HeapBase: {
-                auto const heap = loadHeap(_writer);
-                auto const result = _function.operands(_function.instruction(index).results)[0];
-                if (_heaps.empty())
-                    _heaps.resize(_function.valueCount());
-                _heaps[static_cast<std::size_t>(std::to_underlying(result))] = heap;
-                define(index, heap.base);
-            }
-                return;
-            case EmitterKind::LoadField:
-            case EmitterKind::StoreField: emitFieldAccess(emitter.kind, index); return;
-            case EmitterKind::ArrayLength:
-                define(index, *checkedArray(operands[0], operands[1]).length);
-                return;
             case EmitterKind::TestCast: {
                 auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);
                 auto const nullable = static_cast<binary::Nullable>(immediates[2]);

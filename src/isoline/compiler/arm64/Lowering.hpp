@@ -1132,11 +1132,6 @@ struct HeapRegisters
     machine::VirtualRegister bound {}; ///< The active half's region size.
 };
 
-/// Loads the GC heap's view: four loads, the view's address (through x28) first.
-/// @param writer Where the instructions go.
-/// @return Its registers.
-[[nodiscard]] HeapRegisters loadHeap(Writer const& writer);
-
 /// The heap offset of the object @p reference names: its Ref word's address (D2), by lsr #32.
 /// @param writer Where the instructions go.
 /// @param reference The Ref's word.
@@ -1190,25 +1185,6 @@ void extendObjectReach(Writer const& writer,
 [[nodiscard]] machine::VirtualRegister objectPointer(Writer const& writer,
                                                      machine::VirtualRegister base,
                                                      machine::VirtualRegister offset);
-
-/// A field access's memory operand and the column of its LoadForm or StoreForm that encodes it.
-struct FieldOperand
-{
-    machine::MachineOperand operand {};     ///< [pointer, #displacement].
-    AccessForm form = AccessForm::Unscaled; ///< Unscaled or Scaled.
-};
-
-/// The operand of an access of @p size bytes at @p pointer + @p displacement: unscaled up to 255 bytes, else
-/// scaled where it is a multiple of the size within 4095 of them, else the displacement added first.
-/// @param writer Where the instructions go.
-/// @param pointer objectPointer()'s.
-/// @param displacement The field's offset in its object.
-/// @param size The access's bytes: 1, 2, 4, 8 or 16.
-/// @return The operand and its form.
-[[nodiscard]] FieldOperand fieldOperand(Writer const& writer,
-                                        machine::VirtualRegister pointer,
-                                        uint64_t displacement,
-                                        uint8_t size);
 
 /// An array's length (arrayLength): its header checked against the heap's bound (extendObjectReach() of
 /// @p array to the header), then its u32 length, loaded once per checked array (CheckedObject::length).

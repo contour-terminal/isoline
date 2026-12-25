@@ -302,15 +302,15 @@ ISOLINE_ARM64_SELECTION(CaughtValue,        CaughtValue,       Any,             
 // (D12) and addressed as base + uxtw(offset), an element's index clamped by csel (and csdb under
 // SpeculationBarrier::AfterClamp), allocations and bulk operations through their stubs, casts by a kind mask
 // or the supertype display. writeBarrier is BarrierKind::None's: nothing.
-ISOLINE_ARM64_SELECTION(HeapBase,          HeapBase,          Any,                    Baseline, 4,  special(HeapBase))
+ISOLINE_ARM64_SELECTION(HeapBase,          HeapBase,          Any,                    Baseline, 4,  steps(arm64::StepRowId::HeapBase))
 ISOLINE_ARM64_SELECTION(AllocateStruct,    AllocateStruct,    Any,                    Baseline, 12, special(AllocateObject))
 ISOLINE_ARM64_SELECTION(AllocateArray,     AllocateArray,     Any,                    Baseline, 12, special(AllocateObject))
 ISOLINE_ARM64_SELECTION(ReserveObject,     ReserveObject,     Any,                    Baseline, 24, special(ReserveObject))
 ISOLINE_ARM64_SELECTION(ReserveArray,      ReserveArray,      Any,                    Baseline, 28, special(ReserveObject))
-ISOLINE_ARM64_SELECTION(LoadField,         LoadField,         Any,                    Baseline, 7,  special(LoadField))
-ISOLINE_ARM64_SELECTION(StoreField,        StoreField,        Any,                    Baseline, 7,  special(StoreField))
+ISOLINE_ARM64_SELECTION(LoadField,         LoadField,         Any,                    Baseline, 7,  steps(arm64::StepRowId::LoadField, arm64::FormTable::FieldLoad))
+ISOLINE_ARM64_SELECTION(StoreField,        StoreField,        Any,                    Baseline, 7,  steps(arm64::StepRowId::StoreField, arm64::FormTable::FieldStore))
 ISOLINE_ARM64_SELECTION(WriteBarrier,      WriteBarrier,      Any,                    Baseline, 0,  nothing())
-ISOLINE_ARM64_SELECTION(ArrayLength,       ArrayLength,       Any,                    Baseline, 7,  special(ArrayLength))
+ISOLINE_ARM64_SELECTION(ArrayLength,       ArrayLength,       Any,                    Baseline, 7,  steps(arm64::StepRowId::ArrayLength))
 ISOLINE_ARM64_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,                    Baseline, 14, steps(arm64::StepRowId::CheckArrayIndex))
 ISOLINE_ARM64_SELECTION(TestCast,          TestCast,          Any,                    Baseline, 22, special(TestCast))
 ISOLINE_ARM64_SELECTION(BulkArray,         BulkArray,         Any,                    Baseline, 12, special(BulkArray))

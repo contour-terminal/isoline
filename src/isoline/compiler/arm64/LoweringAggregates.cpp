@@ -64,11 +64,6 @@ namespace
     /// the 64-bit bit mask of an and that clears them: ~0xFF00, a logical immediate (a rotated run of ones).
     constexpr auto ClearView = ~(uint64_t { 0xFF } << intermediate::RefWordHeapKindShift);
 
-    /// The highest displacement an unscaled access (ldur, stur) takes: imm9's.
-    constexpr auto UnscaledHighest = uint64_t { 255 };
-    /// The most units of its size a scaled access (ldr, str) reaches: imm12's.
-    constexpr auto ScaledOffsetUnits = uint64_t { 4095 };
-
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
     static_assert(std::to_underlying(runtime::RefKind::Array)
                       == std::to_underlying(runtime::RefKind::Struct) + 1,
@@ -175,26 +170,6 @@ namespace
     }
 } // namespace
 
-HeapRegisters loadHeap(Writer const& writer)
-{
-    auto const heap = HeapRegisters { .view = writer.create(RegisterClass::General),
-                                      .base = writer.create(RegisterClass::General),
-                                      .start = writer.create(RegisterClass::General),
-                                      .bound = writer.create(RegisterClass::General) };
-    writer.emit(
-        Mnemonic::LdrX,
-        { writer.def(heap.view),
-          machine::MemoryOperand { .base = machine::RegisterName::of(physical(ExecutionStateRegister)),
-                                   .displacement = offsetOf(ExecutionStateField::GcHeap) } });
-    writer.emit(Mnemonic::LdrX,
-                { writer.def(heap.base), writer.at(heap.view, offsetOf(GcHeapViewField::Base)) });
-    writer.emit(Mnemonic::LdrW,
-                { writer.def(heap.start), writer.at(heap.view, offsetOf(GcHeapViewField::ActiveHalfStart)) });
-    writer.emit(Mnemonic::LdrX,
-                { writer.def(heap.bound), writer.at(heap.view, offsetOf(GcHeapViewField::Bound)) });
-    return heap;
-}
-
 VirtualRegister objectOffsetOf(Writer const& writer, VirtualRegister reference)
 {
     // lsr #32, which is ubfm #32, #63: the word's address, zero-extended.
@@ -236,19 +211,6 @@ VirtualRegister objectPointer(Writer const& writer, VirtualRegister base, Virtua
     writer.emit(Mnemonic::AddExtendedX,
                 { writer.def(pointer), writer.use(base), writer.use(offset), immediate(UnsignedExtendWord) });
     return pointer;
-}
-
-FieldOperand fieldOperand(Writer const& writer, VirtualRegister pointer, uint64_t displacement, uint8_t size)
-{
-    Require(std::has_single_bit(size) && size <= 16);
-    if (displacement <= UnscaledHighest)
-        return FieldOperand { .operand = writer.at(pointer, static_cast<int64_t>(displacement)),
-                              .form = AccessForm::Unscaled };
-    if (displacement % size == 0 && displacement / size <= ScaledOffsetUnits)
-        return FieldOperand { .operand = writer.at(pointer, static_cast<int64_t>(displacement)),
-                              .form = AccessForm::Scaled };
-    return FieldOperand { .operand = writer.at(addConstant(writer, pointer, displacement)),
-                          .form = AccessForm::Unscaled };
 }
 
 VirtualRegister checkedArrayLength(Writer const& writer, HeapRegisters const& heap, CheckedObject& array)

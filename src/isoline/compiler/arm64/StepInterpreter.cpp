@@ -318,6 +318,33 @@ namespace
                 _bindings.registers[std::to_underlying(slot)] = created(slot);
                 return;
             }
+            if (derivation == Derivation::HeapOf)
+            {
+                // The heap's view, base, active half's start and bound, which heapBase's row loaded.
+                Require(step.count == 4 && _inputs.heap != nullptr);
+                auto const registers = std::array {
+                    _inputs.heap->view, _inputs.heap->base, _inputs.heap->start, _inputs.heap->bound
+                };
+                for (auto const [operand, reg]:
+                     std::views::zip(std::span { step.operands }.first(4), registers))
+                    _bindings.registers[std::to_underlying(operand.slot)] = reg;
+                return;
+            }
+            if (derivation == Derivation::CheckedObject)
+            {
+                // The block's check: the object's offset and half-relative offset, and its pointer where
+                // named.
+                Require((step.count == 2 || step.count == 3) && _inputs.checked != nullptr);
+                _bindings.registers[std::to_underlying(step.operands[0].slot)] = _inputs.checked->offset;
+                _bindings.registers[std::to_underlying(step.operands[1].slot)] = _inputs.checked->relative;
+                if (step.count == 3)
+                {
+                    Require(_inputs.checked->pointer.has_value()); // made with the check
+                    _bindings.registers[std::to_underlying(step.operands[2].slot)] =
+                        *_inputs.checked->pointer;
+                }
+                return;
+            }
             Require(step.count == 2 && step.operands[0].role == Role::Def
                     && (derivation == Derivation::GuardedIndex || derivation == Derivation::GuardedBase));
             auto const operand = static_cast<std::size_t>(std::to_underlying(step.operands[1].slot)
@@ -384,6 +411,38 @@ TableForms tableFormsOf(FormTable table,
         auto const at = static_cast<std::size_t>(std::countr_zero(immediates[1]));
         return { .form = table == FormTable::LaneLoad ? LaneLoadForms[at] : LaneStoreForms[at] };
     }
+    if (table == FormTable::FieldLoad || table == FormTable::FieldStore)
+    {
+        // A displacement past an unscaled access's reach that a scaled one reaches (a multiple of the size,
+        // at most 4095 of it) is the scaled form's; any other the unscaled form's, added to the pointer first
+        // where neither reaches it.
+        ISOLINE_PRECONDITION(immediates.size() > 1 && std::has_single_bit(immediates[1])
+                             && immediates[1] <= 16);
+        constexpr auto UnscaledHighest = uint64_t { 255 };
+        constexpr auto ScaledUnits = uint64_t { 4095 };
+        auto const displacement = immediates[0];
+        auto const size = static_cast<uint8_t>(immediates[1]);
+        auto const column =
+            displacement > UnscaledHighest && displacement % size == 0 && displacement / size <= ScaledUnits
+                ? AccessForm::Scaled
+                : AccessForm::Unscaled;
+        // A Ref is its word, an I64's.
+        auto const wordOf = [](intermediate::Type type) {
+            return type == intermediate::Type::Ref ? intermediate::Type::I64 : type;
+        };
+        if (table == FormTable::FieldStore)
+            return { .form = mnemonicOf(storeFormOf(wordOf(value), size), column) };
+        ISOLINE_PRECONDITION(immediates.size() > 3);
+        auto const loaded = static_cast<intermediate::Type>(immediates[3]);
+        if (loaded == intermediate::Type::V128)
+            return { .form = column == AccessForm::Scaled ? Mnemonic::LdrQ : Mnemonic::LdurQ };
+        // A full-width field, a float's among them, has nothing to extend.
+        auto const type = wordOf(loaded);
+        auto const extension = size == intermediate::typeRow(type).bytes
+                                   ? intermediate::Extension::Zero
+                                   : static_cast<intermediate::Extension>(immediates[2]);
+        return { .form = mnemonicOf(loadFormOf(type, size, extension), column) };
+    }
     if (table == FormTable::Load || table == FormTable::LoadRegisterOffset || table == FormTable::Store
         || table == FormTable::StoreRegisterOffset)
     {
@@ -430,6 +489,8 @@ TableForms tableFormsOf(FormTable table,
         case FormTable::VectorLoad:
         case FormTable::LaneLoad:
         case FormTable::LaneStore:
+        case FormTable::FieldLoad:
+        case FormTable::FieldStore:
         case FormTable::None: break;
     }
     ISOLINE_INVARIANT(false); // a row of its own forms reads no table

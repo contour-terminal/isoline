@@ -25,6 +25,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
@@ -41,6 +42,7 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/testing/GcModule.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -564,6 +566,42 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
                         emitters.push_back(isoline::compiler::arm64::Emission {
                             .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
             }
+        }
+        else if (forms == isoline::compiler::arm64::FormTable::FieldLoad
+                 || forms == isoline::compiler::arm64::FormTable::FieldStore)
+        {
+            // A field's every form, unscaled and scaled; a V128 field's ldur q and ldr q.
+            emitters.clear();
+            using isoline::compiler::arm64::AccessForm;
+            for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled })
+            {
+                if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
+                    for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
+                        emitters.push_back(isoline::compiler::arm64::Emission {
+                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+                else
+                    for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
+                        emitters.push_back(isoline::compiler::arm64::Emission {
+                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+            }
+            if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
+                for (auto const form: { Mnemonic::LdurQ, Mnemonic::LdrQ })
+                    emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
+        }
+        else if (forms == isoline::compiler::arm64::FormTable::VectorLoad)
+        {
+            // Each VectorLoad's forms in the row of its shape, from the selection row's on.
+            for (auto const& entry: isoline::compiler::arm64::VectorLoadFormTable)
+            {
+                auto const emitter =
+                    isoline::compiler::arm64::Emission { .form = entry.form, .alternate = entry.extension };
+                auto const row =
+                    static_cast<StepRowId>(selection.emitter.parameter + std::to_underlying(entry.shape));
+                for (auto const& step: isoline::compiler::arm64::stepRow(row).used())
+                    if (step.kind == StepKind::Instruction && machine::isRowForm(step.form))
+                        checkRoles(step, isoline::compiler::arm64::formOf(step, emitter));
+            }
+            continue;
         }
         else if (forms != isoline::compiler::arm64::FormTable::None)
         {
@@ -13075,10 +13113,20 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
         auto const guarded = std::array { std::optional { arm64::IndexedAddress {
             .base = writer.create(machine::RegisterClass::General), .index = operand, .offset = 0 } } };
         auto providers = CountingProviders { writer.create(machine::RegisterClass::General) };
+        auto const heap =
+            arm64::HeapRegisters { .view = operand, .base = operand, .start = operand, .bound = operand };
+        auto const checked =
+            arm64::CheckedObject { .offset = operand, .relative = operand, .pointer = operand };
         auto const step = [&] {
             switch (provider.derivation)
             {
                 case arm64::Derivation::Reserved: return reserve(General0).step;
+                case arm64::Derivation::HeapOf:
+                    return derive(provider.derivation,
+                                  { def(General0), def(General1), def(General2), def(General3) })
+                        .step;
+                case arm64::Derivation::CheckedObject:
+                    return derive(provider.derivation, { def(General0), def(General1), def(General2) }).step;
                 case arm64::Derivation::GuardedIndex:
                 case arm64::Derivation::GuardedBase:
                 case arm64::Derivation::SameAs:
@@ -13096,7 +13144,9 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                                                            .foldedOperation = std::nullopt,
                                                            .foldedCondition = std::nullopt,
                                                            .guarded = guarded,
-                                                           .providers = &providers });
+                                                           .providers = &providers,
+                                                           .heap = &heap,
+                                                           .checked = &checked });
         CHECK(function.instructions(block).empty());
         auto const isSelectors = provider.effect == ProviderEffect::EmitsCode;
         CHECK(providers.asked
@@ -15932,4 +15982,3799 @@ B ?3
 TEST_CASE("Arm64Steps.vectorAccessesEmitTheOldCode")
 {
     checkOldCode(VectorAccesses);
+}
+
+namespace
+{
+
+/// How a garbage-collection case is selected: the feature lowered and translated, the function's frame kept,
+/// under the Spectre guard (Guarded), without it (Unguarded), or with csdb after each clamp (Barrier).
+enum class GcSelection : uint8_t
+{
+    Guarded,
+    Unguarded,
+    Barrier,
+};
+
+/// Function @p codeIndex's selection under @p selection, garbage collection lowered and translated.
+SelectionOptions gcOptionsOf(uint32_t codeIndex, GcSelection selection)
+{
+    auto options = SelectionOptions { .frame = testing::FrameRewrite::None };
+    options.translation.codeIndex = codeIndex;
+    options.translation.features =
+        isoline::compiler::translatedFeatures().with(isoline::Feature::GarbageCollection);
+    options.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::Arm64)
+                          .with(isoline::Feature::GarbageCollection);
+    options.spectre = selection == GcSelection::Unguarded ? SpectreGuard::Disabled : SpectreGuard::Enabled;
+    options.speculationBarrier =
+        selection == GcSelection::Barrier ? SpeculationBarrier::AfterClamp : SpeculationBarrier::None;
+    return options;
+}
+
+/// A garbage-collection function pinned by what the C++ emitters printed (#540): a module, the function's
+/// code index, how it is selected, and the function printed from the tree before the conversion.
+struct OldGcCode
+{
+    std::string_view name;    ///< What it selects.
+    std::string_view wat;     ///< The module.
+    uint32_t codeIndex;       ///< The function.
+    GcSelection selection;    ///< How it is selected.
+    std::string_view printed; ///< Its function, printed from the old emitters.
+};
+
+/// Fields of every width and type, sign- and zero-extended, at once; casts to defined struct and function
+/// types, nullable or not, and to abstract heaps; the view conversions; struct.new_default of no fields,
+/// array.new_fixed of none; array lengths and copies; br_on_cast_fail; the same field twice.
+constexpr auto ExtraGcModule = std::string_view {
+    R"((module
+  (type $p (struct (field (mut i8)) (field (mut i16)) (field (mut f32)) (field (mut f64)) (field (mut anyref)) (field (mut i64))))
+  (type $e (struct))
+  (type $s (sub (struct (field (mut i32)))))
+  (type $f
+  (func (result i32)))
+  (type $b (array (mut i8)))
+  (type $a (array (mut i32)))
+  (func $g
+  (type $f) (i32.const 1))
+  (elem declare func $g)
+  (func (param (ref $p) i32 f32 f64 anyref i64) (result i32) (struct.set $p 0 (local.get 0) (local.get 1)) (struct.set $p 1 (local.get 0) (local.get 1)) (struct.set $p 2 (local.get 0) (local.get 2)) (struct.set $p 3 (local.get 0) (local.get 3)) (struct.set $p 4 (local.get 0) (local.get 4)) (struct.set $p 5 (local.get 0) (local.get 5)) (i32.add (i32.add (struct.get_s $p 0 (local.get 0)) (struct.get_u $p 1 (local.get 0))) (i32.add (i32.trunc_f32_s (struct.get $p 2 (local.get 0))) (i32.add (i32.trunc_f64_s (struct.get $p 3 (local.get 0))) (i32.add (ref.is_null (struct.get $p 4 (local.get 0))) (i32.wrap_i64 (struct.get $p 5 (local.get 0))))))))
+  (func (param (ref $p)) (result i32) (i32.add (struct.get_u $p 0 (local.get 0)) (struct.get_s $p 1 (local.get 0))))
+  (func (param anyref) (result i32) (i32.add (i32.add (ref.test (ref null $s) (local.get 0)) (ref.test (ref $s) (local.get 0))) (i32.add (ref.test (ref null struct) (local.get 0)) (ref.test (ref array) (local.get 0)))))
+  (func (param funcref) (result i32) (i32.add (ref.test (ref null $f) (local.get 0)) (ref.test (ref $f) (local.get 0))))
+  (func (param anyref) (result anyref) (ref.cast (ref null $s) (local.get 0)))
+  (func (param externref) (result externref) (extern.convert_any (any.convert_extern (local.get 0))))
+  (func (param anyref) (result externref) (extern.convert_any (local.get 0)))
+  (func (param i32) (result i32) (drop (struct.new_default $e)) (drop (struct.new $e)) (drop (array.new_fixed $a 0)) (drop (array.new_fixed $b 3 (i32.const 1) (i32.const 2) (i32.const 3))) (array.len (array.new_default $b (local.get 0))))
+  (func (param (ref $b) (ref $a) i32) (result i32) (i32.add (i32.add (array.get_u $b (local.get 0) (local.get 2)) (array.get_s $b (local.get 0) (local.get 2))) (i32.add (array.len (local.get 0)) (array.len (local.get 1)))))
+  (func (param (ref $a) (ref $a) i32 i32 i32) (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)) (array.copy $a $a (local.get 0) (local.get 3) (local.get 0) (local.get 2) (local.get 4)))
+  (func (param (ref $b) (ref $b) i32 i32 i32) (array.copy $b $b (local.get 0) (local.get 2) (local.get 1) (local.get 3) (local.get 4)) (array.fill $b (local.get 0) (local.get 2) (i32.const 7) (local.get 4)))
+  (func (param anyref) (result i32) (drop (block $l (result anyref) (return (struct.get $s 0 (br_on_cast_fail $l anyref (ref $s) (local.get 0)))))) (i32.const 0))
+  (func (param (ref $s)) (result i32) (i32.add (struct.get $s 0 (local.get 0)) (struct.get $s 0 (local.get 0)))) ))"
+};
+
+/// GcModule's functions and ExtraGcModule's (#540), each under the Spectre guard, and without it and with
+/// csdb where the code differs.
+constexpr auto GarbageCollection = std::to_array<OldGcCode>({
+    { "GcModule function 1, gc",
+      isoline::compiler::testing::GcModule,
+      1,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #6
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+MoveConstant vg3:d #3072 #1
+LdrX vg4:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,24]
+LdrX vg6:d [vg4,-,s1,x0,f0,c-,32]
+AddImmediateX vg7:d vg5:u #24 #0
+SubsX pg32:d vg7:u vg6:u
+CsincW vg8:d pg32:u pg32:u #8
+LdrX vg9:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg9:u #1 #0
+CsincW vg10:d pg32:u pg32:u #3
+LdrX vg11:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg12:d [vg11,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg12:u #0 #0
+CsincW vg13:d pg32:u pg32:u #1
+AndW vg14:d vg8:u vg10:u
+AndW vg15:d vg14:u vg13:u
+MoveConstant vg16:d #1796 #1
+AddShiftedX vg17:d vg16:u vg5:u #0 #32
+SubImmediateX vg18:d vg9:u #1 #0
+SubsImmediateW pg32:d vg15:u #0 #0
+CselX vg19:d vg17:u pg32:u #1
+CselX vg20:d vg7:u vg5:u #1
+CselX vg21:d vg18:u vg9:u #1
+StrX vg20:u [vg4,-,s1,x0,f0,c-,24]
+StrX vg21:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg19:u #255
+BCond #0 ?3
+B ?3
+LdrX vg32:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg32,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg32,-,s1,x0,f0,c-,8]
+StrW vg1:u [vg32,-,s1,x0,f0,c-,0]
+UbfmX vg33:d vg3:u #0 #15
+StrX vg33:u [vg32,-,s1,x0,f0,c-,16]
+UbfmX vg34:d vg3:u #32 #63
+StrX vg34:u [vg32,-,s1,x0,f0,c-,24]
+MoveConstant vg35:d #539 #1
+MoveConstant vg36:d #0 #1
+MoveConstant vg37:d #0 #1
+OrrX vg38:d pg32:u pg28:u
+OrrX vg39:d pg32:u pg27:u
+CallStub #26 vg38:u vg39:u vg35:u vg36:u vg37:u #0 #0 #0 ?6 vg40:d vg41:d
+TrapIfPending vg40:u
+B ?3
+LdrX vg22:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg23:d [vg22,-,s1,x0,f0,c-,0]
+LdrW vg24:d [vg22,-,s1,x0,f0,c-,8]
+LdrX vg25:d [vg22,-,s1,x0,f0,c-,16]
+UbfmX vg26:d vg19:u #32 #63
+SubW vg27:d vg26:u vg24:u
+AddImmediateX vg28:d vg27:u #24 #0
+SubsX pg32:d vg28:u vg25:u
+TrapIf #8 #28
+AddExtendedX vg29:d vg23:u vg26:u #2
+SturX vg3:u [vg29,-,s1,x0,f0,c-,16]
+SturW vg1:u [vg29,-,s1,x0,f0,c-,8]
+LdrX vg30:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg31:d [vg30,-,s1,x0,f0,c-,0]
+SturW vg31:u [vg29,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg43:d [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg42:u #255
+TrapIf #0 #24
+LdrX vg44:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg45:d [vg44,-,s1,x0,f0,c-,0]
+LdrW vg46:d [vg44,-,s1,x0,f0,c-,8]
+LdrX vg47:d [vg44,-,s1,x0,f0,c-,16]
+UbfmX vg48:d vg42:u #32 #63
+SubW vg49:d vg48:u vg46:u
+AddImmediateX vg50:d vg49:u #24 #0
+SubsX pg32:d vg50:u vg47:u
+TrapIf #8 #28
+AddExtendedX vg51:d vg45:u vg48:u #2
+SturX vg42:u [vg51,-,s1,x0,f0,c-,16]
+AddImmediateW vg52:d vg1:u #1 #0
+SturW vg52:u [vg51,-,s1,x0,f0,c-,8]
+LdurW vg53:d [vg51,-,s1,x0,f0,c-,8]
+LdurX vg54:d [vg51,-,s1,x0,f0,c-,16]
+AndsImmediateX pg32:d vg54:u #255
+TrapIf #0 #24
+UbfmX vg55:d vg54:u #32 #63
+SubW vg56:d vg55:u vg46:u
+AddImmediateX vg57:d vg56:u #12 #0
+SubsX pg32:d vg57:u vg47:u
+TrapIf #8 #28
+AddExtendedX vg58:d vg45:u vg55:u #2
+LdurW vg59:d [vg58,-,s1,x0,f0,c-,8]
+AddW vg60:d vg53:u vg59:u
+LdpX vg61:d vg62:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg63:d vg62:u #1 #0
+AddImmediateX vg64:d vg61:u #6 #0
+StpX vg64:u vg63:u [pg28,-,s1,x0,f0,c-,16]
+Return vg60:u #0 #0 #0
+)" },
+    { "GcModule function 2, gc",
+      isoline::compiler::testing::GcModule,
+      2,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #9
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+MoveConstant vg3:d #3 #0
+OrrW vg4:d pg32:u vg3:u
+UbfmX vg5:d vg4:u #62 #61
+AddImmediateX vg6:d vg5:u #23 #0
+AndImmediateX vg7:d vg6:u #-8
+MoveConstant vg8:d #65544 #1
+SubsImmediateW pg32:d vg3:u #64 #0
+CselX vg9:d vg8:u vg7:u #8
+LdrX vg10:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg11:d [vg10,-,s1,x0,f0,c-,24]
+LdrX vg12:d [vg10,-,s1,x0,f0,c-,32]
+AddX vg13:d vg11:u vg9:u
+SubsX pg32:d vg13:u vg12:u
+CsincW vg14:d pg32:u pg32:u #8
+AddImmediateX vg15:d vg9:u #63 #0
+UbfmX vg16:d vg15:u #6 #63
+LdrX vg17:d [pg28,-,s1,x0,f0,c-,8]
+SubsX pg32:d vg17:u vg16:u
+CsincW vg18:d pg32:u pg32:u #3
+LdrX vg19:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg20:d [vg19,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg20:u #0 #0
+CsincW vg21:d pg32:u pg32:u #1
+AndW vg22:d vg14:u vg18:u
+AndW vg23:d vg22:u vg21:u
+MoveConstant vg24:d #1797 #1
+AddShiftedX vg25:d vg24:u vg11:u #0 #32
+SubX vg26:d vg17:u vg16:u
+SubsImmediateW pg32:d vg23:u #0 #0
+CselX vg27:d vg25:u pg32:u #1
+CselX vg28:d vg13:u vg11:u #1
+CselX vg29:d vg26:u vg17:u #1
+StrX vg28:u [vg10,-,s1,x0,f0,c-,24]
+StrX vg29:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg27:u #255
+BCond #0 ?3
+B ?3
+LdrX vg58:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg58,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg58,-,s1,x0,f0,c-,8]
+StrW vg1:u [vg58,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg58,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg58,-,s1,x0,f0,c-,24]
+StrW vg3:u [vg58,-,s1,x0,f0,c-,16]
+MoveConstant vg59:d #545 #1
+MoveConstant vg60:d #2 #1
+MoveConstant vg61:d #0 #1
+OrrX vg62:d pg32:u pg28:u
+OrrX vg63:d pg32:u pg27:u
+CallStub #26 vg62:u vg63:u vg59:u vg60:u vg61:u #0 #0 #0 ?6 vg64:d vg65:d
+TrapIfPending vg64:u
+B ?3
+LdrX vg30:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg31:d [vg30,-,s1,x0,f0,c-,0]
+LdrW vg32:d [vg30,-,s1,x0,f0,c-,8]
+LdrX vg33:d [vg30,-,s1,x0,f0,c-,16]
+LdrX vg34:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg35:d [vg34,-,s1,x0,f0,c-,8]
+UbfmX vg36:d vg27:u #32 #63
+SubW vg37:d vg36:u vg32:u
+AddImmediateX vg38:d vg37:u #4 #0
+SubsX pg32:d vg38:u vg33:u
+TrapIf #8 #28
+AddExtendedX vg39:d vg31:u vg36:u #2
+SturW vg35:u [vg39,-,s1,x0,f0,c-,0]
+AddImmediateX vg40:d vg37:u #12 #0
+SubsX pg32:d vg40:u vg33:u
+TrapIf #8 #28
+SturW vg3:u [vg39,-,s1,x0,f0,c-,8]
+MoveConstant vg41:d #0 #0
+B ?3
+SubsImmediateW pg32:d vg42:u #3 #0
+BCond #3 ?3
+B ?3
+LdrX vg43:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg44:d [vg43,-,s1,x0,f0,c-,0]
+LdrW vg45:d [vg43,-,s1,x0,f0,c-,8]
+LdrX vg46:d [vg43,-,s1,x0,f0,c-,16]
+UbfmX vg47:d vg27:u #32 #63
+SubW vg48:d vg47:u vg45:u
+AddImmediateX vg49:d vg48:u #16 #0
+SubsX pg32:d vg49:u vg46:u
+TrapIf #8 #28
+AddExtendedX vg50:d vg44:u vg47:u #2
+LdrW vg51:d [vg50,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg42:u vg51:u
+TrapIf #2 #23
+CselW vg52:d vg42:u pg32:u #3
+AddShiftedX vg53:d vg48:u vg52:u #0 #2
+AddImmediateX vg54:d vg53:u #20 #0
+SubsX pg32:d vg54:u vg46:u
+TrapIf #8 #28
+AddShiftedX vg55:d vg44:u vg52:u #0 #2
+AddExtendedX vg56:d vg55:u vg47:u #2
+SturW vg1:u [vg56,-,s1,x0,f0,c-,16]
+AddImmediateW vg57:d vg42:u #1 #0
+B ?3
+B ?3
+LdrX vg67:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg68:d #0 #0
+MoveConstant vg69:d #5 #0
+AndsImmediateX pg32:d vg66:u #255
+TrapIf #0 #25
+LdrX vg70:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg71:d [vg70,-,s1,x0,f0,c-,0]
+LdrW vg72:d [vg70,-,s1,x0,f0,c-,8]
+LdrX vg73:d [vg70,-,s1,x0,f0,c-,16]
+UbfmX vg74:d vg66:u #32 #63
+SubW vg75:d vg74:u vg72:u
+AddImmediateX vg76:d vg75:u #16 #0
+SubsX pg32:d vg76:u vg73:u
+TrapIf #8 #28
+AddExtendedX vg77:d vg71:u vg74:u #2
+LdrW vg78:d [vg77,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg68:u vg78:u
+TrapIf #2 #23
+CselW vg79:d vg68:u pg32:u #3
+AddShiftedX vg80:d vg75:u vg79:u #0 #2
+AddImmediateX vg81:d vg80:u #20 #0
+SubsX pg32:d vg81:u vg73:u
+TrapIf #8 #28
+AddShiftedX vg82:d vg71:u vg79:u #0 #2
+AddExtendedX vg83:d vg82:u vg74:u #2
+SturW vg69:u [vg83,-,s1,x0,f0,c-,16]
+MoveConstant vg84:d #2 #0
+OrrW vg85:d pg32:u vg84:u
+UbfmX vg86:d vg85:u #62 #61
+AddImmediateX vg87:d vg86:u #23 #0
+AndImmediateX vg88:d vg87:u #-8
+LdrX vg89:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg90:d [vg89,-,s1,x0,f0,c-,24]
+LdrX vg91:d [vg89,-,s1,x0,f0,c-,32]
+AddX vg92:d vg90:u vg88:u
+SubsX pg32:d vg92:u vg91:u
+CsincW vg93:d pg32:u pg32:u #8
+AddImmediateX vg94:d vg88:u #63 #0
+UbfmX vg95:d vg94:u #6 #63
+LdrX vg96:d [pg28,-,s1,x0,f0,c-,8]
+SubsX pg32:d vg96:u vg95:u
+CsincW vg97:d pg32:u pg32:u #3
+LdrX vg98:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg99:d [vg98,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg99:u #0 #0
+CsincW vg100:d pg32:u pg32:u #1
+AndW vg101:d vg93:u vg97:u
+AndW vg102:d vg101:u vg100:u
+MoveConstant vg103:d #1797 #1
+AddShiftedX vg104:d vg103:u vg90:u #0 #32
+SubX vg105:d vg96:u vg95:u
+SubsImmediateW pg32:d vg102:u #0 #0
+CselX vg106:d vg104:u pg32:u #1
+CselX vg107:d vg92:u vg90:u #1
+CselX vg108:d vg105:u vg96:u #1
+StrX vg107:u [vg89,-,s1,x0,f0,c-,24]
+StrX vg108:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg106:u #255
+BCond #0 ?3
+B ?3
+LdrX vg120:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg120,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg120,-,s1,x0,f0,c-,8]
+StrW vg84:u [vg120,-,s1,x0,f0,c-,0]
+MoveConstant vg121:d #546 #1
+MoveConstant vg122:d #2 #1
+MoveConstant vg123:d #0 #1
+OrrX vg124:d pg32:u pg28:u
+OrrX vg125:d pg32:u pg27:u
+CallStub #26 vg124:u vg125:u vg121:u vg122:u vg123:u #0 #0 #0 ?6 vg126:d vg127:d
+TrapIfPending vg126:u
+B ?3
+LdrX vg109:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg110:d [vg109,-,s1,x0,f0,c-,0]
+LdrW vg111:d [vg109,-,s1,x0,f0,c-,8]
+LdrX vg112:d [vg109,-,s1,x0,f0,c-,16]
+LdrX vg113:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg114:d [vg113,-,s1,x0,f0,c-,8]
+UbfmX vg115:d vg106:u #32 #63
+SubW vg116:d vg115:u vg111:u
+AddImmediateX vg117:d vg116:u #4 #0
+SubsX pg32:d vg117:u vg112:u
+TrapIf #8 #28
+AddExtendedX vg118:d vg110:u vg115:u #2
+SturW vg114:u [vg118,-,s1,x0,f0,c-,0]
+AddImmediateX vg119:d vg116:u #12 #0
+SubsX pg32:d vg119:u vg112:u
+TrapIf #8 #28
+SturW vg84:u [vg118,-,s1,x0,f0,c-,8]
+B ?3
+LdrX vg129:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg130:d #4294967295 #0
+MoveConstant vg131:d #2 #0
+LdrX vg132:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg133:d [vg132,-,s1,x0,f0,c-,24]
+LdrX vg134:d [vg132,-,s1,x0,f0,c-,32]
+AddImmediateX vg135:d vg133:u #24 #0
+SubsX pg32:d vg135:u vg134:u
+CsincW vg136:d pg32:u pg32:u #8
+LdrX vg137:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg137:u #1 #0
+CsincW vg138:d pg32:u pg32:u #3
+LdrX vg139:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg140:d [vg139,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg140:u #0 #0
+CsincW vg141:d pg32:u pg32:u #1
+AndW vg142:d vg136:u vg138:u
+AndW vg143:d vg142:u vg141:u
+MoveConstant vg144:d #1797 #1
+AddShiftedX vg145:d vg144:u vg133:u #0 #32
+SubImmediateX vg146:d vg137:u #1 #0
+SubsImmediateW pg32:d vg143:u #0 #0
+CselX vg147:d vg145:u pg32:u #1
+CselX vg148:d vg135:u vg133:u #1
+CselX vg149:d vg146:u vg137:u #1
+StrX vg148:u [vg132,-,s1,x0,f0,c-,24]
+StrX vg149:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg147:u #255
+BCond #0 ?3
+B ?3
+LdrX vg164:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg164,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg164,-,s1,x0,f0,c-,8]
+StrW vg130:u [vg164,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg164,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg164,-,s1,x0,f0,c-,24]
+StrW vg131:u [vg164,-,s1,x0,f0,c-,16]
+MoveConstant vg165:d #547 #1
+MoveConstant vg166:d #3 #1
+MoveConstant vg167:d #2 #1
+OrrX vg168:d pg32:u pg28:u
+OrrX vg169:d pg32:u pg27:u
+CallStub #26 vg168:u vg169:u vg165:u vg166:u vg167:u #0 #0 #0 ?6 vg170:d vg171:d
+TrapIfPending vg170:u
+B ?3
+LdrX vg150:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg151:d [vg150,-,s1,x0,f0,c-,0]
+LdrW vg152:d [vg150,-,s1,x0,f0,c-,8]
+LdrX vg153:d [vg150,-,s1,x0,f0,c-,16]
+LdrX vg154:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg155:d [vg154,-,s1,x0,f0,c-,12]
+UbfmX vg156:d vg147:u #32 #63
+SubW vg157:d vg156:u vg152:u
+AddImmediateX vg158:d vg157:u #4 #0
+SubsX pg32:d vg158:u vg153:u
+TrapIf #8 #28
+AddExtendedX vg159:d vg151:u vg156:u #2
+SturW vg155:u [vg159,-,s1,x0,f0,c-,0]
+MoveConstant vg160:d #2 #0
+AddImmediateX vg161:d vg157:u #12 #0
+SubsX pg32:d vg161:u vg153:u
+TrapIf #8 #28
+SturW vg160:u [vg159,-,s1,x0,f0,c-,8]
+AddImmediateX vg162:d vg157:u #18 #0
+SubsX pg32:d vg162:u vg153:u
+TrapIf #8 #28
+SturH vg130:u [vg159,-,s1,x0,f0,c-,16]
+AddImmediateX vg163:d vg157:u #20 #0
+SubsX pg32:d vg163:u vg153:u
+TrapIf #8 #28
+SturH vg131:u [vg159,-,s1,x0,f0,c-,18]
+B ?3
+LdrX vg173:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg174:d #0 #0
+MoveConstant vg175:d #2 #0
+LdrX vg176:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg176,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg176,-,s1,x0,f0,c-,8]
+StrW vg174:u [vg176,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg176,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg176,-,s1,x0,f0,c-,24]
+StrW vg175:u [vg176,-,s1,x0,f0,c-,16]
+MoveConstant vg177:d #548 #1
+MoveConstant vg178:d #2 #1
+MoveConstant vg179:d #0 #1
+OrrX vg180:d pg32:u pg28:u
+OrrX vg181:d pg32:u pg27:u
+CallStub #26 vg180:u vg181:u vg177:u vg178:u vg179:u #0 #0 #0 ?6 vg182:d vg183:d
+TrapIfPending vg182:u
+LdrX vg184:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg185:d #1 #0
+MoveConstant vg186:d #9 #0
+MoveConstant vg187:d #1 #0
+LdrX vg188:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg189:d vg66:u #0 #15
+StrX vg189:u [vg188,-,s1,x0,f0,c-,0]
+UbfmX vg190:d vg66:u #32 #63
+StrX vg190:u [vg188,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg188,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg188,-,s1,x0,f0,c-,24]
+StrW vg185:u [vg188,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg188,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg188,-,s1,x0,f0,c-,40]
+StrW vg186:u [vg188,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg188,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg188,-,s1,x0,f0,c-,56]
+StrW vg187:u [vg188,-,s1,x0,f0,c-,48]
+MoveConstant vg191:d #555 #1
+MoveConstant vg192:d #2 #1
+MoveConstant vg193:d #0 #1
+OrrX vg194:d pg32:u pg28:u
+OrrX vg195:d pg32:u pg27:u
+CallStub #27 vg194:u vg195:u vg191:u vg192:u vg193:u #0 #0 #0 ?6 vg196:d vg197:d
+TrapIfPending vg196:u
+LdrX vg198:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg199:d #2 #0
+MoveConstant vg200:d #0 #0
+MoveConstant vg201:d #1 #0
+LdrX vg202:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg203:d [vg202,-,s1,x0,f0,c-,0]
+LdrW vg204:d [vg202,-,s1,x0,f0,c-,8]
+LdrX vg205:d [vg202,-,s1,x0,f0,c-,16]
+UbfmX vg206:d vg66:u #32 #63
+SubW vg207:d vg206:u vg204:u
+AddImmediateX vg208:d vg207:u #16 #0
+SubsX pg32:d vg208:u vg205:u
+TrapIf #8 #28
+AddExtendedX vg209:d vg203:u vg206:u #2
+LdrW vg210:d [vg209,-,s1,x0,f0,c-,8]
+AddShiftedX vg211:d vg207:u vg210:u #0 #2
+AddImmediateX vg212:d vg211:u #16 #0
+SubsX pg32:d vg212:u vg205:u
+TrapIf #8 #28
+AddShiftedX vg213:d vg207:u vg210:u #0 #2
+AddImmediateX vg214:d vg213:u #16 #0
+SubsX pg32:d vg214:u vg205:u
+TrapIf #8 #28
+OrrW vg215:d pg32:u vg199:u
+OrrW vg216:d pg32:u vg200:u
+OrrW vg217:d pg32:u vg201:u
+AddX vg218:d vg215:u vg217:u
+SubsX pg32:d vg218:u vg210:u
+CsincW vg219:d pg32:u pg32:u #8
+AddX vg220:d vg216:u vg217:u
+SubsX pg32:d vg220:u vg210:u
+CsincW vg221:d pg32:u pg32:u #8
+SubImmediateX vg222:d vg217:u #1 #0
+MoveConstant vg223:d #16383 #1
+SubsX pg32:d vg222:u vg223:u
+CsincW vg224:d pg32:u pg32:u #8
+LdrX vg225:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg225:u #0 #0
+CsincW vg226:d pg32:u pg32:u #0
+LdrX vg227:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg228:d [vg227,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg228:u #0 #0
+CsincW vg229:d pg32:u pg32:u #1
+AndW vg230:d vg219:u vg221:u
+AndW vg231:d vg230:u vg224:u
+AndW vg232:d vg231:u vg226:u
+AndW vg233:d vg232:u vg229:u
+SubX vg234:d vg225:u vg233:u
+StrX vg234:u [pg28,-,s1,x0,f0,c-,8]
+UbfmX vg235:d vg217:u #62 #61
+SubsImmediateW pg32:d vg233:u #0 #0
+CselX vg236:d vg235:u pg32:u #1
+AddShiftedX vg237:d vg206:u vg215:u #0 #2
+AddImmediateX vg238:d vg237:u #16 #0
+AddShiftedX vg239:d vg206:u vg216:u #0 #2
+AddImmediateX vg240:d vg239:u #16 #0
+OrrX vg241:d pg32:u pg28:u
+OrrX vg242:d pg32:u pg27:u
+CallStub #29 vg241:u vg242:u vg238:u vg240:u vg236:u #0 #0 #0 ?6 vg243:d vg244:d
+TrapIfPending vg243:u
+CbnzW vg233:u ?3
+B ?3
+LdrX vg257:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg258:d #0 #0
+MoveConstant vg259:d #8 #0
+MoveConstant vg260:d #1 #0
+LdrX vg261:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg262:d vg66:u #0 #15
+StrX vg262:u [vg261,-,s1,x0,f0,c-,0]
+UbfmX vg263:d vg66:u #32 #63
+StrX vg263:u [vg261,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg261,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg261,-,s1,x0,f0,c-,24]
+StrW vg258:u [vg261,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg261,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg261,-,s1,x0,f0,c-,40]
+StrW vg259:u [vg261,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg261,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg261,-,s1,x0,f0,c-,56]
+StrW vg260:u [vg261,-,s1,x0,f0,c-,48]
+MoveConstant vg264:d #557 #1
+MoveConstant vg265:d #2 #1
+MoveConstant vg266:d #0 #1
+OrrX vg267:d pg32:u pg28:u
+OrrX vg268:d pg32:u pg27:u
+CallStub #27 vg267:u vg268:u vg264:u vg265:u vg266:u #0 #0 #0 ?6 vg269:d vg270:d
+TrapIfPending vg269:u
+LdrX vg271:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg272:d #0 #0
+LdrX vg273:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg274:d [vg273,-,s1,x0,f0,c-,0]
+LdrW vg275:d [vg273,-,s1,x0,f0,c-,8]
+LdrX vg276:d [vg273,-,s1,x0,f0,c-,16]
+UbfmX vg277:d vg66:u #32 #63
+SubW vg278:d vg277:u vg275:u
+AddImmediateX vg279:d vg278:u #16 #0
+SubsX pg32:d vg279:u vg276:u
+TrapIf #8 #28
+AddExtendedX vg280:d vg274:u vg277:u #2
+LdrW vg281:d [vg280,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg272:u vg281:u
+TrapIf #2 #23
+CselW vg282:d vg272:u pg32:u #3
+AddShiftedX vg283:d vg278:u vg282:u #0 #2
+AddImmediateX vg284:d vg283:u #20 #0
+SubsX pg32:d vg284:u vg276:u
+TrapIf #8 #28
+AddShiftedX vg285:d vg274:u vg282:u #0 #2
+AddExtendedX vg286:d vg285:u vg277:u #2
+LdurW vg287:d [vg286,-,s1,x0,f0,c-,16]
+MoveConstant vg288:d #1 #0
+SubsW pg32:d vg288:u vg281:u
+TrapIf #2 #23
+CselW vg289:d vg288:u pg32:u #3
+AddShiftedX vg290:d vg278:u vg289:u #0 #2
+AddImmediateX vg291:d vg290:u #20 #0
+SubsX pg32:d vg291:u vg276:u
+TrapIf #8 #28
+AddShiftedX vg292:d vg274:u vg289:u #0 #2
+AddExtendedX vg293:d vg292:u vg277:u #2
+LdurW vg294:d [vg293,-,s1,x0,f0,c-,16]
+MoveConstant vg295:d #10 #0
+MaddW vg296:d vg294:u vg295:u vg287:u
+MoveConstant vg297:d #2 #0
+SubsW pg32:d vg297:u vg281:u
+TrapIf #2 #23
+CselW vg298:d vg297:u pg32:u #3
+AddShiftedX vg299:d vg278:u vg298:u #0 #2
+AddImmediateX vg300:d vg299:u #20 #0
+SubsX pg32:d vg300:u vg276:u
+TrapIf #8 #28
+AddShiftedX vg301:d vg274:u vg298:u #0 #2
+AddExtendedX vg302:d vg301:u vg277:u #2
+LdurW vg303:d [vg302,-,s1,x0,f0,c-,16]
+MoveConstant vg304:d #100 #0
+MaddW vg305:d vg303:u vg304:u vg296:u
+MoveConstant vg306:d #0 #0
+AndsImmediateX pg32:d vg172:u #255
+TrapIf #0 #25
+UbfmX vg307:d vg172:u #32 #63
+SubW vg308:d vg307:u vg275:u
+AddImmediateX vg309:d vg308:u #16 #0
+SubsX pg32:d vg309:u vg276:u
+TrapIf #8 #28
+AddExtendedX vg310:d vg274:u vg307:u #2
+LdrW vg311:d [vg310,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg306:u vg311:u
+TrapIf #2 #23
+CselW vg312:d vg306:u pg32:u #3
+AddShiftedX vg313:d vg308:u vg312:u #0 #1
+AddImmediateX vg314:d vg313:u #18 #0
+SubsX pg32:d vg314:u vg276:u
+TrapIf #8 #28
+AddShiftedX vg315:d vg274:u vg312:u #0 #1
+AddExtendedX vg316:d vg315:u vg307:u #2
+LdurshW vg317:d [vg316,-,s1,x0,f0,c-,16]
+AddW vg318:d vg281:u vg317:u
+AddW vg319:d vg305:u vg318:u
+LdpX vg320:d vg321:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg322:d vg321:u #1 #0
+AddImmediateX vg323:d vg320:u #9 #0
+StpX vg323:u vg322:u [pg28,-,s1,x0,f0,c-,16]
+Return vg319:u #0 #0 #0
+B ?3
+LdrX vg245:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg246:d vg66:u #0 #15
+StrX vg246:u [vg245,-,s1,x0,f0,c-,0]
+UbfmX vg247:d vg66:u #32 #63
+StrX vg247:u [vg245,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg245,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg245,-,s1,x0,f0,c-,24]
+StrW vg199:u [vg245,-,s1,x0,f0,c-,16]
+UbfmX vg248:d vg66:u #0 #15
+StrX vg248:u [vg245,-,s1,x0,f0,c-,32]
+UbfmX vg249:d vg66:u #32 #63
+StrX vg249:u [vg245,-,s1,x0,f0,c-,40]
+StrX pg32:u [vg245,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg245,-,s1,x0,f0,c-,56]
+StrW vg200:u [vg245,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg245,-,s1,x0,f0,c-,64]
+StrX pg32:u [vg245,-,s1,x0,f0,c-,72]
+StrW vg201:u [vg245,-,s1,x0,f0,c-,64]
+MoveConstant vg250:d #556 #1
+MoveConstant vg251:d #2 #1
+MoveConstant vg252:d #2 #1
+OrrX vg253:d pg32:u pg28:u
+OrrX vg254:d pg32:u pg27:u
+CallStub #27 vg253:u vg254:u vg250:u vg251:u vg252:u #0 #0 #0 ?6 vg255:d vg256:d
+TrapIfPending vg255:u
+B ?3
+)" },
+    { "GcModule function 3, gc",
+      isoline::compiler::testing::GcModule,
+      3,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #9
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+CbnzW vg1:u ?3
+B ?3
+MoveConstant vg7:d #1 #0
+MoveConstant vg8:d #3072 #1
+MoveConstant vg9:d #2 #1
+LdrX vg10:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg11:d [vg10,-,s1,x0,f0,c-,24]
+LdrX vg12:d [vg10,-,s1,x0,f0,c-,32]
+AddImmediateX vg13:d vg11:u #32 #0
+SubsX pg32:d vg13:u vg12:u
+CsincW vg14:d pg32:u pg32:u #8
+LdrX vg15:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg15:u #1 #0
+CsincW vg16:d pg32:u pg32:u #3
+LdrX vg17:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg18:d [vg17,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg18:u #0 #0
+CsincW vg19:d pg32:u pg32:u #1
+AndW vg20:d vg14:u vg16:u
+AndW vg21:d vg20:u vg19:u
+MoveConstant vg22:d #1796 #1
+AddShiftedX vg23:d vg22:u vg11:u #0 #32
+SubImmediateX vg24:d vg15:u #1 #0
+SubsImmediateW pg32:d vg21:u #0 #0
+CselX vg25:d vg23:u pg32:u #1
+CselX vg26:d vg13:u vg11:u #1
+CselX vg27:d vg24:u vg15:u #1
+StrX vg26:u [vg10,-,s1,x0,f0,c-,24]
+StrX vg27:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg25:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg3:d #5 #0
+UbfmX vg4:d vg3:u #32 #30
+MoveConstant vg6:d #1798 #1
+OrrX vg5:d vg4:u vg6:u
+B ?3
+LdrX vg52:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg53:d [vg52,-,s1,x0,f0,c-,0]
+LdrW vg54:d [vg52,-,s1,x0,f0,c-,8]
+LdrX vg55:d [vg52,-,s1,x0,f0,c-,16]
+LdrX vg56:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg57:d [vg56,-,s1,x0,f0,c-,0]
+UbfmX vg58:d vg50:u #0 #7
+AddImmediateX vg59:d vg52:u #48 #0
+SubImmediateW vg60:d vg58:u #4 #0
+UbfmX vg61:d vg50:u #32 #63
+SubW vg62:d vg61:u vg54:u
+AddImmediateX vg63:d vg62:u #8 #0
+AddExtendedX vg64:d vg53:u vg61:u #2
+SubsImmediateW pg32:d vg60:u #1 #0
+CselX vg65:d vg64:u vg59:u #9
+CselX vg66:d vg63:u pg32:u #9
+SubsX pg32:d vg66:u vg55:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg60:u #1 #0
+CsincW vg67:d pg32:u pg32:u #8
+LdrW vg68:d [vg65,-,s1,x0,f0,c-,0]
+LdrX vg69:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg70:d vg69:u vg68:u #0 #4
+LdrW vg71:d [vg70,-,s1,x0,f0,c-,8]
+LdrX vg72:d [vg70,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg71:u #0 #0
+CsincW vg73:d pg32:u pg32:u #3
+MoveConstant vg74:d #0 #1
+CselX vg75:d vg74:u pg32:u #2
+LdrWRegister vg76:d [vg72,vg75,s4,x0,f0,c-,0]
+SubsW pg32:d vg76:u vg57:u
+CsincW vg77:d pg32:u pg32:u #1
+AndW vg78:d vg73:u vg77:u
+AndW vg79:d vg78:u vg67:u
+UbfmX vg80:d vg50:u #0 #7
+MoveConstant vg82:d #113 #1
+LsrvW vg81:d vg82:u vg80:u
+AndImmediateW vg83:d vg81:u #1
+AddShiftedW vg84:d vg79:u vg83:u #0 #1
+LdrX vg85:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg86:d [vg85,-,s1,x0,f0,c-,8]
+UbfmX vg87:d vg50:u #0 #7
+AddImmediateX vg88:d vg52:u #48 #0
+SubImmediateW vg89:d vg87:u #4 #0
+UbfmX vg90:d vg50:u #32 #63
+SubW vg91:d vg90:u vg54:u
+AddImmediateX vg92:d vg91:u #8 #0
+AddExtendedX vg93:d vg53:u vg90:u #2
+SubsImmediateW pg32:d vg89:u #1 #0
+CselX vg94:d vg93:u vg88:u #9
+CselX vg95:d vg92:u pg32:u #9
+SubsX pg32:d vg95:u vg55:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg89:u #1 #0
+CsincW vg96:d pg32:u pg32:u #8
+LdrW vg97:d [vg94,-,s1,x0,f0,c-,0]
+LdrX vg98:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg99:d vg98:u vg97:u #0 #4
+LdrW vg100:d [vg99,-,s1,x0,f0,c-,8]
+LdrX vg101:d [vg99,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg100:u #0 #0
+CsincW vg102:d pg32:u pg32:u #3
+MoveConstant vg103:d #0 #1
+CselX vg104:d vg103:u pg32:u #2
+LdrWRegister vg105:d [vg101,vg104,s4,x0,f0,c-,0]
+SubsW pg32:d vg105:u vg86:u
+CsincW vg106:d pg32:u pg32:u #1
+AndW vg107:d vg102:u vg106:u
+AndW vg108:d vg107:u vg96:u
+LdrX vg109:d [pg27,-,s1,x0,f0,c-,40]
+LdrW vg110:d [vg109,-,s1,x0,f0,c-,0]
+MoveConstant vg111:d #1 #1
+OrrShiftedX vg112:d vg111:u vg110:u #0 #32
+LdrX vg113:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg114:d [vg113,-,s1,x0,f0,c-,20]
+LdrX vg115:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg116:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg117:d vg112:u #0 #7
+AddImmediateX vg118:d vg52:u #48 #0
+UbfmX vg119:d vg112:u #32 #63
+AddShiftedX vg120:d vg115:u vg119:u #0 #5
+SubsX pg32:d vg119:u vg116:u
+CselX vg121:d vg120:u pg32:u #3
+UbfmX vg122:d vg112:u #0 #7
+SubsImmediateX pg32:d vg122:u #1 #0
+CselX vg123:d vg121:u pg32:u #0
+AddImmediateX vg124:d vg123:u #16 #0
+SubsImmediateX pg32:d vg123:u #0 #0
+CselX vg125:d vg124:u vg118:u #1
+SubsImmediateW pg32:d vg117:u #1 #0
+CsincW vg126:d pg32:u pg32:u #1
+LdrW vg127:d [vg125,-,s1,x0,f0,c-,0]
+LdrX vg128:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg129:d vg128:u vg127:u #0 #4
+LdrW vg130:d [vg129,-,s1,x0,f0,c-,8]
+LdrX vg131:d [vg129,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg130:u #0 #0
+CsincW vg132:d pg32:u pg32:u #3
+MoveConstant vg133:d #0 #1
+CselX vg134:d vg133:u pg32:u #2
+LdrWRegister vg135:d [vg131,vg134,s4,x0,f0,c-,0]
+SubsW pg32:d vg135:u vg114:u
+CsincW vg136:d pg32:u pg32:u #1
+AndW vg137:d vg132:u vg136:u
+AndW vg138:d vg137:u vg126:u
+UbfmW vg139:d vg138:u #29 #28
+UbfmX vg140:d vg50:u #0 #7
+MoveConstant vg142:d #64 #1
+LsrvW vg141:d vg142:u vg140:u
+AndImmediateW vg143:d vg141:u #1
+AddShiftedW vg144:d vg139:u vg143:u #0 #4
+AddShiftedW vg145:d vg144:u vg108:u #0 #2
+AddW vg146:d vg84:u vg145:u
+LdpX vg147:d vg148:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg149:d vg148:u #1 #0
+AddImmediateX vg150:d vg147:u #9 #0
+StpX vg150:u vg149:u [pg28,-,s1,x0,f0,c-,16]
+Return vg146:u #0 #0 #0
+LdrX vg38:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,8]
+StrW vg7:u [vg38,-,s1,x0,f0,c-,0]
+UbfmX vg39:d vg8:u #0 #15
+StrX vg39:u [vg38,-,s1,x0,f0,c-,16]
+UbfmX vg40:d vg8:u #32 #63
+StrX vg40:u [vg38,-,s1,x0,f0,c-,24]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,40]
+StrX vg9:u [vg38,-,s1,x0,f0,c-,32]
+MoveConstant vg41:d #539 #1
+MoveConstant vg42:d #1 #1
+MoveConstant vg43:d #0 #1
+OrrX vg44:d pg32:u pg28:u
+OrrX vg45:d pg32:u pg27:u
+CallStub #26 vg44:u vg45:u vg41:u vg42:u vg43:u #0 #0 #0 ?6 vg46:d vg47:d
+TrapIfPending vg46:u
+B ?3
+LdrX vg28:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg29:d [vg28,-,s1,x0,f0,c-,0]
+LdrW vg30:d [vg28,-,s1,x0,f0,c-,8]
+LdrX vg31:d [vg28,-,s1,x0,f0,c-,16]
+UbfmX vg32:d vg25:u #32 #63
+SubW vg33:d vg32:u vg30:u
+AddImmediateX vg34:d vg33:u #32 #0
+SubsX pg32:d vg34:u vg31:u
+TrapIf #8 #28
+AddExtendedX vg35:d vg29:u vg32:u #2
+SturX vg9:u [vg35,-,s1,x0,f0,c-,24]
+SturX vg8:u [vg35,-,s1,x0,f0,c-,16]
+SturW vg7:u [vg35,-,s1,x0,f0,c-,8]
+LdrX vg36:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg37:d [vg36,-,s1,x0,f0,c-,4]
+SturW vg37:u [vg35,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg49:d [pg28,-,s1,x0,f0,c-,8]
+B ?3
+)" },
+    { "GcModule function 3, gc nospectre",
+      isoline::compiler::testing::GcModule,
+      3,
+      GcSelection::Unguarded,
+      R"(Entry #1 #1 #9
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+CbnzW vg1:u ?3
+B ?3
+MoveConstant vg7:d #1 #0
+MoveConstant vg8:d #3072 #1
+MoveConstant vg9:d #2 #1
+LdrX vg10:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg11:d [vg10,-,s1,x0,f0,c-,24]
+LdrX vg12:d [vg10,-,s1,x0,f0,c-,32]
+AddImmediateX vg13:d vg11:u #32 #0
+SubsX pg32:d vg13:u vg12:u
+CsincW vg14:d pg32:u pg32:u #8
+LdrX vg15:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg15:u #1 #0
+CsincW vg16:d pg32:u pg32:u #3
+LdrX vg17:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg18:d [vg17,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg18:u #0 #0
+CsincW vg19:d pg32:u pg32:u #1
+AndW vg20:d vg14:u vg16:u
+AndW vg21:d vg20:u vg19:u
+MoveConstant vg22:d #1796 #1
+AddShiftedX vg23:d vg22:u vg11:u #0 #32
+SubImmediateX vg24:d vg15:u #1 #0
+SubsImmediateW pg32:d vg21:u #0 #0
+CselX vg25:d vg23:u pg32:u #1
+CselX vg26:d vg13:u vg11:u #1
+CselX vg27:d vg24:u vg15:u #1
+StrX vg26:u [vg10,-,s1,x0,f0,c-,24]
+StrX vg27:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg25:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg3:d #5 #0
+UbfmX vg4:d vg3:u #32 #30
+MoveConstant vg6:d #1798 #1
+OrrX vg5:d vg4:u vg6:u
+B ?3
+LdrX vg52:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg53:d [vg52,-,s1,x0,f0,c-,0]
+LdrW vg54:d [vg52,-,s1,x0,f0,c-,8]
+LdrX vg55:d [vg52,-,s1,x0,f0,c-,16]
+LdrX vg56:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg57:d [vg56,-,s1,x0,f0,c-,0]
+UbfmX vg58:d vg50:u #0 #7
+AddImmediateX vg59:d vg52:u #48 #0
+SubImmediateW vg60:d vg58:u #4 #0
+UbfmX vg61:d vg50:u #32 #63
+SubW vg62:d vg61:u vg54:u
+AddImmediateX vg63:d vg62:u #8 #0
+AddExtendedX vg64:d vg53:u vg61:u #2
+SubsImmediateW pg32:d vg60:u #1 #0
+CselX vg65:d vg64:u vg59:u #9
+CselX vg66:d vg63:u pg32:u #9
+SubsX pg32:d vg66:u vg55:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg60:u #1 #0
+CsincW vg67:d pg32:u pg32:u #8
+LdrW vg68:d [vg65,-,s1,x0,f0,c-,0]
+LdrX vg69:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg70:d vg69:u vg68:u #0 #4
+LdrW vg71:d [vg70,-,s1,x0,f0,c-,8]
+LdrX vg72:d [vg70,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg71:u #0 #0
+CsincW vg73:d pg32:u pg32:u #3
+MoveConstant vg74:d #0 #1
+CselX vg75:d vg74:u pg32:u #2
+LdrWRegister vg76:d [vg72,vg75,s4,x0,f0,c-,0]
+SubsW pg32:d vg76:u vg57:u
+CsincW vg77:d pg32:u pg32:u #1
+AndW vg78:d vg73:u vg77:u
+AndW vg79:d vg78:u vg67:u
+UbfmX vg80:d vg50:u #0 #7
+MoveConstant vg82:d #113 #1
+LsrvW vg81:d vg82:u vg80:u
+AndImmediateW vg83:d vg81:u #1
+AddShiftedW vg84:d vg79:u vg83:u #0 #1
+LdrX vg85:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg86:d [vg85,-,s1,x0,f0,c-,8]
+UbfmX vg87:d vg50:u #0 #7
+AddImmediateX vg88:d vg52:u #48 #0
+SubImmediateW vg89:d vg87:u #4 #0
+UbfmX vg90:d vg50:u #32 #63
+SubW vg91:d vg90:u vg54:u
+AddImmediateX vg92:d vg91:u #8 #0
+AddExtendedX vg93:d vg53:u vg90:u #2
+SubsImmediateW pg32:d vg89:u #1 #0
+CselX vg94:d vg93:u vg88:u #9
+CselX vg95:d vg92:u pg32:u #9
+SubsX pg32:d vg95:u vg55:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg89:u #1 #0
+CsincW vg96:d pg32:u pg32:u #8
+LdrW vg97:d [vg94,-,s1,x0,f0,c-,0]
+LdrX vg98:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg99:d vg98:u vg97:u #0 #4
+LdrW vg100:d [vg99,-,s1,x0,f0,c-,8]
+LdrX vg101:d [vg99,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg100:u #0 #0
+CsincW vg102:d pg32:u pg32:u #3
+MoveConstant vg103:d #0 #1
+CselX vg104:d vg103:u pg32:u #2
+LdrWRegister vg105:d [vg101,vg104,s4,x0,f0,c-,0]
+SubsW pg32:d vg105:u vg86:u
+CsincW vg106:d pg32:u pg32:u #1
+AndW vg107:d vg102:u vg106:u
+AndW vg108:d vg107:u vg96:u
+LdrX vg109:d [pg27,-,s1,x0,f0,c-,40]
+LdrW vg110:d [vg109,-,s1,x0,f0,c-,0]
+MoveConstant vg111:d #1 #1
+OrrShiftedX vg112:d vg111:u vg110:u #0 #32
+LdrX vg113:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg114:d [vg113,-,s1,x0,f0,c-,20]
+LdrX vg115:d [pg28,-,s1,x0,f0,c-,56]
+UbfmX vg116:d vg112:u #0 #7
+AddImmediateX vg117:d vg52:u #48 #0
+UbfmX vg118:d vg112:u #32 #63
+AddShiftedX vg119:d vg115:u vg118:u #0 #5
+UbfmX vg120:d vg112:u #0 #7
+SubsImmediateX pg32:d vg120:u #1 #0
+CselX vg121:d vg119:u pg32:u #0
+AddImmediateX vg122:d vg121:u #16 #0
+SubsImmediateX pg32:d vg121:u #0 #0
+CselX vg123:d vg122:u vg117:u #1
+SubsImmediateW pg32:d vg116:u #1 #0
+CsincW vg124:d pg32:u pg32:u #1
+LdrW vg125:d [vg123,-,s1,x0,f0,c-,0]
+LdrX vg126:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg127:d vg126:u vg125:u #0 #4
+LdrW vg128:d [vg127,-,s1,x0,f0,c-,8]
+LdrX vg129:d [vg127,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg128:u #0 #0
+CsincW vg130:d pg32:u pg32:u #3
+MoveConstant vg131:d #0 #1
+CselX vg132:d vg131:u pg32:u #2
+LdrWRegister vg133:d [vg129,vg132,s4,x0,f0,c-,0]
+SubsW pg32:d vg133:u vg114:u
+CsincW vg134:d pg32:u pg32:u #1
+AndW vg135:d vg130:u vg134:u
+AndW vg136:d vg135:u vg124:u
+UbfmW vg137:d vg136:u #29 #28
+UbfmX vg138:d vg50:u #0 #7
+MoveConstant vg140:d #64 #1
+LsrvW vg139:d vg140:u vg138:u
+AndImmediateW vg141:d vg139:u #1
+AddShiftedW vg142:d vg137:u vg141:u #0 #4
+AddShiftedW vg143:d vg142:u vg108:u #0 #2
+AddW vg144:d vg84:u vg143:u
+LdpX vg145:d vg146:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg147:d vg146:u #1 #0
+AddImmediateX vg148:d vg145:u #9 #0
+StpX vg148:u vg147:u [pg28,-,s1,x0,f0,c-,16]
+Return vg144:u #0 #0 #0
+LdrX vg38:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,8]
+StrW vg7:u [vg38,-,s1,x0,f0,c-,0]
+UbfmX vg39:d vg8:u #0 #15
+StrX vg39:u [vg38,-,s1,x0,f0,c-,16]
+UbfmX vg40:d vg8:u #32 #63
+StrX vg40:u [vg38,-,s1,x0,f0,c-,24]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,40]
+StrX vg9:u [vg38,-,s1,x0,f0,c-,32]
+MoveConstant vg41:d #539 #1
+MoveConstant vg42:d #1 #1
+MoveConstant vg43:d #0 #1
+OrrX vg44:d pg32:u pg28:u
+OrrX vg45:d pg32:u pg27:u
+CallStub #26 vg44:u vg45:u vg41:u vg42:u vg43:u #0 #0 #0 ?6 vg46:d vg47:d
+TrapIfPending vg46:u
+B ?3
+LdrX vg28:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg29:d [vg28,-,s1,x0,f0,c-,0]
+LdrW vg30:d [vg28,-,s1,x0,f0,c-,8]
+LdrX vg31:d [vg28,-,s1,x0,f0,c-,16]
+UbfmX vg32:d vg25:u #32 #63
+SubW vg33:d vg32:u vg30:u
+AddImmediateX vg34:d vg33:u #32 #0
+SubsX pg32:d vg34:u vg31:u
+TrapIf #8 #28
+AddExtendedX vg35:d vg29:u vg32:u #2
+SturX vg9:u [vg35,-,s1,x0,f0,c-,24]
+SturX vg8:u [vg35,-,s1,x0,f0,c-,16]
+SturW vg7:u [vg35,-,s1,x0,f0,c-,8]
+LdrX vg36:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg37:d [vg36,-,s1,x0,f0,c-,4]
+SturW vg37:u [vg35,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg49:d [pg28,-,s1,x0,f0,c-,8]
+B ?3
+)" },
+    { "GcModule function 3, gc csdb",
+      isoline::compiler::testing::GcModule,
+      3,
+      GcSelection::Barrier,
+      R"(Entry #1 #1 #9
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+CbnzW vg1:u ?3
+B ?3
+MoveConstant vg7:d #1 #0
+MoveConstant vg8:d #3072 #1
+MoveConstant vg9:d #2 #1
+LdrX vg10:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg11:d [vg10,-,s1,x0,f0,c-,24]
+LdrX vg12:d [vg10,-,s1,x0,f0,c-,32]
+AddImmediateX vg13:d vg11:u #32 #0
+SubsX pg32:d vg13:u vg12:u
+CsincW vg14:d pg32:u pg32:u #8
+LdrX vg15:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg15:u #1 #0
+CsincW vg16:d pg32:u pg32:u #3
+LdrX vg17:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg18:d [vg17,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg18:u #0 #0
+CsincW vg19:d pg32:u pg32:u #1
+AndW vg20:d vg14:u vg16:u
+AndW vg21:d vg20:u vg19:u
+MoveConstant vg22:d #1796 #1
+AddShiftedX vg23:d vg22:u vg11:u #0 #32
+SubImmediateX vg24:d vg15:u #1 #0
+SubsImmediateW pg32:d vg21:u #0 #0
+CselX vg25:d vg23:u pg32:u #1
+CselX vg26:d vg13:u vg11:u #1
+CselX vg27:d vg24:u vg15:u #1
+StrX vg26:u [vg10,-,s1,x0,f0,c-,24]
+StrX vg27:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg25:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg3:d #5 #0
+UbfmX vg4:d vg3:u #32 #30
+MoveConstant vg6:d #1798 #1
+OrrX vg5:d vg4:u vg6:u
+B ?3
+LdrX vg52:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg53:d [vg52,-,s1,x0,f0,c-,0]
+LdrW vg54:d [vg52,-,s1,x0,f0,c-,8]
+LdrX vg55:d [vg52,-,s1,x0,f0,c-,16]
+LdrX vg56:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg57:d [vg56,-,s1,x0,f0,c-,0]
+UbfmX vg58:d vg50:u #0 #7
+AddImmediateX vg59:d vg52:u #48 #0
+SubImmediateW vg60:d vg58:u #4 #0
+UbfmX vg61:d vg50:u #32 #63
+SubW vg62:d vg61:u vg54:u
+AddImmediateX vg63:d vg62:u #8 #0
+AddExtendedX vg64:d vg53:u vg61:u #2
+SubsImmediateW pg32:d vg60:u #1 #0
+CselX vg65:d vg64:u vg59:u #9
+CselX vg66:d vg63:u pg32:u #9
+SubsX pg32:d vg66:u vg55:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg60:u #1 #0
+CsincW vg67:d pg32:u pg32:u #8
+LdrW vg68:d [vg65,-,s1,x0,f0,c-,0]
+LdrX vg69:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg70:d vg69:u vg68:u #0 #4
+LdrW vg71:d [vg70,-,s1,x0,f0,c-,8]
+LdrX vg72:d [vg70,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg71:u #0 #0
+CsincW vg73:d pg32:u pg32:u #3
+MoveConstant vg74:d #0 #1
+CselX vg75:d vg74:u pg32:u #2
+LdrWRegister vg76:d [vg72,vg75,s4,x0,f0,c-,0]
+SubsW pg32:d vg76:u vg57:u
+CsincW vg77:d pg32:u pg32:u #1
+AndW vg78:d vg73:u vg77:u
+AndW vg79:d vg78:u vg67:u
+UbfmX vg80:d vg50:u #0 #7
+MoveConstant vg82:d #113 #1
+LsrvW vg81:d vg82:u vg80:u
+AndImmediateW vg83:d vg81:u #1
+AddShiftedW vg84:d vg79:u vg83:u #0 #1
+LdrX vg85:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg86:d [vg85,-,s1,x0,f0,c-,8]
+UbfmX vg87:d vg50:u #0 #7
+AddImmediateX vg88:d vg52:u #48 #0
+SubImmediateW vg89:d vg87:u #4 #0
+UbfmX vg90:d vg50:u #32 #63
+SubW vg91:d vg90:u vg54:u
+AddImmediateX vg92:d vg91:u #8 #0
+AddExtendedX vg93:d vg53:u vg90:u #2
+SubsImmediateW pg32:d vg89:u #1 #0
+CselX vg94:d vg93:u vg88:u #9
+CselX vg95:d vg92:u pg32:u #9
+SubsX pg32:d vg95:u vg55:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg89:u #1 #0
+CsincW vg96:d pg32:u pg32:u #8
+LdrW vg97:d [vg94,-,s1,x0,f0,c-,0]
+LdrX vg98:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg99:d vg98:u vg97:u #0 #4
+LdrW vg100:d [vg99,-,s1,x0,f0,c-,8]
+LdrX vg101:d [vg99,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg100:u #0 #0
+CsincW vg102:d pg32:u pg32:u #3
+MoveConstant vg103:d #0 #1
+CselX vg104:d vg103:u pg32:u #2
+LdrWRegister vg105:d [vg101,vg104,s4,x0,f0,c-,0]
+SubsW pg32:d vg105:u vg86:u
+CsincW vg106:d pg32:u pg32:u #1
+AndW vg107:d vg102:u vg106:u
+AndW vg108:d vg107:u vg96:u
+LdrX vg109:d [pg27,-,s1,x0,f0,c-,40]
+LdrW vg110:d [vg109,-,s1,x0,f0,c-,0]
+MoveConstant vg111:d #1 #1
+OrrShiftedX vg112:d vg111:u vg110:u #0 #32
+LdrX vg113:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg114:d [vg113,-,s1,x0,f0,c-,20]
+LdrX vg115:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg116:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg117:d vg112:u #0 #7
+AddImmediateX vg118:d vg52:u #48 #0
+UbfmX vg119:d vg112:u #32 #63
+AddShiftedX vg120:d vg115:u vg119:u #0 #5
+SubsX pg32:d vg119:u vg116:u
+CselX vg121:d vg120:u pg32:u #3
+Csdb
+UbfmX vg122:d vg112:u #0 #7
+SubsImmediateX pg32:d vg122:u #1 #0
+CselX vg123:d vg121:u pg32:u #0
+Csdb
+AddImmediateX vg124:d vg123:u #16 #0
+SubsImmediateX pg32:d vg123:u #0 #0
+CselX vg125:d vg124:u vg118:u #1
+SubsImmediateW pg32:d vg117:u #1 #0
+CsincW vg126:d pg32:u pg32:u #1
+LdrW vg127:d [vg125,-,s1,x0,f0,c-,0]
+LdrX vg128:d [vg52,-,s1,x0,f0,c-,40]
+AddShiftedX vg129:d vg128:u vg127:u #0 #4
+LdrW vg130:d [vg129,-,s1,x0,f0,c-,8]
+LdrX vg131:d [vg129,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg130:u #0 #0
+CsincW vg132:d pg32:u pg32:u #3
+MoveConstant vg133:d #0 #1
+CselX vg134:d vg133:u pg32:u #2
+LdrWRegister vg135:d [vg131,vg134,s4,x0,f0,c-,0]
+SubsW pg32:d vg135:u vg114:u
+CsincW vg136:d pg32:u pg32:u #1
+AndW vg137:d vg132:u vg136:u
+AndW vg138:d vg137:u vg126:u
+UbfmW vg139:d vg138:u #29 #28
+UbfmX vg140:d vg50:u #0 #7
+MoveConstant vg142:d #64 #1
+LsrvW vg141:d vg142:u vg140:u
+AndImmediateW vg143:d vg141:u #1
+AddShiftedW vg144:d vg139:u vg143:u #0 #4
+AddShiftedW vg145:d vg144:u vg108:u #0 #2
+AddW vg146:d vg84:u vg145:u
+LdpX vg147:d vg148:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg149:d vg148:u #1 #0
+AddImmediateX vg150:d vg147:u #9 #0
+StpX vg150:u vg149:u [pg28,-,s1,x0,f0,c-,16]
+Return vg146:u #0 #0 #0
+LdrX vg38:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,8]
+StrW vg7:u [vg38,-,s1,x0,f0,c-,0]
+UbfmX vg39:d vg8:u #0 #15
+StrX vg39:u [vg38,-,s1,x0,f0,c-,16]
+UbfmX vg40:d vg8:u #32 #63
+StrX vg40:u [vg38,-,s1,x0,f0,c-,24]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg38,-,s1,x0,f0,c-,40]
+StrX vg9:u [vg38,-,s1,x0,f0,c-,32]
+MoveConstant vg41:d #539 #1
+MoveConstant vg42:d #1 #1
+MoveConstant vg43:d #0 #1
+OrrX vg44:d pg32:u pg28:u
+OrrX vg45:d pg32:u pg27:u
+CallStub #26 vg44:u vg45:u vg41:u vg42:u vg43:u #0 #0 #0 ?6 vg46:d vg47:d
+TrapIfPending vg46:u
+B ?3
+LdrX vg28:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg29:d [vg28,-,s1,x0,f0,c-,0]
+LdrW vg30:d [vg28,-,s1,x0,f0,c-,8]
+LdrX vg31:d [vg28,-,s1,x0,f0,c-,16]
+UbfmX vg32:d vg25:u #32 #63
+SubW vg33:d vg32:u vg30:u
+AddImmediateX vg34:d vg33:u #32 #0
+SubsX pg32:d vg34:u vg31:u
+TrapIf #8 #28
+AddExtendedX vg35:d vg29:u vg32:u #2
+SturX vg9:u [vg35,-,s1,x0,f0,c-,24]
+SturX vg8:u [vg35,-,s1,x0,f0,c-,16]
+SturW vg7:u [vg35,-,s1,x0,f0,c-,8]
+LdrX vg36:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg37:d [vg36,-,s1,x0,f0,c-,4]
+SturW vg37:u [vg35,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg49:d [pg28,-,s1,x0,f0,c-,8]
+B ?3
+)" },
+    { "GcModule function 4, gc",
+      isoline::compiler::testing::GcModule,
+      4,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+UbfmX vg3:d vg1:u #32 #30
+MoveConstant vg5:d #1798 #1
+OrrX vg4:d vg3:u vg5:u
+AndsImmediateX pg32:d vg4:u #255
+TrapIf #0 #26
+UbfmX vg6:d vg4:u #32 #63
+SbfmW vg7:d vg6:u #0 #30
+UbfmX vg8:d vg4:u #32 #63
+AndImmediateX vg9:d vg4:u #-65281
+MoveConstant vg10:d #256 #1
+MoveConstant vg11:d #1024 #1
+AndsImmediateX pg32:d vg4:u #255
+CselX vg12:d vg11:u vg10:u #0
+OrrX vg13:d vg9:u vg12:u
+AndImmediateX vg14:d vg13:u #-65281
+MoveConstant vg15:d #1792 #1
+MoveConstant vg16:d #3072 #1
+AndsImmediateX pg32:d vg13:u #255
+CselX vg17:d vg16:u vg15:u #0
+OrrX vg18:d vg14:u vg17:u
+LdrX vg19:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg20:d [vg19,-,s1,x0,f0,c-,0]
+LdrW vg21:d [vg19,-,s1,x0,f0,c-,8]
+LdrX vg22:d [vg19,-,s1,x0,f0,c-,16]
+UbfmX vg23:d vg18:u #0 #7
+MoveConstant vg25:d #112 #1
+LsrvW vg24:d vg25:u vg23:u
+AndImmediateW vg26:d vg24:u #1
+SubsImmediateW pg32:d vg26:u #0 #0
+TrapIf #0 #22
+EorX vg27:d vg4:u vg18:u
+AndsImmediateX pg32:d vg27:u #-65281
+CsincW vg28:d pg32:u pg32:u #1
+AddW vg29:d vg8:u vg28:u
+AddW vg30:d vg7:u vg29:u
+Return vg30:u #0 #0 #0
+)" },
+    { "GcModule function 5, gc",
+      isoline::compiler::testing::GcModule,
+      5,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+MoveConstant vg3:d #0 #0
+MoveConstant vg4:d #1 #0
+LdrX vg5:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg5,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg5,-,s1,x0,f0,c-,8]
+StrW vg3:u [vg5,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg5,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg5,-,s1,x0,f0,c-,24]
+StrW vg4:u [vg5,-,s1,x0,f0,c-,16]
+MoveConstant vg6:d #549 #1
+MoveConstant vg7:d #4 #1
+MoveConstant vg8:d #0 #1
+OrrX vg9:d pg32:u pg28:u
+OrrX vg10:d pg32:u pg27:u
+CallStub #26 vg9:u vg10:u vg6:u vg7:u vg8:u #0 #0 #0 ?6 vg11:d vg12:d
+TrapIfPending vg11:u
+LdrX vg13:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg14:d #0 #0
+MoveConstant vg15:d #0 #0
+MoveConstant vg16:d #1 #0
+LdrX vg17:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg18:d vg12:u #0 #15
+StrX vg18:u [vg17,-,s1,x0,f0,c-,0]
+UbfmX vg19:d vg12:u #32 #63
+StrX vg19:u [vg17,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg17,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg17,-,s1,x0,f0,c-,24]
+StrW vg14:u [vg17,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg17,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg17,-,s1,x0,f0,c-,40]
+StrW vg15:u [vg17,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg17,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg17,-,s1,x0,f0,c-,56]
+StrW vg16:u [vg17,-,s1,x0,f0,c-,48]
+MoveConstant vg20:d #558 #1
+MoveConstant vg21:d #4 #1
+MoveConstant vg22:d #0 #1
+OrrX vg23:d pg32:u pg28:u
+OrrX vg24:d pg32:u pg27:u
+CallStub #27 vg23:u vg24:u vg20:u vg21:u vg22:u #0 #0 #0 ?6 vg25:d vg26:d
+TrapIfPending vg25:u
+LdrX vg27:d [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg12:u #255
+TrapIf #0 #25
+LdrX vg28:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg29:d [vg28,-,s1,x0,f0,c-,0]
+LdrW vg30:d [vg28,-,s1,x0,f0,c-,8]
+LdrX vg31:d [vg28,-,s1,x0,f0,c-,16]
+UbfmX vg32:d vg12:u #32 #63
+SubW vg33:d vg32:u vg30:u
+AddImmediateX vg34:d vg33:u #16 #0
+SubsX pg32:d vg34:u vg31:u
+TrapIf #8 #28
+AddExtendedX vg35:d vg29:u vg32:u #2
+LdrW vg36:d [vg35,-,s1,x0,f0,c-,8]
+AddW vg37:d vg36:u vg1:u
+LdpX vg38:d vg39:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg40:d vg39:u #1 #0
+AddImmediateX vg41:d vg38:u #7 #0
+StpX vg41:u vg40:u [pg28,-,s1,x0,f0,c-,16]
+Return vg37:u #0 #0 #0
+)" },
+    { "GcModule function 6, gc",
+      isoline::compiler::testing::GcModule,
+      6,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+LdrX vg3:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,24]
+LdrX vg5:d [vg3,-,s1,x0,f0,c-,32]
+AddImmediateX vg6:d vg4:u #24 #0
+SubsX pg32:d vg6:u vg5:u
+CsincW vg7:d pg32:u pg32:u #8
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg8:u #1 #0
+CsincW vg9:d pg32:u pg32:u #3
+LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg11:u #0 #0
+CsincW vg12:d pg32:u pg32:u #1
+AndW vg13:d vg7:u vg9:u
+AndW vg14:d vg13:u vg12:u
+MoveConstant vg15:d #1796 #1
+AddShiftedX vg16:d vg15:u vg4:u #0 #32
+SubImmediateX vg17:d vg8:u #1 #0
+SubsImmediateW pg32:d vg14:u #0 #0
+CselX vg18:d vg16:u pg32:u #1
+CselX vg19:d vg6:u vg4:u #1
+CselX vg20:d vg17:u vg8:u #1
+StrX vg19:u [vg3,-,s1,x0,f0,c-,24]
+StrX vg20:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg18:u #255
+BCond #0 ?3
+B ?3
+LdrX vg31:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg31,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg31,-,s1,x0,f0,c-,8]
+StrW vg1:u [vg31,-,s1,x0,f0,c-,0]
+UbfmX vg32:d vg2:u #0 #15
+StrX vg32:u [vg31,-,s1,x0,f0,c-,16]
+UbfmX vg33:d vg2:u #32 #63
+StrX vg33:u [vg31,-,s1,x0,f0,c-,24]
+MoveConstant vg34:d #539 #1
+MoveConstant vg35:d #0 #1
+MoveConstant vg36:d #0 #1
+OrrX vg37:d pg32:u pg28:u
+OrrX vg38:d pg32:u pg27:u
+CallStub #26 vg37:u vg38:u vg34:u vg35:u vg36:u #0 #0 #0 ?6 vg39:d vg40:d
+TrapIfPending vg39:u
+B ?3
+LdrX vg21:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg22:d [vg21,-,s1,x0,f0,c-,0]
+LdrW vg23:d [vg21,-,s1,x0,f0,c-,8]
+LdrX vg24:d [vg21,-,s1,x0,f0,c-,16]
+UbfmX vg25:d vg18:u #32 #63
+SubW vg26:d vg25:u vg23:u
+AddImmediateX vg27:d vg26:u #24 #0
+SubsX pg32:d vg27:u vg24:u
+TrapIf #8 #28
+AddExtendedX vg28:d vg22:u vg25:u #2
+SturX vg2:u [vg28,-,s1,x0,f0,c-,16]
+SturW vg1:u [vg28,-,s1,x0,f0,c-,8]
+LdrX vg29:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg30:d [vg29,-,s1,x0,f0,c-,0]
+SturW vg30:u [vg28,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg42:d [pg28,-,s1,x0,f0,c-,8]
+LdrX vg43:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg44:d [vg43,-,s1,x0,f0,c-,0]
+LdrW vg45:d [vg43,-,s1,x0,f0,c-,8]
+LdrX vg46:d [vg43,-,s1,x0,f0,c-,16]
+LdrX vg47:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg48:d [vg47,-,s1,x0,f0,c-,0]
+UbfmX vg49:d vg41:u #0 #7
+AddImmediateX vg50:d vg43:u #48 #0
+SubImmediateW vg51:d vg49:u #4 #0
+UbfmX vg52:d vg41:u #32 #63
+SubW vg53:d vg52:u vg45:u
+AddImmediateX vg54:d vg53:u #8 #0
+AddExtendedX vg55:d vg44:u vg52:u #2
+SubsImmediateW pg32:d vg51:u #1 #0
+CselX vg56:d vg55:u vg50:u #9
+CselX vg57:d vg54:u pg32:u #9
+SubsX pg32:d vg57:u vg46:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg51:u #1 #0
+CsincW vg58:d pg32:u pg32:u #8
+LdrW vg59:d [vg56,-,s1,x0,f0,c-,0]
+LdrX vg60:d [vg43,-,s1,x0,f0,c-,40]
+AddShiftedX vg61:d vg60:u vg59:u #0 #4
+LdrW vg62:d [vg61,-,s1,x0,f0,c-,8]
+LdrX vg63:d [vg61,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg62:u #0 #0
+CsincW vg64:d pg32:u pg32:u #3
+MoveConstant vg65:d #0 #1
+CselX vg66:d vg65:u pg32:u #2
+LdrWRegister vg67:d [vg63,vg66,s4,x0,f0,c-,0]
+SubsW pg32:d vg67:u vg48:u
+CsincW vg68:d pg32:u pg32:u #1
+AndW vg69:d vg64:u vg68:u
+AndW vg70:d vg69:u vg58:u
+CbnzW vg70:u ?3
+B ?3
+AndsImmediateX pg32:d vg41:u #255
+TrapIf #0 #24
+LdrX vg71:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg72:d [vg71,-,s1,x0,f0,c-,0]
+LdrW vg73:d [vg71,-,s1,x0,f0,c-,8]
+LdrX vg74:d [vg71,-,s1,x0,f0,c-,16]
+UbfmX vg75:d vg41:u #32 #63
+SubW vg76:d vg75:u vg73:u
+AddImmediateX vg77:d vg76:u #12 #0
+SubsX pg32:d vg77:u vg74:u
+TrapIf #8 #28
+AddExtendedX vg78:d vg72:u vg75:u #2
+LdurW vg79:d [vg78,-,s1,x0,f0,c-,8]
+LdpX vg80:d vg81:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg82:d vg81:u #1 #0
+AddImmediateX vg83:d vg80:u #5 #0
+StpX vg83:u vg82:u [pg28,-,s1,x0,f0,c-,16]
+Return vg79:u #0 #0 #0
+Trap #0
+)" },
+    { "GcModule function 7, gc",
+      isoline::compiler::testing::GcModule,
+      7,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #10
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+DupGeneralFourWords vf3:d vg1:u
+LdrX vg4:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,24]
+LdrX vg6:d [vg4,-,s1,x0,f0,c-,32]
+AddImmediateX vg7:d vg5:u #24 #0
+SubsX pg32:d vg7:u vg6:u
+CsincW vg8:d pg32:u pg32:u #8
+LdrX vg9:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg9:u #1 #0
+CsincW vg10:d pg32:u pg32:u #3
+LdrX vg11:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg12:d [vg11,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg12:u #0 #0
+CsincW vg13:d pg32:u pg32:u #1
+AndW vg14:d vg8:u vg10:u
+AndW vg15:d vg14:u vg13:u
+MoveConstant vg16:d #1796 #1
+AddShiftedX vg17:d vg16:u vg5:u #0 #32
+SubImmediateX vg18:d vg9:u #1 #0
+SubsImmediateW pg32:d vg15:u #0 #0
+CselX vg19:d vg17:u pg32:u #1
+CselX vg20:d vg7:u vg5:u #1
+CselX vg21:d vg18:u vg9:u #1
+StrX vg20:u [vg4,-,s1,x0,f0,c-,24]
+StrX vg21:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg19:u #255
+BCond #0 ?3
+B ?3
+LdrX vg32:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg32,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg32,-,s1,x0,f0,c-,8]
+StrQ vf3:u [vg32,-,s1,x0,f0,c-,0]
+MoveConstant vg33:d #539 #1
+MoveConstant vg34:d #6 #1
+MoveConstant vg35:d #0 #1
+OrrX vg36:d pg32:u pg28:u
+OrrX vg37:d pg32:u pg27:u
+CallStub #26 vg36:u vg37:u vg33:u vg34:u vg35:u #0 #0 #0 ?6 vg38:d vg39:d
+TrapIfPending vg38:u
+B ?3
+LdrX vg22:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg23:d [vg22,-,s1,x0,f0,c-,0]
+LdrW vg24:d [vg22,-,s1,x0,f0,c-,8]
+LdrX vg25:d [vg22,-,s1,x0,f0,c-,16]
+UbfmX vg26:d vg19:u #32 #63
+SubW vg27:d vg26:u vg24:u
+AddImmediateX vg28:d vg27:u #24 #0
+SubsX pg32:d vg28:u vg25:u
+TrapIf #8 #28
+AddExtendedX vg29:d vg23:u vg26:u #2
+SturQ vf3:u [vg29,-,s1,x0,f0,c-,8]
+LdrX vg30:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg31:d [vg30,-,s1,x0,f0,c-,24]
+SturW vg31:u [vg29,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg41:d [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg40:u #255
+TrapIf #0 #24
+LdrX vg42:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg43:d [vg42,-,s1,x0,f0,c-,0]
+LdrW vg44:d [vg42,-,s1,x0,f0,c-,8]
+LdrX vg45:d [vg42,-,s1,x0,f0,c-,16]
+UbfmX vg46:d vg40:u #32 #63
+SubW vg47:d vg46:u vg44:u
+AddImmediateX vg48:d vg47:u #24 #0
+SubsX pg32:d vg48:u vg45:u
+TrapIf #8 #28
+AddExtendedX vg49:d vg43:u vg46:u #2
+LdurQ vf50:d [vg49,-,s1,x0,f0,c-,8]
+LoadVectorConstant vf51:d #8589934593 #17179869187
+AddFourWords vf52:d vf50:u vf51:u
+SturQ vf52:u [vg49,-,s1,x0,f0,c-,8]
+LdurQ vf53:d [vg49,-,s1,x0,f0,c-,8]
+MoveConstant vg54:d #3 #0
+OrrW vg55:d pg32:u vg54:u
+UbfmX vg56:d vg55:u #60 #59
+AddImmediateX vg57:d vg56:u #16 #0
+MoveConstant vg58:d #65544 #1
+SubsImmediateW pg32:d vg54:u #64 #0
+CselX vg59:d vg58:u vg57:u #8
+LdrX vg60:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg61:d [vg60,-,s1,x0,f0,c-,24]
+LdrX vg62:d [vg60,-,s1,x0,f0,c-,32]
+AddX vg63:d vg61:u vg59:u
+SubsX pg32:d vg63:u vg62:u
+CsincW vg64:d pg32:u pg32:u #8
+AddImmediateX vg65:d vg59:u #63 #0
+UbfmX vg66:d vg65:u #6 #63
+LdrX vg67:d [pg28,-,s1,x0,f0,c-,8]
+SubsX pg32:d vg67:u vg66:u
+CsincW vg68:d pg32:u pg32:u #3
+LdrX vg69:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg70:d [vg69,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg70:u #0 #0
+CsincW vg71:d pg32:u pg32:u #1
+AndW vg72:d vg64:u vg68:u
+AndW vg73:d vg72:u vg71:u
+MoveConstant vg74:d #1797 #1
+AddShiftedX vg75:d vg74:u vg61:u #0 #32
+SubX vg76:d vg67:u vg66:u
+SubsImmediateW pg32:d vg73:u #0 #0
+CselX vg77:d vg75:u pg32:u #1
+CselX vg78:d vg63:u vg61:u #1
+CselX vg79:d vg76:u vg67:u #1
+StrX vg78:u [vg60,-,s1,x0,f0,c-,24]
+StrX vg79:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg77:u #255
+BCond #0 ?3
+B ?3
+LdrX vg108:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg108,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg108,-,s1,x0,f0,c-,8]
+StrQ vf53:u [vg108,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg108,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg108,-,s1,x0,f0,c-,24]
+StrW vg54:u [vg108,-,s1,x0,f0,c-,16]
+MoveConstant vg109:d #545 #1
+MoveConstant vg110:d #7 #1
+MoveConstant vg111:d #0 #1
+OrrX vg112:d pg32:u pg28:u
+OrrX vg113:d pg32:u pg27:u
+CallStub #26 vg112:u vg113:u vg109:u vg110:u vg111:u #0 #0 #0 ?6 vg114:d vg115:d
+TrapIfPending vg114:u
+B ?3
+LdrX vg80:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg81:d [vg80,-,s1,x0,f0,c-,0]
+LdrW vg82:d [vg80,-,s1,x0,f0,c-,8]
+LdrX vg83:d [vg80,-,s1,x0,f0,c-,16]
+LdrX vg84:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg85:d [vg84,-,s1,x0,f0,c-,28]
+UbfmX vg86:d vg77:u #32 #63
+SubW vg87:d vg86:u vg82:u
+AddImmediateX vg88:d vg87:u #4 #0
+SubsX pg32:d vg88:u vg83:u
+TrapIf #8 #28
+AddExtendedX vg89:d vg81:u vg86:u #2
+SturW vg85:u [vg89,-,s1,x0,f0,c-,0]
+AddImmediateX vg90:d vg87:u #12 #0
+SubsX pg32:d vg90:u vg83:u
+TrapIf #8 #28
+SturW vg54:u [vg89,-,s1,x0,f0,c-,8]
+MoveConstant vg91:d #0 #0
+B ?3
+SubsImmediateW pg32:d vg92:u #3 #0
+BCond #3 ?3
+B ?3
+LdrX vg93:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg94:d [vg93,-,s1,x0,f0,c-,0]
+LdrW vg95:d [vg93,-,s1,x0,f0,c-,8]
+LdrX vg96:d [vg93,-,s1,x0,f0,c-,16]
+UbfmX vg97:d vg77:u #32 #63
+SubW vg98:d vg97:u vg95:u
+AddImmediateX vg99:d vg98:u #16 #0
+SubsX pg32:d vg99:u vg96:u
+TrapIf #8 #28
+AddExtendedX vg100:d vg94:u vg97:u #2
+LdrW vg101:d [vg100,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg92:u vg101:u
+TrapIf #2 #23
+CselW vg102:d vg92:u pg32:u #3
+AddShiftedX vg103:d vg98:u vg102:u #0 #4
+AddImmediateX vg104:d vg103:u #32 #0
+SubsX pg32:d vg104:u vg96:u
+TrapIf #8 #28
+AddShiftedX vg105:d vg94:u vg102:u #0 #4
+AddExtendedX vg106:d vg105:u vg97:u #2
+SturQ vf53:u [vg106,-,s1,x0,f0,c-,16]
+AddImmediateW vg107:d vg92:u #1 #0
+B ?3
+B ?3
+LdrX vg117:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg118:d #3 #0
+OrrW vg119:d pg32:u vg118:u
+UbfmX vg120:d vg119:u #60 #59
+AddImmediateX vg121:d vg120:u #16 #0
+LdrX vg122:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg123:d [vg122,-,s1,x0,f0,c-,24]
+LdrX vg124:d [vg122,-,s1,x0,f0,c-,32]
+AddX vg125:d vg123:u vg121:u
+SubsX pg32:d vg125:u vg124:u
+CsincW vg126:d pg32:u pg32:u #8
+AddImmediateX vg127:d vg121:u #63 #0
+UbfmX vg128:d vg127:u #6 #63
+LdrX vg129:d [pg28,-,s1,x0,f0,c-,8]
+SubsX pg32:d vg129:u vg128:u
+CsincW vg130:d pg32:u pg32:u #3
+LdrX vg131:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg132:d [vg131,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg132:u #0 #0
+CsincW vg133:d pg32:u pg32:u #1
+AndW vg134:d vg126:u vg130:u
+AndW vg135:d vg134:u vg133:u
+MoveConstant vg136:d #1797 #1
+AddShiftedX vg137:d vg136:u vg123:u #0 #32
+SubX vg138:d vg129:u vg128:u
+SubsImmediateW pg32:d vg135:u #0 #0
+CselX vg139:d vg137:u pg32:u #1
+CselX vg140:d vg125:u vg123:u #1
+CselX vg141:d vg138:u vg129:u #1
+StrX vg140:u [vg122,-,s1,x0,f0,c-,24]
+StrX vg141:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg139:u #255
+BCond #0 ?3
+B ?3
+LdrX vg153:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg153,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg153,-,s1,x0,f0,c-,8]
+StrW vg118:u [vg153,-,s1,x0,f0,c-,0]
+MoveConstant vg154:d #546 #1
+MoveConstant vg155:d #7 #1
+MoveConstant vg156:d #0 #1
+OrrX vg157:d pg32:u pg28:u
+OrrX vg158:d pg32:u pg27:u
+CallStub #26 vg157:u vg158:u vg154:u vg155:u vg156:u #0 #0 #0 ?6 vg159:d vg160:d
+TrapIfPending vg159:u
+B ?3
+LdrX vg142:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg143:d [vg142,-,s1,x0,f0,c-,0]
+LdrW vg144:d [vg142,-,s1,x0,f0,c-,8]
+LdrX vg145:d [vg142,-,s1,x0,f0,c-,16]
+LdrX vg146:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg147:d [vg146,-,s1,x0,f0,c-,28]
+UbfmX vg148:d vg139:u #32 #63
+SubW vg149:d vg148:u vg144:u
+AddImmediateX vg150:d vg149:u #4 #0
+SubsX pg32:d vg150:u vg145:u
+TrapIf #8 #28
+AddExtendedX vg151:d vg143:u vg148:u #2
+SturW vg147:u [vg151,-,s1,x0,f0,c-,0]
+AddImmediateX vg152:d vg149:u #12 #0
+SubsX pg32:d vg152:u vg145:u
+TrapIf #8 #28
+SturW vg118:u [vg151,-,s1,x0,f0,c-,8]
+B ?3
+LdrX vg162:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg163:d #1 #0
+LoadVectorConstant vf164:d #25769803781 #34359738375
+AndsImmediateX pg32:d vg161:u #255
+TrapIf #0 #25
+LdrX vg165:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg166:d [vg165,-,s1,x0,f0,c-,0]
+LdrW vg167:d [vg165,-,s1,x0,f0,c-,8]
+LdrX vg168:d [vg165,-,s1,x0,f0,c-,16]
+UbfmX vg169:d vg161:u #32 #63
+SubW vg170:d vg169:u vg167:u
+AddImmediateX vg171:d vg170:u #16 #0
+SubsX pg32:d vg171:u vg168:u
+TrapIf #8 #28
+AddExtendedX vg172:d vg166:u vg169:u #2
+LdrW vg173:d [vg172,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg163:u vg173:u
+TrapIf #2 #23
+CselW vg174:d vg163:u pg32:u #3
+AddShiftedX vg175:d vg170:u vg174:u #0 #4
+AddImmediateX vg176:d vg175:u #32 #0
+SubsX pg32:d vg176:u vg168:u
+TrapIf #8 #28
+AddShiftedX vg177:d vg166:u vg174:u #0 #4
+AddExtendedX vg178:d vg177:u vg169:u #2
+SturQ vf164:u [vg178,-,s1,x0,f0,c-,16]
+MoveConstant vg179:d #2 #0
+LoadVectorConstant vf180:d #42949672969 #51539607563
+MoveConstant vg181:d #1 #0
+LdrX vg182:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg183:d vg161:u #0 #15
+StrX vg183:u [vg182,-,s1,x0,f0,c-,0]
+UbfmX vg184:d vg161:u #32 #63
+StrX vg184:u [vg182,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg182,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg182,-,s1,x0,f0,c-,24]
+StrW vg179:u [vg182,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg182,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg182,-,s1,x0,f0,c-,40]
+StrQ vf180:u [vg182,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg182,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg182,-,s1,x0,f0,c-,56]
+StrW vg181:u [vg182,-,s1,x0,f0,c-,48]
+MoveConstant vg185:d #555 #1
+MoveConstant vg186:d #7 #1
+MoveConstant vg187:d #0 #1
+OrrX vg188:d pg32:u pg28:u
+OrrX vg189:d pg32:u pg27:u
+CallStub #27 vg188:u vg189:u vg185:u vg186:u vg187:u #0 #0 #0 ?6 vg190:d vg191:d
+TrapIfPending vg190:u
+LdrX vg192:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg193:d #0 #0
+MoveConstant vg194:d #16 #0
+MoveConstant vg195:d #1 #0
+LdrX vg196:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg197:d vg161:u #0 #15
+StrX vg197:u [vg196,-,s1,x0,f0,c-,0]
+UbfmX vg198:d vg161:u #32 #63
+StrX vg198:u [vg196,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg196,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg196,-,s1,x0,f0,c-,24]
+StrW vg193:u [vg196,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg196,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg196,-,s1,x0,f0,c-,40]
+StrW vg194:u [vg196,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg196,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg196,-,s1,x0,f0,c-,56]
+StrW vg195:u [vg196,-,s1,x0,f0,c-,48]
+MoveConstant vg199:d #557 #1
+MoveConstant vg200:d #7 #1
+MoveConstant vg201:d #1 #1
+OrrX vg202:d pg32:u pg28:u
+OrrX vg203:d pg32:u pg27:u
+CallStub #27 vg202:u vg203:u vg199:u vg200:u vg201:u #0 #0 #0 ?6 vg204:d vg205:d
+TrapIfPending vg204:u
+LdrX vg206:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg207:d #0 #0
+MoveConstant vg208:d #1 #0
+MoveConstant vg209:d #2 #0
+AndsImmediateX pg32:d vg116:u #255
+TrapIf #0 #25
+LdrX vg210:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg211:d [vg210,-,s1,x0,f0,c-,0]
+LdrW vg212:d [vg210,-,s1,x0,f0,c-,8]
+LdrX vg213:d [vg210,-,s1,x0,f0,c-,16]
+UbfmX vg214:d vg116:u #32 #63
+SubW vg215:d vg214:u vg212:u
+AddImmediateX vg216:d vg215:u #16 #0
+SubsX pg32:d vg216:u vg213:u
+TrapIf #8 #28
+AddExtendedX vg217:d vg211:u vg214:u #2
+LdrW vg218:d [vg217,-,s1,x0,f0,c-,8]
+UbfmX vg219:d vg161:u #32 #63
+SubW vg220:d vg219:u vg212:u
+AddImmediateX vg221:d vg220:u #16 #0
+SubsX pg32:d vg221:u vg213:u
+TrapIf #8 #28
+AddExtendedX vg222:d vg211:u vg219:u #2
+LdrW vg223:d [vg222,-,s1,x0,f0,c-,8]
+AddShiftedX vg224:d vg215:u vg218:u #0 #4
+AddImmediateX vg225:d vg224:u #16 #0
+SubsX pg32:d vg225:u vg213:u
+TrapIf #8 #28
+AddShiftedX vg226:d vg220:u vg223:u #0 #4
+AddImmediateX vg227:d vg226:u #16 #0
+SubsX pg32:d vg227:u vg213:u
+TrapIf #8 #28
+OrrW vg228:d pg32:u vg207:u
+OrrW vg229:d pg32:u vg208:u
+OrrW vg230:d pg32:u vg209:u
+AddX vg231:d vg228:u vg230:u
+SubsX pg32:d vg231:u vg218:u
+CsincW vg232:d pg32:u pg32:u #8
+AddX vg233:d vg229:u vg230:u
+SubsX pg32:d vg233:u vg223:u
+CsincW vg234:d pg32:u pg32:u #8
+SubImmediateX vg235:d vg230:u #1 #0
+MoveConstant vg236:d #4095 #1
+SubsX pg32:d vg235:u vg236:u
+CsincW vg237:d pg32:u pg32:u #8
+LdrX vg238:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg238:u #0 #0
+CsincW vg239:d pg32:u pg32:u #0
+LdrX vg240:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg241:d [vg240,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg241:u #0 #0
+CsincW vg242:d pg32:u pg32:u #1
+AndW vg243:d vg232:u vg234:u
+AndW vg244:d vg243:u vg237:u
+AndW vg245:d vg244:u vg239:u
+AndW vg246:d vg245:u vg242:u
+SubX vg247:d vg238:u vg246:u
+StrX vg247:u [pg28,-,s1,x0,f0,c-,8]
+UbfmX vg248:d vg230:u #60 #59
+SubsImmediateW pg32:d vg246:u #0 #0
+CselX vg249:d vg248:u pg32:u #1
+AddShiftedX vg250:d vg214:u vg228:u #0 #4
+AddImmediateX vg251:d vg250:u #16 #0
+AddShiftedX vg252:d vg219:u vg229:u #0 #4
+AddImmediateX vg253:d vg252:u #16 #0
+OrrX vg254:d pg32:u pg28:u
+OrrX vg255:d pg32:u pg27:u
+CallStub #29 vg254:u vg255:u vg251:u vg253:u vg249:u #0 #0 #0 ?6 vg256:d vg257:d
+TrapIfPending vg256:u
+CbnzW vg246:u ?3
+B ?3
+LdrX vg270:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg271:d #0 #0
+LdrX vg272:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg273:d [vg272,-,s1,x0,f0,c-,0]
+LdrW vg274:d [vg272,-,s1,x0,f0,c-,8]
+LdrX vg275:d [vg272,-,s1,x0,f0,c-,16]
+UbfmX vg276:d vg116:u #32 #63
+SubW vg277:d vg276:u vg274:u
+AddImmediateX vg278:d vg277:u #16 #0
+SubsX pg32:d vg278:u vg275:u
+TrapIf #8 #28
+AddExtendedX vg279:d vg273:u vg276:u #2
+LdrW vg280:d [vg279,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg271:u vg280:u
+TrapIf #2 #23
+CselW vg281:d vg271:u pg32:u #3
+AddShiftedX vg282:d vg277:u vg281:u #0 #4
+AddImmediateX vg283:d vg282:u #32 #0
+SubsX pg32:d vg283:u vg275:u
+TrapIf #8 #28
+AddShiftedX vg284:d vg273:u vg281:u #0 #4
+AddExtendedX vg285:d vg284:u vg276:u #2
+LdurQ vf286:d [vg285,-,s1,x0,f0,c-,16]
+UmovWord vg287:d vf286:u #0
+MoveConstant vg288:d #1 #0
+SubsW pg32:d vg288:u vg280:u
+TrapIf #2 #23
+CselW vg289:d vg288:u pg32:u #3
+AddShiftedX vg290:d vg277:u vg289:u #0 #4
+AddImmediateX vg291:d vg290:u #32 #0
+SubsX pg32:d vg291:u vg275:u
+TrapIf #8 #28
+AddShiftedX vg292:d vg273:u vg289:u #0 #4
+AddExtendedX vg293:d vg292:u vg276:u #2
+LdurQ vf294:d [vg293,-,s1,x0,f0,c-,16]
+UmovWord vg295:d vf294:u #3
+AddW vg296:d vg287:u vg295:u
+MoveConstant vg297:d #2 #0
+SubsW pg32:d vg297:u vg280:u
+TrapIf #2 #23
+CselW vg298:d vg297:u pg32:u #3
+AddShiftedX vg299:d vg277:u vg298:u #0 #4
+AddImmediateX vg300:d vg299:u #32 #0
+SubsX pg32:d vg300:u vg275:u
+TrapIf #8 #28
+AddShiftedX vg301:d vg273:u vg298:u #0 #4
+AddExtendedX vg302:d vg301:u vg276:u #2
+LdurQ vf303:d [vg302,-,s1,x0,f0,c-,16]
+UmovWord vg304:d vf303:u #1
+MoveConstant vg305:d #0 #0
+UbfmX vg306:d vg161:u #32 #63
+SubW vg307:d vg306:u vg274:u
+AddImmediateX vg308:d vg307:u #16 #0
+SubsX pg32:d vg308:u vg275:u
+TrapIf #8 #28
+AddExtendedX vg309:d vg273:u vg306:u #2
+LdrW vg310:d [vg309,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg305:u vg310:u
+TrapIf #2 #23
+CselW vg311:d vg305:u pg32:u #3
+AddShiftedX vg312:d vg307:u vg311:u #0 #4
+AddImmediateX vg313:d vg312:u #32 #0
+SubsX pg32:d vg313:u vg275:u
+TrapIf #8 #28
+AddShiftedX vg314:d vg273:u vg311:u #0 #4
+AddExtendedX vg315:d vg314:u vg306:u #2
+LdurQ vf316:d [vg315,-,s1,x0,f0,c-,16]
+UmovWord vg317:d vf316:u #2
+AddW vg318:d vg304:u vg317:u
+MoveConstant vg319:d #0 #0
+MoveConstant vg320:d #2 #0
+LdrX vg321:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg321,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg321,-,s1,x0,f0,c-,8]
+StrW vg319:u [vg321,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg321,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg321,-,s1,x0,f0,c-,24]
+StrW vg320:u [vg321,-,s1,x0,f0,c-,16]
+MoveConstant vg322:d #548 #1
+MoveConstant vg323:d #7 #1
+MoveConstant vg324:d #1 #1
+OrrX vg325:d pg32:u pg28:u
+OrrX vg326:d pg32:u pg27:u
+CallStub #26 vg325:u vg326:u vg322:u vg323:u vg324:u #0 #0 #0 ?6 vg327:d vg328:d
+TrapIfPending vg327:u
+LdrX vg329:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg330:d #1 #0
+AndsImmediateX pg32:d vg328:u #255
+TrapIf #0 #25
+LdrX vg331:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg332:d [vg331,-,s1,x0,f0,c-,0]
+LdrW vg333:d [vg331,-,s1,x0,f0,c-,8]
+LdrX vg334:d [vg331,-,s1,x0,f0,c-,16]
+UbfmX vg335:d vg328:u #32 #63
+SubW vg336:d vg335:u vg333:u
+AddImmediateX vg337:d vg336:u #16 #0
+SubsX pg32:d vg337:u vg334:u
+TrapIf #8 #28
+AddExtendedX vg338:d vg332:u vg335:u #2
+LdrW vg339:d [vg338,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg330:u vg339:u
+TrapIf #2 #23
+CselW vg340:d vg330:u pg32:u #3
+AddShiftedX vg341:d vg336:u vg340:u #0 #4
+AddImmediateX vg342:d vg341:u #32 #0
+SubsX pg32:d vg342:u vg334:u
+TrapIf #8 #28
+AddShiftedX vg343:d vg332:u vg340:u #0 #4
+AddExtendedX vg344:d vg343:u vg335:u #2
+LdurQ vf345:d [vg344,-,s1,x0,f0,c-,16]
+UmovWord vg346:d vf345:u #1
+LoadVectorConstant vf347:d #60129542157 #68719476751
+DupGeneralFourWords vf348:d vg1:u
+LdrX vg349:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg350:d [vg349,-,s1,x0,f0,c-,24]
+LdrX vg351:d [vg349,-,s1,x0,f0,c-,32]
+AddImmediateX vg352:d vg350:u #48 #0
+SubsX pg32:d vg352:u vg351:u
+CsincW vg353:d pg32:u pg32:u #8
+LdrX vg354:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg354:u #1 #0
+CsincW vg355:d pg32:u pg32:u #3
+LdrX vg356:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg357:d [vg356,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg357:u #0 #0
+CsincW vg358:d pg32:u pg32:u #1
+AndW vg359:d vg353:u vg355:u
+AndW vg360:d vg359:u vg358:u
+MoveConstant vg361:d #1797 #1
+AddShiftedX vg362:d vg361:u vg350:u #0 #32
+SubImmediateX vg363:d vg354:u #1 #0
+SubsImmediateW pg32:d vg360:u #0 #0
+CselX vg364:d vg362:u pg32:u #1
+CselX vg365:d vg352:u vg350:u #1
+CselX vg366:d vg363:u vg354:u #1
+StrX vg365:u [vg349,-,s1,x0,f0,c-,24]
+StrX vg366:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg364:u #255
+BCond #0 ?3
+B ?3
+B ?3
+LdrX vg258:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg259:d vg116:u #0 #15
+StrX vg259:u [vg258,-,s1,x0,f0,c-,0]
+UbfmX vg260:d vg116:u #32 #63
+StrX vg260:u [vg258,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg258,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg258,-,s1,x0,f0,c-,24]
+StrW vg207:u [vg258,-,s1,x0,f0,c-,16]
+UbfmX vg261:d vg161:u #0 #15
+StrX vg261:u [vg258,-,s1,x0,f0,c-,32]
+UbfmX vg262:d vg161:u #32 #63
+StrX vg262:u [vg258,-,s1,x0,f0,c-,40]
+StrX pg32:u [vg258,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg258,-,s1,x0,f0,c-,56]
+StrW vg208:u [vg258,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg258,-,s1,x0,f0,c-,64]
+StrX pg32:u [vg258,-,s1,x0,f0,c-,72]
+StrW vg209:u [vg258,-,s1,x0,f0,c-,64]
+MoveConstant vg263:d #556 #1
+MoveConstant vg264:d #7 #1
+MoveConstant vg265:d #7 #1
+OrrX vg266:d pg32:u pg28:u
+OrrX vg267:d pg32:u pg27:u
+CallStub #27 vg266:u vg267:u vg263:u vg264:u vg265:u #0 #0 #0 ?6 vg268:d vg269:d
+TrapIfPending vg268:u
+B ?3
+LdrX vg381:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg381,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg381,-,s1,x0,f0,c-,8]
+StrQ vf347:u [vg381,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg381,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg381,-,s1,x0,f0,c-,24]
+StrQ vf348:u [vg381,-,s1,x0,f0,c-,16]
+MoveConstant vg382:d #547 #1
+MoveConstant vg383:d #7 #1
+MoveConstant vg384:d #2 #1
+OrrX vg385:d pg32:u pg28:u
+OrrX vg386:d pg32:u pg27:u
+CallStub #26 vg385:u vg386:u vg382:u vg383:u vg384:u #0 #0 #0 ?6 vg387:d vg388:d
+TrapIfPending vg387:u
+B ?3
+LdrX vg367:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg368:d [vg367,-,s1,x0,f0,c-,0]
+LdrW vg369:d [vg367,-,s1,x0,f0,c-,8]
+LdrX vg370:d [vg367,-,s1,x0,f0,c-,16]
+LdrX vg371:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg372:d [vg371,-,s1,x0,f0,c-,28]
+UbfmX vg373:d vg364:u #32 #63
+SubW vg374:d vg373:u vg369:u
+AddImmediateX vg375:d vg374:u #4 #0
+SubsX pg32:d vg375:u vg370:u
+TrapIf #8 #28
+AddExtendedX vg376:d vg368:u vg373:u #2
+SturW vg372:u [vg376,-,s1,x0,f0,c-,0]
+MoveConstant vg377:d #2 #0
+AddImmediateX vg378:d vg374:u #12 #0
+SubsX pg32:d vg378:u vg370:u
+TrapIf #8 #28
+SturW vg377:u [vg376,-,s1,x0,f0,c-,8]
+AddImmediateX vg379:d vg374:u #32 #0
+SubsX pg32:d vg379:u vg370:u
+TrapIf #8 #28
+SturQ vf347:u [vg376,-,s1,x0,f0,c-,16]
+AddImmediateX vg380:d vg374:u #48 #0
+SubsX pg32:d vg380:u vg370:u
+TrapIf #8 #28
+SturQ vf348:u [vg376,-,s1,x0,f0,c-,32]
+B ?3
+LdrX vg390:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg391:d #1 #0
+AndsImmediateX pg32:d vg389:u #255
+TrapIf #0 #25
+LdrX vg392:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg393:d [vg392,-,s1,x0,f0,c-,0]
+LdrW vg394:d [vg392,-,s1,x0,f0,c-,8]
+LdrX vg395:d [vg392,-,s1,x0,f0,c-,16]
+UbfmX vg396:d vg389:u #32 #63
+SubW vg397:d vg396:u vg394:u
+AddImmediateX vg398:d vg397:u #16 #0
+SubsX pg32:d vg398:u vg395:u
+TrapIf #8 #28
+AddExtendedX vg399:d vg393:u vg396:u #2
+LdrW vg400:d [vg399,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg391:u vg400:u
+TrapIf #2 #23
+CselW vg401:d vg391:u pg32:u #3
+AddShiftedX vg402:d vg397:u vg401:u #0 #4
+AddImmediateX vg403:d vg402:u #32 #0
+SubsX pg32:d vg403:u vg395:u
+TrapIf #8 #28
+AddShiftedX vg404:d vg393:u vg401:u #0 #4
+AddExtendedX vg405:d vg404:u vg396:u #2
+LdurQ vf406:d [vg405,-,s1,x0,f0,c-,16]
+UmovWord vg407:d vf406:u #2
+AddW vg408:d vg346:u vg407:u
+AddW vg409:d vg318:u vg408:u
+AddW vg410:d vg296:u vg409:u
+LdpX vg411:d vg412:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg413:d vg412:u #1 #0
+AddImmediateX vg414:d vg411:u #10 #0
+StpX vg414:u vg413:u [pg28,-,s1,x0,f0,c-,16]
+Return vg410:u #0 #0 #0
+)" },
+    { "GcModule function 8, gc",
+      isoline::compiler::testing::GcModule,
+      8,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+MoveConstant vg2:d #3072 #1
+LdrX vg3:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,24]
+LdrX vg5:d [vg3,-,s1,x0,f0,c-,32]
+AddImmediateX vg6:d vg4:u #280 #0
+SubsX pg32:d vg6:u vg5:u
+CsincW vg7:d pg32:u pg32:u #8
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg8:u #5 #0
+CsincW vg9:d pg32:u pg32:u #3
+LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg11:u #0 #0
+CsincW vg12:d pg32:u pg32:u #1
+AndW vg13:d vg7:u vg9:u
+AndW vg14:d vg13:u vg12:u
+MoveConstant vg15:d #1796 #1
+AddShiftedX vg16:d vg15:u vg4:u #0 #32
+SubImmediateX vg17:d vg8:u #5 #0
+SubsImmediateW pg32:d vg14:u #0 #0
+CselX vg18:d vg16:u pg32:u #1
+CselX vg19:d vg6:u vg4:u #1
+CselX vg20:d vg17:u vg8:u #1
+StrX vg19:u [vg3,-,s1,x0,f0,c-,24]
+StrX vg20:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg18:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg31:d #540 #1
+MoveConstant vg32:d #8 #1
+MoveConstant vg33:d #0 #1
+OrrX vg34:d pg32:u pg28:u
+OrrX vg35:d pg32:u pg27:u
+CallStub #26 vg34:u vg35:u vg31:u vg32:u vg33:u #0 #0 #0 ?6 vg36:d vg37:d
+TrapIfPending vg36:u
+B ?3
+LdrX vg21:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg22:d [vg21,-,s1,x0,f0,c-,0]
+LdrW vg23:d [vg21,-,s1,x0,f0,c-,8]
+LdrX vg24:d [vg21,-,s1,x0,f0,c-,16]
+LdrX vg25:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg26:d [vg25,-,s1,x0,f0,c-,32]
+UbfmX vg27:d vg18:u #32 #63
+SubW vg28:d vg27:u vg23:u
+AddImmediateX vg29:d vg28:u #4 #0
+SubsX pg32:d vg29:u vg24:u
+TrapIf #8 #28
+AddExtendedX vg30:d vg22:u vg27:u #2
+SturW vg26:u [vg30,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg39:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg40:d #540 #1
+MoveConstant vg41:d #9 #1
+MoveConstant vg42:d #0 #1
+OrrX vg43:d pg32:u pg28:u
+OrrX vg44:d pg32:u pg27:u
+CallStub #26 vg43:u vg44:u vg40:u vg41:u vg42:u #0 #0 #0 ?6 vg45:d vg46:d
+TrapIfPending vg45:u
+LdrX vg47:d [pg28,-,s1,x0,f0,c-,8]
+DupGeneralFourWords vf48:d vg1:u
+AndsImmediateX pg32:d vg38:u #255
+TrapIf #0 #24
+LdrX vg49:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg50:d [vg49,-,s1,x0,f0,c-,0]
+LdrW vg51:d [vg49,-,s1,x0,f0,c-,8]
+LdrX vg52:d [vg49,-,s1,x0,f0,c-,16]
+UbfmX vg53:d vg38:u #32 #63
+SubW vg54:d vg53:u vg51:u
+AddImmediateX vg55:d vg54:u #280 #0
+SubsX pg32:d vg55:u vg52:u
+TrapIf #8 #28
+AddExtendedX vg56:d vg50:u vg53:u #2
+AddImmediateX vg57:d vg56:u #264 #0
+SturQ vf48:u [vg57,-,s1,x0,f0,c-,0]
+AddImmediateW vg58:d vg1:u #1 #0
+DupGeneralFourWords vf59:d vg58:u
+AndsImmediateX pg32:d vg46:u #255
+TrapIf #0 #24
+UbfmX vg60:d vg46:u #32 #63
+SubW vg61:d vg60:u vg51:u
+AddImmediateX vg62:d vg61:u #544 #0
+SubsX pg32:d vg62:u vg52:u
+TrapIf #8 #28
+AddExtendedX vg63:d vg50:u vg60:u #2
+StrQ vf59:u [vg63,-,s1,x0,f0,c-,528]
+AddImmediateX vg64:d vg56:u #264 #0
+LdurQ vf65:d [vg64,-,s1,x0,f0,c-,0]
+UmovWord vg66:d vf65:u #1
+LdrQ vf67:d [vg63,-,s1,x0,f0,c-,528]
+UmovWord vg68:d vf67:u #2
+AddW vg69:d vg66:u vg68:u
+LdpX vg70:d vg71:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg72:d vg71:u #1 #0
+AddImmediateX vg73:d vg70:u #7 #0
+StpX vg73:u vg72:u [pg28,-,s1,x0,f0,c-,16]
+Return vg69:u #0 #0 #0
+)" },
+    { "Extra GC function 1, gc",
+      ExtraGcModule,
+      1,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #12
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+FmovD vf3:d pf0:u
+FmovD vf4:d pf1:u
+OrrX vg5:d pg32:u pg2:u
+OrrX vg6:d pg32:u pg3:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #24
+LdrX vg7:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg8:d [vg7,-,s1,x0,f0,c-,0]
+LdrW vg9:d [vg7,-,s1,x0,f0,c-,8]
+LdrX vg10:d [vg7,-,s1,x0,f0,c-,16]
+UbfmX vg11:d vg1:u #32 #63
+SubW vg12:d vg11:u vg9:u
+AddImmediateX vg13:d vg12:u #9 #0
+SubsX pg32:d vg13:u vg10:u
+TrapIf #8 #28
+AddExtendedX vg14:d vg8:u vg11:u #2
+SturB vg2:u [vg14,-,s1,x0,f0,c-,8]
+AddImmediateX vg15:d vg12:u #12 #0
+SubsX pg32:d vg15:u vg10:u
+TrapIf #8 #28
+SturH vg2:u [vg14,-,s1,x0,f0,c-,10]
+AddImmediateX vg16:d vg12:u #16 #0
+SubsX pg32:d vg16:u vg10:u
+TrapIf #8 #28
+SturS vf3:u [vg14,-,s1,x0,f0,c-,12]
+AddImmediateX vg17:d vg12:u #24 #0
+SubsX pg32:d vg17:u vg10:u
+TrapIf #8 #28
+SturD vf4:u [vg14,-,s1,x0,f0,c-,16]
+AddImmediateX vg18:d vg12:u #32 #0
+SubsX pg32:d vg18:u vg10:u
+TrapIf #8 #28
+SturX vg5:u [vg14,-,s1,x0,f0,c-,24]
+AddImmediateX vg19:d vg12:u #40 #0
+SubsX pg32:d vg19:u vg10:u
+TrapIf #8 #28
+SturX vg6:u [vg14,-,s1,x0,f0,c-,32]
+LdursbW vg20:d [vg14,-,s1,x0,f0,c-,8]
+LdurH vg21:d [vg14,-,s1,x0,f0,c-,10]
+AddW vg22:d vg20:u vg21:u
+LdurS vf23:d [vg14,-,s1,x0,f0,c-,12]
+FcmpS vf23:u vf23:u
+CsincW vg24:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg24:u #0 #0
+TrapIf #1 #3
+MoveConstant vg26:d #3472883713 #0
+FmovSW vf25:d vg26:u
+MoveConstant vg28:d #1325400064 #0
+FmovSW vf27:d vg28:u
+FcmpS vf23:u vf25:u
+CsincW vg29:d pg32:u pg32:u #13
+FcmpS vf23:u vf27:u
+CsincW vg30:d pg32:u pg32:u #5
+AndW vg31:d vg29:u vg30:u
+SubsImmediateW pg32:d vg31:u #0 #0
+TrapIf #0 #2
+FcmpS vf23:u vf23:u
+TrapIf #6 #3
+MoveConstant vg33:d #3472883713 #0
+FmovSW vf32:d vg33:u
+FcmpS vf23:u vf32:u
+TrapIf #9 #2
+MoveConstant vg35:d #1325400064 #0
+FmovSW vf34:d vg35:u
+FcmpS vf23:u vf34:u
+TrapIf #10 #2
+FcvtzsWS vg36:d vf23:u
+LdurD vf37:d [vg14,-,s1,x0,f0,c-,16]
+FcmpD vf37:u vf37:u
+CsincW vg38:d pg32:u pg32:u #0
+SubsImmediateW pg32:d vg38:u #0 #0
+TrapIf #1 #3
+MoveConstant vg40:d #-4476578029604175872 #1
+FmovDX vf39:d vg40:u
+MoveConstant vg42:d #4746794007248502784 #1
+FmovDX vf41:d vg42:u
+FcmpD vf37:u vf39:u
+CsincW vg43:d pg32:u pg32:u #13
+FcmpD vf37:u vf41:u
+CsincW vg44:d pg32:u pg32:u #5
+AndW vg45:d vg43:u vg44:u
+SubsImmediateW pg32:d vg45:u #0 #0
+TrapIf #0 #2
+FcmpD vf37:u vf37:u
+TrapIf #6 #3
+MoveConstant vg47:d #-4476578029604175872 #1
+FmovDX vf46:d vg47:u
+FcmpD vf37:u vf46:u
+TrapIf #9 #2
+MoveConstant vg49:d #4746794007248502784 #1
+FmovDX vf48:d vg49:u
+FcmpD vf37:u vf48:u
+TrapIf #10 #2
+FcvtzsWD vg50:d vf37:u
+LdurX vg51:d [vg14,-,s1,x0,f0,c-,24]
+AndsImmediateX pg32:d vg51:u #255
+CsincW vg52:d pg32:u pg32:u #1
+LdurX vg53:d [vg14,-,s1,x0,f0,c-,32]
+OrrW vg54:d pg32:u vg53:u
+AddW vg55:d vg52:u vg54:u
+AddW vg56:d vg50:u vg55:u
+AddW vg57:d vg36:u vg56:u
+AddW vg58:d vg22:u vg57:u
+Return vg58:u #0 #0 #0
+)" },
+    { "Extra GC function 2, gc",
+      ExtraGcModule,
+      2,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #24
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+UbfmX vg6:d vg1:u #32 #63
+SubW vg7:d vg6:u vg4:u
+AddImmediateX vg8:d vg7:u #9 #0
+SubsX pg32:d vg8:u vg5:u
+TrapIf #8 #28
+AddExtendedX vg9:d vg3:u vg6:u #2
+LdurB vg10:d [vg9,-,s1,x0,f0,c-,8]
+AddImmediateX vg11:d vg7:u #12 #0
+SubsX pg32:d vg11:u vg5:u
+TrapIf #8 #28
+LdurshW vg12:d [vg9,-,s1,x0,f0,c-,10]
+AddW vg13:d vg10:u vg12:u
+Return vg13:u #0 #0 #0
+)" },
+    { "Extra GC function 3, gc",
+      ExtraGcModule,
+      3,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,8]
+UbfmX vg8:d vg1:u #0 #7
+AddImmediateX vg9:d vg2:u #48 #0
+SubImmediateW vg10:d vg8:u #4 #0
+UbfmX vg11:d vg1:u #32 #63
+SubW vg12:d vg11:u vg4:u
+AddImmediateX vg13:d vg12:u #8 #0
+AddExtendedX vg14:d vg3:u vg11:u #2
+SubsImmediateW pg32:d vg10:u #1 #0
+CselX vg15:d vg14:u vg9:u #9
+CselX vg16:d vg13:u pg32:u #9
+SubsX pg32:d vg16:u vg5:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg10:u #1 #0
+CsincW vg17:d pg32:u pg32:u #8
+LdrW vg18:d [vg15,-,s1,x0,f0,c-,0]
+LdrX vg19:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg20:d vg19:u vg18:u #0 #4
+LdrW vg21:d [vg20,-,s1,x0,f0,c-,8]
+LdrX vg22:d [vg20,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg21:u #0 #0
+CsincW vg23:d pg32:u pg32:u #3
+MoveConstant vg24:d #0 #1
+CselX vg25:d vg24:u pg32:u #2
+LdrWRegister vg26:d [vg22,vg25,s4,x0,f0,c-,0]
+SubsW pg32:d vg26:u vg7:u
+CsincW vg27:d pg32:u pg32:u #1
+AndW vg28:d vg23:u vg27:u
+AndW vg29:d vg28:u vg17:u
+AndsImmediateX pg32:d vg1:u #255
+CsincW vg30:d pg32:u pg32:u #1
+OrrW vg31:d vg29:u vg30:u
+LdrX vg32:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg33:d [vg32,-,s1,x0,f0,c-,8]
+UbfmX vg34:d vg1:u #0 #7
+AddImmediateX vg35:d vg2:u #48 #0
+SubImmediateW vg36:d vg34:u #4 #0
+UbfmX vg37:d vg1:u #32 #63
+SubW vg38:d vg37:u vg4:u
+AddImmediateX vg39:d vg38:u #8 #0
+AddExtendedX vg40:d vg3:u vg37:u #2
+SubsImmediateW pg32:d vg36:u #1 #0
+CselX vg41:d vg40:u vg35:u #9
+CselX vg42:d vg39:u pg32:u #9
+SubsX pg32:d vg42:u vg5:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg36:u #1 #0
+CsincW vg43:d pg32:u pg32:u #8
+LdrW vg44:d [vg41,-,s1,x0,f0,c-,0]
+LdrX vg45:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg46:d vg45:u vg44:u #0 #4
+LdrW vg47:d [vg46,-,s1,x0,f0,c-,8]
+LdrX vg48:d [vg46,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg47:u #0 #0
+CsincW vg49:d pg32:u pg32:u #3
+MoveConstant vg50:d #0 #1
+CselX vg51:d vg50:u pg32:u #2
+LdrWRegister vg52:d [vg48,vg51,s4,x0,f0,c-,0]
+SubsW pg32:d vg52:u vg33:u
+CsincW vg53:d pg32:u pg32:u #1
+AndW vg54:d vg49:u vg53:u
+AndW vg55:d vg54:u vg43:u
+AddW vg56:d vg31:u vg55:u
+UbfmX vg57:d vg1:u #0 #7
+MoveConstant vg59:d #17 #1
+LsrvW vg58:d vg59:u vg57:u
+AndImmediateW vg60:d vg58:u #1
+UbfmX vg61:d vg1:u #0 #7
+MoveConstant vg63:d #32 #1
+LsrvW vg62:d vg63:u vg61:u
+AndImmediateW vg64:d vg62:u #1
+AddW vg65:d vg60:u vg64:u
+AddW vg66:d vg56:u vg65:u
+Return vg66:u #0 #0 #0
+)" },
+    { "Extra GC function 4, gc",
+      ExtraGcModule,
+      4,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,12]
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg9:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg10:d vg1:u #0 #7
+AddImmediateX vg11:d vg2:u #48 #0
+UbfmX vg12:d vg1:u #32 #63
+AddShiftedX vg13:d vg8:u vg12:u #0 #5
+SubsX pg32:d vg12:u vg9:u
+CselX vg14:d vg13:u pg32:u #3
+UbfmX vg15:d vg1:u #0 #7
+SubsImmediateX pg32:d vg15:u #1 #0
+CselX vg16:d vg14:u pg32:u #0
+AddImmediateX vg17:d vg16:u #16 #0
+SubsImmediateX pg32:d vg16:u #0 #0
+CselX vg18:d vg17:u vg11:u #1
+SubsImmediateW pg32:d vg10:u #1 #0
+CsincW vg19:d pg32:u pg32:u #1
+LdrW vg20:d [vg18,-,s1,x0,f0,c-,0]
+LdrX vg21:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg22:d vg21:u vg20:u #0 #4
+LdrW vg23:d [vg22,-,s1,x0,f0,c-,8]
+LdrX vg24:d [vg22,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg23:u #0 #0
+CsincW vg25:d pg32:u pg32:u #3
+MoveConstant vg26:d #0 #1
+CselX vg27:d vg26:u pg32:u #2
+LdrWRegister vg28:d [vg24,vg27,s4,x0,f0,c-,0]
+SubsW pg32:d vg28:u vg7:u
+CsincW vg29:d pg32:u pg32:u #1
+AndW vg30:d vg25:u vg29:u
+AndW vg31:d vg30:u vg19:u
+AndsImmediateX pg32:d vg1:u #255
+CsincW vg32:d pg32:u pg32:u #1
+OrrW vg33:d vg31:u vg32:u
+LdrX vg34:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg35:d [vg34,-,s1,x0,f0,c-,12]
+LdrX vg36:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg37:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg38:d vg1:u #0 #7
+AddImmediateX vg39:d vg2:u #48 #0
+UbfmX vg40:d vg1:u #32 #63
+AddShiftedX vg41:d vg36:u vg40:u #0 #5
+SubsX pg32:d vg40:u vg37:u
+CselX vg42:d vg41:u pg32:u #3
+UbfmX vg43:d vg1:u #0 #7
+SubsImmediateX pg32:d vg43:u #1 #0
+CselX vg44:d vg42:u pg32:u #0
+AddImmediateX vg45:d vg44:u #16 #0
+SubsImmediateX pg32:d vg44:u #0 #0
+CselX vg46:d vg45:u vg39:u #1
+SubsImmediateW pg32:d vg38:u #1 #0
+CsincW vg47:d pg32:u pg32:u #1
+LdrW vg48:d [vg46,-,s1,x0,f0,c-,0]
+LdrX vg49:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg50:d vg49:u vg48:u #0 #4
+LdrW vg51:d [vg50,-,s1,x0,f0,c-,8]
+LdrX vg52:d [vg50,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg51:u #0 #0
+CsincW vg53:d pg32:u pg32:u #3
+MoveConstant vg54:d #0 #1
+CselX vg55:d vg54:u pg32:u #2
+LdrWRegister vg56:d [vg52,vg55,s4,x0,f0,c-,0]
+SubsW pg32:d vg56:u vg35:u
+CsincW vg57:d pg32:u pg32:u #1
+AndW vg58:d vg53:u vg57:u
+AndW vg59:d vg58:u vg47:u
+AddW vg60:d vg33:u vg59:u
+Return vg60:u #0 #0 #0
+)" },
+    { "Extra GC function 4, gc nospectre",
+      ExtraGcModule,
+      4,
+      GcSelection::Unguarded,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,12]
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,56]
+UbfmX vg9:d vg1:u #0 #7
+AddImmediateX vg10:d vg2:u #48 #0
+UbfmX vg11:d vg1:u #32 #63
+AddShiftedX vg12:d vg8:u vg11:u #0 #5
+UbfmX vg13:d vg1:u #0 #7
+SubsImmediateX pg32:d vg13:u #1 #0
+CselX vg14:d vg12:u pg32:u #0
+AddImmediateX vg15:d vg14:u #16 #0
+SubsImmediateX pg32:d vg14:u #0 #0
+CselX vg16:d vg15:u vg10:u #1
+SubsImmediateW pg32:d vg9:u #1 #0
+CsincW vg17:d pg32:u pg32:u #1
+LdrW vg18:d [vg16,-,s1,x0,f0,c-,0]
+LdrX vg19:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg20:d vg19:u vg18:u #0 #4
+LdrW vg21:d [vg20,-,s1,x0,f0,c-,8]
+LdrX vg22:d [vg20,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg21:u #0 #0
+CsincW vg23:d pg32:u pg32:u #3
+MoveConstant vg24:d #0 #1
+CselX vg25:d vg24:u pg32:u #2
+LdrWRegister vg26:d [vg22,vg25,s4,x0,f0,c-,0]
+SubsW pg32:d vg26:u vg7:u
+CsincW vg27:d pg32:u pg32:u #1
+AndW vg28:d vg23:u vg27:u
+AndW vg29:d vg28:u vg17:u
+AndsImmediateX pg32:d vg1:u #255
+CsincW vg30:d pg32:u pg32:u #1
+OrrW vg31:d vg29:u vg30:u
+LdrX vg32:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg33:d [vg32,-,s1,x0,f0,c-,12]
+LdrX vg34:d [pg28,-,s1,x0,f0,c-,56]
+UbfmX vg35:d vg1:u #0 #7
+AddImmediateX vg36:d vg2:u #48 #0
+UbfmX vg37:d vg1:u #32 #63
+AddShiftedX vg38:d vg34:u vg37:u #0 #5
+UbfmX vg39:d vg1:u #0 #7
+SubsImmediateX pg32:d vg39:u #1 #0
+CselX vg40:d vg38:u pg32:u #0
+AddImmediateX vg41:d vg40:u #16 #0
+SubsImmediateX pg32:d vg40:u #0 #0
+CselX vg42:d vg41:u vg36:u #1
+SubsImmediateW pg32:d vg35:u #1 #0
+CsincW vg43:d pg32:u pg32:u #1
+LdrW vg44:d [vg42,-,s1,x0,f0,c-,0]
+LdrX vg45:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg46:d vg45:u vg44:u #0 #4
+LdrW vg47:d [vg46,-,s1,x0,f0,c-,8]
+LdrX vg48:d [vg46,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg47:u #0 #0
+CsincW vg49:d pg32:u pg32:u #3
+MoveConstant vg50:d #0 #1
+CselX vg51:d vg50:u pg32:u #2
+LdrWRegister vg52:d [vg48,vg51,s4,x0,f0,c-,0]
+SubsW pg32:d vg52:u vg33:u
+CsincW vg53:d pg32:u pg32:u #1
+AndW vg54:d vg49:u vg53:u
+AndW vg55:d vg54:u vg43:u
+AddW vg56:d vg31:u vg55:u
+Return vg56:u #0 #0 #0
+)" },
+    { "Extra GC function 4, gc csdb",
+      ExtraGcModule,
+      4,
+      GcSelection::Barrier,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,12]
+LdrX vg8:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg9:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg10:d vg1:u #0 #7
+AddImmediateX vg11:d vg2:u #48 #0
+UbfmX vg12:d vg1:u #32 #63
+AddShiftedX vg13:d vg8:u vg12:u #0 #5
+SubsX pg32:d vg12:u vg9:u
+CselX vg14:d vg13:u pg32:u #3
+Csdb
+UbfmX vg15:d vg1:u #0 #7
+SubsImmediateX pg32:d vg15:u #1 #0
+CselX vg16:d vg14:u pg32:u #0
+Csdb
+AddImmediateX vg17:d vg16:u #16 #0
+SubsImmediateX pg32:d vg16:u #0 #0
+CselX vg18:d vg17:u vg11:u #1
+SubsImmediateW pg32:d vg10:u #1 #0
+CsincW vg19:d pg32:u pg32:u #1
+LdrW vg20:d [vg18,-,s1,x0,f0,c-,0]
+LdrX vg21:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg22:d vg21:u vg20:u #0 #4
+LdrW vg23:d [vg22,-,s1,x0,f0,c-,8]
+LdrX vg24:d [vg22,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg23:u #0 #0
+CsincW vg25:d pg32:u pg32:u #3
+MoveConstant vg26:d #0 #1
+CselX vg27:d vg26:u pg32:u #2
+LdrWRegister vg28:d [vg24,vg27,s4,x0,f0,c-,0]
+SubsW pg32:d vg28:u vg7:u
+CsincW vg29:d pg32:u pg32:u #1
+AndW vg30:d vg25:u vg29:u
+AndW vg31:d vg30:u vg19:u
+AndsImmediateX pg32:d vg1:u #255
+CsincW vg32:d pg32:u pg32:u #1
+OrrW vg33:d vg31:u vg32:u
+LdrX vg34:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg35:d [vg34,-,s1,x0,f0,c-,12]
+LdrX vg36:d [pg28,-,s1,x0,f0,c-,56]
+LdrW vg37:d [pg28,-,s1,x0,f0,c-,92]
+UbfmX vg38:d vg1:u #0 #7
+AddImmediateX vg39:d vg2:u #48 #0
+UbfmX vg40:d vg1:u #32 #63
+AddShiftedX vg41:d vg36:u vg40:u #0 #5
+SubsX pg32:d vg40:u vg37:u
+CselX vg42:d vg41:u pg32:u #3
+Csdb
+UbfmX vg43:d vg1:u #0 #7
+SubsImmediateX pg32:d vg43:u #1 #0
+CselX vg44:d vg42:u pg32:u #0
+Csdb
+AddImmediateX vg45:d vg44:u #16 #0
+SubsImmediateX pg32:d vg44:u #0 #0
+CselX vg46:d vg45:u vg39:u #1
+SubsImmediateW pg32:d vg38:u #1 #0
+CsincW vg47:d pg32:u pg32:u #1
+LdrW vg48:d [vg46,-,s1,x0,f0,c-,0]
+LdrX vg49:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg50:d vg49:u vg48:u #0 #4
+LdrW vg51:d [vg50,-,s1,x0,f0,c-,8]
+LdrX vg52:d [vg50,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg51:u #0 #0
+CsincW vg53:d pg32:u pg32:u #3
+MoveConstant vg54:d #0 #1
+CselX vg55:d vg54:u pg32:u #2
+LdrWRegister vg56:d [vg52,vg55,s4,x0,f0,c-,0]
+SubsW pg32:d vg56:u vg35:u
+CsincW vg57:d pg32:u pg32:u #1
+AndW vg58:d vg53:u vg57:u
+AndW vg59:d vg58:u vg47:u
+AddW vg60:d vg33:u vg59:u
+Return vg60:u #0 #0 #0
+)" },
+    { "Extra GC function 5, gc",
+      ExtraGcModule,
+      5,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,8]
+UbfmX vg8:d vg1:u #0 #7
+AddImmediateX vg9:d vg2:u #48 #0
+SubImmediateW vg10:d vg8:u #4 #0
+UbfmX vg11:d vg1:u #32 #63
+SubW vg12:d vg11:u vg4:u
+AddImmediateX vg13:d vg12:u #8 #0
+AddExtendedX vg14:d vg3:u vg11:u #2
+SubsImmediateW pg32:d vg10:u #1 #0
+CselX vg15:d vg14:u vg9:u #9
+CselX vg16:d vg13:u pg32:u #9
+SubsX pg32:d vg16:u vg5:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg10:u #1 #0
+CsincW vg17:d pg32:u pg32:u #8
+LdrW vg18:d [vg15,-,s1,x0,f0,c-,0]
+LdrX vg19:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg20:d vg19:u vg18:u #0 #4
+LdrW vg21:d [vg20,-,s1,x0,f0,c-,8]
+LdrX vg22:d [vg20,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg21:u #0 #0
+CsincW vg23:d pg32:u pg32:u #3
+MoveConstant vg24:d #0 #1
+CselX vg25:d vg24:u pg32:u #2
+LdrWRegister vg26:d [vg22,vg25,s4,x0,f0,c-,0]
+SubsW pg32:d vg26:u vg7:u
+CsincW vg27:d pg32:u pg32:u #1
+AndW vg28:d vg23:u vg27:u
+AndW vg29:d vg28:u vg17:u
+AndsImmediateX pg32:d vg1:u #255
+CsincW vg30:d pg32:u pg32:u #1
+OrrW vg31:d vg29:u vg30:u
+SubsImmediateW pg32:d vg31:u #0 #0
+TrapIf #0 #22
+Return vg1:u #0 #0 #0
+)" },
+    { "Extra GC function 6, gc",
+      ExtraGcModule,
+      6,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+AndImmediateX vg2:d vg1:u #-65281
+MoveConstant vg3:d #1792 #1
+MoveConstant vg4:d #3072 #1
+AndsImmediateX pg32:d vg1:u #255
+CselX vg5:d vg4:u vg3:u #0
+OrrX vg6:d vg2:u vg5:u
+AndImmediateX vg7:d vg6:u #-65281
+MoveConstant vg8:d #256 #1
+MoveConstant vg9:d #1024 #1
+AndsImmediateX pg32:d vg6:u #255
+CselX vg10:d vg9:u vg8:u #0
+OrrX vg11:d vg7:u vg10:u
+Return vg11:u #0 #0 #0
+)" },
+    { "Extra GC function 7, gc",
+      ExtraGcModule,
+      7,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #3
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+AndImmediateX vg2:d vg1:u #-65281
+MoveConstant vg3:d #256 #1
+MoveConstant vg4:d #1024 #1
+AndsImmediateX pg32:d vg1:u #255
+CselX vg5:d vg4:u vg3:u #0
+OrrX vg6:d vg2:u vg5:u
+Return vg6:u #0 #0 #0
+)" },
+    { "Extra GC function 8, gc",
+      ExtraGcModule,
+      8,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #5
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,24]
+LdrX vg4:d [vg2,-,s1,x0,f0,c-,32]
+AddImmediateX vg5:d vg3:u #8 #0
+SubsX pg32:d vg5:u vg4:u
+CsincW vg6:d pg32:u pg32:u #8
+LdrX vg7:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg7:u #1 #0
+CsincW vg8:d pg32:u pg32:u #3
+LdrX vg9:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg10:d [vg9,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg10:u #0 #0
+CsincW vg11:d pg32:u pg32:u #1
+AndW vg12:d vg6:u vg8:u
+AndW vg13:d vg12:u vg11:u
+MoveConstant vg14:d #1796 #1
+AddShiftedX vg15:d vg14:u vg3:u #0 #32
+SubImmediateX vg16:d vg7:u #1 #0
+SubsImmediateW pg32:d vg13:u #0 #0
+CselX vg17:d vg15:u pg32:u #1
+CselX vg18:d vg5:u vg3:u #1
+CselX vg19:d vg16:u vg7:u #1
+StrX vg18:u [vg2,-,s1,x0,f0,c-,24]
+StrX vg19:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg17:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg30:d #540 #1
+MoveConstant vg31:d #1 #1
+MoveConstant vg32:d #0 #1
+OrrX vg33:d pg32:u pg28:u
+OrrX vg34:d pg32:u pg27:u
+CallStub #26 vg33:u vg34:u vg30:u vg31:u vg32:u #0 #0 #0 ?6 vg35:d vg36:d
+TrapIfPending vg35:u
+B ?3
+LdrX vg20:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg21:d [vg20,-,s1,x0,f0,c-,0]
+LdrW vg22:d [vg20,-,s1,x0,f0,c-,8]
+LdrX vg23:d [vg20,-,s1,x0,f0,c-,16]
+LdrX vg24:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg25:d [vg24,-,s1,x0,f0,c-,4]
+UbfmX vg26:d vg17:u #32 #63
+SubW vg27:d vg26:u vg22:u
+AddImmediateX vg28:d vg27:u #4 #0
+SubsX pg32:d vg28:u vg23:u
+TrapIf #8 #28
+AddExtendedX vg29:d vg21:u vg26:u #2
+SturW vg25:u [vg29,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg38:d [pg28,-,s1,x0,f0,c-,8]
+LdrX vg39:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg40:d [vg39,-,s1,x0,f0,c-,24]
+LdrX vg41:d [vg39,-,s1,x0,f0,c-,32]
+AddImmediateX vg42:d vg40:u #8 #0
+SubsX pg32:d vg42:u vg41:u
+CsincW vg43:d pg32:u pg32:u #8
+LdrX vg44:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg44:u #1 #0
+CsincW vg45:d pg32:u pg32:u #3
+LdrX vg46:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg47:d [vg46,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg47:u #0 #0
+CsincW vg48:d pg32:u pg32:u #1
+AndW vg49:d vg43:u vg45:u
+AndW vg50:d vg49:u vg48:u
+MoveConstant vg51:d #1796 #1
+AddShiftedX vg52:d vg51:u vg40:u #0 #32
+SubImmediateX vg53:d vg44:u #1 #0
+SubsImmediateW pg32:d vg50:u #0 #0
+CselX vg54:d vg52:u pg32:u #1
+CselX vg55:d vg42:u vg40:u #1
+CselX vg56:d vg53:u vg44:u #1
+StrX vg55:u [vg39,-,s1,x0,f0,c-,24]
+StrX vg56:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg54:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg67:d #540 #1
+MoveConstant vg68:d #1 #1
+MoveConstant vg69:d #0 #1
+OrrX vg70:d pg32:u pg28:u
+OrrX vg71:d pg32:u pg27:u
+CallStub #26 vg70:u vg71:u vg67:u vg68:u vg69:u #0 #0 #0 ?6 vg72:d vg73:d
+TrapIfPending vg72:u
+B ?3
+LdrX vg57:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg58:d [vg57,-,s1,x0,f0,c-,0]
+LdrW vg59:d [vg57,-,s1,x0,f0,c-,8]
+LdrX vg60:d [vg57,-,s1,x0,f0,c-,16]
+LdrX vg61:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg62:d [vg61,-,s1,x0,f0,c-,4]
+UbfmX vg63:d vg54:u #32 #63
+SubW vg64:d vg63:u vg59:u
+AddImmediateX vg65:d vg64:u #4 #0
+SubsX pg32:d vg65:u vg60:u
+TrapIf #8 #28
+AddExtendedX vg66:d vg58:u vg63:u #2
+SturW vg62:u [vg66,-,s1,x0,f0,c-,0]
+B ?3
+LdrX vg75:d [pg28,-,s1,x0,f0,c-,8]
+LdrX vg76:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg77:d [vg76,-,s1,x0,f0,c-,24]
+LdrX vg78:d [vg76,-,s1,x0,f0,c-,32]
+AddImmediateX vg79:d vg77:u #16 #0
+SubsX pg32:d vg79:u vg78:u
+CsincW vg80:d pg32:u pg32:u #8
+LdrX vg81:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg81:u #1 #0
+CsincW vg82:d pg32:u pg32:u #3
+LdrX vg83:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg84:d [vg83,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg84:u #0 #0
+CsincW vg85:d pg32:u pg32:u #1
+AndW vg86:d vg80:u vg82:u
+AndW vg87:d vg86:u vg85:u
+MoveConstant vg88:d #1797 #1
+AddShiftedX vg89:d vg88:u vg77:u #0 #32
+SubImmediateX vg90:d vg81:u #1 #0
+SubsImmediateW pg32:d vg87:u #0 #0
+CselX vg91:d vg89:u pg32:u #1
+CselX vg92:d vg79:u vg77:u #1
+CselX vg93:d vg90:u vg81:u #1
+StrX vg92:u [vg76,-,s1,x0,f0,c-,24]
+StrX vg93:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg91:u #255
+BCond #0 ?3
+B ?3
+MoveConstant vg106:d #547 #1
+MoveConstant vg107:d #5 #1
+MoveConstant vg108:d #0 #1
+OrrX vg109:d pg32:u pg28:u
+OrrX vg110:d pg32:u pg27:u
+CallStub #26 vg109:u vg110:u vg106:u vg107:u vg108:u #0 #0 #0 ?6 vg111:d vg112:d
+TrapIfPending vg111:u
+B ?3
+LdrX vg94:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg95:d [vg94,-,s1,x0,f0,c-,0]
+LdrW vg96:d [vg94,-,s1,x0,f0,c-,8]
+LdrX vg97:d [vg94,-,s1,x0,f0,c-,16]
+LdrX vg98:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg99:d [vg98,-,s1,x0,f0,c-,20]
+UbfmX vg100:d vg91:u #32 #63
+SubW vg101:d vg100:u vg96:u
+AddImmediateX vg102:d vg101:u #4 #0
+SubsX pg32:d vg102:u vg97:u
+TrapIf #8 #28
+AddExtendedX vg103:d vg95:u vg100:u #2
+SturW vg99:u [vg103,-,s1,x0,f0,c-,0]
+MoveConstant vg104:d #0 #0
+AddImmediateX vg105:d vg101:u #12 #0
+SubsX pg32:d vg105:u vg97:u
+TrapIf #8 #28
+SturW vg104:u [vg103,-,s1,x0,f0,c-,8]
+B ?3
+LdrX vg114:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg115:d #1 #0
+MoveConstant vg116:d #2 #0
+MoveConstant vg117:d #3 #0
+LdrX vg118:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg119:d [vg118,-,s1,x0,f0,c-,24]
+LdrX vg120:d [vg118,-,s1,x0,f0,c-,32]
+AddImmediateX vg121:d vg119:u #24 #0
+SubsX pg32:d vg121:u vg120:u
+CsincW vg122:d pg32:u pg32:u #8
+LdrX vg123:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg123:u #1 #0
+CsincW vg124:d pg32:u pg32:u #3
+LdrX vg125:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg126:d [vg125,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg126:u #0 #0
+CsincW vg127:d pg32:u pg32:u #1
+AndW vg128:d vg122:u vg124:u
+AndW vg129:d vg128:u vg127:u
+MoveConstant vg130:d #1797 #1
+AddShiftedX vg131:d vg130:u vg119:u #0 #32
+SubImmediateX vg132:d vg123:u #1 #0
+SubsImmediateW pg32:d vg129:u #0 #0
+CselX vg133:d vg131:u pg32:u #1
+CselX vg134:d vg121:u vg119:u #1
+CselX vg135:d vg132:u vg123:u #1
+StrX vg134:u [vg118,-,s1,x0,f0,c-,24]
+StrX vg135:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg133:u #255
+BCond #0 ?3
+B ?3
+LdrX vg151:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg151,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg151,-,s1,x0,f0,c-,8]
+StrW vg115:u [vg151,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg151,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg151,-,s1,x0,f0,c-,24]
+StrW vg116:u [vg151,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg151,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg151,-,s1,x0,f0,c-,40]
+StrW vg117:u [vg151,-,s1,x0,f0,c-,32]
+MoveConstant vg152:d #547 #1
+MoveConstant vg153:d #4 #1
+MoveConstant vg154:d #3 #1
+OrrX vg155:d pg32:u pg28:u
+OrrX vg156:d pg32:u pg27:u
+CallStub #26 vg155:u vg156:u vg152:u vg153:u vg154:u #0 #0 #0 ?6 vg157:d vg158:d
+TrapIfPending vg157:u
+B ?3
+LdrX vg136:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg137:d [vg136,-,s1,x0,f0,c-,0]
+LdrW vg138:d [vg136,-,s1,x0,f0,c-,8]
+LdrX vg139:d [vg136,-,s1,x0,f0,c-,16]
+LdrX vg140:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg141:d [vg140,-,s1,x0,f0,c-,16]
+UbfmX vg142:d vg133:u #32 #63
+SubW vg143:d vg142:u vg138:u
+AddImmediateX vg144:d vg143:u #4 #0
+SubsX pg32:d vg144:u vg139:u
+TrapIf #8 #28
+AddExtendedX vg145:d vg137:u vg142:u #2
+SturW vg141:u [vg145,-,s1,x0,f0,c-,0]
+MoveConstant vg146:d #3 #0
+AddImmediateX vg147:d vg143:u #12 #0
+SubsX pg32:d vg147:u vg139:u
+TrapIf #8 #28
+SturW vg146:u [vg145,-,s1,x0,f0,c-,8]
+AddImmediateX vg148:d vg143:u #17 #0
+SubsX pg32:d vg148:u vg139:u
+TrapIf #8 #28
+SturB vg115:u [vg145,-,s1,x0,f0,c-,16]
+AddImmediateX vg149:d vg143:u #18 #0
+SubsX pg32:d vg149:u vg139:u
+TrapIf #8 #28
+SturB vg116:u [vg145,-,s1,x0,f0,c-,17]
+AddImmediateX vg150:d vg143:u #19 #0
+SubsX pg32:d vg150:u vg139:u
+TrapIf #8 #28
+SturB vg117:u [vg145,-,s1,x0,f0,c-,18]
+B ?3
+LdrX vg160:d [pg28,-,s1,x0,f0,c-,8]
+OrrW vg161:d pg32:u vg1:u
+AddImmediateX vg162:d vg161:u #23 #0
+AndImmediateX vg163:d vg162:u #-8
+LdrX vg164:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg165:d [vg164,-,s1,x0,f0,c-,24]
+LdrX vg166:d [vg164,-,s1,x0,f0,c-,32]
+AddX vg167:d vg165:u vg163:u
+SubsX pg32:d vg167:u vg166:u
+CsincW vg168:d pg32:u pg32:u #8
+AddImmediateX vg169:d vg163:u #63 #0
+UbfmX vg170:d vg169:u #6 #63
+LdrX vg171:d [pg28,-,s1,x0,f0,c-,8]
+SubsX pg32:d vg171:u vg170:u
+CsincW vg172:d pg32:u pg32:u #3
+LdrX vg173:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg174:d [vg173,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg174:u #0 #0
+CsincW vg175:d pg32:u pg32:u #1
+AndW vg176:d vg168:u vg172:u
+AndW vg177:d vg176:u vg175:u
+MoveConstant vg178:d #1797 #1
+AddShiftedX vg179:d vg178:u vg165:u #0 #32
+SubX vg180:d vg171:u vg170:u
+SubsImmediateW pg32:d vg177:u #0 #0
+CselX vg181:d vg179:u pg32:u #1
+CselX vg182:d vg167:u vg165:u #1
+CselX vg183:d vg180:u vg171:u #1
+StrX vg182:u [vg164,-,s1,x0,f0,c-,24]
+StrX vg183:u [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg181:u #255
+BCond #0 ?3
+B ?3
+LdrX vg195:d [pg28,-,s1,x0,f0,c-,80]
+StrX pg32:u [vg195,-,s1,x0,f0,c-,0]
+StrX pg32:u [vg195,-,s1,x0,f0,c-,8]
+StrW vg1:u [vg195,-,s1,x0,f0,c-,0]
+MoveConstant vg196:d #546 #1
+MoveConstant vg197:d #4 #1
+MoveConstant vg198:d #0 #1
+OrrX vg199:d pg32:u pg28:u
+OrrX vg200:d pg32:u pg27:u
+CallStub #26 vg199:u vg200:u vg196:u vg197:u vg198:u #0 #0 #0 ?6 vg201:d vg202:d
+TrapIfPending vg201:u
+B ?3
+LdrX vg184:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg185:d [vg184,-,s1,x0,f0,c-,0]
+LdrW vg186:d [vg184,-,s1,x0,f0,c-,8]
+LdrX vg187:d [vg184,-,s1,x0,f0,c-,16]
+LdrX vg188:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg189:d [vg188,-,s1,x0,f0,c-,16]
+UbfmX vg190:d vg181:u #32 #63
+SubW vg191:d vg190:u vg186:u
+AddImmediateX vg192:d vg191:u #4 #0
+SubsX pg32:d vg192:u vg187:u
+TrapIf #8 #28
+AddExtendedX vg193:d vg185:u vg190:u #2
+SturW vg189:u [vg193,-,s1,x0,f0,c-,0]
+AddImmediateX vg194:d vg191:u #12 #0
+SubsX pg32:d vg194:u vg187:u
+TrapIf #8 #28
+SturW vg1:u [vg193,-,s1,x0,f0,c-,8]
+B ?3
+LdrX vg204:d [pg28,-,s1,x0,f0,c-,8]
+AndsImmediateX pg32:d vg203:u #255
+TrapIf #0 #25
+LdrX vg205:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg206:d [vg205,-,s1,x0,f0,c-,0]
+LdrW vg207:d [vg205,-,s1,x0,f0,c-,8]
+LdrX vg208:d [vg205,-,s1,x0,f0,c-,16]
+UbfmX vg209:d vg203:u #32 #63
+SubW vg210:d vg209:u vg207:u
+AddImmediateX vg211:d vg210:u #16 #0
+SubsX pg32:d vg211:u vg208:u
+TrapIf #8 #28
+AddExtendedX vg212:d vg206:u vg209:u #2
+LdrW vg213:d [vg212,-,s1,x0,f0,c-,8]
+LdpX vg214:d vg215:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg216:d vg215:u #1 #0
+AddImmediateX vg217:d vg214:u #5 #0
+StpX vg217:u vg216:u [pg28,-,s1,x0,f0,c-,16]
+Return vg213:u #0 #0 #0
+)" },
+    { "Extra GC function 9, gc",
+      ExtraGcModule,
+      9,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #25
+LdrX vg4:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,0]
+LdrW vg6:d [vg4,-,s1,x0,f0,c-,8]
+LdrX vg7:d [vg4,-,s1,x0,f0,c-,16]
+UbfmX vg8:d vg1:u #32 #63
+SubW vg9:d vg8:u vg6:u
+AddImmediateX vg10:d vg9:u #16 #0
+SubsX pg32:d vg10:u vg7:u
+TrapIf #8 #28
+AddExtendedX vg11:d vg5:u vg8:u #2
+LdrW vg12:d [vg11,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg3:u vg12:u
+TrapIf #2 #23
+CselW vg13:d vg3:u pg32:u #3
+AddShiftedX vg14:d vg9:u vg13:u #0 #0
+AddImmediateX vg15:d vg14:u #17 #0
+SubsX pg32:d vg15:u vg7:u
+TrapIf #8 #28
+AddShiftedX vg16:d vg5:u vg13:u #0 #0
+AddExtendedX vg17:d vg16:u vg8:u #2
+LdurB vg18:d [vg17,-,s1,x0,f0,c-,16]
+SubsW pg32:d vg3:u vg12:u
+TrapIf #2 #23
+CselW vg19:d vg3:u pg32:u #3
+AddShiftedX vg20:d vg9:u vg19:u #0 #0
+AddImmediateX vg21:d vg20:u #17 #0
+SubsX pg32:d vg21:u vg7:u
+TrapIf #8 #28
+AddShiftedX vg22:d vg5:u vg19:u #0 #0
+AddExtendedX vg23:d vg22:u vg8:u #2
+LdursbW vg24:d [vg23,-,s1,x0,f0,c-,16]
+AddW vg25:d vg18:u vg24:u
+AndsImmediateX pg32:d vg2:u #255
+TrapIf #0 #25
+UbfmX vg26:d vg2:u #32 #63
+SubW vg27:d vg26:u vg6:u
+AddImmediateX vg28:d vg27:u #16 #0
+SubsX pg32:d vg28:u vg7:u
+TrapIf #8 #28
+AddExtendedX vg29:d vg5:u vg26:u #2
+LdrW vg30:d [vg29,-,s1,x0,f0,c-,8]
+AddW vg31:d vg12:u vg30:u
+AddW vg32:d vg25:u vg31:u
+Return vg32:u #0 #0 #0
+)" },
+    { "Extra GC function 9, gc nospectre",
+      ExtraGcModule,
+      9,
+      GcSelection::Unguarded,
+      R"(Entry #1 #2 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #25
+LdrX vg4:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,0]
+LdrW vg6:d [vg4,-,s1,x0,f0,c-,8]
+LdrX vg7:d [vg4,-,s1,x0,f0,c-,16]
+UbfmX vg8:d vg1:u #32 #63
+SubW vg9:d vg8:u vg6:u
+AddImmediateX vg10:d vg9:u #16 #0
+SubsX pg32:d vg10:u vg7:u
+TrapIf #8 #28
+AddExtendedX vg11:d vg5:u vg8:u #2
+LdrW vg12:d [vg11,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg3:u vg12:u
+TrapIf #2 #23
+OrrW vg13:d pg32:u vg3:u
+AddShiftedX vg14:d vg9:u vg13:u #0 #0
+AddImmediateX vg15:d vg14:u #17 #0
+SubsX pg32:d vg15:u vg7:u
+TrapIf #8 #28
+AddShiftedX vg16:d vg5:u vg13:u #0 #0
+AddExtendedX vg17:d vg16:u vg8:u #2
+LdurB vg18:d [vg17,-,s1,x0,f0,c-,16]
+SubsW pg32:d vg3:u vg12:u
+TrapIf #2 #23
+OrrW vg19:d pg32:u vg3:u
+AddShiftedX vg20:d vg9:u vg19:u #0 #0
+AddImmediateX vg21:d vg20:u #17 #0
+SubsX pg32:d vg21:u vg7:u
+TrapIf #8 #28
+AddShiftedX vg22:d vg5:u vg19:u #0 #0
+AddExtendedX vg23:d vg22:u vg8:u #2
+LdursbW vg24:d [vg23,-,s1,x0,f0,c-,16]
+AddW vg25:d vg18:u vg24:u
+AndsImmediateX pg32:d vg2:u #255
+TrapIf #0 #25
+UbfmX vg26:d vg2:u #32 #63
+SubW vg27:d vg26:u vg6:u
+AddImmediateX vg28:d vg27:u #16 #0
+SubsX pg32:d vg28:u vg7:u
+TrapIf #8 #28
+AddExtendedX vg29:d vg5:u vg26:u #2
+LdrW vg30:d [vg29,-,s1,x0,f0,c-,8]
+AddW vg31:d vg12:u vg30:u
+AddW vg32:d vg25:u vg31:u
+Return vg32:u #0 #0 #0
+)" },
+    { "Extra GC function 9, gc csdb",
+      ExtraGcModule,
+      9,
+      GcSelection::Barrier,
+      R"(Entry #1 #2 #7
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #25
+LdrX vg4:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg5:d [vg4,-,s1,x0,f0,c-,0]
+LdrW vg6:d [vg4,-,s1,x0,f0,c-,8]
+LdrX vg7:d [vg4,-,s1,x0,f0,c-,16]
+UbfmX vg8:d vg1:u #32 #63
+SubW vg9:d vg8:u vg6:u
+AddImmediateX vg10:d vg9:u #16 #0
+SubsX pg32:d vg10:u vg7:u
+TrapIf #8 #28
+AddExtendedX vg11:d vg5:u vg8:u #2
+LdrW vg12:d [vg11,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg3:u vg12:u
+TrapIf #2 #23
+CselW vg13:d vg3:u pg32:u #3
+Csdb
+AddShiftedX vg14:d vg9:u vg13:u #0 #0
+AddImmediateX vg15:d vg14:u #17 #0
+SubsX pg32:d vg15:u vg7:u
+TrapIf #8 #28
+AddShiftedX vg16:d vg5:u vg13:u #0 #0
+AddExtendedX vg17:d vg16:u vg8:u #2
+LdurB vg18:d [vg17,-,s1,x0,f0,c-,16]
+SubsW pg32:d vg3:u vg12:u
+TrapIf #2 #23
+CselW vg19:d vg3:u pg32:u #3
+Csdb
+AddShiftedX vg20:d vg9:u vg19:u #0 #0
+AddImmediateX vg21:d vg20:u #17 #0
+SubsX pg32:d vg21:u vg7:u
+TrapIf #8 #28
+AddShiftedX vg22:d vg5:u vg19:u #0 #0
+AddExtendedX vg23:d vg22:u vg8:u #2
+LdursbW vg24:d [vg23,-,s1,x0,f0,c-,16]
+AddW vg25:d vg18:u vg24:u
+AndsImmediateX pg32:d vg2:u #255
+TrapIf #0 #25
+UbfmX vg26:d vg2:u #32 #63
+SubW vg27:d vg26:u vg6:u
+AddImmediateX vg28:d vg27:u #16 #0
+SubsX pg32:d vg28:u vg7:u
+TrapIf #8 #28
+AddExtendedX vg29:d vg5:u vg26:u #2
+LdrW vg30:d [vg29,-,s1,x0,f0,c-,8]
+AddW vg31:d vg12:u vg30:u
+AddW vg32:d vg25:u vg31:u
+Return vg32:u #0 #0 #0
+)" },
+    { "Extra GC function 10, gc",
+      ExtraGcModule,
+      10,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #11
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+OrrX vg4:d pg32:u pg3:u
+OrrX vg5:d pg32:u pg4:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #25
+AndsImmediateX pg32:d vg2:u #255
+TrapIf #0 #25
+LdrX vg6:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg7:d [vg6,-,s1,x0,f0,c-,0]
+LdrW vg8:d [vg6,-,s1,x0,f0,c-,8]
+LdrX vg9:d [vg6,-,s1,x0,f0,c-,16]
+UbfmX vg10:d vg1:u #32 #63
+SubW vg11:d vg10:u vg8:u
+AddImmediateX vg12:d vg11:u #16 #0
+SubsX pg32:d vg12:u vg9:u
+TrapIf #8 #28
+AddExtendedX vg13:d vg7:u vg10:u #2
+LdrW vg14:d [vg13,-,s1,x0,f0,c-,8]
+UbfmX vg15:d vg2:u #32 #63
+SubW vg16:d vg15:u vg8:u
+AddImmediateX vg17:d vg16:u #16 #0
+SubsX pg32:d vg17:u vg9:u
+TrapIf #8 #28
+AddExtendedX vg18:d vg7:u vg15:u #2
+LdrW vg19:d [vg18,-,s1,x0,f0,c-,8]
+AddShiftedX vg20:d vg11:u vg14:u #0 #2
+AddImmediateX vg21:d vg20:u #16 #0
+SubsX pg32:d vg21:u vg9:u
+TrapIf #8 #28
+AddShiftedX vg22:d vg16:u vg19:u #0 #2
+AddImmediateX vg23:d vg22:u #16 #0
+SubsX pg32:d vg23:u vg9:u
+TrapIf #8 #28
+OrrW vg24:d pg32:u vg3:u
+OrrW vg25:d pg32:u vg4:u
+OrrW vg26:d pg32:u vg5:u
+AddX vg27:d vg24:u vg26:u
+SubsX pg32:d vg27:u vg14:u
+CsincW vg28:d pg32:u pg32:u #8
+AddX vg29:d vg25:u vg26:u
+SubsX pg32:d vg29:u vg19:u
+CsincW vg30:d pg32:u pg32:u #8
+SubImmediateX vg31:d vg26:u #1 #0
+MoveConstant vg32:d #16383 #1
+SubsX pg32:d vg31:u vg32:u
+CsincW vg33:d pg32:u pg32:u #8
+LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg34:u #0 #0
+CsincW vg35:d pg32:u pg32:u #0
+LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg37:u #0 #0
+CsincW vg38:d pg32:u pg32:u #1
+AndW vg39:d vg28:u vg30:u
+AndW vg40:d vg39:u vg33:u
+AndW vg41:d vg40:u vg35:u
+AndW vg42:d vg41:u vg38:u
+SubX vg43:d vg34:u vg42:u
+StrX vg43:u [pg28,-,s1,x0,f0,c-,8]
+UbfmX vg44:d vg26:u #62 #61
+SubsImmediateW pg32:d vg42:u #0 #0
+CselX vg45:d vg44:u pg32:u #1
+AddShiftedX vg46:d vg10:u vg24:u #0 #2
+AddImmediateX vg47:d vg46:u #16 #0
+AddShiftedX vg48:d vg15:u vg25:u #0 #2
+AddImmediateX vg49:d vg48:u #16 #0
+OrrX vg50:d pg32:u pg28:u
+OrrX vg51:d pg32:u pg27:u
+CallStub #29 vg50:u vg51:u vg47:u vg49:u vg45:u #0 #0 #0 ?6 vg52:d vg53:d
+TrapIfPending vg52:u
+CbnzW vg42:u ?3
+B ?3
+LdrX vg66:d [pg28,-,s1,x0,f0,c-,8]
+LdrX vg67:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg68:d [vg67,-,s1,x0,f0,c-,0]
+LdrW vg69:d [vg67,-,s1,x0,f0,c-,8]
+LdrX vg70:d [vg67,-,s1,x0,f0,c-,16]
+UbfmX vg71:d vg1:u #32 #63
+SubW vg72:d vg71:u vg69:u
+AddImmediateX vg73:d vg72:u #16 #0
+SubsX pg32:d vg73:u vg70:u
+TrapIf #8 #28
+AddExtendedX vg74:d vg68:u vg71:u #2
+LdrW vg75:d [vg74,-,s1,x0,f0,c-,8]
+AddShiftedX vg76:d vg72:u vg75:u #0 #2
+AddImmediateX vg77:d vg76:u #16 #0
+SubsX pg32:d vg77:u vg70:u
+TrapIf #8 #28
+AddShiftedX vg78:d vg72:u vg75:u #0 #2
+AddImmediateX vg79:d vg78:u #16 #0
+SubsX pg32:d vg79:u vg70:u
+TrapIf #8 #28
+OrrW vg80:d pg32:u vg4:u
+OrrW vg81:d pg32:u vg3:u
+OrrW vg82:d pg32:u vg5:u
+AddX vg83:d vg80:u vg82:u
+SubsX pg32:d vg83:u vg75:u
+CsincW vg84:d pg32:u pg32:u #8
+AddX vg85:d vg81:u vg82:u
+SubsX pg32:d vg85:u vg75:u
+CsincW vg86:d pg32:u pg32:u #8
+SubImmediateX vg87:d vg82:u #1 #0
+MoveConstant vg88:d #16383 #1
+SubsX pg32:d vg87:u vg88:u
+CsincW vg89:d pg32:u pg32:u #8
+LdrX vg90:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg90:u #0 #0
+CsincW vg91:d pg32:u pg32:u #0
+LdrX vg92:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg93:d [vg92,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg93:u #0 #0
+CsincW vg94:d pg32:u pg32:u #1
+AndW vg95:d vg84:u vg86:u
+AndW vg96:d vg95:u vg89:u
+AndW vg97:d vg96:u vg91:u
+AndW vg98:d vg97:u vg94:u
+SubX vg99:d vg90:u vg98:u
+StrX vg99:u [pg28,-,s1,x0,f0,c-,8]
+UbfmX vg100:d vg82:u #62 #61
+SubsImmediateW pg32:d vg98:u #0 #0
+CselX vg101:d vg100:u pg32:u #1
+AddShiftedX vg102:d vg71:u vg80:u #0 #2
+AddImmediateX vg103:d vg102:u #16 #0
+AddShiftedX vg104:d vg71:u vg81:u #0 #2
+AddImmediateX vg105:d vg104:u #16 #0
+OrrX vg106:d pg32:u pg28:u
+OrrX vg107:d pg32:u pg27:u
+CallStub #29 vg106:u vg107:u vg103:u vg105:u vg101:u #0 #0 #0 ?6 vg108:d vg109:d
+TrapIfPending vg108:u
+CbnzW vg98:u ?3
+B ?3
+B ?3
+LdrX vg54:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg55:d vg1:u #0 #15
+StrX vg55:u [vg54,-,s1,x0,f0,c-,0]
+UbfmX vg56:d vg1:u #32 #63
+StrX vg56:u [vg54,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,24]
+StrW vg3:u [vg54,-,s1,x0,f0,c-,16]
+UbfmX vg57:d vg2:u #0 #15
+StrX vg57:u [vg54,-,s1,x0,f0,c-,32]
+UbfmX vg58:d vg2:u #32 #63
+StrX vg58:u [vg54,-,s1,x0,f0,c-,40]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,56]
+StrW vg4:u [vg54,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,64]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,72]
+StrW vg5:u [vg54,-,s1,x0,f0,c-,64]
+MoveConstant vg59:d #556 #1
+MoveConstant vg60:d #5 #1
+MoveConstant vg61:d #5 #1
+OrrX vg62:d pg32:u pg28:u
+OrrX vg63:d pg32:u pg27:u
+CallStub #27 vg62:u vg63:u vg59:u vg60:u vg61:u #0 #0 #0 ?6 vg64:d vg65:d
+TrapIfPending vg64:u
+B ?3
+LdrX vg122:d [pg28,-,s1,x0,f0,c-,8]
+LdpX vg123:d vg124:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg125:d vg124:u #1 #0
+AddImmediateX vg126:d vg123:u #11 #0
+StpX vg126:u vg125:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+B ?3
+LdrX vg110:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg111:d vg1:u #0 #15
+StrX vg111:u [vg110,-,s1,x0,f0,c-,0]
+UbfmX vg112:d vg1:u #32 #63
+StrX vg112:u [vg110,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg110,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg110,-,s1,x0,f0,c-,24]
+StrW vg4:u [vg110,-,s1,x0,f0,c-,16]
+UbfmX vg113:d vg1:u #0 #15
+StrX vg113:u [vg110,-,s1,x0,f0,c-,32]
+UbfmX vg114:d vg1:u #32 #63
+StrX vg114:u [vg110,-,s1,x0,f0,c-,40]
+StrX pg32:u [vg110,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg110,-,s1,x0,f0,c-,56]
+StrW vg3:u [vg110,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg110,-,s1,x0,f0,c-,64]
+StrX pg32:u [vg110,-,s1,x0,f0,c-,72]
+StrW vg5:u [vg110,-,s1,x0,f0,c-,64]
+MoveConstant vg115:d #556 #1
+MoveConstant vg116:d #5 #1
+MoveConstant vg117:d #5 #1
+OrrX vg118:d pg32:u pg28:u
+OrrX vg119:d pg32:u pg27:u
+CallStub #27 vg118:u vg119:u vg115:u vg116:u vg117:u #0 #0 #0 ?6 vg120:d vg121:d
+TrapIfPending vg120:u
+B ?3
+)" },
+    { "Extra GC function 11, gc",
+      ExtraGcModule,
+      11,
+      GcSelection::Guarded,
+      R"(Entry #1 #1 #11
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+OrrX vg2:d pg32:u pg1:u
+OrrX vg3:d pg32:u pg2:u
+OrrX vg4:d pg32:u pg3:u
+OrrX vg5:d pg32:u pg4:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #25
+AndsImmediateX pg32:d vg2:u #255
+TrapIf #0 #25
+LdrX vg6:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg7:d [vg6,-,s1,x0,f0,c-,0]
+LdrW vg8:d [vg6,-,s1,x0,f0,c-,8]
+LdrX vg9:d [vg6,-,s1,x0,f0,c-,16]
+UbfmX vg10:d vg1:u #32 #63
+SubW vg11:d vg10:u vg8:u
+AddImmediateX vg12:d vg11:u #16 #0
+SubsX pg32:d vg12:u vg9:u
+TrapIf #8 #28
+AddExtendedX vg13:d vg7:u vg10:u #2
+LdrW vg14:d [vg13,-,s1,x0,f0,c-,8]
+UbfmX vg15:d vg2:u #32 #63
+SubW vg16:d vg15:u vg8:u
+AddImmediateX vg17:d vg16:u #16 #0
+SubsX pg32:d vg17:u vg9:u
+TrapIf #8 #28
+AddExtendedX vg18:d vg7:u vg15:u #2
+LdrW vg19:d [vg18,-,s1,x0,f0,c-,8]
+AddShiftedX vg20:d vg11:u vg14:u #0 #0
+AddImmediateX vg21:d vg20:u #16 #0
+SubsX pg32:d vg21:u vg9:u
+TrapIf #8 #28
+AddShiftedX vg22:d vg16:u vg19:u #0 #0
+AddImmediateX vg23:d vg22:u #16 #0
+SubsX pg32:d vg23:u vg9:u
+TrapIf #8 #28
+OrrW vg24:d pg32:u vg3:u
+OrrW vg25:d pg32:u vg4:u
+OrrW vg26:d pg32:u vg5:u
+AddX vg27:d vg24:u vg26:u
+SubsX pg32:d vg27:u vg14:u
+CsincW vg28:d pg32:u pg32:u #8
+AddX vg29:d vg25:u vg26:u
+SubsX pg32:d vg29:u vg19:u
+CsincW vg30:d pg32:u pg32:u #8
+SubImmediateX vg31:d vg26:u #1 #0
+MoveConstant vg32:d #65535 #1
+SubsX pg32:d vg31:u vg32:u
+CsincW vg33:d pg32:u pg32:u #8
+LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
+SubsImmediateX pg32:d vg34:u #0 #0
+CsincW vg35:d pg32:u pg32:u #0
+LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg37:u #0 #0
+CsincW vg38:d pg32:u pg32:u #1
+AndW vg39:d vg28:u vg30:u
+AndW vg40:d vg39:u vg33:u
+AndW vg41:d vg40:u vg35:u
+AndW vg42:d vg41:u vg38:u
+SubX vg43:d vg34:u vg42:u
+StrX vg43:u [pg28,-,s1,x0,f0,c-,8]
+UbfmX vg44:d vg26:u #0 #63
+SubsImmediateW pg32:d vg42:u #0 #0
+CselX vg45:d vg44:u pg32:u #1
+AddShiftedX vg46:d vg10:u vg24:u #0 #0
+AddImmediateX vg47:d vg46:u #16 #0
+AddShiftedX vg48:d vg15:u vg25:u #0 #0
+AddImmediateX vg49:d vg48:u #16 #0
+OrrX vg50:d pg32:u pg28:u
+OrrX vg51:d pg32:u pg27:u
+CallStub #29 vg50:u vg51:u vg47:u vg49:u vg45:u #0 #0 #0 ?6 vg52:d vg53:d
+TrapIfPending vg52:u
+CbnzW vg42:u ?3
+B ?3
+LdrX vg66:d [pg28,-,s1,x0,f0,c-,8]
+MoveConstant vg67:d #7 #0
+LdrX vg68:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg69:d vg1:u #0 #15
+StrX vg69:u [vg68,-,s1,x0,f0,c-,0]
+UbfmX vg70:d vg1:u #32 #63
+StrX vg70:u [vg68,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg68,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg68,-,s1,x0,f0,c-,24]
+StrW vg3:u [vg68,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg68,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg68,-,s1,x0,f0,c-,40]
+StrW vg67:u [vg68,-,s1,x0,f0,c-,32]
+StrX pg32:u [vg68,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg68,-,s1,x0,f0,c-,56]
+StrW vg5:u [vg68,-,s1,x0,f0,c-,48]
+MoveConstant vg71:d #555 #1
+MoveConstant vg72:d #4 #1
+MoveConstant vg73:d #0 #1
+OrrX vg74:d pg32:u pg28:u
+OrrX vg75:d pg32:u pg27:u
+CallStub #27 vg74:u vg75:u vg71:u vg72:u vg73:u #0 #0 #0 ?6 vg76:d vg77:d
+TrapIfPending vg76:u
+LdrX vg78:d [pg28,-,s1,x0,f0,c-,8]
+LdpX vg79:d vg80:d [pg28,-,s1,x0,f0,c-,16]
+AddImmediateW vg81:d vg80:u #1 #0
+AddImmediateX vg82:d vg79:u #11 #0
+StpX vg82:u vg81:u [pg28,-,s1,x0,f0,c-,16]
+Return #0 #0 #0 #0
+B ?3
+LdrX vg54:d [pg28,-,s1,x0,f0,c-,80]
+UbfmX vg55:d vg1:u #0 #15
+StrX vg55:u [vg54,-,s1,x0,f0,c-,0]
+UbfmX vg56:d vg1:u #32 #63
+StrX vg56:u [vg54,-,s1,x0,f0,c-,8]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,16]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,24]
+StrW vg3:u [vg54,-,s1,x0,f0,c-,16]
+UbfmX vg57:d vg2:u #0 #15
+StrX vg57:u [vg54,-,s1,x0,f0,c-,32]
+UbfmX vg58:d vg2:u #32 #63
+StrX vg58:u [vg54,-,s1,x0,f0,c-,40]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,56]
+StrW vg4:u [vg54,-,s1,x0,f0,c-,48]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,64]
+StrX pg32:u [vg54,-,s1,x0,f0,c-,72]
+StrW vg5:u [vg54,-,s1,x0,f0,c-,64]
+MoveConstant vg59:d #556 #1
+MoveConstant vg60:d #4 #1
+MoveConstant vg61:d #4 #1
+OrrX vg62:d pg32:u pg28:u
+OrrX vg63:d pg32:u pg27:u
+CallStub #27 vg62:u vg63:u vg59:u vg60:u vg61:u #0 #0 #0 ?6 vg64:d vg65:d
+TrapIfPending vg64:u
+B ?3
+)" },
+    { "Extra GC function 12, gc",
+      ExtraGcModule,
+      12,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+LdrX vg6:d [pg27,-,s1,x0,f0,c-,32]
+LdrW vg7:d [vg6,-,s1,x0,f0,c-,8]
+UbfmX vg8:d vg1:u #0 #7
+AddImmediateX vg9:d vg2:u #48 #0
+SubImmediateW vg10:d vg8:u #4 #0
+UbfmX vg11:d vg1:u #32 #63
+SubW vg12:d vg11:u vg4:u
+AddImmediateX vg13:d vg12:u #8 #0
+AddExtendedX vg14:d vg3:u vg11:u #2
+SubsImmediateW pg32:d vg10:u #1 #0
+CselX vg15:d vg14:u vg9:u #9
+CselX vg16:d vg13:u pg32:u #9
+SubsX pg32:d vg16:u vg5:u
+TrapIf #8 #28
+SubsImmediateW pg32:d vg10:u #1 #0
+CsincW vg17:d pg32:u pg32:u #8
+LdrW vg18:d [vg15,-,s1,x0,f0,c-,0]
+LdrX vg19:d [vg2,-,s1,x0,f0,c-,40]
+AddShiftedX vg20:d vg19:u vg18:u #0 #4
+LdrW vg21:d [vg20,-,s1,x0,f0,c-,8]
+LdrX vg22:d [vg20,-,s1,x0,f0,c-,0]
+SubsImmediateW pg32:d vg21:u #0 #0
+CsincW vg23:d pg32:u pg32:u #3
+MoveConstant vg24:d #0 #1
+CselX vg25:d vg24:u pg32:u #2
+LdrWRegister vg26:d [vg22,vg25,s4,x0,f0,c-,0]
+SubsW pg32:d vg26:u vg7:u
+CsincW vg27:d pg32:u pg32:u #1
+AndW vg28:d vg23:u vg27:u
+AndW vg29:d vg28:u vg17:u
+CbzW vg29:u ?3
+B ?3
+MoveConstant vg39:d #0 #0
+Return vg39:u #0 #0 #0
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #24
+LdrX vg30:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg31:d [vg30,-,s1,x0,f0,c-,0]
+LdrW vg32:d [vg30,-,s1,x0,f0,c-,8]
+LdrX vg33:d [vg30,-,s1,x0,f0,c-,16]
+UbfmX vg34:d vg1:u #32 #63
+SubW vg35:d vg34:u vg32:u
+AddImmediateX vg36:d vg35:u #12 #0
+SubsX pg32:d vg36:u vg33:u
+TrapIf #8 #28
+AddExtendedX vg37:d vg31:u vg34:u #2
+LdurW vg38:d [vg37,-,s1,x0,f0,c-,8]
+Return vg38:u #0 #0 #0
+)" },
+    { "Extra GC function 13, gc",
+      ExtraGcModule,
+      13,
+      GcSelection::Guarded,
+      R"(Entry #1 #2 #4
+OrrX vg0:d pg32:u pg15:u
+OrrX vg1:d pg32:u pg0:u
+B ?3
+AndsImmediateX pg32:d vg1:u #255
+TrapIf #0 #24
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+UbfmX vg6:d vg1:u #32 #63
+SubW vg7:d vg6:u vg4:u
+AddImmediateX vg8:d vg7:u #12 #0
+SubsX pg32:d vg8:u vg5:u
+TrapIf #8 #28
+AddExtendedX vg9:d vg3:u vg6:u #2
+LdurW vg10:d [vg9,-,s1,x0,f0,c-,8]
+LdurW vg11:d [vg9,-,s1,x0,f0,c-,8]
+AddW vg12:d vg10:u vg11:u
+Return vg12:u #0 #0 #0
+)" },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.garbageCollectionEmitsTheOldCode")
+{
+    for (auto const& oldCode: GarbageCollection)
+    {
+        INFO(oldCode.name);
+        auto const selected = testing::selectOf(testing::bytesOf(oldCode.wat),
+                                                gcOptionsOf(oldCode.codeIndex, oldCode.selection));
+        CHECK(textOf(*selected->function) == oldCode.printed);
+    }
+}
+
+TEST_CASE("Arm64Steps.secondFieldAccessReusesTheCheck")
+{
+    // Review Focus 2 of #528's stages 3 to 7: the second struct.get of an object in a stretch takes the
+    // block's check (the CheckedObject memo, Fact::ObjectChecked), not a new one: one lsr of its word (ubfm),
+    // one sub of the active half's start, one reach check (subs, HeapCorrupted) and one pointer (add uxtw)
+    // for both loads; a field further on extends the check once more, and nothing else.
+    constexpr auto Wat = std::string_view { R"((module
+      (type $s (struct (field i32) (field i64)))
+      (func (param (ref $s)) (result i32)
+        (i32.add (struct.get $s 0 (local.get 0)) (struct.get $s 0 (local.get 0))))
+      (func (param (ref $s)) (result i64)
+        (i64.add (i64.extend_i32_u (struct.get $s 0 (local.get 0))) (struct.get $s 1 (local.get 0)))))
+    )" };
+    auto const countOf = [](machine::MachineFunction const& function, std::string_view name) {
+        return std::ranges::count(testing::namesOf(function), name);
+    };
+    auto const same = testing::selectOf(testing::bytesOf(Wat), gcOptionsOf(0, GcSelection::Guarded));
+    INFO(textOf(*same->function));
+    CHECK(same->statistics.hitsOf(SelectionRowId::LoadField) == 2);
+    CHECK(countOf(*same->function, "UbfmX") == 1);
+    CHECK(countOf(*same->function, "SubW") == 1);
+    CHECK(countOf(*same->function, "SubsX") == 1);
+    CHECK(countOf(*same->function, "AddExtendedX") == 1);
+    CHECK(countOf(*same->function, "LdurW") == 2);
+    auto const further = testing::selectOf(testing::bytesOf(Wat), gcOptionsOf(1, GcSelection::Guarded));
+    INFO(textOf(*further->function));
+    CHECK(countOf(*further->function, "UbfmX") == 1);
+    CHECK(countOf(*further->function, "SubW") == 1);
+    CHECK(countOf(*further->function, "SubsX") == 2);
+    CHECK(countOf(*further->function, "AddExtendedX") == 1);
 }

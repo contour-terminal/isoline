@@ -548,10 +548,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
         case EmitterKind::Shuffle:
-        case EmitterKind::HeapBase:
-        case EmitterKind::LoadField:
-        case EmitterKind::StoreField:
-        case EmitterKind::ArrayLength:
         case EmitterKind::TestCast:
         case EmitterKind::AllocateObject:
         case EmitterKind::ReserveObject:
