@@ -41,6 +41,7 @@
 #include <utility>
 #include <vector>
 
+#include "GoldenMatrix.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -48,6 +49,7 @@
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
+#include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
@@ -60,21 +62,72 @@ namespace
 {
 
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::goldens::BaselineConfig;
+using isoline::goldens::CorpusBinary;
+using isoline::goldens::GoldenBounds;
+using isoline::goldens::GoldenConfig;
+using isoline::goldens::GoldenLane;
+using isoline::goldens::readText;
 using isoline::runtime::ExecutionMode;
 
-/// One golden: the OS ABI row arm64's code is compiled under, and the file its digests are checked in as.
+/// One golden: the OS ABI and the configuration arm64's code is compiled under, the file its digests are
+/// checked in as, and the lane it runs in.
 struct GoldenRow
 {
-    OperatingSystemAbi abi; ///< The row.
-    std::string_view file;  ///< Its golden, under tests/determinism.
+    OperatingSystemAbi abi;               ///< The OS ABI row.
+    std::string_view file;                ///< Its golden, under tests/determinism.
+    GoldenConfig config = BaselineConfig; ///< The configuration.
+    GoldenLane lane = GoldenLane::Quick;  ///< The lane its ctest entry runs in.
 };
 
-/// Every arm64 OS ABI row, one golden each.
-constexpr auto GoldenRows = std::to_array<GoldenRow>({
-    { .abi = OperatingSystemAbi::SystemV, .file = "arm64-linux.sha256" },
-    { .abi = OperatingSystemAbi::Apple, .file = "arm64-apple.sha256" },
-    { .abi = OperatingSystemAbi::Windows, .file = "arm64-windows.sha256" },
-});
+/// Every golden. The quick lane's are the OS ABI rows of the baseline (Armv8.0). The matrix rows compile LSE,
+/// CSSC and both under Linux; the reference machine's features (Apple silicon: LSE, no CSSC) under Apple's
+/// ABI and each bounds layout the benchmarks run; and the baseline without the Spectre guard, and with the
+/// observer polls.
+constexpr auto GoldenRows = [] {
+    using enum isoline::compiler::machine::CpuFeature;
+    constexpr auto None = isoline::compiler::machine::CpuFeatures {};
+    constexpr auto Matrix = GoldenLane::Matrix;
+    // Positional rows: MSVC refuses designated initializers in a braced list within a lambda.
+    return std::to_array<GoldenRow>({
+        { OperatingSystemAbi::SystemV, "arm64-linux.sha256", BaselineConfig, GoldenLane::Quick },
+        { OperatingSystemAbi::Apple, "arm64-apple.sha256", BaselineConfig, GoldenLane::Quick },
+        { OperatingSystemAbi::Windows, "arm64-windows.sha256", BaselineConfig, GoldenLane::Quick },
+        { OperatingSystemAbi::SystemV, "arm64-lse.sha256", { None.with(Lse) }, Matrix },
+        { OperatingSystemAbi::SystemV, "arm64-cssc.sha256", { None.with(Cssc) }, Matrix },
+        { OperatingSystemAbi::SystemV, "arm64-lse-cssc.sha256", { None.with(Lse).with(Cssc) }, Matrix },
+        { OperatingSystemAbi::Apple, "arm64-apple-lse.sha256", { None.with(Lse) }, Matrix },
+        { OperatingSystemAbi::Apple,
+          "arm64-apple-lse-guard-parity.sha256",
+          { None.with(Lse), GoldenBounds::WasmtimeParity },
+          Matrix },
+        { OperatingSystemAbi::Apple,
+          "arm64-apple-lse-guard-capped.sha256",
+          { None.with(Lse), GoldenBounds::Capped },
+          Matrix },
+        { OperatingSystemAbi::SystemV,
+          "arm64-spectre-off.sha256",
+          { None, GoldenBounds::Explicit, isoline::compiler::SpectreGuard::Disabled },
+          Matrix },
+        { OperatingSystemAbi::SystemV,
+          "arm64-polls.sha256",
+          { None,
+            GoldenBounds::Explicit,
+            isoline::compiler::SpectreGuard::Enabled,
+            isoline::compiler::ObserverPolls::Emitted },
+          Matrix },
+    });
+}();
+
+/// The quick lane's goldens: the OS ABI rows of the baseline.
+[[nodiscard]] std::vector<GoldenRow> abiRows()
+{
+    auto rows = std::vector<GoldenRow> {};
+    std::ranges::copy_if(GoldenRows, std::back_inserter(rows), [](GoldenRow const& row) {
+        return row.lane == GoldenLane::Quick;
+    });
+    return rows;
+}
 
 /// The modes each binary is compiled in, in the order their digests enter its line's.
 constexpr auto Modes = std::to_array({ ExecutionMode::Production, ExecutionMode::Deterministic });
@@ -85,67 +138,33 @@ constexpr auto Modes = std::to_array({ ExecutionMode::Production, ExecutionMode:
     return std::filesystem::path { ISOLINE_SOURCE_DIR };
 }
 
-/// The text of @p path, read whole; empty where it cannot be read.
-[[nodiscard]] std::string readText(std::filesystem::path const& path)
+/// Every binary of the corpus (GoldenMatrix.hpp): the spec binaries, then the benchmark guests.
+[[nodiscard]] std::vector<CorpusBinary> specBinaries()
 {
-    return core::platform::NativeFileSystem::instance().readFile(path).value_or(std::string {});
+    return isoline::goldens::corpusBinaries(sourceDirectory());
 }
 
-/// One spec binary: where it is, relative to tests/spec with '/' separators, and what it holds.
-struct SpecBinary
-{
-    std::string name;             ///< Its path under tests/spec.
-    std::vector<std::byte> bytes; ///< Its bytes.
-};
-
-/// Every committed spec binary, in name order.
-[[nodiscard]] std::vector<SpecBinary> specBinaries()
-{
-    auto const root = sourceDirectory() / "tests" / "spec";
-    auto binaries = std::vector<SpecBinary> {};
-    for (auto const& entry: std::filesystem::recursive_directory_iterator { root })
-    {
-        if (!entry.is_regular_file() || entry.path().extension() != ".wasm")
-            continue;
-        auto const text = readText(entry.path());
-        auto bytes = std::vector<std::byte>(text.size());
-        std::ranges::transform(text, bytes.begin(), [](char const c) { return static_cast<std::byte>(c); });
-        binaries.push_back(SpecBinary { .name = entry.path().lexically_relative(root).generic_string(),
-                                        .bytes = std::move(bytes) });
-    }
-    std::ranges::sort(binaries, {}, &SpecBinary::name);
-    return binaries;
-}
-
-/// The digest line of @p bytes compiled for arm64 under @p abi: `<code> <metadata>`, the SHA-256 of its
-/// CompiledCode's code digests and that of its metadata digests (compiler::testing::digestsOf()), each in
-/// Modes' order, compiled for @p features, or `refused <code>` where the compiler refuses it (a deferred
-/// feature); none for a binary that does not validate, which no row compiles.
+/// The digest line of @p bytes compiled for arm64 under @p abi and @p golden: `<code> <metadata>`, the
+/// SHA-256 of its CompiledCode's code digests and that of its metadata digests
+/// (compiler::testing::digestsOf()), each in Modes' order, compiled for @p features, or `refused <code>`
+/// where the compiler refuses it (a deferred feature); none for a binary that does not validate, which no row
+/// compiles.
 [[nodiscard]] std::optional<std::string> digestLineOf(
     std::span<std::byte const> bytes,
     OperatingSystemAbi abi,
+    GoldenConfig const& golden = BaselineConfig,
     isoline::FeatureSet features = isoline::compiler::compiledFeatures(),
     isoline::compiler::testing::ExceptionRecords records = isoline::compiler::testing::ExceptionRecords::Kept)
 {
-    auto const module = isoline::validate::ValidatedModule::load(
-        bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    auto const module = isoline::goldens::loadForGolden(bytes);
     if (!module)
         return std::nullopt;
     auto codeHasher = core::Sha256 {};
     auto metadataHasher = core::Sha256 {};
     for (auto const mode: Modes)
     {
-        auto const config = isoline::compiler::CompileConfig {
-            isoline::compiler::machine::TargetDescription {
-                .architecture = isoline::compiler::machine::Architecture::Arm64, .abi = abi, .features = {} },
-            mode,
-            isoline::compiler::SpectreGuard::Enabled,
-            isoline::compiler::CompileLimits {},
-            isoline::compiler::BoundsMode::Explicit,
-            isoline::runtime::MemoryLayout {},
-            isoline::compiler::ObserverPolls::Omitted,
-            features
-        };
+        auto const config = isoline::goldens::compileConfigOf(
+            isoline::compiler::machine::Architecture::Arm64, abi, mode, golden, features);
         auto const target = isoline::compiler::arm64::Arm64Target::create(config.target);
         REQUIRE(target.has_value());
         auto arena =
@@ -167,17 +186,18 @@ struct SpecBinary
                        isoline::compiler::testing::hexOf(metadataHasher.finish()));
 }
 
-/// The golden text of @p binaries under @p abi: one `<digest line>  <name>` line per binary that validates.
-/// Each binary is compiled for @p features: compiledFeatures() for the goldens (the default).
+/// The golden text of @p binaries under @p abi and @p golden: one `<digest line>  <name>` line per binary
+/// that validates. Each binary is compiled for @p features: compiledFeatures() for the goldens (the default).
 [[nodiscard]] std::string goldenTextOf(
-    std::span<SpecBinary const> binaries,
+    std::span<CorpusBinary const> binaries,
     OperatingSystemAbi abi,
+    GoldenConfig const& golden = BaselineConfig,
     isoline::FeatureSet features = isoline::compiler::compiledFeatures(),
     isoline::compiler::testing::ExceptionRecords records = isoline::compiler::testing::ExceptionRecords::Kept)
 {
     auto text = std::string {};
     for (auto const& binary: binaries)
-        if (auto const line = digestLineOf(binary.bytes, abi, features, records))
+        if (auto const line = digestLineOf(binary.bytes, abi, golden, features, records))
             std::format_to(std::back_inserter(text), "{}  {}\n", *line, binary.name);
     return text;
 }
@@ -373,7 +393,7 @@ TEST_CASE("CrossHost.arm64CodeIsIdenticalOnEveryHost")
     REQUIRE(binaries.size() > 1'000);
     for (auto const& row: rowsOfThisEntry())
     {
-        auto const text = goldenTextOf(binaries, row.abi);
+        auto const text = goldenTextOf(binaries, row.abi, row.config);
         if (writesGoldens())
         {
             // The regeneration's report: what changed against the golden it replaces.
@@ -397,8 +417,9 @@ TEST_CASE("CrossHost.abiRowsDiffer")
     // goldens, and two of different rows differ in every function's code (the entry's pad, the signed return)
     // or in the table after it.
     auto const binaries = specBinaries();
-    for (auto const& left: GoldenRows)
-        for (auto const& right: GoldenRows)
+    auto const rows = abiRows();
+    for (auto const& left: rows)
+        for (auto const& right: rows)
         {
             if (left.abi >= right.abi)
                 continue;
@@ -418,7 +439,7 @@ TEST_CASE("CrossHost.abiRowsDiffer")
             REQUIRE_FALSE(leftText.empty());
             CHECK((leftText == rightText) == sameRow);
             // The goldens' claim, computed here: on a binary that compiles, the rows decide equality.
-            auto const compiles = std::ranges::find_if(binaries, [&](SpecBinary const& binary) {
+            auto const compiles = std::ranges::find_if(binaries, [&](CorpusBinary const& binary) {
                 auto const line = digestLineOf(binary.bytes, left.abi);
                 return line.has_value() && !line->starts_with("refused");
             });
@@ -427,7 +448,7 @@ TEST_CASE("CrossHost.abiRowsDiffer")
                   == sameRow);
         }
     // Linux's row signs and pads, Apple's does neither.
-    CHECK(readText(goldenPathOf(GoldenRows[0])) != readText(goldenPathOf(GoldenRows[1])));
+    CHECK(readText(goldenPathOf(rows[0])) != readText(goldenPathOf(rows[1])));
 }
 
 TEST_CASE("CrossHost.compilingUnderAHostileFloatEnvironment")
@@ -437,11 +458,11 @@ TEST_CASE("CrossHost.compilingUnderAHostileFloatEnvironment")
     // sixteenth binary's lines equal the golden's.
     constexpr auto Stride = std::size_t { 16 };
     auto const binaries = specBinaries();
-    auto sampled = std::vector<SpecBinary> {};
+    auto sampled = std::vector<CorpusBinary> {};
     for (auto const index: std::views::iota(std::size_t { 0 }, binaries.size()))
         if (index % Stride == 0)
             sampled.push_back(binaries[index]);
-    for (auto const& row: GoldenRows)
+    for (auto const& row: abiRows())
     {
         auto golden = std::vector<std::string_view> {};
         auto const goldenText = readText(goldenPathOf(row));
@@ -466,20 +487,56 @@ TEST_CASE("CrossHost.compilingUnderAHostileFloatEnvironment")
 
 TEST_CASE("CrossHost.everyGoldenHasAnEntry")
 {
-    // CMake's isolineCrossHostRows (ISOLINE_CROSSHOST_ENTRIES, the row names joined by commas) gives every
-    // golden a ctest entry of its own: a row added here without one would never be checked.
+    // CMake's isolineCrossHostRows and isolineCrossHostMatrixRows (ISOLINE_CROSSHOST_ENTRIES, the row names
+    // of both lanes joined by commas, the quick lane's first) give every golden a ctest entry of its own: a
+    // row added here without one would never be checked.
     auto const entries = core::LiveEnvironment {}.get("ISOLINE_CROSSHOST_ENTRIES");
     if (!entries)
         SKIP("not run by ctest");
     auto expected = std::string {};
+    for (auto const lane: { GoldenLane::Quick, GoldenLane::Matrix })
+        for (auto const& row: GoldenRows)
+        {
+            if (row.lane != lane)
+                continue;
+            auto name = row.file;
+            name.remove_prefix(std::string_view { "arm64-" }.size());
+            name.remove_suffix(std::string_view { ".sha256" }.size());
+            std::format_to(std::back_inserter(expected), "{}{}", expected.empty() ? "" : ",", name);
+        }
+    CHECK(*entries == expected);
+}
+
+TEST_CASE("CrossHost.arm64EverySelectionRowIsInAGolden")
+{
+    // Every row of arm64's selection table applies under some golden's CPU features: a row that needs a
+    // feature no golden turns on would change its code unseen (#534).
+    for (auto const& selection: isoline::compiler::arm64::SelectionTable)
+    {
+        INFO(selection.name);
+        CHECK(std::ranges::any_of(GoldenRows, [&](GoldenRow const& row) {
+            return row.config.cpu.containsAll(selection.requirement);
+        }));
+    }
+}
+
+TEST_CASE("CrossHost.arm64GoldensAreConsistent")
+{
+    // Every golden's features are arm64's, so its target is created as configured; no two goldens compile
+    // alike; and the quick lane's are the OS ABI rows of the baseline.
     for (auto const& row: GoldenRows)
     {
-        auto name = row.file;
-        name.remove_prefix(std::string_view { "arm64-" }.size());
-        name.remove_suffix(std::string_view { ".sha256" }.size());
-        std::format_to(std::back_inserter(expected), "{}{}", expected.empty() ? "" : ",", name);
+        INFO(row.file);
+        CHECK(isoline::compiler::machine::extendsOnly(row.config.cpu,
+                                                      isoline::compiler::machine::Architecture::Arm64));
+        CHECK(isoline::compiler::machine::missingImplications(row.config.cpu)
+              == isoline::compiler::machine::CpuFeatures {});
+        CHECK((row.lane == GoldenLane::Quick) == (row.config == BaselineConfig));
+        CHECK(std::ranges::count_if(
+                  GoldenRows,
+                  [&](GoldenRow const& other) { return other.abi == row.abi && other.config == row.config; })
+              == 1);
     }
-    CHECK(*entries == expected);
 }
 
 TEST_CASE("CrossHost.regenerationReportsWhichPartChanged")
@@ -523,6 +580,7 @@ TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAllOnArm64")
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
     auto const text = goldenTextOf(binaries,
                                    OperatingSystemAbi::SystemV,
+                                   BaselineConfig,
                                    isoline::compiler::plannedFeatures(),
                                    isoline::compiler::testing::ExceptionRecords::Kept);
     auto const golden = readText(sourceDirectory() / "tests" / "determinism" / "arm64-linux.sha256");
