@@ -68,8 +68,9 @@ enum class TickOutcome : uint8_t
 /// How Scheduler::runUntil() ended.
 enum class RunOutcome : uint8_t
 {
-    Idle, ///< No thread is ready nor a host completion outstanding, and what it waited for does not hold.
-    Done, ///< What it waited for holds.
+    Idle,     ///< No thread is ready nor a host completion outstanding, and what it waited for does not hold.
+    Done,     ///< What it waited for holds.
+    TimedOut, ///< Its deadline passed while it awaited the host, and what it waited for does not hold.
 };
 
 namespace testing
@@ -305,6 +306,16 @@ class Scheduler
     /// @param done What to run until.
     /// @return Done or Idle; or a thread's or a completion's error, or Interrupted.
     [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done);
+
+    /// runUntil(), giving up at @p deadline: its waits for the host end no later than it, and once it passed
+    /// while the loop awaits the host, the loop returns TimedOut instead of parking. What is posted or ready
+    /// still runs first, so a deadline already passed runs what it can without waiting.
+    /// @param done What to run until.
+    /// @param deadline When to give up, on the clock of the completions' waits (IHostCompletions::now());
+    ///        MonotonicForever never passes.
+    /// @return Done, Idle or TimedOut; or a thread's or a completion's error, or Interrupted.
+    [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done,
+                                                                isoline::runtime::MonotonicTime deadline);
 
     /// Resumes the ready threads of @p instance until @p done holds: a synchronous wait that may not run
     /// another instance's threads, wherever its caller is (D10), and a call's loop nested under host code

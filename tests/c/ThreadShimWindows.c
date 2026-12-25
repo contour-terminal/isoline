@@ -97,3 +97,13 @@ void c_test_watchdog_stop(void)
     CloseHandle(c_test_watchdog_thread);
     CloseHandle(c_test_watchdog_event);
 }
+
+void c_test_counter_increment(long* counter)
+{
+    InterlockedIncrement((LONG volatile*) counter);
+}
+
+long c_test_counter_load(long* counter)
+{
+    return InterlockedCompareExchange((LONG volatile*) counter, 0, 0);
+}

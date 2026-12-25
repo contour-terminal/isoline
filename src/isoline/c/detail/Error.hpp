@@ -43,18 +43,29 @@ struct ImportIndex
     bool operator==(ImportIndex const&) const = default;
 };
 
+/// Where in a text an error was found (isoline_error_source_position()): a WIT error's place in the host's
+/// text.
+struct SourcePosition
+{
+    uint32_t line = 1;   ///< The line, counted from 1.
+    uint32_t column = 1; ///< The byte in the line, counted from 1.
+    /// Equal when they name the same place.
+    bool operator==(SourcePosition const&) const = default;
+};
+
 /// What an error carries beyond its code, detail and message, for the getters that read it
 /// (isoline_error_limit, isoline_error_refusal, isoline_error_import_index, isoline_error_trap,
 /// isoline_error_feature): the limit exceeded, the refusal of an allocation or a growth, the import it is
-/// reported at, the trap code a call ended with, the proposal it names, or the trap object an error of code
-/// CALL holds for a caller that took no trap; or nothing.
+/// reported at, the trap code a call ended with, the proposal it names, the trap object an error of code
+/// CALL holds for a caller that took no trap, or where in a text it was found; or nothing.
 using ErrorDetail = std::variant<std::monostate,
                                  runtime::Limit,
                                  runtime::Refusal,
                                  ImportIndex,
                                  runtime::Trap,
                                  Feature,
-                                 std::shared_ptr<wasm_trap_t const>>;
+                                 std::shared_ptr<wasm_trap_t const>,
+                                 SourcePosition>;
 
 /// The most bytes an error's message holds, its terminator not counted.
 inline constexpr auto MaxMessageBytes = std::size_t { 4096 };

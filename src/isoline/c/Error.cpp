@@ -211,3 +211,17 @@ isoline_error_t const* ISOLINE_CALL isoline_error_cause(isoline_error_t const* e
 {
     return error == nullptr ? nullptr : error->cause.get();
 }
+
+bool ISOLINE_CALL isoline_error_source_position(isoline_error_t const* error,
+                                                uint32_t* outLine,
+                                                uint32_t* outColumn) noexcept
+{
+    if (error == nullptr || outLine == nullptr || outColumn == nullptr)
+        return false;
+    auto const* const position = std::get_if<isoline::c::detail::SourcePosition>(&error->extra);
+    if (position == nullptr)
+        return false;
+    *outLine = position->line;
+    *outColumn = position->column;
+    return true;
+}

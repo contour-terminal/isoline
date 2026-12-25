@@ -48,6 +48,8 @@ SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
 SWITCH_SITES = {
     "api/Store.cpp": {"resumeFiber"},
     "c/detail/SynchronousDrive.cpp": {"runOne", "startTask"},
+    "c/Wasi.cpp": {"runParked"},
+    "wasi/BlockingExecutor.cpp": {"runInline"},
     "component/runtime/AsyncBuiltins.cpp": {"threadSwitch"},
     "component/runtime/Calls.cpp": {"liftCall", "requestCancellation"},
     "component/runtime/Scheduler.cpp": {"resumeWith"},

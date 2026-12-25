@@ -1777,3 +1777,41 @@ TEST_CASE("Values.streamAndFutureEnds")
     CHECK(equal(values.root(1), build(types, { stream, future }, steps(0xffff'fffe)).root(1)));
     CHECK_FALSE(equal(values.root(1), build(types, { stream, future }, steps(1)).root(1)));
 }
+
+TEST_CASE("Values.positionsWalkWithoutViews")
+{
+    // record { a: list<u8>, b: tuple<u32, string> }: a walk holding positions alone reaches every value, the
+    // packed elements of a list of scalars included, and refuses positions the values do not hold.
+    auto types = Types {};
+    auto const bytesList = types.list(types.primitive(ValueKind::U8));
+    auto const pair = types.tuple({ types.primitive(ValueKind::U32), types.primitive(ValueKind::String) });
+    auto const record = types.record({ "a", "b" }, { bytesList, pair });
+    auto const values = build(types, { record }, [](ValueBuilder& builder) {
+        builder.begin(2).begin(3).scalar(7).scalar(8).scalar(9).end();
+        builder.begin(2).scalar(42).string("x").end().end();
+    });
+    auto const root = values.root(0);
+    CHECK(values.at(root.position())->position() == root.position());
+    auto const list = *root.children().begin();
+    auto const tuple = values.nextChild(root, list);
+    REQUIRE(tuple.has_value());
+    CHECK(tuple->kind() == ValueKind::Tuple);
+    CHECK_FALSE(values.nextChild(root, *tuple).has_value());
+    // The packed elements, by position.
+    auto element = values.at({ .node = list.position().node, .element = 1 });
+    REQUIRE(element.has_value());
+    CHECK(element->scalarBits() == 7);
+    element = values.nextChild(list, *element);
+    REQUIRE(element.has_value());
+    CHECK(element->scalarBits() == 8);
+    element = values.nextChild(list, *element);
+    REQUIRE(element.has_value());
+    CHECK(element->scalarBits() == 9);
+    CHECK_FALSE(values.nextChild(list, *element).has_value());
+    // Positions the values do not hold.
+    CHECK_FALSE(values.at({ .node = list.position().node, .element = 4 }).has_value());
+    CHECK_FALSE(values.at({ .node = root.position().node, .element = 1 }).has_value());
+    CHECK_FALSE(values.at({ .node = static_cast<uint32_t>(values.nodeCount()), .element = 0 }).has_value());
+    // A child of another parent is not its sibling's.
+    CHECK_FALSE(values.nextChild(*tuple, list).has_value());
+}

@@ -8,11 +8,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <print>
 #include <random>
 #include <span>
@@ -21,8 +23,10 @@
 #include <system_error>
 #include <thread>
 
+#include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/PreconditionRows.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 
 namespace
 {
@@ -528,6 +532,237 @@ auto keyedEngine() -> isoline_error_code_t
                : ISOLINE_ERROR_INVALID_ARGUMENT;
 }
 
+/// A component's size past the component byte cap, over a buffer of one byte: refused before a byte is read.
+auto componentTooLarge() -> isoline_error_code_t
+{
+    static constexpr auto One = std::to_array<uint8_t>({ 0 });
+    auto* const engine = wasm_engine_new();
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    auto const code =
+        codeOf(isoline_component_new(engine, nullptr, One.data(), std::size_t { 3 } << 30U, &component));
+    isoline_component_delete(component);
+    wasm_engine_delete(engine);
+    return code;
+}
+
+/// A component that decodes and is invalid: it exports a function it does not have.
+auto invalidComponent() -> isoline_error_code_t
+{
+    static constexpr auto Bytes = std::to_array<uint8_t>({
+        0x00,
+        0x61,
+        0x73,
+        0x6d,
+        0x0d,
+        0x00,
+        0x01,
+        0x00, // the preamble
+        0x0b,
+        0x07,
+        0x01,
+        0x00,
+        0x01,
+        0x66,
+        0x01,
+        0x00,
+        0x00, // (export "f" (func 0))
+    });
+    auto* const engine = wasm_engine_new();
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    auto const code = codeOf(isoline_component_new(engine, nullptr, Bytes.data(), Bytes.size(), &component));
+    isoline_component_delete(component);
+    wasm_engine_delete(engine);
+    return code;
+}
+
+/// A u32's component values, and a builder of one spent by its finish.
+struct ComponentValueRig
+{
+    isoline::component::types::TypeArena arena { isoline::component::ComponentLimits {} };
+    std::unique_ptr<isoline_component_value_builder_t> builder;
+    isoline_component_values_t* values = nullptr;
+
+    ComponentValueRig()
+    {
+        auto const roots = std::to_array({ arena.primitive(isoline::component::types::ValueKind::U32) });
+        builder = isoline::c::detail::newValueBuilder(
+            nullptr,
+            arena,
+            roots,
+            std::make_shared<isoline::component::canonical::LiveBytesBudget>(1U << 20U),
+            0);
+        isoline_error_delete(isoline_component_value_builder_scalar(builder.get(), 7));
+        isoline_error_delete(isoline_component_value_builder_finish(builder.get(), &values));
+    }
+    ComponentValueRig(ComponentValueRig const&) = delete;
+    ComponentValueRig(ComponentValueRig&&) = delete;
+    ComponentValueRig& operator=(ComponentValueRig const&) = delete;
+    ComponentValueRig& operator=(ComponentValueRig&&) = delete;
+    ~ComponentValueRig() { isoline_component_values_delete(values); }
+};
+
+/// Every step of a spent builder: INVALID_ARGUMENT, each, never the builder's precondition.
+auto spentValueBuilder() -> isoline_error_code_t
+{
+    auto const rig = ComponentValueRig {};
+    auto* const builder = rig.builder.get();
+    auto* again = static_cast<isoline_component_values_t*>(nullptr);
+    auto const codes =
+        std::to_array({ codeOf(isoline_component_value_builder_scalar(builder, 1)),
+                        codeOf(isoline_component_value_builder_string(builder, "x", 1)),
+                        codeOf(isoline_component_value_builder_begin(builder, 1)),
+                        codeOf(isoline_component_value_builder_end(builder)),
+                        codeOf(isoline_component_value_builder_resource(builder, 0, 0)),
+                        codeOf(isoline_component_value_builder_stream(
+                            builder,
+                            [](void*,
+                               isoline_stream_destination_t*,
+                               isoline_stream_finish_t,
+                               isoline_stream_waker_t const*,
+                               isoline_stream_progress_t*) -> isoline_error_t* { return nullptr; },
+                            nullptr,
+                            nullptr)),
+                        codeOf(isoline_component_value_builder_finish(builder, &again)) });
+    return std::ranges::all_of(codes, [](auto code) { return code == ISOLINE_ERROR_INVALID_ARGUMENT; })
+               ? ISOLINE_ERROR_INVALID_ARGUMENT
+               : 0;
+}
+
+/// A root past the values.
+auto valueRootPastEnd() -> isoline_error_code_t
+{
+    auto const rig = ComponentValueRig {};
+    auto root = isoline_component_value_t {};
+    return codeOf(isoline_component_values_root(rig.values, 1, &root));
+}
+
+/// A u32 read as a string and as a handle: INVALID_ARGUMENT, each; every other reader of another kind reads
+/// 0.
+auto componentValueOfAnotherKind() -> isoline_error_code_t
+{
+    auto const rig = ComponentValueRig {};
+    auto const root = isoline_component_value_t {};
+    auto text = wasm_byte_vec_t {};
+    auto type = uint32_t { 0 };
+    auto representation = uint64_t { 0 };
+    auto const string = codeOf(isoline_component_value_string_utf8(rig.values, root, &text));
+    auto const handle = codeOf(isoline_component_value_resource(rig.values, root, &type, &representation));
+    auto const stream = codeOf(isoline_component_value_stream_consume(
+        rig.values,
+        root,
+        [](void*,
+           isoline_stream_source_t*,
+           isoline_stream_finish_t,
+           isoline_stream_waker_t const*,
+           isoline_stream_progress_t*) -> isoline_error_t* { return nullptr; },
+        nullptr,
+        nullptr));
+    auto const zeros = isoline_component_value_case_index(rig.values, root) == 0
+                       && isoline_component_value_flag_bits(rig.values, root) == 0;
+    return string == ISOLINE_ERROR_INVALID_ARGUMENT && handle == string && stream == string && zeros ? string
+                                                                                                     : 0;
+}
+
+/// A component store whose caps refuse every thread it would make: refused before the store is made.
+auto componentStoreLimits() -> isoline_error_code_t
+{
+    auto* const engine = wasm_engine_new();
+    auto* options = static_cast<isoline_component_store_options_t*>(nullptr);
+    isoline_error_delete(isoline_component_store_options_new(&options));
+    isoline_error_delete(
+        isoline_component_store_options_set_limit(options, ISOLINE_COMPONENT_LIMIT_THREADS, 0));
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    auto const code = codeOf(isoline_component_store_new(engine, options, &store));
+    isoline_component_store_delete(store);
+    isoline_component_store_options_delete(options);
+    wasm_engine_delete(engine);
+    return code;
+}
+
+/// The host's WIT and a component that re-exports its asynchronous `slow`.
+constexpr auto AsyncHostWit =
+    std::string_view { "package local:host;\ninterface api {\n  slow: async func();\n}\n" };
+constexpr auto UsesAsyncHost = std::string_view { R"((component
+  (import "local:host/api" (instance $api (export "slow" (func async))))
+  (alias export $api "slow" (func $slow))
+  (export "slow" (func $slow))
+))" };
+
+/// What the misuses of one host completion answered, inside its start.
+struct CompletionMisuses
+{
+    std::array<isoline_error_code_t, 4> codes {}; ///< Each misuse's code.
+};
+
+void ISOLINE_CALL misuseCompletion(void* context,
+                                   isoline_component_caller_t* /*caller*/,
+                                   isoline_component_values_t const* /*arguments*/,
+                                   isoline_host_completion_t* completion)
+{
+    auto& misuses = *static_cast<CompletionMisuses*>(context);
+    auto const noCancel = [](void*, isoline_host_completion_t*) {
+    };
+    misuses.codes[0] = codeOf(isoline_host_completion_cancelled(completion));
+    isoline_error_delete(isoline_host_completion_on_cancel(completion, noCancel, nullptr, nullptr));
+    misuses.codes[1] = codeOf(isoline_host_completion_on_cancel(completion, noCancel, nullptr, nullptr));
+    isoline_error_delete(isoline_host_completion_fail(completion, 1));
+    misuses.codes[2] = codeOf(isoline_host_completion_fail(completion, 2));
+    misuses.codes[3] = codeOf(isoline_host_completion_resolve(
+        completion,
+        [](void*, isoline_component_value_builder_t*) { return static_cast<isoline_error_t*>(nullptr); },
+        nullptr,
+        nullptr));
+    isoline_host_completion_release(completion);
+}
+
+/// A host completion settled twice, cancelled unasked, and given a second cancel callback: INVALID_ARGUMENT,
+/// each, never the C++ completion's precondition.
+auto hostCompletionMisused() -> isoline_error_code_t
+{
+    auto misuses = CompletionMisuses {};
+    auto* const engine = wasm_engine_new();
+    auto const bytes = isoline::component::runtime::testing::componentOfText(UsesAsyncHost);
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    isoline_error_delete(isoline_component_new(
+        engine, nullptr, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component));
+    auto* host = static_cast<isoline_component_interface_t*>(nullptr);
+    isoline_error_delete(isoline_component_interface_new(
+        AsyncHostWit.data(), AsyncHostWit.size(), "local:host/api", 14, &host));
+    isoline_error_delete(
+        isoline_component_interface_bind_async_func(host, "slow", 4, misuseCompletion, &misuses, nullptr));
+    auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
+    isoline_error_delete(isoline_component_linker_new(nullptr, &linker));
+    isoline_error_delete(isoline_component_linker_define_interface(linker, host));
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    isoline_error_delete(isoline_component_store_new(engine, nullptr, &store));
+    auto* instance = static_cast<isoline_component_instance_t*>(nullptr);
+    isoline_error_delete(isoline_component_instantiate(store, component, linker, &instance));
+    auto* slow = static_cast<isoline_component_func_t*>(nullptr);
+    isoline_error_delete(isoline_component_instance_func(instance, "slow", 4, &slow));
+    auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
+    isoline_error_delete(isoline_component_func_arguments(slow, &builder));
+    auto* arguments = static_cast<isoline_component_values_t*>(nullptr);
+    isoline_error_delete(isoline_component_value_builder_finish(builder, &arguments));
+    auto* call = static_cast<isoline_call_t*>(nullptr);
+    auto* trap = static_cast<wasm_trap_t*>(nullptr);
+    isoline_error_delete(isoline_component_func_call_async(slow, arguments, &call, &trap));
+    wasm_trap_delete(trap);
+    isoline_call_delete(call);
+    isoline_component_values_delete(arguments);
+    isoline_component_value_builder_delete(builder);
+    isoline_component_func_delete(slow);
+    isoline_component_instance_delete(instance);
+    isoline_component_store_delete(store);
+    isoline_component_linker_delete(linker);
+    isoline_component_interface_delete(host);
+    isoline_component_delete(component);
+    wasm_engine_delete(engine);
+    return std::ranges::all_of(misuses.codes,
+                               [](auto code) { return code == ISOLINE_ERROR_INVALID_ARGUMENT; })
+               ? ISOLINE_ERROR_INVALID_ARGUMENT
+               : 0;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
 /// Each row's scenario, by site: what the C API answers the input that would violate the site's
@@ -561,6 +796,23 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "core::fs::makeNativeDescriptorFileSystem", &cacheOrderings },
         { "isoline::cache::Cache::lookup", &cacheOrderings },
         { "isoline::cache::Cache::store", &cacheOrderings },
+        { "isoline::component::api::Component::load", &componentTooLarge },
+        { "isoline::component::validate::specMessage", &invalidComponent },
+        { "isoline::component::canonical::ValueBuilder::scalar", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::string", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::begin", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::end", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::resource", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::finish", &spentValueBuilder },
+        { "isoline::component::canonical::Values::root", &valueRootPastEnd },
+        { "isoline::component::canonical::ValueView::string", &componentValueOfAnotherKind },
+        { "isoline::component::canonical::ValueView::resource", &componentValueOfAnotherKind },
+        { "isoline::component::canonical::ValueView::endValue", &componentValueOfAnotherKind },
+        { "isoline::component::canonical::ValueBuilder::endValue", &spentValueBuilder },
+        { "isoline::component::api::ComponentStore::ComponentStore", &componentStoreLimits },
+        { "isoline::component::runtime::HostSettlement::settle", &hostCompletionMisused },
+        { "isoline::component::runtime::HostSettlement::settleCancelled", &hostCompletionMisused },
+        { "isoline::component::runtime::HostSettlement::onCancel", &hostCompletionMisused },
     };
     for (auto const& row: PreconditionRows)
     {

@@ -957,6 +957,11 @@ std::expected<void, CallError> StoreCompletions::wait(SuspendedWaits const& susp
     return {};
 }
 
+isoline::runtime::MonotonicTime StoreCompletions::now() const noexcept
+{
+    return _store->loopWaitEnvironment().clock().now();
+}
+
 void StoreCompletions::wake() noexcept
 {
     _store->completions().wake();
@@ -996,7 +1001,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                    _limits.fiberHostReserveBytes },
     _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
     _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey(), _pendingTrap },
-    _completions { CompletionQueue::create(_liveBytes) },
+    _completions { CompletionQueue::create(_liveBytes, config.waker) },
     _hostCalls { *_completions },
     _hostCompletions { *this, isoline::api::ComponentRuntimeAccess::executionContextKey() },
     _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
