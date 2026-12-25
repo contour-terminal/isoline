@@ -2517,10 +2517,13 @@ namespace
                    && guardedAddressOf(operandsOf(index)[0]).has_value();
         }
 
-        /// What holds of the instruction at @p index, its operands in @p registers, as its row's steps test
-        /// it: read once, before the first step, so that a step's write does not change what a later one
-        /// tests.
-        [[nodiscard]] machine::Facts factsOf(uint32_t index, std::span<VirtualRegister const> registers) const
+        /// What holds of the instruction at @p index, its operands in @p registers of which its row reads
+        /// @p read (bit k for operand k; an operand it does not read has no register), as its row's steps
+        /// test it: read once, before the first step, so that a step's write does not change what a later
+        /// one tests.
+        [[nodiscard]] machine::Facts factsOf(uint32_t index,
+                                             uint8_t read,
+                                             std::span<VirtualRegister const> registers) const
         {
             using machine::Fact;
             auto const& instruction = _function.instruction(index);
@@ -2536,7 +2539,7 @@ namespace
                 facts = facts.with(Fact::AddressFolded);
             else if (!registers.empty()
                      && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
-                     && _writer.highHalfOf(registers[0]) == HighHalf::Zero)
+                     && operandHighHalfIsZero(_writer, read, registers))
                 facts = facts.with(Fact::HighHalfZero);
             if (instruction.type == Type::F32 || instruction.type == Type::F64)
                 facts = facts.with(Fact::ResultIsFloat);
@@ -2744,7 +2747,7 @@ namespace
             // A memory check's bound - span, where the bound's definition made it (BoundLess).
             auto const isMemoryCheck =
                 std::ranges::contains(MemoryCheckOperations, _function.instruction(index).operation);
-            auto facts = factsOf(index, used);
+            auto facts = factsOf(index, static_cast<uint8_t>(read), used);
             if (constant && fitsByte(*constant))
                 facts = facts.with(machine::Fact::ImmediateEncodes);
             if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))

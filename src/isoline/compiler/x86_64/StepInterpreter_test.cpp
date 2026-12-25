@@ -2077,6 +2077,24 @@ TEST_CASE("X86_64Steps.trapConditionIsReadAsEveryConditionOperandIs")
     CHECK(operands[0] == isoline::compiler::x86_64::conditionOperand(ConditionCode::Below));
 }
 
+TEST_CASE("X86_64Steps.highHalfZeroIsOnlyOfAnOperandTheRowReads")
+{
+    // An operand the row does not read has no register (the selector leaves it a default one): its high
+    // half is no fact, even where the register that default names has a zero high half.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const writer = isoline::compiler::x86_64::Writer { function, block };
+    auto const zeroed = writer.general();
+    writer.zeroThroughout(zeroed);
+    auto const registers = std::array { zeroed, writer.general() };
+    using isoline::compiler::x86_64::operandHighHalfIsZero;
+    CHECK(operandHighHalfIsZero(writer, 0b01, registers));
+    CHECK(operandHighHalfIsZero(writer, 0b11, registers));
+    CHECK_FALSE(operandHighHalfIsZero(writer, 0b10, registers));
+    CHECK_FALSE(operandHighHalfIsZero(writer, 0b00, registers));
+}
+
 TEST_CASE("X86_64Steps.i8x16NeSequencesHaveItsMeaning")
 {
     // i8x16.ne's three x86-64 sequences, legacy SSE, VEX and AVX-512, each step's instruction meaning run in
