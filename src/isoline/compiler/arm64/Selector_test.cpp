@@ -468,7 +468,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CanonicalizeNan: return { { "FcmpS", "FcmpD" }, { "FcselS", "FcselD" } };
         case EmitterKind::SwappedBinary:
         case EmitterKind::ByLaneZero: return { { form } };
-        case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
         case EmitterKind::Steps: {
             // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
             // site's or a pseudo's name; a Bind and a Derive leave nothing. A comparison's cset is the
@@ -696,7 +695,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitter.form == Mnemonic::Brk ? emitters::steps(static_cast<StepRowId>(emitter.parameter))
                                                  : emitters::steps(static_cast<StepRowId>(emitter.parameter),
                                                                    emitter.form,
-                                                                   emitter.alternate);
+                                                                   emitter.alternate,
+                                                                   emitter.lanes);
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
@@ -710,8 +710,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         case EmitterKind::FloatCompare:
             return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);
-        case EmitterKind::VectorShiftImmediate:
-            return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
         default: return emitters::of(emitter.kind, emitter.form);
     }
 }

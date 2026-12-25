@@ -79,6 +79,9 @@ enum class ImmediateTransform : uint8_t
     /// Immediate `a` as it is, a runtime::TrapCode the instruction carries: a Trap step whose second operand
     /// it is takes its code from it rather than from its own `trap` (carriesItsTrapCode()).
     TrapCode,
+    /// Operand `a`'s constant modulo the selection row's lane bits (StepInputs::laneBits, emitters::steps()'s
+    /// `lanes`), which the interpreter passes as the width: a vector shift's count, as Wasm takes it.
+    LaneAmount,
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -314,7 +317,8 @@ enum class ImmediateSource : uint8_t
         case ImmediateTransform::AsIs: return static_cast<int64_t>(value);
         case ImmediateTransform::Constant:
         case ImmediateTransform::MaskedToWidth: return static_cast<int64_t>(value & mask);
-        case ImmediateTransform::AmountRight: return static_cast<int64_t>(amount);
+        case ImmediateTransform::AmountRight:
+        case ImmediateTransform::LaneAmount: return static_cast<int64_t>(amount);
         case ImmediateTransform::AmountLeft: return static_cast<int64_t>((bits - amount) % bits);
         case ImmediateTransform::ShiftLeftTopBit: return static_cast<int64_t>(bits - 1 - amount);
         case ImmediateTransform::DivisionShift:
@@ -381,7 +385,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::AddressFolded,
                                                        machine::Fact::EndIsAWordAdd,
                                                        machine::Fact::SpanEncodes,
-                                                       machine::Fact::IndexWidened };
+                                                       machine::Fact::IndexWidened,
+                                                       machine::Fact::CountIsZero };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().

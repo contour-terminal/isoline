@@ -607,3 +607,10 @@ ISOLINE_ARM64_STEP_ROW(I64PopcntCssc, instruction(CntX, { def(Result), use(Opera
 ISOLINE_ARM64_STEP_ROW(Unary, rowForm({ def(Result), use(Operand0) }))
 ISOLINE_ARM64_STEP_ROW(Binary, rowForm({ def(Result), use(Operand0), use(Operand1) }))
 ISOLINE_ARM64_STEP_ROW(SwappedBinary, rowForm({ def(Result), use(Operand1), use(Operand0) }))
+
+// ShiftImmediate: a vector shift by a constant count (RhsShiftImmediate), the row form (shl, sshr or ushr) by the
+// count modulo the lane's bits, which the selection row names (steps(row, form, alternate, lanes)); a count of 0
+// the row alternate, shl #0 (a copy), as sshr and ushr encode 1 … the lane's bits alone.
+ISOLINE_ARM64_STEP_ROW(ShiftImmediate,
+    rowForm({ def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::LaneAmount) }).unless(CountIsZero),
+    rowAlternate({ def(Result), use(Operand0), imm(0) }).when(CountIsZero))

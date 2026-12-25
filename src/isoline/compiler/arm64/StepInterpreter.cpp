@@ -182,8 +182,11 @@ namespace
                                                                                   values[operand.a],
                                                                                   _bits) };
                     }
+                    // A lane amount is masked to the selection row's lane bits, every other to the width.
+                    auto const bits =
+                        transform == ImmediateTransform::LaneAmount ? uint64_t { _inputs.laneBits } : _bits;
                     return machine::Immediate { .value = transformedImmediate(
-                                                    transform, values[operand.a], _bits) };
+                                                    transform, values[operand.a], bits) };
                 }
                 case ZeroSlot:
                     return machine::RegisterOperand { .name = machine::RegisterName::of(

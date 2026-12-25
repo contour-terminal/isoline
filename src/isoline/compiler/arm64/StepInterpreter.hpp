@@ -72,6 +72,8 @@ struct StepInputs
     Mnemonic form = Mnemonic::Brk;
     /// The selection row's alternate form, which a step of the row alternate names (machine::rowAlternate()).
     Mnemonic alternate = Mnemonic::Brk;
+    /// The selection row's lane bits, the width ImmediateTransform::LaneAmount reads; 0 for a row of none.
+    uint8_t laneBits = 0;
 };
 
 /// The most results a row binds: a wide arithmetic's two halves.

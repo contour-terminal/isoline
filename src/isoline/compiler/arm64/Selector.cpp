@@ -1966,7 +1966,6 @@ namespace
                 case EmitterKind::SwappedBinary:
                 case EmitterKind::ByLaneZero:
                 case EmitterKind::HighHalf:
-                case EmitterKind::VectorShiftImmediate:
                 case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
                 case EmitterKind::VectorConstant:
@@ -2759,6 +2758,15 @@ namespace
                        : machine::Facts {};
         }
 
+        /// A vector shift's constant count, modulo its row's lane bits, is 0.
+        [[nodiscard]] machine::Facts countFactsOf(uint32_t index) const
+        {
+            auto const lanes = uint64_t { _table[_rows[index]].emitter.lanes };
+            return (constantOf(operandsOf(index)[1]).value_or(0) & (lanes - 1)) == 0
+                       ? machine::Facts { machine::Fact::CountIsZero }
+                       : machine::Facts {};
+        }
+
         /// One row of FactPredicates: the facts one predicate computes, and the predicate.
         struct FactPredicate
         {
@@ -2805,6 +2813,8 @@ namespace
                   .holds = &FunctionSelection::spectreFactsOf },
                 { .facts = machine::Facts { machine::Fact::SpeculationBarrier },
                   .holds = &FunctionSelection::barrierFactsOf },
+                { .facts = machine::Facts { machine::Fact::CountIsZero },
+                  .holds = &FunctionSelection::countFactsOf },
             });
 
             static_assert(
@@ -2910,7 +2920,8 @@ namespace
                                                                                 operands[0]) },
                                           .providers = nullptr,
                                           .form = emitter.form,
-                                          .alternate = emitter.alternate });
+                                          .alternate = emitter.alternate,
+                                          .laneBits = emitter.lanes });
         }
 
         /// @p steps, of the Steps row of @p emitter, for the instruction at @p index (StepInterpreter.hpp):
@@ -2981,7 +2992,8 @@ namespace
                                                                                 operands[0]) },
                                           .providers = &providers,
                                           .form = emitter.form,
-                                          .alternate = emitter.alternate });
+                                          .alternate = emitter.alternate,
+                                          .laneBits = emitter.lanes });
         }
 
         /// The steps of the Steps row of @p emitter for the instruction at @p index (emitStepsOf()), then its
@@ -3982,17 +3994,6 @@ namespace
             case EmitterKind::Binary:
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)), use(operands[0]), use(operands[1]) });
-                return;
-            case EmitterKind::VectorShiftImmediate: {
-                // Wasm takes the count modulo the lane's bits; sshr and ushr encode 1 … bits, so a count of 0
-                // is the alternate, shl #0.
-                auto const bits = uint64_t { emitter.parameter };
-                auto const count = *constantOf(operands[1]) & (bits - 1);
-                _writer.emit(count == 0 ? emitter.alternate : emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[0]),
-                               immediate(static_cast<int64_t>(count)) });
-            }
                 return;
             case EmitterKind::TruncateChecked: {
                 // Every TruncateChecked row's root has bounds (EveryCheckedTruncationHasBounds).

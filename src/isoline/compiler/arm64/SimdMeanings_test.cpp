@@ -103,9 +103,11 @@ void run(Mnemonic form, std::span<RunOperand const> operands, Machine& machine)
             isoline::compiler::machine::evaluate(meaning->nodes, *meaning->result, variables);
 }
 
-/// The operand @p operand of a step, its InstructionImmediate of @p constants (each operand's constant).
+/// The operand @p operand of a step, its InstructionImmediate of @p constants (each operand's constant), a
+/// lane amount masked to @p lanes bits.
 RunOperand runOperandOf(isoline::compiler::machine::StepOperand const& operand,
-                        std::span<uint64_t const> constants)
+                        std::span<uint64_t const> constants,
+                        uint64_t lanes)
 {
     using isoline::compiler::arm64::ImmediateSource;
     using isoline::compiler::arm64::ImmediateTransform;
@@ -115,8 +117,11 @@ RunOperand runOperandOf(isoline::compiler::machine::StepOperand const& operand,
         case Slot::Condition: return RunOperand { .value = static_cast<uint64_t>(operand.value) };
         case Slot::InstructionImmediate: {
             REQUIRE(static_cast<ImmediateSource>(operand.value) == ImmediateSource::OperandConstant);
+            auto const transform = static_cast<ImmediateTransform>(operand.b);
             return RunOperand { .value = static_cast<uint64_t>(isoline::compiler::arm64::transformedImmediate(
-                                    static_cast<ImmediateTransform>(operand.b), constants[operand.a], 32)) };
+                                    transform,
+                                    constants[operand.a],
+                                    transform == ImmediateTransform::LaneAmount ? lanes : 32)) };
         }
         default: return RunOperand { .slot = operand.slot };
     }
@@ -139,16 +144,6 @@ BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> con
                              RunOperand { .slot = Slot::Operand0 } },
                 machine);
             break;
-        case EmitterKind::VectorShiftImmediate: {
-            // The selector's: the count modulo the lane's bits, a count of 0 the alternate form.
-            auto const masked = count & (uint64_t { emitter.parameter } - 1U);
-            run(masked == 0 ? emitter.alternate : emitter.form,
-                std::array { RunOperand { .slot = Slot::Result },
-                             RunOperand { .slot = Slot::Operand0 },
-                             RunOperand { .value = masked } },
-                machine);
-            break;
-        }
         case EmitterKind::VectorSequence: {
             // A sequence's slots, by machine::Slot (Res, Op0 … Op2, V0 … V5, G0, G1, the zero register).
             using isoline::compiler::arm64::SequenceSlot;
@@ -184,15 +179,23 @@ BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> con
             break;
         }
         case EmitterKind::Steps: {
-            // Each step of the row, a row form's in the selection row's form (#528's E2).
+            // Each step of the row that applies, a row form's in the selection row's form (#528's E2): a
+            // shift's count of 0, modulo its lanes, its alternate's.
+            auto const lanes = uint64_t { emitter.lanes };
+            auto const facts =
+                lanes != 0 && (count & (lanes - 1)) == 0
+                    ? isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::CountIsZero }
+                    : isoline::compiler::machine::Facts {};
             for (auto const& step: isoline::compiler::arm64::stepRow(
                                        static_cast<isoline::compiler::arm64::StepRowId>(emitter.parameter))
                                        .used())
             {
+                if (!isoline::compiler::machine::appliesUnder(step, facts))
+                    continue;
                 REQUIRE(step.kind == isoline::compiler::machine::StepKind::Instruction);
                 auto runOperands = std::vector<RunOperand> {};
                 for (auto const& operand: std::span(step.operands).first(step.count))
-                    runOperands.push_back(runOperandOf(operand, constants));
+                    runOperands.push_back(runOperandOf(operand, constants, lanes));
                 run(isoline::compiler::arm64::formOf(step, emitter), runOperands, machine);
             }
             break;
@@ -205,8 +208,8 @@ BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> con
 /// Whether @p kind is data whose instructions compose: the kinds composedResultOf() runs.
 bool composes(EmitterKind kind)
 {
-    return kind == EmitterKind::SwappedBinary || kind == EmitterKind::VectorShiftImmediate
-           || kind == EmitterKind::VectorSequence || kind == EmitterKind::Steps;
+    return kind == EmitterKind::SwappedBinary || kind == EmitterKind::VectorSequence
+           || kind == EmitterKind::Steps;
 }
 
 } // namespace
