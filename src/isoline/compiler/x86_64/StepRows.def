@@ -1136,4 +1136,27 @@ ISOLINE_X86_64_STEP_ROW(CanonicalizeNanVector,
     instruction(Mnemonic::OrpsRR, { useDef(Result), use(Vector2) }, {}, Facts { VexEncoding }),
     instruction(Mnemonic::VorpsRRR, { def(Result), use(Vector1), use(Vector2) }, Facts { VexEncoding }))
 
+// Memory accesses (#540). load(address) [memory, size, extension, type] and an atomic load (the plain mov of the
+// C++11 sequentially consistent mapping): the row's form, the LoadFormTable row of the instruction's type, size
+// and extension (FormChoice::Load), of the access through its guarded address; store(address, value) [memory,
+// size]: the StoreFormTable row of the value's type and size; and of a constant value that its immediate form
+// holds, that form of the immediate (FormChoice::StoreImmediate, the row's constant operand).
+ISOLINE_X86_64_STEP_ROW(Load,
+    rowForm({ def(Result), operandAccess(0) }))
+ISOLINE_X86_64_STEP_ROW(Store,
+    rowForm({ operandAccess(0), use(Operand1) }))
+ISOLINE_X86_64_STEP_ROW(StoreImmediate,
+    rowForm({ operandAccess(0), constantOperand() }))
+
+// memory_base and memory_bound [memory] (and a shared memory's size, its bound): the instance context's memories,
+// the memory's view among them, its base or its length in bytes.
+ISOLINE_X86_64_STEP_ROW(MemoryBase,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextMemories)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General1, None, 1, fixedDisplacement(FixedOffset::MemoryViewBase)) }))
+ISOLINE_X86_64_STEP_ROW(MemoryBound,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextMemories)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General1, None, 1, fixedDisplacement(FixedOffset::MemoryViewBytes)) }))
+
 // clang-format on

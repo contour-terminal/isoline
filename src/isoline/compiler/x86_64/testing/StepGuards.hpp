@@ -224,6 +224,12 @@ class GivenSelection final: public IStepSelection
         return immediate(0);
     }
 
+    [[nodiscard]] machine::MachineOperand accessAt(std::size_t /*position*/) override
+    {
+        Require(false); // no guard row accesses memory through its address
+        return immediate(0);
+    }
+
     [[nodiscard]] machine::VirtualRegister tableViewOf(uint64_t /*table*/) override { return _view; }
 
     [[nodiscard]] machine::VirtualRegister dispatchRows() override { return _rows; }

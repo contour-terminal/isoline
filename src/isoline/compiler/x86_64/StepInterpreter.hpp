@@ -84,6 +84,10 @@ enum class FixedOffset : uint8_t
     TableData,        ///< runtime::TableView::data.
     TableSize,        ///< runtime::TableView::size.
     DispatchCapacity, ///< ExecutionState::dispatchCapacity.
+    // The instance context's tables of the runtime's records (#540), and the records' fields.
+    ContextMemories, ///< InstanceContext::memories: the memories' views.
+    MemoryViewBase,  ///< runtime::MemoryView::base.
+    MemoryViewBytes, ///< runtime::MemoryView::bytes.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -92,13 +96,27 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(TableViewField::Data).offset),
     static_cast<int64_t>(layoutOf(TableViewField::Size).offset),
     static_cast<int64_t>(layoutOf(ExecutionStateField::DispatchCapacity).offset),
+    static_cast<int64_t>(layoutOf(InstanceContextField::Memories).offset),
+    static_cast<int64_t>(layoutOf(MemoryViewField::Base).offset),
+    static_cast<int64_t>(layoutOf(MemoryViewField::Bytes).offset),
 });
+
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::MemoryViewBytes) + 1U,
+              "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
 static_assert(layoutOf(TableViewField::Size).size == 8, "checkTable's cmp reads the size as a word");
 
 /// The base of a Memory operand that names the execution state's register (r15), not a slot's.
 inline constexpr auto ExecutionStateBase = uint8_t { 0xFD };
+
+/// The base of a Memory operand that names the instance context's register (r14), not a slot's.
+inline constexpr auto InstanceContextBase = uint8_t { 0xFC };
+
+/// The `b` of an OperandAddress operand that names the access through the guarded address, not the address
+/// itself: the memory operand IStepSelection::accessAt() makes of it, which may fault where its guard relies
+/// on the guard pages.
+inline constexpr auto AccessThroughAddress = uint8_t { 1 };
 
 /// How an InstructionImmediate operand's value is made from the instruction's immediates.
 enum class ImmediateTransform : uint8_t
@@ -129,6 +147,9 @@ enum class ImmediateTransform : uint8_t
     LessOne,
     /// A shuffle lane's word in its operand, (lane % 16) / 2: pextrw's immediate of the byte it names.
     WordOfLane,
+    /// The immediate times a pointer's bytes: the offset of entry k of a table of pointers (the instance
+    /// context's memories, tables, globals).
+    TimesPointer,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -399,6 +420,16 @@ namespace rowSteps
                  .value = memoryValueOf(scale, displacement) };
     }
 
+    /// The memory operand [r14 + @p displacement]: a field of the instance context.
+    [[nodiscard]] constexpr StepOperand instanceContextAt(Displacement displacement) noexcept
+    {
+        return { .slot = Slot::Memory,
+                 .role = Role::Value,
+                 .a = InstanceContextBase,
+                 .b = std::to_underlying(Slot::None),
+                 .value = memoryValueOf(1, displacement) };
+    }
+
     /// The memory operand [r15 + @p displacement]: a field of the execution state.
     [[nodiscard]] constexpr StepOperand executionStateAt(Displacement displacement) noexcept
     {
@@ -630,6 +661,16 @@ namespace rowSteps
                  .value = memoryValueOf(1, displacement) };
     }
 
+    /// The access through the guarded address the instruction's operand @p position is, of the memory its
+    /// immediate 0 names (IStepSelection::accessAt()): a fault site where its guard relies on the guard
+    /// pages.
+    [[nodiscard]] constexpr StepOperand operandAccess(uint8_t position) noexcept
+    {
+        return {
+            .slot = Slot::OperandAddress, .role = Role::Value, .a = position, .b = AccessThroughAddress
+        };
+    }
+
     /// @p slot, the index register of the guarded address the instruction's operand @p position is
     /// (StepProvider::AddressIndex).
     [[nodiscard]] constexpr Step addressIndex(Slot slot,
@@ -690,7 +731,8 @@ namespace rowSteps
 }
 
 /// The rows whose instruction has no result (machine::RowResult::None): checks that only trap.
-inline constexpr auto ResultlessStepRows = std::to_array<StepRowId>({ StepRowId::CheckAlignment });
+inline constexpr auto ResultlessStepRows =
+    std::to_array<StepRowId>({ StepRowId::CheckAlignment, StepRowId::Store, StepRowId::StoreImmediate });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -791,6 +833,11 @@ class IStepSelection
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
     /// as a memory operand (rowSteps::floatConstantOperand()).
     [[nodiscard]] virtual machine::MachineOperand floatConstantAt(std::size_t position) = 0;
+
+    /// The memory operand of the access through the guarded address the instruction's operand @p position
+    /// is, of the memory its immediate 0 names: a fault site where the address's guard relies on the guard
+    /// pages (rowSteps::operandAccess()).
+    [[nodiscard]] virtual machine::MachineOperand accessAt(std::size_t position) = 0;
 };
 
 /// The class of the register a row's Result is.

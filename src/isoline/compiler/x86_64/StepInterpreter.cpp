@@ -217,6 +217,7 @@ namespace
                 case ImmediateTransform::RotateLeftAsRight:
                     return (countMask + 1 - (value & countMask)) & countMask;
                 case ImmediateTransform::WordOfLane: return (value % 16) / 2;
+                case ImmediateTransform::TimesPointer: return value * sizeof(void*);
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -322,12 +323,15 @@ namespace
                             immediateValueOf(operand.a, ImmediateTransform::Itself)) };
                     Require(_inputs.selection != nullptr);
                     return _inputs.selection->floatConstantAt(operand.a);
+                case Slot::OperandAddress:
+                    Require(operand.b == AccessThroughAddress && _inputs.selection != nullptr);
+                    return _inputs.selection->accessAt(operand.a);
                 case Slot::Memory: {
                     auto const displacement = displacementOf(operand.value);
-                    if (operand.a == ExecutionStateBase)
+                    if (operand.a == ExecutionStateBase || operand.a == InstanceContextBase)
                     {
                         Require(static_cast<Slot>(operand.b) == Slot::None);
-                        return at(Gpr::R15, displacement);
+                        return at(operand.a == ExecutionStateBase ? Gpr::R15 : Gpr::R14, displacement);
                     }
                     // An index without a base: [index × scale].
                     if (static_cast<Slot>(operand.a) == Slot::None)

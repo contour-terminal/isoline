@@ -251,6 +251,36 @@ namespace
         { Operation::I64Xor, binary::AtomicOperation::Xor },
     });
 
+    /// How a step row's forms are made of the instruction, where the selection row cannot name them: by its
+    /// type, size and extension (a load's), or by its value's (a store's).
+    enum class FormChoice : uint8_t
+    {
+        Load,           ///< Its form the LoadFormTable row of the instruction's type, size and extension.
+        Store,          ///< Its form the StoreFormTable row of the stored value's type and the size.
+        StoreImmediate, ///< That row's immediate form, its constant operand the immediate that form holds.
+    };
+
+    /// One step row whose forms a FormChoice makes.
+    struct FormChoiceRow
+    {
+        StepRowId row;     ///< The step row.
+        FormChoice choice; ///< How its forms are made.
+    };
+
+    /// Every step row whose forms the instruction chooses.
+    inline constexpr auto FormChoiceTable = std::to_array<FormChoiceRow>({
+        { StepRowId::Load, FormChoice::Load },
+        { StepRowId::Store, FormChoice::Store },
+        { StepRowId::StoreImmediate, FormChoice::StoreImmediate },
+    });
+
+    /// The FormChoice of @p row, if the instruction chooses its forms.
+    [[nodiscard]] constexpr std::optional<FormChoice> formChoiceOf(StepRowId row) noexcept
+    {
+        auto const found = std::ranges::find(FormChoiceTable, row, &FormChoiceRow::row);
+        return found == FormChoiceTable.end() ? std::nullopt : std::optional { found->choice };
+    }
+
     /// The immediate @p form's immediate form stores of the constant @p value; none when it holds none.
     [[nodiscard]] constexpr std::optional<int64_t> storedImmediateOf(StoreForm const& form,
                                                                      uint64_t value) noexcept
@@ -2592,18 +2622,59 @@ namespace
             }
         }
 
-        /// Emits the selection row @p row, whose emitter is steps(), for the instruction at @p index.
+        /// Emits the selection row @p row, whose emitter is steps(), for the instruction at @p index: its
+        /// forms the selection row's, or those its step row's FormChoice makes of the instruction.
         void emitStepRow(SelectionRow const& row, uint32_t index)
         {
             auto const operands = operandsOf(index);
-            auto const constant = constantOperandOf(row.pattern).transform([&](std::size_t position) {
+            auto emitter = row.emitter;
+            auto constant = constantOperandOf(row.pattern).transform([&](std::size_t position) {
                 return immediateOperand(operands[position], _function.typeOf(operands[0]));
             });
-            emitStepRow(static_cast<StepRowId>(row.emitter.parameter),
-                        index,
-                        row.emitter,
-                        constant,
-                        patternOperandsOf(row.pattern, index));
+            auto const stepRow = static_cast<StepRowId>(row.emitter.parameter);
+            if (auto const choice = formChoiceOf(stepRow))
+                chooseForms(*choice, index, emitter, constant);
+            emitStepRow(stepRow, index, emitter, constant, patternOperandsOf(row.pattern, index));
+        }
+
+        /// Sets @p emitter's forms, and @p constant where the forms take one, as @p choice makes them of the
+        /// instruction at @p index.
+        void chooseForms(FormChoice choice,
+                         uint32_t index,
+                         Emission& emitter,
+                         std::optional<int64_t>& constant)
+        {
+            auto const operands = operandsOf(index);
+            auto const immediates = immediatesOf(index);
+            switch (choice)
+            {
+                case FormChoice::Load: {
+                    auto const size = static_cast<uint8_t>(immediates[1]);
+                    auto const extension = static_cast<intermediate::Extension>(immediates[2]);
+                    auto const loaded = static_cast<Type>(immediates[3]);
+                    auto const form = std::ranges::find_if(LoadFormTable, [&](LoadForm const& candidate) {
+                        return candidate.type == loaded && candidate.size == size
+                               && (candidate.extension == extension || candidate.type == Type::F32
+                                   || candidate.type == Type::F64);
+                    });
+                    Require(form != LoadFormTable.end());
+                    emitter.form = form->form;
+                }
+                    return;
+                case FormChoice::Store:
+                    emitter.form =
+                        storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1])).form;
+                    return;
+                case FormChoice::StoreImmediate: {
+                    auto const& form =
+                        storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
+                    constant = storedImmediateOf(form, *constantOf(operands[1]));
+                    Require(constant.has_value()); // StoredConst matched it
+                    emitter.form = form.immediateForm;
+                }
+                    return;
+            }
+            Require(false); // uncovered(exhaustive-switch)
         }
 
         /// The operands a row's steps read in place of the instruction's, where its pattern folds an
@@ -2679,6 +2750,12 @@ namespace
                 auto const constant = _selection.floatConstantOf(_selection.operandsOf(_index)[position]);
                 Require(constant.has_value()); // its pattern (RhsFloatConst, LhsFloatConst) matched it
                 return _selection._machine.addConstant(*constant);
+            }
+
+            [[nodiscard]] MachineOperand accessAt(std::size_t position) override
+            {
+                return _selection.accessAt(_selection.operandsOf(_index)[position],
+                                           _selection.immediatesOf(_index)[0]);
             }
 
             [[nodiscard]] CheckedArrayRegisters checkedArrayOf() override
@@ -3415,36 +3492,6 @@ namespace
         {
             case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::Load: {
-                auto const size = static_cast<uint8_t>(immediates[1]);
-                auto const extension = static_cast<intermediate::Extension>(immediates[2]);
-                auto const loaded = static_cast<Type>(immediates[3]);
-                auto const form = std::ranges::find_if(LoadFormTable, [&](LoadForm const& candidate) {
-                    return candidate.type == loaded && candidate.size == size
-                           && (candidate.extension == extension || candidate.type == Type::F32
-                               || candidate.type == Type::F64);
-                });
-                Require(form != LoadFormTable.end());
-                auto const result = _writer.create(loaded);
-                _writer.emit(form->form, { _writer.def(result), accessAt(operands[0], immediates[0]) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::Store: {
-                auto const& form =
-                    storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
-                _writer.emit(form.form,
-                             { accessAt(operands[0], immediates[0]), _writer.use(registerOf(operands[1])) });
-            }
-                return;
-            case EmitterKind::StoreImmediate: {
-                auto const& form =
-                    storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
-                auto const value = storedImmediateOf(form, *constantOf(operands[1]));
-                Require(value.has_value()); // StoredConst matched it
-                _writer.emit(form.immediateForm, { accessAt(operands[0], immediates[0]), immediate(*value) });
-            }
-                return;
             case EmitterKind::AtomicStore:
                 atomicStore(
                     _writer, accessAt(operands[0], immediates[0]), registerOf(operands[1]), immediates[1]);
@@ -3506,14 +3553,6 @@ namespace
                                              immediates[1]));
                 return;
             case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
-            case EmitterKind::MemoryBase:
-            case EmitterKind::MemoryBound: {
-                auto const view = memoryViewOf(immediates[0]);
-                auto const field =
-                    emitter.kind == EmitterKind::MemoryBase ? MemoryViewField::Base : MemoryViewField::Bytes;
-                define(index, fieldOf(view, layoutOf(field).offset, IntegerWidth::Bits64));
-            }
-                return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),

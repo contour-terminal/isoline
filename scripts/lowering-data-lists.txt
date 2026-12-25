@@ -86,7 +86,6 @@ x86_64:AllocateArray
 x86_64:AllocateStruct
 x86_64:ArrayLength
 x86_64:AtomicCompareExchange
-x86_64:AtomicLoad
 x86_64:AtomicReadModifyWrite
 x86_64:AtomicStore
 x86_64:AtomicUnusedReadModifyWrite
@@ -113,14 +112,11 @@ x86_64:I31Get
 x86_64:InterruptFlagAddress
 x86_64:Jump
 x86_64:LeaveFrame
-x86_64:Load
 x86_64:LoadContext
 x86_64:LoadDispatchType
 x86_64:LoadField
 x86_64:LoadGlobal
 x86_64:LoadTableElement
-x86_64:MemoryBase
-x86_64:MemoryBound
 x86_64:Poll
 x86_64:PollCountdown
 x86_64:PollStored
@@ -138,12 +134,9 @@ x86_64:ReturnCallIndirect
 x86_64:ReturnCallReference
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
-x86_64:SharedMemorySize
-x86_64:Store
 x86_64:StoreContext
 x86_64:StoreField
 x86_64:StoreGlobal
-x86_64:StoreImmediate
 x86_64:StoreReadModifyWrite
 x86_64:StoreReadModifyWriteImmediate
 x86_64:StoreTableElement
