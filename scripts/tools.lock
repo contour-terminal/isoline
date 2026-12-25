@@ -243,13 +243,14 @@ wasmtime-c-api.sha256.aarch64-linux = 5d4362d027f65428c39c2b79fd1f59c757770efdff
 wasmtime-c-api.sha256.aarch64-macos = 225fea0c00601820a3e6a61a6cc1ad7556c48c4aaab18058901470aaf2524fbf
 wasmtime-c-api.sha256.x86_64-windows = 18fea985003c81a45cbd63d705d0009f53ec01675dce560dc8701db0ff020c02
 
-# The WAMR the benchmarks compare with: Contour's pin (cmake/ContourThirdParties.cmake), built from source
-# with Contour's patches, so it is a source archive rather than a tool: no `wamr.version` row, which would
-# make it one (fetch-tools.py fetches tools by their `.version` rows).
-wamr.release = 2.4.5
-wamr.commit = 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
+# The WAMR the benchmarks compare with: its latest release (Contour's floor, cmake/ContourThirdParties.cmake, is
+# 2.4.5), built from source with Contour's patches (both apply to 2.4.6 unchanged), so it is a source archive
+# rather than a tool: no `wamr.version` row, which would make it one (fetch-tools.py fetches tools by their
+# `.version` rows).
+wamr.release = 2.4.6
+wamr.commit = 0fa421193212b3fb45c7f59ec53662cc2851fcc7
 wamr.source.url = https://github.com/bytecodealliance/wasm-micro-runtime/archive/{commit}.tar.gz
-wamr.source.sha256 = 4ea552d9d979f3c3d5f9e298a1594150820d2b76e8328ad68779578edea7a873
+wamr.source.sha256 = b88e781ec4b27fc568de0f758a87dd1be13e8b275efaa32bcf9d5046493dc9e7
 
 # The JavaScript engine of the QuickJS guests (tests/guests/quickjs/build-guest.sh): QuickJS-ng's release
 # amalgamation, a source archive like WAMR's, so no `.version` row. The SHA-256 equals the digest GitHub
