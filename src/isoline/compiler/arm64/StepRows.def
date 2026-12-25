@@ -1046,3 +1046,18 @@ ISOLINE_ARM64_STEP_ROW(F64Copysign,
     instruction(FmovDX, { def(Float0), use(General4) }),
     bind({ def(Result), use(Float0) }))
 
+
+// canonicalizeNan, which Deterministic mode puts after every operation that may make a NaN: the canonical NaN of its
+// width (ResultIsWide) into a register reserved first, its bits moved through a General register; then fcmp of the
+// value with itself, unordered (vs) exactly for a NaN, and fcsel of the canonical NaN there.
+ISOLINE_ARM64_STEP_ROW(CanonicalizeNan,
+    reserve(Float0),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanSingle), imm(W32) }).unless(ResultIsWide),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanDouble), imm(X64) }).when(ResultIsWide),
+    instruction(FmovSW, { def(Float0), use(General0) }).unless(ResultIsWide),
+    instruction(FmovDX, { def(Float0), use(General0) }).when(ResultIsWide),
+    instruction(FcmpS, { use(Operand0), use(Operand0) }).unless(ResultIsWide),
+    instruction(FcmpD, { use(Operand0), use(Operand0) }).when(ResultIsWide),
+    instruction(FcselS, { def(Float1), use(Float0), use(Operand0), cond(Overflow) }).unless(ResultIsWide),
+    instruction(FcselD, { def(Float1), use(Float0), use(Operand0), cond(Overflow) }).when(ResultIsWide),
+    bind({ def(Result), use(Float1) }))
