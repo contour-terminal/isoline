@@ -1826,3 +1826,10 @@ TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
     // for a negative that sign-extends from 32 bits, else mov r64, imm64; the register noted as the constant.
     checkIntegerFamily("constant");
 }
+
+TEST_CASE("X86_64Steps.twoAddressEmitsTheOldCode")
+{
+    // sub, mul, and, or, xor, the shifts and the rotates of two registers at both widths: mov r64 of operand
+    // 0, then the row's form rewriting it with operand 1.
+    checkIntegerFamily("binary");
+}

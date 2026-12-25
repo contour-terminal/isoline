@@ -94,4 +94,11 @@ ISOLINE_X86_64_STEP_ROW(CheckMemory32,
 ISOLINE_X86_64_STEP_ROW(Constant32, constantOfWidth(Bits32, Result, 0))
 ISOLINE_X86_64_STEP_ROW(Constant64, constantOfWidth(Bits64, Result, 0))
 
+// A two-address operation of two registers, the row's form (sub, imul, and, or, xor, and the shifts and
+// rotates by cl): the result a whole-register copy of operand 0 (mov r64: a 32-bit form writes all 64 bits,
+// and a copy the allocator puts onto its source is left out), then the form rewriting it with operand 1.
+ISOLINE_X86_64_STEP_ROW(TwoAddress,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ useDef(Result), use(Operand1) }))
+
 // clang-format on

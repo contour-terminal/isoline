@@ -190,7 +190,6 @@ enum class EmitterKind : uint8_t
 {
     Nothing,           ///< Emits nothing: a removed instruction.
     FloatConstant,     ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    Binary,            ///< Two-address op of two registers: mov, then form.
     BinaryImmediate,   ///< Two-address op of a register and an immediate: form, or alternate for imm8.
     BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
     AddImmediate,      ///< lea of a register plus a constant.
@@ -198,7 +197,6 @@ enum class EmitterKind : uint8_t
     ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
     AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
     MultiplyImmediate, ///< imul r, r, imm32.
-    Shift,             ///< A shift by cl.
     ShiftImmediate,    ///< A shift by an immediate count, masked to the width.
     RotateImmediate,   ///< rorx: a rotate by an immediate into a register of its own, in its RotateDirection.
     Compare,           ///< cmp, setcc, movzx.
@@ -510,6 +508,46 @@ namespace emitters
     constexpr Emission steps(StepRowId row) noexcept
     {
         return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row) };
+    }
+
+    /// The steps of StepRows.def's row @p row, whose rowForm() steps are @p form.
+    constexpr Emission steps(StepRowId row, Mnemonic form) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps, .form = form, .parameter = std::to_underlying(row) };
+    }
+
+    /// The steps of StepRows.def's row @p row, whose rowForm() steps are @p form and rowAlternate() ones
+    /// @p alternate.
+    constexpr Emission steps(StepRowId row, Mnemonic form, Mnemonic alternate) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps,
+                          .form = form,
+                          .alternate = alternate,
+                          .parameter = std::to_underlying(row) };
+    }
+
+    /// The steps of StepRows.def's row @p row, whose rowForm() steps are @p form and whose rowCondition()
+    /// is @p condition.
+    constexpr Emission steps(StepRowId row, Mnemonic form, ConditionCode condition) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps,
+                          .form = form,
+                          .condition = condition,
+                          .parameter = std::to_underlying(row) };
+    }
+
+    /// The steps of StepRows.def's row @p row, with the forms @p form and @p alternate and the condition
+    /// @p condition.
+    constexpr Emission steps(StepRowId row,
+                             Mnemonic form,
+                             Mnemonic alternate,
+                             ConditionCode condition) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps,
+                          .form = form,
+                          .alternate = alternate,
+                          .condition = condition,
+                          .parameter = std::to_underlying(row) };
     }
 
     /// The lowering sequence @p sequence.
