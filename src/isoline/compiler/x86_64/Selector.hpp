@@ -302,8 +302,7 @@ using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,  ///< Emits nothing: a removed instruction.
-    Sequence, ///< A lowering sequence (Lowering.hpp), by its Sequence.
+    Nothing, ///< Emits nothing: a removed instruction.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
@@ -412,16 +411,6 @@ enum class EmitterKind : uint8_t
     StubCall,
 };
 
-/// The lowering sequences a Sequence row emits.
-enum class Sequence : uint8_t
-{
-    TruncateChecked,    ///< truncateChecked() of the operation's TruncationTable row.
-    TruncateSaturating, ///< truncateSaturating() of the operation's TruncationTable row.
-};
-
-/// The last Sequence enumerator.
-inline constexpr auto LastSequence = Sequence::TruncateSaturating;
-
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission
 {
@@ -429,7 +418,7 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    /// A Sequence, a VectorSequence, a StepRowId or a StubRowId: 16 bits wide, as VectorSequence is (P5b Task
+    /// A VectorSequence, a StepRowId or a StubRowId: 16 bits wide, as VectorSequence is (P5b Task
     /// 21's integer sequences took it past 256).
     uint16_t parameter = 0;
     VectorEncoding encoding = VectorEncoding::Legacy; ///< A vector sequence's: legacy SSE, or VEX under AVX.
@@ -527,12 +516,6 @@ namespace emitters
                           .alternate = alternate,
                           .condition = condition,
                           .parameter = std::to_underlying(row) };
-    }
-
-    /// The lowering sequence @p sequence.
-    constexpr Emission sequence(Sequence sequence) noexcept
-    {
-        return Emission { .kind = EmitterKind::Sequence, .parameter = std::to_underlying(sequence) };
     }
 
     /// The vector sequence @p sequence, in legacy SSE.
@@ -644,7 +627,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using namespace emitters;                                          \
                        using enum EmitterKind;                                            \
                        using enum ConditionCode;                                          \
-                       using enum x86_64::Sequence;                                       \
                        using enum VectorEncoding;                                         \
                        using enum VectorTier;                                             \
                        using enum FusedMultiplyAddOperation;                              \

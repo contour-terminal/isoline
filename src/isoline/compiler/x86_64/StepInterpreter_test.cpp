@@ -2933,6 +2933,13 @@ TEST_CASE("X86_64Steps.unsignedConversionsEmitTheOldCode")
     checkVectorFamily("floatConvert");
 }
 
+TEST_CASE("X86_64Steps.truncationsEmitTheOldCode")
+{
+    // The eight trapping and eight saturating truncations (#538): NaN and the bounds trapped, or the
+    // conversion's result replaced by cmovs; an unsigned i64's split at 2^63.
+    checkVectorFamily("truncation");
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32

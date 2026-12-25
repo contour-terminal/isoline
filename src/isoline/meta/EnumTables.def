@@ -434,7 +434,6 @@ ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPseudo, "its table is source-local
 ISOLINE_ENUM_TABLE(compiler::x86_64::BitwiseOperationTable, compiler::x86_64::LastBitwiseOperation, compiler::x86_64::BitwiseOperationRow::bitwise)
 ISOLINE_KEYED_TABLE(compiler::x86_64::VectorRotateTable, "one row per rotate fusion pattern, a subset of Pattern")
 ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPattern, "Pattern indexes no table: a selection row names the pattern it asks of its operands")
-ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastSequence, "Sequence indexes no table: an emitter names the sequence it writes")
 
 // isoline::execution
 ISOLINE_ENUM_TABLE(execution::RuntimeStubTable, compiler::LastRuntimeStub, execution::RuntimeStubRow::stub)

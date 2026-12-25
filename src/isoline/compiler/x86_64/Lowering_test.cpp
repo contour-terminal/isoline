@@ -86,7 +86,6 @@ using isoline::compiler::translation::testing::ModuleBuilder;
 using isoline::compiler::x86_64::Assembler;
 using isoline::compiler::x86_64::CallConventions;
 using isoline::compiler::x86_64::ConditionFlags;
-using isoline::compiler::x86_64::FloatWidth;
 using isoline::compiler::x86_64::FunctionEmitter;
 using isoline::compiler::x86_64::IntegerWidth;
 using isoline::compiler::x86_64::Mnemonic;
@@ -1193,7 +1192,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "MovqXR" } },
         { "truncToI32Checked (single, signed)",
           [&](Writer const& w) {
-              std::ignore = x64::truncToI32Checked(w, FloatWidth::Single, x64::Signedness::Signed, vector(w));
+              std::ignore = x64::testing::resultOf(w, x64::StepRowId::TruncI32F32S, std::array { vector(w) });
           },
           { "UcomissRR",
             "trap-if",
@@ -1207,7 +1206,10 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "trap-if",
             "Cvttss2si32" } },
         { "truncSatF64ToU64",
-          [&](Writer const& w) { std::ignore = x64::truncSatF64ToU64(w, vector(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::TruncSatI64F64U, std::array { vector(w) });
+          },
           { "Mov64RI", "MovqXR",    "Cvttsd2si64", "MovapsRR",   "SubsdRR",   "Cvttsd2si64", "Mov64RI",
             "Xor64RR", "UcomisdRR", "Cmovcc64RR",  "Mov64RI",    "MovqXR",    "Mov64RI32",   "Mov32RI",
             "Mov32RI", "MovqXR",    "UcomisdRR",   "Cmovcc64RR", "UcomisdRR", "Cmovcc64RR" } },

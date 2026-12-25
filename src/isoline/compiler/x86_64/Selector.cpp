@@ -2834,7 +2834,6 @@ namespace
         [[nodiscard]] VirtualRegister elementObjectOffset(ValueId base,
                                                           ValueId array,
                                                           VirtualRegister reference);
-        void emitSequence(Sequence sequence, uint32_t index);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
                                 uint32_t index,
@@ -3385,7 +3384,6 @@ namespace
         switch (row.emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
             case EmitterKind::VectorSequence: {
                 // A fusion row's sequence reads its pattern's operands and immediate (D23).
                 auto context = SequenceContext {};
@@ -3911,28 +3909,6 @@ namespace
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
-    void FunctionSelection::emitSequence(Sequence sequence, uint32_t index)
-    {
-        auto const& instruction = _function.instruction(index);
-        auto const operands = operandsOf(index);
-        auto const a = registerOf(operands[0]);
-        auto const result = [&]() -> VirtualRegister {
-            switch (sequence)
-            {
-                case Sequence::TruncateChecked:
-                case Sequence::TruncateSaturating: {
-                    auto const row = truncationOf(instruction.operation);
-                    Require(row.has_value());
-                    return sequence == Sequence::TruncateChecked ? truncateChecked(_writer, *row, a)
-                                                                 : truncateSaturating(_writer, *row, a);
-                }
-            }
-            Require(false);
-            return a; // uncovered(sequence-without-case)
-        }();
-        define(index, result);
-    }
-
     void FunctionSelection::emitReturn(uint32_t index)
     {
         auto const values = operandsOf(index);

@@ -2347,7 +2347,6 @@ std::vector<Emission> emissionsAtRunTime()
     using isoline::compiler::x86_64::StubRowId;
     using enum isoline::compiler::x86_64::EmitterKind;
     using enum isoline::compiler::x86_64::ConditionCode;
-    using enum isoline::compiler::x86_64::Sequence;
     using enum isoline::compiler::x86_64::VectorEncoding;
     using enum isoline::compiler::x86_64::VectorSequence;
     using enum isoline::compiler::x86_64::VectorTier;
