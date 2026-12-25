@@ -17,7 +17,7 @@ if(NOT TARGET isoline::core)
     set(CMAKE_CXX_STANDARD 23)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
-    find_package(isoline 0.1 CONFIG REQUIRED COMPONENTS core text)
+    find_package(isoline 1.0 CONFIG REQUIRED COMPONENTS core text)
     # --8<-- [end:installed]
     enable_testing()
 endif()

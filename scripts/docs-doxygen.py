@@ -44,6 +44,7 @@ FORBIDDEN_NAMES = {
 }
 
 PROJECT_VERSION = re.compile(r"\bproject\s*\(\s*isoline\b[^)]*?\bVERSION\s+([0-9.]+)", re.DOTALL)
+PRERELEASE = re.compile(r'\bset\s*\(\s*ISOLINE_VERSION_PRERELEASE\s+"([0-9A-Za-z.-]*)"\s*\)')
 
 
 def doxygenName(qualifiedName):
@@ -81,7 +82,11 @@ def findings(api, cfg, namesPage):
 
 def runDoxygen(doxygen, buildDirectory, site):
     """Runs @p doxygen over docs/Doxyfile into @p site/api; returns its completed process."""
-    version = PROJECT_VERSION.search((ROOT / "CMakeLists.txt").read_text(encoding="utf-8")).group(1)
+    cmakeLists = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    version = PROJECT_VERSION.search(cmakeLists).group(1)
+    prerelease = PRERELEASE.search(cmakeLists)
+    if prerelease and prerelease.group(1):
+        version += f"-{prerelease.group(1)}"
     overrides = (f"@INCLUDE = docs/Doxyfile\nOUTPUT_DIRECTORY = {site.as_posix()}\n"
                  f"GENERATE_TAGFILE = {(site / 'api' / 'isoline.tag').as_posix()}\n")
     environment = dict(os.environ, ISOLINE_DOCS_BUILD_DIR=buildDirectory.resolve().as_posix(),

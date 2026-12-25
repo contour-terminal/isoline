@@ -7,7 +7,8 @@ Until 1.0 there is one site, built from master, so a reader must be able to tell
 - the home page's `<!-- isoline-version -->` marker becomes that version (on_page_markdown);
 - the built site holds version.json, {"version", "commit"}, which `check-site.py --live` reads (on_post_build).
 
-The version is the one CMakeLists.txt's project() declares. The commit is GITHUB_SHA in CI, else `git rev-parse HEAD`,
+The version is the one CMakeLists.txt's project() declares, followed by `-<label>` where ISOLINE_VERSION_PRERELEASE
+names a pre-release (1.0.0-beta.1). The commit is GITHUB_SHA in CI, else `git rev-parse HEAD`,
 else "unknown", so that a tree without .git (a release archive) still builds.
 
 The reference documents (docs/embedding.md, …) are written to be read on GitHub, where they live. Each is a row of
@@ -118,16 +119,20 @@ EXTERNAL = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|#|/)")
 
 PROJECT_VERSION = re.compile(r"\bproject\s*\(\s*isoline\b[^)]*?\bVERSION\s+([0-9]+(?:\.[0-9]+){1,3})", re.DOTALL)
 
+## The pre-release label beside project(): set(ISOLINE_VERSION_PRERELEASE "beta.1"), empty for a release.
+PRERELEASE = re.compile(r'\bset\s*\(\s*ISOLINE_VERSION_PRERELEASE\s+"([0-9A-Za-z.-]*)"\s*\)')
+
 
 def projectVersion(cmakeLists):
-    """The version that @p cmakeLists, the text of CMakeLists.txt, gives project(isoline).
+    """The version that @p cmakeLists, the text of CMakeLists.txt, gives project(isoline), with its pre-release label.
 
     Raises ValueError when it declares none, so that a site is never stamped with a guess.
     """
     match = PROJECT_VERSION.search(cmakeLists)
     if not match:
         raise ValueError("CMakeLists.txt declares no project(isoline VERSION <x.y.z>)")
-    return match.group(1)
+    prerelease = PRERELEASE.search(cmakeLists)
+    return f"{match.group(1)}-{prerelease.group(1)}" if prerelease and prerelease.group(1) else match.group(1)
 
 
 def commitId(environ, runGit=None):

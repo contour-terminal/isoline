@@ -45,7 +45,7 @@ cmake --install out/clang-release --prefix <prefix> --component isoline
 A consumer configured with `-DCMAKE_PREFIX_PATH=<prefix>` then finds it:
 
 ```cmake
-find_package(isoline 0.1 REQUIRED COMPONENTS core)
+find_package(isoline 1.0 REQUIRED COMPONENTS core)
 target_link_libraries(app PRIVATE isoline::core)
 ```
 

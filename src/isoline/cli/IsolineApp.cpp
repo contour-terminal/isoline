@@ -64,11 +64,10 @@ namespace
         return style;
     }
 
-    /// The library's version, as `major.minor.patch`.
+    /// The library's version, as `major.minor.patch` and its pre-release label: `1.0.0-beta.1`.
     std::string versionText()
     {
-        auto const current = version();
-        return std::format("{}.{}.{}", current.major, current.minor, current.patch);
+        return std::string { version().text };
     }
 } // namespace
 

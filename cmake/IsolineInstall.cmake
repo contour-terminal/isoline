@@ -2,7 +2,7 @@
 #
 # Isoline as an installed CMake package, and the tests that install it.
 #
-#   find_package(isoline 0.1 REQUIRED COMPONENTS core)
+#   find_package(isoline 1.0 REQUIRED COMPONENTS core)
 #   target_link_libraries(app PRIVATE isoline::core)          # or isoline::core_module, to import it
 #
 # Included last by the top-level CMakeLists.txt, once every library target exists.
