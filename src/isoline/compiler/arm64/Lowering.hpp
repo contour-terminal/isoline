@@ -1334,28 +1334,6 @@ struct FieldOperand
                                                           HeapRegisters const& heap,
                                                           CheckedObject& array);
 
-/// checkArrayIndex's operands.
-struct ArrayIndexCheck
-{
-    HeapRegisters heap {};             ///< The heap's registers.
-    CheckedObject const* array {};     ///< The array, its header checked and its length loaded.
-    machine::VirtualRegister index {}; ///< The index, an I32 (its register's upper half unknown).
-    uint64_t elementBytes = 0;         ///< An element's size: 1, 2, 4, 8 or 16.
-    runtime::TrapCode code {};         ///< The trap of an index at or past the length.
-    SpectreGuard spectre {};           ///< Whether the index is clamped to 0 under misspeculation.
-    SpeculationBarrier barrier {};     ///< Whether its clamp is followed by csdb.
-};
-
-/// checkArrayIndex: the index checked against the length of the array, whose header was checked against the
-/// heap's bound (checkedArrayLength()), the index against its length
-/// (`cmp wIndex, wLength; b.hs trap`, check.code), then under SpectreGuard::Enabled `csel wIndex', wIndex,
-/// wzr, lo` (and csdb under SpeculationBarrier::AfterClamp), else the index zero-extended by a W move; the
-/// element's end against the heap's bound (D12); and the element's address formed from that index.
-/// @param writer Where the instructions go.
-/// @param check The check.
-/// @return heapBase + index << log2(elementBytes): the address the element's loadField and storeField take.
-[[nodiscard]] machine::VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check);
-
 /// copyArrayInline's operands (P20b).
 struct ArrayCopyCheck
 {

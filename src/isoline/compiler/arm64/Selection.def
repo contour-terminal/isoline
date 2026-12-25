@@ -314,7 +314,7 @@ ISOLINE_ARM64_SELECTION(LoadField,         LoadField,         Any,              
 ISOLINE_ARM64_SELECTION(StoreField,        StoreField,        Any,                    Baseline, 7,  special(StoreField))
 ISOLINE_ARM64_SELECTION(WriteBarrier,      WriteBarrier,      Any,                    Baseline, 0,  nothing())
 ISOLINE_ARM64_SELECTION(ArrayLength,       ArrayLength,       Any,                    Baseline, 7,  special(ArrayLength))
-ISOLINE_ARM64_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,                    Baseline, 14, special(CheckArrayIndex))
+ISOLINE_ARM64_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,                    Baseline, 14, steps(arm64::StepRowId::CheckArrayIndex))
 ISOLINE_ARM64_SELECTION(TestCast,          TestCast,          Any,                    Baseline, 22, special(TestCast))
 ISOLINE_ARM64_SELECTION(BulkArray,         BulkArray,         Any,                    Baseline, 12, special(BulkArray))
 ISOLINE_ARM64_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,                    Baseline, 44, special(CopyArrayInline))

@@ -3764,6 +3764,227 @@ Return #0 #0 #0 #0
       &containedOptions },
 });
 
+/// An array.get of an i32 array.
+constexpr auto ArrayGet = std::string_view {
+    R"((module (type $a (array (mut i32))) (func (param (ref $a) i32) (result i32) (array.get $a (local.get 0) (local.get 1)))))"
+};
+
+/// The array index checks: of elements of 1, 4 and 8 bytes, a get and a set, clamped and not, with a barrier
+/// and not.
+constexpr auto ArrayIndexChecks = std::to_array<OldCode>({
+    { "array.get, clamped", SelectionRowId::CheckArrayIndex, ArrayGet, R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #25
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+UbfmX vg6:d vg0:u #32 #63
+SubW vg7:d vg6:u vg4:u
+AddImmediateX vg8:d vg7:u #16 #0
+SubsX pg32:d vg8:u vg5:u
+TrapIf #8 #28
+AddExtendedX vg9:d vg3:u vg6:u #2
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg1:u vg10:u
+TrapIf #2 #23
+CselW vg11:d vg1:u pg32:u #3
+AddShiftedX vg12:d vg7:u vg11:u #0 #2
+AddImmediateX vg13:d vg12:u #20 #0
+SubsX pg32:d vg13:u vg5:u
+TrapIf #8 #28
+AddShiftedX vg14:d vg3:u vg11:u #0 #2
+AddExtendedX vg15:d vg14:u vg6:u #2
+LdurW vg16:d [vg15,-,s1,x0,f0,c-,16]
+B ?3
+B ?3
+)" },
+    { "array.get, unclamped",
+      SelectionRowId::CheckArrayIndex,
+      ArrayGet,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #25
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+UbfmX vg6:d vg0:u #32 #63
+SubW vg7:d vg6:u vg4:u
+AddImmediateX vg8:d vg7:u #16 #0
+SubsX pg32:d vg8:u vg5:u
+TrapIf #8 #28
+AddExtendedX vg9:d vg3:u vg6:u #2
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg1:u vg10:u
+TrapIf #2 #23
+OrrW vg11:d pg32:u vg1:u
+AddShiftedX vg12:d vg7:u vg11:u #0 #2
+AddImmediateX vg13:d vg12:u #20 #0
+SubsX pg32:d vg13:u vg5:u
+TrapIf #8 #28
+AddShiftedX vg14:d vg3:u vg11:u #0 #2
+AddExtendedX vg15:d vg14:u vg6:u #2
+LdurW vg16:d [vg15,-,s1,x0,f0,c-,16]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Disabled, SpeculationBarrier::None> },
+    { "array.get, clamped with a barrier",
+      SelectionRowId::CheckArrayIndex,
+      ArrayGet,
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #25
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+UbfmX vg6:d vg0:u #32 #63
+SubW vg7:d vg6:u vg4:u
+AddImmediateX vg8:d vg7:u #16 #0
+SubsX pg32:d vg8:u vg5:u
+TrapIf #8 #28
+AddExtendedX vg9:d vg3:u vg6:u #2
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg1:u vg10:u
+TrapIf #2 #23
+CselW vg11:d vg1:u pg32:u #3
+Csdb
+AddShiftedX vg12:d vg7:u vg11:u #0 #2
+AddImmediateX vg13:d vg12:u #20 #0
+SubsX pg32:d vg13:u vg5:u
+TrapIf #8 #28
+AddShiftedX vg14:d vg3:u vg11:u #0 #2
+AddExtendedX vg15:d vg14:u vg6:u #2
+LdurW vg16:d [vg15,-,s1,x0,f0,c-,16]
+B ?3
+B ?3
+)",
+      &spectreOptions<SpectreGuard::Enabled, SpeculationBarrier::AfterClamp> },
+    { "of doublewords",
+      SelectionRowId::CheckArrayIndex,
+      R"((module (type $a (array (mut i64))) (func (param (ref $a) i32) (result i64) (array.get $a (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #25
+LdrX vg2:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg3:d [vg2,-,s1,x0,f0,c-,0]
+LdrW vg4:d [vg2,-,s1,x0,f0,c-,8]
+LdrX vg5:d [vg2,-,s1,x0,f0,c-,16]
+UbfmX vg6:d vg0:u #32 #63
+SubW vg7:d vg6:u vg4:u
+AddImmediateX vg8:d vg7:u #16 #0
+SubsX pg32:d vg8:u vg5:u
+TrapIf #8 #28
+AddExtendedX vg9:d vg3:u vg6:u #2
+LdrW vg10:d [vg9,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg1:u vg10:u
+TrapIf #2 #23
+CselW vg11:d vg1:u pg32:u #3
+AddShiftedX vg12:d vg7:u vg11:u #0 #3
+AddImmediateX vg13:d vg12:u #24 #0
+SubsX pg32:d vg13:u vg5:u
+TrapIf #8 #28
+AddShiftedX vg14:d vg3:u vg11:u #0 #3
+AddExtendedX vg15:d vg14:u vg6:u #2
+LdurX vg16:d [vg15,-,s1,x0,f0,c-,16]
+B ?3
+B ?3
+)" },
+    { "of bytes, a set",
+      SelectionRowId::CheckArrayIndex,
+      R"((module (type $a (array (mut i8))) (func (param (ref $a) i32 i32) (array.set $a (local.get 0) (local.get 1) (local.get 2)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #25
+LdrX vg3:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,0]
+LdrW vg5:d [vg3,-,s1,x0,f0,c-,8]
+LdrX vg6:d [vg3,-,s1,x0,f0,c-,16]
+UbfmX vg7:d vg0:u #32 #63
+SubW vg8:d vg7:u vg5:u
+AddImmediateX vg9:d vg8:u #16 #0
+SubsX pg32:d vg9:u vg6:u
+TrapIf #8 #28
+AddExtendedX vg10:d vg4:u vg7:u #2
+LdrW vg11:d [vg10,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg1:u vg11:u
+TrapIf #2 #23
+CselW vg12:d vg1:u pg32:u #3
+AddShiftedX vg13:d vg8:u vg12:u #0 #0
+AddImmediateX vg14:d vg13:u #17 #0
+SubsX pg32:d vg14:u vg6:u
+TrapIf #8 #28
+AddShiftedX vg15:d vg4:u vg12:u #0 #0
+AddExtendedX vg16:d vg15:u vg7:u #2
+SturB vg2:u [vg16,-,s1,x0,f0,c-,16]
+B ?3
+B ?3
+)" },
+    { "two of one array",
+      SelectionRowId::CheckArrayIndex,
+      R"((module (type $a (array (mut i32))) (func (param (ref $a) i32 i32) (result i32) (i32.add (array.get $a (local.get 0) (local.get 1)) (array.get $a (local.get 0) (local.get 2))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+OrrX vg2:d pg32:u pg2:u
+B ?3
+AndsImmediateX pg32:d vg0:u #255
+TrapIf #0 #25
+LdrX vg3:d [pg28,-,s1,x0,f0,c-,304]
+LdrX vg4:d [vg3,-,s1,x0,f0,c-,0]
+LdrW vg5:d [vg3,-,s1,x0,f0,c-,8]
+LdrX vg6:d [vg3,-,s1,x0,f0,c-,16]
+UbfmX vg7:d vg0:u #32 #63
+SubW vg8:d vg7:u vg5:u
+AddImmediateX vg9:d vg8:u #16 #0
+SubsX pg32:d vg9:u vg6:u
+TrapIf #8 #28
+AddExtendedX vg10:d vg4:u vg7:u #2
+LdrW vg11:d [vg10,-,s1,x0,f0,c-,8]
+SubsW pg32:d vg1:u vg11:u
+TrapIf #2 #23
+CselW vg12:d vg1:u pg32:u #3
+AddShiftedX vg13:d vg8:u vg12:u #0 #2
+AddImmediateX vg14:d vg13:u #20 #0
+SubsX pg32:d vg14:u vg6:u
+TrapIf #8 #28
+AddShiftedX vg15:d vg4:u vg12:u #0 #2
+AddExtendedX vg16:d vg15:u vg7:u #2
+LdurW vg17:d [vg16,-,s1,x0,f0,c-,16]
+SubsW pg32:d vg2:u vg11:u
+TrapIf #2 #23
+CselW vg18:d vg2:u pg32:u #3
+AddShiftedX vg19:d vg8:u vg18:u #0 #2
+AddImmediateX vg20:d vg19:u #20 #0
+SubsX pg32:d vg20:u vg6:u
+TrapIf #8 #28
+AddShiftedX vg21:d vg4:u vg18:u #0 #2
+AddExtendedX vg22:d vg21:u vg7:u #2
+LdurW vg23:d [vg22,-,s1,x0,f0,c-,16]
+AddW vg24:d vg17:u vg23:u
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -3844,4 +4065,9 @@ TEST_CASE("Arm64Steps.functionReferenceChecksEmitTheOldCode")
 TEST_CASE("Arm64Steps.memoryChecksEmitTheOldCode")
 {
     checkOldCode(MemoryChecks);
+}
+
+TEST_CASE("Arm64Steps.arrayIndexChecksEmitTheOldCode")
+{
+    checkOldCode(ArrayIndexChecks);
 }

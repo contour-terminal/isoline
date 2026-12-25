@@ -1988,7 +1988,6 @@ namespace
                 case EmitterKind::LoadField:
                 case EmitterKind::StoreField:
                 case EmitterKind::ArrayLength:
-                case EmitterKind::CheckArrayIndex:
                 case EmitterKind::TestCast:
                 case EmitterKind::AllocateObject:
                 case EmitterKind::ReserveObject:
@@ -2742,6 +2741,15 @@ namespace
                 case Derivation::TableView: return tableViewOf(immediatesOf(index)[0]);
                 case Derivation::DispatchRows: return dispatchRows();
                 case Derivation::DispatchCapacity: return dispatchCapacity();
+                case Derivation::HeapBase: return heapOf(operandsOf(index)[0]).base;
+                case Derivation::HeapBound: return heapOf(operandsOf(index)[0]).bound;
+                case Derivation::ArrayLength: {
+                    auto const length = checkedArray(operandsOf(index)[0], operandsOf(index)[1]).length;
+                    Require(length.has_value()); // checkedArray() loads it
+                    return *length;
+                }
+                case Derivation::ArrayRelative:
+                    return checkedArray(operandsOf(index)[0], operandsOf(index)[1]).relative;
                 case Derivation::BoundLess: {
                     auto const limit = clampedFor(index, memoryCheckOf(index)).limit;
                     Require(limit.has_value()); // Fact::IndexClamp: an index-clamped check
@@ -4261,7 +4269,6 @@ namespace
             case EmitterKind::LoadField:
             case EmitterKind::StoreField:
             case EmitterKind::ArrayLength:
-            case EmitterKind::CheckArrayIndex:
             case EmitterKind::TestCast:
             case EmitterKind::AllocateObject:
             case EmitterKind::ReserveObject:
@@ -4457,18 +4464,6 @@ namespace
             case EmitterKind::StoreField: emitFieldAccess(emitter.kind, index); return;
             case EmitterKind::ArrayLength:
                 define(index, *checkedArray(operands[0], operands[1]).length);
-                return;
-            case EmitterKind::CheckArrayIndex:
-                define(
-                    index,
-                    checkArrayIndex(_writer,
-                                    ArrayIndexCheck { .heap = heapOf(operands[0]),
-                                                      .array = &checkedArray(operands[0], operands[1]),
-                                                      .index = registerOf(operands[2]),
-                                                      .elementBytes = immediates[0],
-                                                      .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                                      .spectre = spectre,
-                                                      .barrier = _context.config.speculationBarrier }));
                 return;
             case EmitterKind::TestCast: {
                 auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);

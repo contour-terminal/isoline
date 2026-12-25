@@ -140,9 +140,9 @@ VirtualRegister resultOf(arm64::StepBindings const& bindings)
     return bindings.results[0];
 }
 
-/// Checks that the row @p row's clamps, under @p facts, keep their value exactly where its traps are not
-/// taken: each csel's condition false wherever each trap's holds and true wherever it does not, on every
-/// value of the flags.
+/// Checks that the row @p row's clamps, under @p facts, keep their value exactly where its traps ahead of
+/// them are not taken: each csel's condition false wherever each such trap's holds and true wherever it does
+/// not, on every value of the flags.
 void checkClampIsTheTrapCondition(arm64::StepRowId row, isoline::compiler::machine::Facts facts)
 {
     auto traps = std::vector<ConditionCode> {};
@@ -151,11 +151,13 @@ void checkClampIsTheTrapCondition(arm64::StepRowId row, isoline::compiler::machi
     {
         if (!isoline::compiler::machine::appliesUnder(step, facts))
             continue;
+        // The traps ahead of the clamp: a later one guards something else (checkArrayIndex's heap bound).
         if (step.kind == isoline::compiler::machine::StepKind::Trap
-            && step.operands[0].slot == isoline::compiler::machine::Slot::Condition)
+            && step.operands[0].slot == isoline::compiler::machine::Slot::Condition && keeps.empty())
             traps.push_back(static_cast<ConditionCode>(step.operands[0].value));
         if (step.kind == isoline::compiler::machine::StepKind::Instruction
-            && step.form == std::to_underlying(arm64::Mnemonic::CselX))
+            && (step.form == std::to_underlying(arm64::Mnemonic::CselX)
+                || step.form == std::to_underlying(arm64::Mnemonic::CselW)))
             keeps.push_back(static_cast<ConditionCode>(step.operands[3].value));
     }
     REQUIRE_FALSE(traps.empty());
@@ -1881,4 +1883,89 @@ TEST_CASE("Arm64Steps.checkMemoryClampIsTheTrapCondition")
                              Facts { Fact::SpectreGuard, Fact::IndexClamp },
                              Facts { Fact::SpectreGuard, Fact::IndexClamp, Fact::IndexWidened } })
         checkClampIsTheTrapCondition(arm64::StepRowId::CheckMemory, facts);
+}
+
+TEST_CASE("Arm64Steps.checkArrayIndexClampIsTheTrapCondition")
+{
+    // The index's csel keeps it exactly where it is below the length: lo, the trap's hs inverted.
+    using isoline::compiler::machine::Fact;
+    checkClampIsTheTrapCondition(arm64::StepRowId::CheckArrayIndex,
+                                 isoline::compiler::machine::Facts { Fact::SpectreGuard });
+}
+
+TEST_CASE("Arm64Memory.checkArrayIndexRowHoldsOnEdges")
+{
+    // The CheckArrayIndex row's steps (StepRows.def), evaluated: the trap the instruction carries exactly
+    // where the index's low word is at or past the length, whatever its register's high half holds; the
+    // element's address base + (index << shift), and under SpectreGuard::Enabled base itself (the first
+    // element) past the length; HeapCorrupted where the element's end passes the heap's bound.
+    constexpr auto Base = uint64_t { 0x4000'0000 };
+    constexpr auto Relative = uint64_t { 0x100 };
+    constexpr auto Ones32 = uint64_t { std::numeric_limits<uint32_t>::max() };
+    for (auto const bytes: { uint64_t { 1 }, uint64_t { 4 }, uint64_t { 8 }, uint64_t { 16 } })
+        for (auto const length: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 5 }, Ones32 })
+            for (auto const index:
+                 { uint64_t { 0 }, uint64_t { 4 }, uint64_t { 5 }, Ones32, (Ones32 << 32) | 3U })
+                for (auto const spectre: SpectreModes)
+                    for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
+                    {
+                        INFO("bytes " << bytes << " length " << length << " index " << index);
+                        auto scratch = Scratch {};
+                        auto const general = [&] {
+                            return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+                        };
+                        auto const base = general();
+                        auto const bound = general();
+                        auto const lengthRegister = general();
+                        auto const relative = general();
+                        auto const indexRegister = general();
+                        auto providers = GivenProviders {};
+                        providers.give(arm64::Derivation::HeapBase, base);
+                        providers.give(arm64::Derivation::HeapBound, bound);
+                        providers.give(arm64::Derivation::ArrayLength, lengthRegister);
+                        providers.give(arm64::Derivation::ArrayRelative, relative);
+                        auto facts = isoline::compiler::machine::Facts {};
+                        if (spectre == SpectreGuard::Enabled)
+                            facts = facts.with(isoline::compiler::machine::Fact::SpectreGuard);
+                        if (barrier == SpeculationBarrier::AfterClamp)
+                            facts = facts.with(isoline::compiler::machine::Fact::SpeculationBarrier);
+                        auto const operands = std::array { std::optional<VirtualRegister> {},
+                                                           std::optional<VirtualRegister> {},
+                                                           std::optional { indexRegister } };
+                        auto const immediates =
+                            std::array { bytes, uint64_t { std::to_underlying(TrapCode::ArrayOutOfBounds) } };
+                        auto const address = resultOf(emitRow(scratch,
+                                                              arm64::StepRowId::CheckArrayIndex,
+                                                              facts,
+                                                              operands,
+                                                              immediates,
+                                                              &providers));
+                        // A bound that holds every element of the length but the last byte of one past it.
+                        auto const low = index & Ones32;
+                        auto const heapBound = Relative + 16 + (bytes * 6) - 1;
+                        auto const evaluation = evaluate(scratch.function,
+                                                         scratch.block,
+                                                         { { std::to_underlying(base), Base },
+                                                           { std::to_underlying(bound), heapBound },
+                                                           { std::to_underlying(lengthRegister), length },
+                                                           { std::to_underlying(relative), Relative },
+                                                           { std::to_underlying(indexRegister), index } });
+                        CHECK(evaluation.misunderstood == 0);
+                        CHECK(
+                            evaluation.barriers
+                            == (spectre == SpectreGuard::Enabled && barrier == SpeculationBarrier::AfterClamp
+                                    ? 1U
+                                    : 0U));
+                        auto const outOfBounds = low >= length;
+                        // The index the address is formed from: 0 past the length under the guard.
+                        auto const formed = outOfBounds && spectre == SpectreGuard::Enabled ? 0 : low;
+                        auto const end = Relative + (formed * bytes) + 16 + bytes;
+                        if (outOfBounds)
+                            CHECK(evaluation.trap == TrapCode::ArrayOutOfBounds);
+                        else if (end > heapBound)
+                            CHECK(evaluation.trap == TrapCode::HeapCorrupted);
+                        else
+                            CHECK_FALSE(evaluation.trap.has_value());
+                        CHECK(evaluation.valueOf(address) == Base + (formed * bytes));
+                    }
 }

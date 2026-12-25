@@ -26,7 +26,6 @@ arm64:CallStub
 arm64:CanonicalizeNan
 arm64:CanonicalizeNanVector
 arm64:CaughtValue
-arm64:CheckArrayIndex
 arm64:ConvertView
 arm64:CopyArrayInline
 arm64:CountdownPastEntry
