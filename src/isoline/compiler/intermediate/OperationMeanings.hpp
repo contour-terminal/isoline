@@ -13,6 +13,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -62,6 +63,83 @@ enum class ClampRule : uint8_t
     OwnCondition,
 };
 
+/// What an operation whose effect is a call or a runtime transition does beside its result (#541's E19).
+enum class ContractEffect : uint8_t
+{
+    ClobbersMemory, ///< It may write memory no MemoryEffect lists: the heap, the store's records.
+    Countdown,      ///< It charges the step countdown: a poll, a granule's step.
+    Traps,          ///< It may trap: an Abrupt its callee leaves pending, or a check of its own.
+    Collects,       ///< It may run a collection: a safepoint, whose roots its caller records.
+};
+
+/// The last ContractEffect enumerator.
+inline constexpr auto LastContractEffect = ContractEffect::Collects;
+
+/// A set of ContractEffects.
+class ContractEffects
+{
+  public:
+    /// The empty set.
+    constexpr ContractEffects() noexcept = default;
+
+    /// The set of @p effects.
+    constexpr ContractEffects(std::initializer_list<ContractEffect> effects) noexcept
+    {
+        for (auto const effect: effects)
+            _bits = static_cast<uint8_t>(_bits | bitOf(effect));
+    }
+
+    /// @return Whether it holds @p effect.
+    [[nodiscard]] constexpr bool contains(ContractEffect effect) const noexcept
+    {
+        return (_bits & bitOf(effect)) != 0;
+    }
+
+    /// Whether both hold the same effects.
+    [[nodiscard]] constexpr bool operator==(ContractEffects const&) const noexcept = default;
+
+  private:
+    [[nodiscard]] static constexpr uint8_t bitOf(ContractEffect effect) noexcept
+    {
+        return static_cast<uint8_t>(1U << std::to_underlying(effect));
+    }
+
+    uint8_t _bits = 0;
+};
+
+/// The contract of an operation whose effect is a call or a runtime transition (#541's E19): the callee its
+/// meaning's result applies (MeaningOp::Call), and what else it does, which no term of its meaning states.
+struct OperationContract
+{
+    RuntimeStub callee = RuntimeStub::PollSlow; ///< The runtime stub it calls.
+    ContractEffects effects {};                 ///< What it does beside its result.
+
+    /// Whether both state the same.
+    [[nodiscard]] constexpr bool operator==(OperationContract const&) const noexcept = default;
+};
+
+/// The contract of an operation that calls @p callee with @p effects.
+[[nodiscard]] constexpr OperationContract contractOf(RuntimeStub callee,
+                                                     std::initializer_list<ContractEffect> effects) noexcept
+{
+    return OperationContract { .callee = callee, .effects = ContractEffects { effects } };
+}
+
+/// The callee @p callee called on @p first and @p rest, @p width bits wide: a contract meaning's result.
+/// @param callee The stub its contract names.
+/// @param width The result's width.
+/// @param first Its first operand.
+/// @param rest Its other operands, at most two.
+/// @return Its term.
+template <std::size_t N, std::same_as<machine::MeaningTerm<N>>... Rest>
+[[nodiscard]] constexpr machine::MeaningTerm<N> callOf(RuntimeStub callee,
+                                                       uint8_t width,
+                                                       machine::MeaningTerm<N> first,
+                                                       Rest... rest)
+{
+    return machine::meaning::call(std::to_underlying(callee), width, first, rest...);
+}
+
 /// The meaning of one operation.
 struct OperationMeaning
 {
@@ -91,6 +169,13 @@ struct OperationMeaning
     /// operation that writes nothing. Where it traps, it writes nothing.
     std::span<machine::MemoryEffect const> effects {};
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives (E7's label).
+    /// The contract of an operation whose effect is a call or a runtime transition (#541's E19): its result
+    /// is a MeaningOp::Call of the contract's callee, and what it writes, charges, traps with and collects is
+    /// the contract's effects, not its effects and trapsWhen; none for every other operation.
+    std::optional<OperationContract> contract {};
+    /// A contract meaning's call (MeaningOp::Call): its result's node, or where it has none its root's; none
+    /// for every other operation.
+    std::optional<uint16_t> call {};
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
@@ -179,6 +264,8 @@ struct OperationTerms
     std::optional<machine::MeaningTerm<N>> accepts = std::nullopt;
     machine::EffectTerms<N> effects {};                       ///< What it writes, in order (#528's E7).
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
+    /// A contract meaning's call where the operation has no result (#541's E19): its meaning's root.
+    std::optional<machine::MeaningTerm<N>> transition = std::nullopt;
 };
 
 /// The terms of a row that never traps.
@@ -192,6 +279,20 @@ template <std::size_t N>
              .secondTrapsWhen = std::nullopt,
              .secondTrap = runtime::TrapCode::Unreachable,
              .clamp = ClampRule::None };
+}
+
+/// The terms of a contract meaning without a result (#541's E19): its call, its meaning's root.
+/// @param call The call of its contract's callee (callOf()).
+/// @return Its terms.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> transitionTerms(machine::MeaningTerm<N> call) noexcept
+{
+    return { .result = std::nullopt,
+             .trapsWhen = std::nullopt,
+             .secondTrapsWhen = std::nullopt,
+             .secondTrap = runtime::TrapCode::Unreachable,
+             .clamp = ClampRule::None,
+             .transition = call };
 }
 
 /// The terms of a row that traps.
@@ -312,8 +413,8 @@ template <std::size_t N, typename Build>
     auto const indexOf = [](auto const& term) {
         return term.index;
     };
-    // The root: its result, else its trap condition, else its first write's value, else (a fence, or a
-    // meaning that computes and writes nothing: a write barrier's) a 1-bit 0.
+    // The root: its result, else its trap condition, else its first write's value, else a contract meaning's
+    // call, else (a fence, or a meaning that computes and writes nothing: a write barrier's) a 1-bit 0.
     auto const root = [&] {
         if (terms.result.has_value())
             return *terms.result;
@@ -321,6 +422,8 @@ template <std::size_t N, typename Build>
             return *terms.trapsWhen;
         if (terms.effects.count > 0)
             return terms.effects.terms[0].value;
+        if (terms.transition.has_value())
+            return *terms.transition;
         return builder.constant(0, 1);
     }();
     return { .meaning = builder.finish(root),
@@ -1000,6 +1103,19 @@ template <std::size_t N>
     return kinds;
 }
 
+/// @return Whether @p built states @p contract (#541's E19): its result, or where it has none its root (its
+///         transition), a MeaningOp::Call of the contract's callee; no trap condition and no write of its
+///         own, which the contract's effects state.
+template <typename Built>
+[[nodiscard]] constexpr bool statesItsContract(Built const& built, OperationContract const& contract) noexcept
+{
+    if (built.trapsWhen || built.secondTrapsWhen || !built.effects.view().empty())
+        return false;
+    auto const& node = built.meaning.nodes[built.result.value_or(built.meaning.root)];
+    return node.op == machine::MeaningOp::Call
+           && machine::calleeOf(node.literal) == std::to_underlying(contract.callee);
+}
+
 namespace detail
 {
     namespace meaning = machine::meaning;
@@ -1023,7 +1139,15 @@ namespace detail
     static_assert(Name##Relaxed##Choice##Meaning.accepts.has_value()              \
                       == (machine::NanRule::Rule == machine::NanRule::AnyNan),    \
                   #Name ": a NanRule::AnyNan row states its predicate (anyNanTerms()), no other row one");
+#define ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)                                   \
+    ISOLINE_OPERATION_MEANING(Name, Nodes, Build)                                                          \
+    inline constexpr auto Name##StatedContract = (Contract);                                               \
+    static_assert(statesItsContract(Name##Meaning, Name##StatedContract),                                  \
+                  #Name                                                                                    \
+                  ": a contract meaning's result is a call of its callee, and it states no trap or write " \
+                  "of its own");
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_CONTRACT_OPERATION_MEANING
 #undef ISOLINE_RELAXED_FLOAT_OPERATION_MEANING
 #undef ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_FLOAT_OPERATION_MEANING
@@ -1035,22 +1159,21 @@ namespace detail
 
 /// Every operation's meaning, one row per row of OperationMeanings.def, keyed by its operation.
 inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
+#define ISOLINE_OPERATION_MEANING_FIELDS(Name, Trap, Source, Rule)                                      \
+    .operation = Operation::Name, .nodes = detail::Name##Meaning.meaning.nodes,                         \
+    .result = detail::Name##Meaning.result, .trapsWhen = detail::Name##Meaning.trapsWhen,               \
+    .trap = runtime::TrapCode::Trap, .trapSource = TrapCodeSource::Source,                              \
+    .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen,                                           \
+    .secondTrap = detail::Name##Meaning.secondTrap, .clamp = detail::Name##Meaning.clamp,               \
+    .clampedResult = detail::Name##Meaning.clampedResult, .clampWhen = detail::Name##Meaning.clampWhen, \
+    .nanRule = machine::NanRule::Rule, .accepts = detail::Name##Meaning.accepts,                        \
+    .effects = detail::Name##Meaning.effects.view(), .order = detail::Name##Meaning.order
 #define ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source, Rule) \
-    { .operation = Operation::Name,                             \
-      .nodes = detail::Name##Meaning.meaning.nodes,             \
-      .result = detail::Name##Meaning.result,                   \
-      .trapsWhen = detail::Name##Meaning.trapsWhen,             \
-      .trap = runtime::TrapCode::Trap,                          \
-      .trapSource = TrapCodeSource::Source,                     \
-      .secondTrapsWhen = detail::Name##Meaning.secondTrapsWhen, \
-      .secondTrap = detail::Name##Meaning.secondTrap,           \
-      .clamp = detail::Name##Meaning.clamp,                     \
-      .clampedResult = detail::Name##Meaning.clampedResult,     \
-      .clampWhen = detail::Name##Meaning.clampWhen,             \
-      .nanRule = machine::NanRule::Rule,                        \
-      .accepts = detail::Name##Meaning.accepts,                 \
-      .effects = detail::Name##Meaning.effects.view(),          \
-      .order = detail::Name##Meaning.order },
+    { ISOLINE_OPERATION_MEANING_FIELDS(Name, Trap, Source, Rule) },
+#define ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build) \
+    { ISOLINE_OPERATION_MEANING_FIELDS(Name, Unreachable, Row, Exact),   \
+      .contract = detail::Name##StatedContract,                          \
+      .call = detail::Name##Meaning.result.value_or(detail::Name##Meaning.meaning.root) },
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
     ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row, Exact)
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) \
@@ -1072,6 +1195,8 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
 #undef ISOLINE_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING_ROW
+#undef ISOLINE_OPERATION_MEANING_FIELDS
+#undef ISOLINE_CONTRACT_OPERATION_MEANING
 });
 
 /// The meaning of a relaxed operation under one of its choices (#528's E11): what the operation computes
@@ -1112,7 +1237,9 @@ namespace detail
     ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Exact, Build)
 #define ISOLINE_FLOAT_OPERATION_MEANING(Name, Nodes, Rule, Build)
 #define ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(Name, Nodes, Rule, Trap, Build)
+#define ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_CONTRACT_OPERATION_MEANING
 #undef ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_FLOAT_OPERATION_MEANING
 #undef ISOLINE_RELAXED_FLOAT_OPERATION_MEANING

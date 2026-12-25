@@ -13,7 +13,9 @@ routine generated outside a function body steps too. Five lists say how far that
               its ShufflePatterns.def's rows by its ShuffleShapeTable: a step row each).
   [meaning]   rows whose root operation has no row in intermediate/OperationMeanings.def or the per-stage files it
               includes (OperationMeaningsSimd.def, …Float.def, …Atomic.def, …Memory.def, …Control.def); any row
-              macro counts, a relaxed operation's ISOLINE_RELAXED_OPERATION_MEANING (one per choice) among them.
+              macro counts, a relaxed operation's ISOLINE_RELAXED_OPERATION_MEANING (one per choice) among them, and
+              a contract meaning's ISOLINE_CONTRACT_OPERATION_MEANING (#541's E19: an operation whose effect is a
+              call, its result the call of the stub its contract names), whose contract must name its stub.
   [provider]  the providers of Derive steps that emit code (each target's StepProviders.def rows marked
               EmitsCode): C++ a step calls, which is no data yet.
   [expansion] each target's pseudo-instructions (its Instructions.hpp's Pseudo enum) whose expansion after
@@ -142,6 +144,43 @@ def meaningsOf(text):
     return set(re.findall(r"^\s*ISOLINE_(?:[A-Z]+_)*OPERATION_MEANING\(\s*([A-Za-z0-9_]+)", text, re.MULTILINE))
 
 
+# A contract meaning's row macro (#541's E19): (Name, Contract, Nodes, Build), its contract contractOf(stub, ...).
+CONTRACT_MEANING = "ISOLINE_CONTRACT_OPERATION_MEANING"
+
+
+def macroCallsOf(text, macro):
+    """The argument text of each call of @p macro in @p text, its parentheses balanced, over lines."""
+    calls = []
+    for match in re.finditer(r"^\s*" + macro + r"\(", text, re.MULTILINE):
+        depth, start = 1, match.end()
+        for index in range(start, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            if depth == 0:
+                calls.append(text[start:index])
+                break
+        else:
+            raise SystemExit(f"{macro}: unbalanced parentheses: {text[match.start():match.start() + 80]}")
+    return calls
+
+
+def contractMeaningsOf(text):
+    """The operations a contract meaning gives a meaning, each with the stub its contract calls: {operation: stub};
+    refuses a row of other than four arguments, or whose contract names no stub (contractOf(RuntimeStub::Stub,
+    ...))."""
+    contracts = {}
+    for inner in macroCallsOf(text, CONTRACT_MEANING):
+        arguments = splitArguments(" ".join(inner.split()))
+        if len(arguments) != 4:
+            raise SystemExit(f"{CONTRACT_MEANING}: expected 4 arguments (Name, Contract, Nodes, Build), got "
+                             f"{len(arguments)}: {arguments[0]}")
+        stub = re.match(r"contractOf\(\s*RuntimeStub::([A-Za-z0-9_]+)\s*,", arguments[1])
+        if stub is None:
+            raise SystemExit(f"{CONTRACT_MEANING}({arguments[0]}): its contract names no stub "
+                             f"(contractOf(RuntimeStub::<stub>, ...)): {arguments[1]}")
+        contracts[arguments[0]] = stub.group(1)
+    return contracts
+
+
 def providersOf(text, macro):
     """Each provider of a StepProviders.def text: {name: effect}."""
     providers = {}
@@ -211,7 +250,9 @@ def meaningsTextOf(root):
 
 def computeLists(root):
     """The lists the tables under @p root compute: {section: set of '<target>:<name>'}."""
-    meanings = meaningsOf(meaningsTextOf(root))
+    meaningsText = meaningsTextOf(root)
+    meanings = meaningsOf(meaningsText)
+    contractMeaningsOf(meaningsText)
     lists = {section: set() for section in SECTIONS}
     for target, (table, macro, data) in TARGETS.items():
         for name, operation, emitter in rowsOf((root / table).read_text(encoding="utf-8"), macro):

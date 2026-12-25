@@ -1546,6 +1546,11 @@ target or instruction form is a matter of rows.
   addresses, unwind steps). The allocator's and the verifier's operand constraints are derived from it per host
   convention at build time (`constraintsOf()`, `DerivedConstraints`): a pseudo's constraints are no table of
   their own. `Contracts.recordsMatchTheEmitter` holds the records to what the encoders make.
+- **Contract meanings** (#541's E19). An operation whose effect is a call or a runtime transition states its
+  meaning with `ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)`: its result (or, without one,
+  its meaning's root) is the uninterpreted call of its contract's callee (`MeaningOp::Call`) over its arguments,
+  and what it writes, charges, traps with and collects is its contract's effects (`OperationContract`), not
+  terms of its own. `AllocateStruct`, `AllocateArray`, `BulkArray` and `CopyArrayInline` are such rows.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

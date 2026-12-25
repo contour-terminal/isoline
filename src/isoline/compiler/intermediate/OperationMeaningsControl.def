@@ -6,3 +6,59 @@
 // that the build's constexpr budget holds per row, not per file.
 //
 // The file has no include guard; it is included only by OperationMeanings.def.
+
+// The stub-call rows (#540, #541's E19): each operation's result, or where it has none its meaning's root, the
+// uninterpreted call of its stub (MeaningOp::Call) over the arguments the stub is passed besides its operands,
+// which cross the host scratch (P20b D18) and which the call reads there; what else it does is its contract's.
+
+// allocate_struct(fields...) [type_index]: the new struct's Ref word, the AllocateObject stub's, of its type
+// (struct.new, or struct.new_default where it takes no operands). It polls at PollSite::Allocation, charging its
+// steps, may trap (an Abrupt left pending), writes the heap and may collect.
+ISOLINE_CONTRACT_OPERATION_MEANING(AllocateStruct,
+    contractOf(RuntimeStub::AllocateObject, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                              ContractEffect::Traps, ContractEffect::Collects }),
+    4, ([](auto& build) {
+    return operationTerms(
+        callOf(RuntimeStub::AllocateObject, 64, build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
+// allocate_array(operands...) [type_index, source, segment]: the new array's Ref word, the AllocateObject stub's,
+// of its source (an ArraySource, which chooses the array.new form), its type and its segment (or array.new_fixed's
+// count), as allocate_struct's.
+ISOLINE_CONTRACT_OPERATION_MEANING(AllocateArray,
+    contractOf(RuntimeStub::AllocateObject, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                              ContractEffect::Traps, ContractEffect::Collects }),
+    8, ([](auto& build) {
+    return operationTerms(callOf(RuntimeStub::AllocateObject, 64,
+                                 build.variable(operationVariableOf(ImmediateField::ArraySource), 64),
+                                 build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                 build.variable(operationVariableOf(ImmediateField::Segment), 64)));
+}))
+
+// bulk_array(operands...) [bulk, type_index, source]: array.fill, array.copy, array.init_data or array.init_elem,
+// the BulkArray stub of its kind (a BulkArrayKind), type and source. No result: the call is its meaning's root. It
+// polls at PollSite::BulkGranule, may trap and writes the heap, but never collects.
+ISOLINE_CONTRACT_OPERATION_MEANING(BulkArray,
+    contractOf(RuntimeStub::BulkArray, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                         ContractEffect::Traps }),
+    8, ([](auto& build) {
+    return transitionTerms(callOf(RuntimeStub::BulkArray, 64,
+                                  build.variable(operationVariableOf(ImmediateField::BulkArray), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                  build.variable(operationVariableOf(ImmediateField::Source), 64)));
+}))
+
+// copy_array_inline(base, destination, destination_offset, source, source_offset, count) [type_index]: 1 where it
+// copied, else 0, through the CopyElements stub between its checks (Operations.def), which no term states yet: the
+// call of CopyElements over the arrays and the destination's offset, the operands its variables reach. Where it
+// copies, it charges the granule's step and writes the destination's elements; each array's check against the
+// heap's bound traps (HeapCorrupted); it never collects.
+ISOLINE_CONTRACT_OPERATION_MEANING(CopyArrayInline,
+    contractOf(RuntimeStub::CopyElements, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                            ContractEffect::Traps }),
+    4, ([](auto& build) {
+    return operationTerms(callOf(RuntimeStub::CopyElements, 32,
+                                 build.variable(operationVariableOf(1), 64),
+                                 build.variable(operationVariableOf(2), 32),
+                                 build.variable(operationVariableOf(3), 64)));
+}))

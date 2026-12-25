@@ -979,3 +979,61 @@ TEST_CASE("OperationMeanings.everyClampStatesWhatItGives")
             CHECK(meaning.nodes[*meaning.clampWhen].width == 1);
     }
 }
+
+TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
+{
+    // Every operation whose effect is a call and that has a meaning states it by its contract (#541's E19): its
+    // result, or where it has none its meaning's root, is the uninterpreted call of its contract's callee, and it
+    // states no trap condition and no write of its own, which its contract's effects state. The stub-call rows'
+    // contracts name the stubs their selection rows call, and collect exactly where that stub records its exit
+    // frame (an allocation's).
+    using isoline::compiler::RuntimeStub;
+    using isoline::compiler::intermediate::ContractEffect;
+    using isoline::compiler::intermediate::effectOf;
+    using isoline::compiler::intermediate::Effect;
+    using isoline::compiler::machine::MeaningOp;
+    auto contracted = std::vector<Operation> {};
+    for (auto const& row: isoline::compiler::intermediate::OperationMeaningTable)
+    {
+        if (effectOf(row.operation) != Effect::Call)
+        {
+            CHECK_FALSE(row.contract.has_value());
+            continue;
+        }
+        INFO(isoline::compiler::intermediate::nameOf(row.operation));
+        REQUIRE(row.contract.has_value());
+        contracted.push_back(row.operation);
+        CHECK_FALSE(row.trapsWhen.has_value());
+        CHECK(row.effects.empty());
+        REQUIRE(row.call.has_value());
+        CHECK(row.call == row.result.value_or(*row.call));
+        auto const& call = row.nodes[*row.call];
+        CHECK(call.op == MeaningOp::Call);
+        CHECK(isoline::compiler::machine::calleeOf(call.literal) == std::to_underlying(row.contract->callee));
+        CHECK(row.contract->effects.contains(ContractEffect::Collects)
+              == (isoline::compiler::recordsExitFrame(std::to_underlying(row.contract->callee))
+                  && !isoline::compiler::isThrowingStub(std::to_underlying(row.contract->callee))));
+    }
+    auto const pilots = std::to_array<std::pair<Operation, RuntimeStub>>({
+        { Operation::AllocateStruct, RuntimeStub::AllocateObject },
+        { Operation::AllocateArray, RuntimeStub::AllocateObject },
+        { Operation::BulkArray, RuntimeStub::BulkArray },
+        { Operation::CopyArrayInline, RuntimeStub::CopyElements },
+    });
+    for (auto const& [operation, stub]: pilots)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        CHECK(std::ranges::contains(contracted, operation));
+        auto const meaning = meaningOf(operation);
+        REQUIRE(meaning.has_value());
+        REQUIRE(meaning->contract.has_value());
+        CHECK(meaning->contract->callee == stub);
+        CHECK(meaning->contract->effects.contains(ContractEffect::ClobbersMemory));
+        CHECK(meaning->contract->effects.contains(ContractEffect::Countdown));
+        CHECK(meaning->contract->effects.contains(ContractEffect::Traps));
+    }
+    // No other operation's meaning names a contract.
+    CHECK(std::ranges::count_if(isoline::compiler::intermediate::OperationMeaningTable,
+                                [](OperationMeaning const& row) { return row.contract.has_value(); })
+          == static_cast<std::ptrdiff_t>(contracted.size()));
+}

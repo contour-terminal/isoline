@@ -7,11 +7,16 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Contracts.hpp>
+#include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/StepInterpreter.hpp>
+#include <isoline/compiler/x86_64/StubRows.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/OldPseudoConstraints.hpp>
 
@@ -76,4 +81,32 @@ TEST_CASE("X86_64Contracts.callsNameTheirConventions")
     CHECK(contractOf(Poll).stubs.calls(isoline::compiler::RuntimeStub::PollSlow));
     CHECK(contractOf(Branch).clobbers.kind == machine::ClobberKind::None);
     CHECK(contractOf(AtomicLoop).records.contains(machine::ContractRecord::FaultSite));
+}
+
+TEST_CASE("X86_64Contracts.stubCallRowsCallTheirMeaningsCallee")
+{
+    // Every selection row of an operation whose meaning is a contract's (#541's E19) calls that contract's
+    // callee: a stub row's stub, or a StubCall step of its step row.
+    auto checked = std::size_t { 0 };
+    for (auto const& row: x64::SelectionTable)
+    {
+        auto const meaning = isoline::compiler::intermediate::meaningOf(row.root);
+        if (!meaning || !meaning->contract)
+            continue;
+        INFO(row.name);
+        auto const callee = std::to_underlying(meaning->contract->callee);
+        if (row.emitter.kind == x64::EmitterKind::StubCall)
+            CHECK(std::to_underlying(x64::stubRow(static_cast<x64::StubRowId>(row.emitter.parameter)).stub)
+                  == callee);
+        else
+        {
+            REQUIRE(row.emitter.kind == x64::EmitterKind::Steps);
+            CHECK(std::ranges::any_of(
+                x64::StepRowTable[row.emitter.parameter].steps, [callee](machine::Step const& step) {
+                    return step.kind == machine::StepKind::StubCall && step.form == callee;
+                }));
+        }
+        ++checked;
+    }
+    CHECK(checked == 4);
 }

@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -66,6 +67,7 @@ namespace
             case MeaningOp::Apply:
                 return numerics::numericKernelRow(static_cast<numerics::NumericKernel>(node.literal))
                     .operands;
+            case MeaningOp::Call: return callOperandCountOf(node.literal);
             default: return 2;
         }
     }
@@ -128,6 +130,27 @@ namespace
             return text + ")";
         }
 
+        /// The symbol of a call node's uninterpreted function: its callee, its operands' widths and its own,
+        /// `isoline.call<callee>.<widths>`, so that calls of one callee at other widths are other functions.
+        [[nodiscard]] std::string callSymbol(MeaningNode const& node) const
+        {
+            auto text = std::format("isoline.call{}", calleeOf(node.literal));
+            auto const operands = std::array { node.lhs, node.rhs, node.third };
+            for (auto const operand: std::span(operands).first(callOperandCountOf(node.literal)))
+                text += std::format(".{}", nodes[operand].width);
+            return text + std::format(".{}", node.width);
+        }
+
+        /// An uninterpreted call: `(isoline.call<callee>.<widths> operands…)`.
+        [[nodiscard]] std::string call(MeaningNode const& node) const
+        {
+            auto text = "(" + callSymbol(node);
+            auto const operands = std::array { node.lhs, node.rhs, node.third };
+            for (auto const operand: std::span(operands).first(callOperandCountOf(node.literal)))
+                text += " " + term(operand);
+            return text + ")";
+        }
+
         [[nodiscard]] std::string term(uint16_t index, Context context = Context::BitVector) const
         {
             Require(index < nodes.size());
@@ -175,6 +198,7 @@ namespace
                 case MeaningOp::SignedDiv: return binary("bvsdiv", node);
                 case MeaningOp::SignedRem: return binary("bvsrem", node);
                 case MeaningOp::Apply: return apply(node);
+                case MeaningOp::Call: return call(node);
                 case MeaningOp::Equal:
                 case MeaningOp::UnsignedLess:
                 case MeaningOp::SignedLess: break;
@@ -196,6 +220,7 @@ std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t ro
     Require(root < nodes.size());
     auto reached = std::vector<uint8_t>(std::size_t { root } + 1U, 0);
     auto applied = std::vector<uint8_t>(numerics::NumericKernelTable.size(), 0);
+    auto called = std::vector<std::size_t> {};
     reached[root] = 1;
     for (auto const index:
          std::views::iota(std::size_t { 0 }, std::size_t { root } + 1U) | std::views::reverse)
@@ -205,6 +230,8 @@ std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t ro
         auto const& node = nodes[index];
         if (node.op == MeaningOp::Apply)
             applied[node.literal] = 1;
+        if (node.op == MeaningOp::Call)
+            called.push_back(index);
         auto const operands = operandCountOf(node);
         auto const children = std::array { node.lhs, node.rhs, node.third };
         for (auto const child: std::span(children).first(operands))
@@ -220,6 +247,23 @@ std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t ro
         for (auto const operand: std::views::iota(0U, unsigned { row.operands }))
             text += std::format("{}(_ BitVec {})", operand == 0 ? "" : " ", row.operandBits);
         text += std::format(") (_ BitVec {}))\n", row.resultBits);
+    }
+    // Each call's function, once per symbol, in node order.
+    auto const printer = Printer { .nodes = nodes };
+    auto declared = std::vector<std::string> {};
+    for (auto const index: called | std::views::reverse)
+    {
+        auto const& node = nodes[index];
+        auto symbol = printer.callSymbol(node);
+        if (std::ranges::contains(declared, symbol))
+            continue;
+        text += std::format("(declare-fun {} (", symbol);
+        auto const operands = std::array { node.lhs, node.rhs, node.third };
+        for (auto const [position, operand]:
+             std::views::zip(std::views::iota(0U), std::span(operands).first(callOperandCountOf(node.literal))))
+            text += std::format("{}(_ BitVec {})", position == 0 ? "" : " ", nodes[operand].width);
+        text += std::format(") (_ BitVec {}))\n", node.width);
+        declared.push_back(std::move(symbol));
     }
     return text;
 }

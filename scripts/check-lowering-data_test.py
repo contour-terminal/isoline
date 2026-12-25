@@ -280,6 +280,26 @@ class CheckLoweringDataTest(unittest.TestCase):
             (root / checkLoweringData.MEANINGS).write_text(MEANINGS + relaxed, encoding="utf-8")
             self.assertEqual(checkLoweringData.computeLists(root)["meaning"], {"x86_64:I32Const"})
 
+    def test_contractMeaningMacroCounts(self):
+        # A contract meaning (#541's E19) gives its operation a meaning, its first argument the operation; its
+        # contract names the stub the operation calls, which contractMeaningsOf() reads, over lines; a row whose
+        # contract names no stub, or of other than four arguments, is refused.
+        contract = ("ISOLINE_CONTRACT_OPERATION_MEANING(I32Const,\n"
+                    "    contractOf(RuntimeStub::AllocateObject, { ContractEffect::Traps,\n"
+                    "                                              ContractEffect::Collects }),\n"
+                    "    4, ([](auto& build) { return x; }))\n")
+        self.assertEqual(checkLoweringData.meaningsOf(contract), {"I32Const"})
+        self.assertEqual(checkLoweringData.contractMeaningsOf(contract), {"I32Const": "AllocateObject"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            (root / checkLoweringData.MEANINGS).write_text(MEANINGS + contract, encoding="utf-8")
+            self.assertEqual(checkLoweringData.computeLists(root)["meaning"], {"x86_64:I32Sub"})
+            for malformed in ("ISOLINE_CONTRACT_OPERATION_MEANING(I32Const, 4, ([](auto& build) { return x; }))\n",
+                              "ISOLINE_CONTRACT_OPERATION_MEANING(I32Const, contractOf(Stub), 4, ([](auto& b) {}))\n"):
+                (root / checkLoweringData.MEANINGS).write_text(MEANINGS + malformed, encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    checkLoweringData.computeLists(root)
+
     def test_includedMeaningFilesCount(self):
         # The per-stage files OperationMeanings.def includes give meanings as its own rows do.
         with tempfile.TemporaryDirectory() as directory:

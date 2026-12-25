@@ -65,6 +65,11 @@ enum class MeaningOp : uint8_t
     /// a solver sees an uninterpreted function and evaluate() refuses it; evaluateWithKernels() (tests only)
     /// calls the kernel.
     Apply,
+    /// The callee `literal & 0xff` names (a compiler::RuntimeStub) called on lhs, rhs and third, as many as
+    /// `literal >> 8` (1 to 3), uninterpreted (#541's E19): the result of an operation whose effect is a call or
+    /// a runtime transition, whose contract (intermediate::OperationContract) states what else it does. Neither
+    /// evaluate() nor evaluateWithKernels() interprets it; a solver sees an uninterpreted function of the callee.
+    Call,
 };
 
 /// One node of a meaning: an operation, its width and its operands, as indices of other nodes of its table.
@@ -97,10 +102,23 @@ inline constexpr auto MaxMeaningWidth = uint8_t { 128 };
 /// (evaluateWithKernels()).
 using KernelEvaluator = BitVector (*)(numerics::NumericKernel, std::span<BitVector const>);
 
-/// @return Whether evaluate() interprets @p op: every operation but Apply, whose kernel it refuses.
+/// @return Whether evaluate() interprets @p op: every operation but Apply, whose kernel it refuses, and Call,
+///         whose callee it refuses.
 [[nodiscard]] constexpr bool evaluateInterprets(MeaningOp op) noexcept
 {
-    return op != MeaningOp::Apply;
+    return op != MeaningOp::Apply && op != MeaningOp::Call;
+}
+
+/// The callee of a MeaningOp::Call node of literal @p literal.
+[[nodiscard]] constexpr uint8_t calleeOf(uint64_t literal) noexcept
+{
+    return static_cast<uint8_t>(literal & 0xFFU);
+}
+
+/// How many operands a MeaningOp::Call node of literal @p literal reads.
+[[nodiscard]] constexpr std::size_t callOperandCountOf(uint64_t literal) noexcept
+{
+    return static_cast<std::size_t>(literal >> 8U);
 }
 
 /// A meaning built at build time: its nodes, children before parents, and the node it computes.
@@ -424,6 +442,31 @@ namespace meaning
                                   .width = row.resultBits,
                                   .lhs = first.index,
                                   .literal = std::to_underlying(kernel) };
+        if (operands.size() > 1)
+            node.rhs = operands[1].index;
+        if (operands.size() > 2)
+            node.third = operands[2].index;
+        return first.builder->append(node);
+    }
+
+    /// The callee @p callee called on @p first and @p rest, uninterpreted (MeaningOp::Call): its result,
+    /// @p width bits wide.
+    /// @param callee The callee: a compiler::RuntimeStub, as its underlying value.
+    /// @param width The result's width.
+    /// @param first Its first operand.
+    /// @param rest Its other operands, at most two.
+    /// @return Its term.
+    template <std::size_t N, std::same_as<MeaningTerm<N>>... Rest>
+    [[nodiscard]] constexpr MeaningTerm<N> call(uint8_t callee, uint8_t width, MeaningTerm<N> first, Rest... rest)
+    {
+        static_assert(sizeof...(Rest) <= 2, "a call takes 1 to 3 operands");
+        auto const operands = std::array<MeaningTerm<N>, 1 + sizeof...(Rest)> { first, rest... };
+        for (auto const& operand: operands)
+            Require(operand.builder == first.builder);
+        auto node = MeaningNode { .op = MeaningOp::Call,
+                                  .width = width,
+                                  .lhs = first.index,
+                                  .literal = callee | (uint64_t { operands.size() } << 8U) };
         if (operands.size() > 1)
             node.rhs = operands[1].index;
         if (operands.size() > 2)
@@ -838,6 +881,11 @@ namespace detail
                     auto const value = kernels(kernel, std::span<BitVector const>(operands).first(count));
                     return truncated(value.low, value.high, width);
                 }
+                case MeaningOp::Call:
+                    // Uninterpreted: no evaluator calls a callee, so that a meaning calling one is no constant
+                    // expression (and fails this precondition at run time).
+                    Require(false);
+                    return {};
             }
             Require(false);
             return {};

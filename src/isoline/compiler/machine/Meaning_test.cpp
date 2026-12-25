@@ -154,6 +154,18 @@ constexpr auto EvaluatedApplication = [] {
         .low;
 };
 
+/// call(7, v0, v1) of a 64- and a 32-bit operand, 64 bits wide (#541's E19).
+constexpr auto Called = [] {
+    auto builder = MeaningBuilder<3> {};
+    return builder.finish(meaning::call(7, 64, builder.variable(0, 64), builder.variable(1, 32)));
+}();
+
+/// evaluate() of a Call, which it refuses.
+constexpr auto EvaluatedCall = [] {
+    auto const variables = std::array { bits(0, 64), bits(0, 32) };
+    return evaluate(Called.nodes, Called.root, variables).low;
+};
+
 /// evaluate() of an add, which it interprets.
 constexpr auto EvaluatedSum = [] {
     auto const variables = std::array { bits(1, 32), bits(2, 32) };
@@ -731,4 +743,22 @@ TEST_CASE("Meaning.memoryOrdersAreOrderedByStrength")
     static_assert(std::to_underlying(MemoryOrder::Plain) == 0,
                   "a zero-initialized order is a plain access's");
     STATIC_CHECK(std::to_underlying(MemoryOrder::SequentiallyConsistent) == 4);
+}
+
+TEST_CASE("Meaning.callIsUninterpreted")
+{
+    // A call (#541's E19) names its callee and how many operands it reads; neither evaluator interprets it, and
+    // the SMT-LIB printer states it as an uninterpreted function of its callee and widths, declared once.
+    using isoline::compiler::machine::evaluateInterprets;
+    using isoline::compiler::machine::MeaningOp;
+    STATIC_CHECK_FALSE(evaluateInterprets(MeaningOp::Call));
+    STATIC_CHECK_FALSE(IsConstantExpression<EvaluatedCall>);
+    constexpr auto const& Node = Called.nodes[Called.root];
+    STATIC_CHECK(Node.op == MeaningOp::Call);
+    STATIC_CHECK(isoline::compiler::machine::calleeOf(Node.literal) == 7);
+    STATIC_CHECK(isoline::compiler::machine::callOperandCountOf(Node.literal) == 2);
+    STATIC_CHECK(Node.width == 64);
+    CHECK(smtLibOf(Called.nodes, Called.root) == "(isoline.call7.64.32.64 v0 v1)");
+    CHECK(smtLibDeclarationsOf(Called.nodes, Called.root)
+          == "(declare-fun isoline.call7.64.32.64 ((_ BitVec 64) (_ BitVec 32)) (_ BitVec 64))\n");
 }
