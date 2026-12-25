@@ -48,7 +48,7 @@ namespace
         StepEmission(Writer const& writer, StepInputs const& inputs) noexcept:
             _writer { writer },
             _inputs { inputs },
-            _bits { inputs.resultType == intermediate::Type::I64 ? 64U : 32U }
+            _bits { inputs.operandType.value_or(inputs.resultType) == intermediate::Type::I64 ? 64U : 32U }
         {
             for (auto const position: std::views::iota(std::size_t { 0 }, inputs.operands.size()))
             {
@@ -301,7 +301,8 @@ namespace
         StepInputs const& _inputs;
         StepBindings _bindings {};
         std::array<MachineOperand, machine::MaxStepOperands> _operands {};
-        uint64_t _bits = 32; ///< The instruction's width, which an immediate's transform reads.
+        uint64_t _bits =
+            32; ///< The width of its operands (else its result), which an immediate's transform reads.
     };
 } // namespace
 

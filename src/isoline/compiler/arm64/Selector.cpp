@@ -2847,6 +2847,9 @@ namespace
                                           .foldedCondition = foldedCondition,
                                           .guarded = std::span { guarded }.first(operands.size()),
                                           .resultType = _function.instruction(index).type,
+                                          .operandType = operands.empty() ? std::nullopt
+                                                                          : std::optional { _function.typeOf(
+                                                                                operands[0]) },
                                           .providers = &providers });
         }
 

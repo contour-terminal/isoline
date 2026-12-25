@@ -62,6 +62,10 @@ struct StepInputs
     /// Each operand's guarded address, where an earlier guard's steps bound it to one, else none.
     std::span<std::optional<IndexedAddress> const> guarded;
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.
+    /// Its first operand's type, whose width an immediate's transform reads (a shift count's mask): an i64
+    /// comparison's is 64 bits though its result is an i32. None for an instruction of no operand, whose
+    /// result's width the transforms read.
+    std::optional<intermediate::Type> operandType = std::nullopt;
     /// The selector's registers its Derive steps read; none where no step reads one.
     StepProviders* providers = nullptr;
 };

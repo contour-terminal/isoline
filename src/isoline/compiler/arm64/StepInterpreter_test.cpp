@@ -11,11 +11,13 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 
@@ -27,6 +29,7 @@
 #include <isoline/compiler/arm64/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/StepInterpreter.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
 #include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
@@ -4129,4 +4132,57 @@ TEST_CASE("Arm64Steps.arrayIndexChecksEmitTheOldCode")
 TEST_CASE("Arm64Steps.csscRowsEmitTheOldCode")
 {
     checkOldCode(CsscRows);
+}
+
+TEST_CASE("Arm64Steps.immediateTransformsReadTheOperandsWidth")
+{
+    // An i64 comparison's result is an i32, but a shift count it folds is masked to its operands' 64 bits:
+    // a constant count of 40 (AmountRight) and a folded i64.shl by 40 (FoldedShiftAmount) stay 40, not 8.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = machine::MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const writer = arm64::Writer { function, block };
+    auto const operand = std::optional { writer.create(machine::RegisterClass::General) };
+    auto const operands = std::array { operand, std::optional<machine::VirtualRegister> {} };
+    auto const folded = std::array { operand, std::optional<machine::VirtualRegister> {} };
+    auto constants = std::array<uint64_t, arm64::FoldedConstantBase + 2> {};
+    constants[1] = 40;
+    constants[arm64::FoldedConstantBase + 1] = 40;
+    auto const row = std::array {
+        instruction(UbfmX,
+                    { def(Result),
+                      use(Operand0),
+                      constantOf(Operand1, arm64::ImmediateTransform::AmountRight),
+                      imm(63) })
+            .step,
+        instruction(SubsShiftedX,
+                    { def(Zero),
+                      use(Operand0),
+                      use(Folded0),
+                      foldedShift(arm64::ImmediateTransform::FoldedShiftType),
+                      foldedShift(arm64::ImmediateTransform::FoldedShiftAmount) })
+            .step,
+    };
+    std::ignore =
+        arm64::emitSteps(writer,
+                         row,
+                         Facts {},
+                         arm64::StepInputs { .operands = operands,
+                                             .immediates = {},
+                                             .constants = constants,
+                                             .folded = folded,
+                                             .foldedOperation = Operation::I64Shl,
+                                             .foldedCondition = std::nullopt,
+                                             .guarded = {},
+                                             .resultType = isoline::compiler::intermediate::Type::I32,
+                                             .operandType = isoline::compiler::intermediate::Type::I64,
+                                             .providers = nullptr });
+    auto const instructions = function.instructions(block);
+    REQUIRE(instructions.size() == 2);
+    CHECK(function.operands(instructions[0])[2]
+          == machine::MachineOperand { machine::Immediate { .value = 40 } });
+    CHECK(function.operands(instructions[1])[4]
+          == machine::MachineOperand { machine::Immediate { .value = 40 } });
 }
