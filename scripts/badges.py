@@ -85,10 +85,10 @@ TEST_ONLY_BLOCK = r"^if\(ISOLINE_TESTING\b.*?^endif\(\)$"
 
 
 def dependencyCall(*allowed):
-    """A dependency call that names anything but core-cpp (first-party, contour-terminal/core-cpp, vendored),
+    """A dependency call that names anything but core-cpp (first-party, contour-terminal/core-cpp),
     the system's Threads, the Python3 interpreter the lints run with, Isoline's own package (as the package
     tests consume it), or the further names allowed."""
-    names = "|".join(("Threads ", "Python3 ", "isoline[ )]", *allowed))
+    names = "|".join(("core-cpp ", "Threads ", "Python3 ", "isoline[ )]", *allowed))
     return (r"^\s*(?:find_package|CPMAddPackage|CPMFindPackage|FetchContent_Declare|FetchContent_MakeAvailable|"
             rf"ExternalProject_Add|pkg_check_modules)\((?!{names})|"
             r"^\s*add_subdirectory\([^)\n]*vendor/(?!core-cpp\")")

@@ -46,7 +46,7 @@ offline() {
 }
 
 if [ -z "$coreCpp" ]; then
-    cmake "-DARCHIVE_DIR=$buildDirectory" -P "$source/cmake/IsolineCoreCpp.cmake"
+    cmake "-DARCHIVE_DIR=$buildDirectory" -P "$source/cmake/IsolineCoreCppArchive.cmake"
     version="$(sed -n 's/^set(ISOLINE_CORE_CPP_VERSION \(.*\))$/\1/p' "$source/cmake/IsolineCoreCppPin.cmake")"
     tar -xzf "$buildDirectory/core-cpp-v$version-vendor.tar.gz" -C "$buildDirectory"
     coreCpp="$buildDirectory/core-cpp-v$version"

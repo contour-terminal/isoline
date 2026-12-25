@@ -270,11 +270,3 @@ function(isoline_fetch_pinned_core_cpp outVar)
         "${PROJECT_BINARY_DIR}/_deps/isoline-core-cpp" "${cache}" source)
     set(${outVar} "${source}" PARENT_SCOPE)
 endfunction()
-
-# `cmake -DARCHIVE_DIR=<dir> -P cmake/IsolineCoreCpp.cmake` keeps the pinned archive in <dir>, for CI to cache before
-# anything is configured.
-if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
-    isoline_download_with_retry("${ISOLINE_CORE_CPP_URL}" "${ARCHIVE_DIR}/${ISOLINE_CORE_CPP_ARCHIVE}"
-        EXPECTED_HASH "SHA256=${ISOLINE_CORE_CPP_SHA256}" INACTIVITY_TIMEOUT 60
-        NAME "core-cpp ${ISOLINE_CORE_CPP_VERSION}")
-endif()

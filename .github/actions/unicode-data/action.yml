@@ -49,7 +49,7 @@ runs:
       if: steps.restore-core-cpp.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        if cmake -DARCHIVE_DIR="$ISOLINE_CORE_CPP_ARCHIVE_DIR" -P cmake/IsolineCoreCpp.cmake; then
+        if cmake -DARCHIVE_DIR="$ISOLINE_CORE_CPP_ARCHIVE_DIR" -P cmake/IsolineCoreCppArchive.cmake; then
           echo "fetched=true" >> "$GITHUB_OUTPUT"
         else
           echo "core-cpp's archive was not fetched here; the configure fetches it"
