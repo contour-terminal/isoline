@@ -270,7 +270,7 @@ inline constexpr auto DerivationTable = std::to_array<DerivationRow>({
     { .derivation = Derivation::Name,                      \
       .name = #Name,                                       \
       .effect = machine::ProviderEffect::Effect,           \
-      .meaning = Meaning },
+      .meaning = (Meaning) },
 #include <isoline/compiler/arm64/StepProviders.def>
 #undef ISOLINE_ARM64_STEP_PROVIDER
 });

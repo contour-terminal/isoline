@@ -51,7 +51,7 @@ inline constexpr auto StepProviderTable = std::to_array<StepProviderRow>({
     { .provider = StepProvider::Name,                       \
       .name = #Name,                                        \
       .effect = machine::ProviderEffect::Effect,            \
-      .meaning = Meaning },
+      .meaning = (Meaning) },
 #include <isoline/compiler/x86_64/StepProviders.def>
 #undef ISOLINE_X86_64_STEP_PROVIDER
 });
