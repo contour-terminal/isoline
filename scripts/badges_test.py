@@ -32,7 +32,7 @@ LANES = (("platforms", "Linux", "linux-clang-asan-build"), ("platforms", "macOS"
          ("platforms", "Windows", "windows-msvc-build"), ("architectures", "x86-64", "linux-clang-asan-build"),
          ("architectures", "arm64", "macos-clang-build"), ("compilers", "GCC 14", "linux-gcc-build"),
          ("compilers", "GCC 15", "linux-gcc-modules"), ("compilers", "GCC 16", "linux-gcc-cxx26"),
-         ("compilers", "Clang 19", "linux-clang-modules"), ("compilers", "Clang 22", "linux-clang-asan-build"),
+         ("compilers", "Clang 19", "linux-clang-modules"), ("compilers", "Clang 23", "linux-clang-asan-build"),
          ("compilers", "Apple Clang", "macos-clang-build"), ("compilers", "MSVC", "windows-msvc-build"))
 
 
@@ -201,7 +201,7 @@ class BadgesReadmeTest(unittest.TestCase):
         # The top-level version env stays, but no job builds with it any more.
         original = self.workflow.read_text(encoding="utf-8")
         for old, label, claim in (('-DCMAKE_CXX_COMPILER="g++-$GCC_VERSION"', "compilers", "GCC 14"),
-                                  ('-DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"', "compilers", "Clang 22")):
+                                  ('-DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"', "compilers", "Clang 23")):
             with self.subTest(claim=claim):
                 self.workflow.write_text(original.replace(old, '-DCMAKE_CXX_COMPILER="c++"'), encoding="utf-8")
                 self.assertClaimFails(label, claim)

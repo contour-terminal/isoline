@@ -83,7 +83,7 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    [docs/design/rulings/p5b/](docs/design/rulings/p5b/README.md)), so parallel tasks never edit the same
    list.
 
-Setting up a machine: CMake 3.25 or newer, Ninja, and a C++23 compiler. CI builds with Clang 22 and GCC 14;
+Setting up a machine: CMake 3.25 or newer, Ninja, and a C++23 compiler. CI builds with Clang 23 and GCC 14;
 [docs/building.md](docs/building.md) has the full requirements. The presets in
 [CMakePresets.json](CMakePresets.json) are the only build configurations, so there is nothing else to set.
 [scripts/tools.lock](scripts/tools.lock) is where every pinned external tool lives: its version, its download
@@ -198,7 +198,7 @@ The coding standard is written down once, and these files are the source of trut
 - [AGENT.md](AGENT.md) (also read as [CLAUDE.md](CLAUDE.md)) — the C++23 guidelines and design principles:
   `std::expected` for fallible APIs, `enum class` over `bool`, dependency injection, configuration at
   construction, data-driven design, and the project layout.
-- [.clang-format](.clang-format) — formatting; run `clang-format` (version 22, as CI uses) on every changed
+- [.clang-format](.clang-format) — formatting; run `clang-format` (version 23, as CI uses) on every changed
   C++ file.
 - [.clang-tidy](.clang-tidy) — naming and static analysis; it runs as part of the `clang-*` preset builds.
 - [.editorconfig](.editorconfig) — whitespace and line endings for every other file.

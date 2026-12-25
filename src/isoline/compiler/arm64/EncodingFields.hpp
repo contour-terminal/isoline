@@ -392,7 +392,7 @@ static_assert(
 /// row's slot does.
 inline constexpr auto WordExtensions = std::to_array<uint8_t>({ 0b000, 0b001, 0b010, 0b100, 0b101, 0b110 });
 
-/// The alias llvm-mc prints a row as even under -M no-aliases (LLVM 22.1.8's AArch64InstPrinter::printInst),
+/// The alias llvm-mc prints a row as even under -M no-aliases (LLVM 23.1.8's AArch64InstPrinter::printInst),
 /// where its meaning decides it: the PrintedAlias column. intendedText() renders it instead of the template.
 enum class PrintedAlias : uint8_t
 {

@@ -76,7 +76,7 @@ env:
   ISOLINE_REQUIRE_UNICODE_DATA: "1"
   CTEST_OUTPUT_ON_FAILURE: 1
   # The LLVM toolchain every Linux Clang job, clang-tidy and clang-format use.
-  LLVM_VERSION: "22"
+  LLVM_VERSION: "23"
   GCC_VERSION: "14"
   # The MSVC build's and its shards' Python, to the patch: the build tree names the interpreter by a path that
   # holds its whole version, and two runner images of one rollout carry different ones (docs/ci.md, "What a shard
@@ -1817,7 +1817,7 @@ jobs:
       # in its memory run under it too. The binaries are this job's.
       - name: GCS cases under qemu's emulated GCS (emulation, not proof)
         run: |
-          docker run --rm -v "$PWD:$PWD" -w "$PWD" -e QEMU_CPU=max fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e sh -ec '
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" -e QEMU_CPU=max fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c sh -ec '
             dnf install -qy qemu-user-static-aarch64 >/dev/null
             qemu-aarch64-static --version | head -n 1
             gcs="-E GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=3"
@@ -2031,10 +2031,10 @@ jobs:
         include:
           # The sanitizer build of the whole suite. It took 63 to 105 minutes with clang-tidy (2026-12-04 and
           # 06), past the 120-minute cap with its tests on a slow runner, of which clang-tidy was most; so the
-          # clang-tidy of a modules build is a row of its own (clang-22-tidy).
-          - row: clang-22-asan
+          # clang-tidy of a modules build is a row of its own (clang-23-tidy).
+          - row: clang-23-asan
             preset: clang-modules
-            llvm: "22"
+            llvm: "23"
             llvmPackages: ""
             compiler: clang++
             scanDeps: clang-scan-deps
@@ -2051,10 +2051,10 @@ jobs:
           # compiles: 13 of its 303 translation units. Every other unit compiles as it does without modules,
           # and the clang-tidy job checks it there. Then the tests that exist only with clang-tidy
           # (clang-tidy-module-tripwire, E2, and the C headers').
-          - row: clang-22-tidy
+          - row: clang-23-tidy
             preset: clang-modules
-            llvm: "22"
-            llvmPackages: clang-tidy-22
+            llvm: "23"
+            llvmPackages: clang-tidy-23
             compiler: clang++
             scanDeps: clang-scan-deps
             tidy: clang-tidy
@@ -2068,10 +2068,10 @@ jobs:
             testRegex: "^clang-tidy-"
           # The install tests, which a sanitizer build registers none of, with libc++, whose std module
           # Ubuntu's libstdc++ (13, 14) lacks: E1, `import std;` with Clang, and E4's libc++ row.
-          - row: clang-22-libc++-install
+          - row: clang-23-libc++-install
             preset: clang-modules-release
-            llvm: "22"
-            llvmPackages: libc++-22-dev libc++abi-22-dev
+            llvm: "23"
+            llvmPackages: libc++-23-dev libc++abi-23-dev
             compiler: clang++
             scanDeps: clang-scan-deps
             tidy: ""

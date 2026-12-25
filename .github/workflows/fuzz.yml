@@ -84,7 +84,7 @@ env:
   # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
   ISOLINE_REQUIRE_UNICODE_DATA: "1"
   CTEST_OUTPUT_ON_FAILURE: 1
-  LLVM_VERSION: "22"
+  LLVM_VERSION: "23"
 
 jobs:
   fuzz:

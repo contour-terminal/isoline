@@ -42,7 +42,7 @@ env:
   # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
   # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
   ISOLINE_REQUIRE_UNICODE_DATA: "1"
-  LLVM_VERSION: "22"
+  LLVM_VERSION: "23"
 
 jobs:
   # A late scheduled run cancels itself when a timer of ours made the night's run (docs/ci.md, "The nightly runs").

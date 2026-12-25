@@ -186,7 +186,7 @@ fi
 
 # The entries this tree registers that CI's Windows job does not, as an extended regular expression over their names,
 # each with its reason:
-#  - module-exports-*: the export lint needs clang++-22 (cmake/IsolineModules.cmake), which CI's Windows runner has
+#  - module-exports-*: the export lint needs clang++-23 (cmake/IsolineModules.cmake), which CI's Windows runner has
 #    no such name for, so it never runs there; here it finds the host's and lints the headers with the Windows
 #    build's flags, whose dump outgrows the ceiling measured on Linux (1'613'514'023 bytes of 1'610'612'736,
 #    a95447d60).

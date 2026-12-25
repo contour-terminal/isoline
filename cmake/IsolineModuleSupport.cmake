@@ -71,7 +71,7 @@ set(ISOLINE_MODULE_TIDY_COMPILERS
 # The LLVM major of the export lint's Clang (scripts/check-module-exports.py): the one CI pins. The lint's
 # Clang dumps the header set's AST, whose JSON form is Clang's own and changes between majors, so another
 # major (or Apple's Clang, whose versions are Xcode's) is refused rather than trusted.
-set(ISOLINE_MODULE_LINT_LLVM_MAJOR 22)
+set(ISOLINE_MODULE_LINT_LLVM_MAJOR 23)
 
 ## @brief Sets @p outVar to the minimum version of @p tool in ISOLINE_MODULE_TOOL_FLOORS.
 function(_isoline_module_tool_floor tool outVar)

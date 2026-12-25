@@ -27,7 +27,7 @@ anyway. CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5, m
   (`scripts/windows-gate-report.py`); an entry ctest could not start fails it, listed below or not. What fails then
   fails the gate, but for two lists, each a measured row with its reason in the script:
   - entries CI's Windows job never runs (`notCi`), left out: the export lint, `module-exports-*`, which needs a
-    `clang++-22` that CI's Windows runner has under no such name;
+    `clang++-23` that CI's Windows runner has under no such name;
   - entries that fail under wine on master and pass on Windows (`knownUnderWine`), run and reported but failing no
     gate: `isoline_test.ThreadCpuTime` (wine's `GetThreadTimes` reports no CPU time), and `isoline_cli_test`,
     `cache.tamperedEntryNeverExecutes` and `cache.concurrentRuns` (the CLI's user directory under wine is not

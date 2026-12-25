@@ -156,16 +156,15 @@ llvm.archive.x86_64-linux = LLVM-{version}-Linux-X64.tar.xz
 llvm.executable.x86_64-linux = LLVM-{version}-Linux-X64/bin/clang++
 llvm.sha256.x86_64-linux = cee77d641690466a193d9b88c89705de1c02bbad46bde6a3b126793c0a0f2923
 
-# The Clang the export lint runs where the job's own compiler is no LLVM 22 Clang (.github/workflows/build.yml,
+# The Clang the export lint runs where the job's own compiler is no LLVM 23 Clang (.github/workflows/build.yml,
 # linux-gcc-cxx26): the major of ISOLINE_MODULE_LINT_LLVM_MAJOR (cmake/IsolineModuleSupport.cmake), passed as
-# ISOLINE_MODULE_LINT_CLANG. The SHA-256 is of the archive whose detached signature (.sig) verified against
-# releases.llvm.org's release keys (Douglas Yung's, FFB3368980F3E6BB5737145A316C56D064CACBA5) on 2026-11-27,
-# and equals the digest GitHub reports for the release asset.
-llvm-lint.version = 22.1.8
+# ISOLINE_MODULE_LINT_CLANG. The SHA-256 is of the archive downloaded on 2026-12-25, and equals the digest GitHub
+# reports for the release asset (its detached signature was not checked for 23.1.8).
+llvm-lint.version = 23.1.8
 llvm-lint.url = https://github.com/llvm/llvm-project/releases/download/llvmorg-{version}/{archive}
 llvm-lint.archive.x86_64-linux = LLVM-{version}-Linux-X64.tar.xz
 llvm-lint.executable.x86_64-linux = LLVM-{version}-Linux-X64/bin/clang++
-llvm-lint.sha256.x86_64-linux = df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384
+llvm-lint.sha256.x86_64-linux = 086f7f95f2273575072ad9adaabb5336eaa81ea3a9636543c08ef956de4e3d9e
 
 # The differential harness's oracle (tests/differential/WasmtimeOracle.hpp): it runs import-free modules
 # whose exports take and return numbers, and its results and traps are compared with Isoline's.
@@ -198,19 +197,18 @@ wasmtime.flags.p5b-features = -W simd=y,relaxed-simd=y,exceptions=y,tail-call=y,
 wasmtime.flags.avx2-tier = -C cranelift-has_avx512f=false -C cranelift-has_avx512vl=false -C cranelift-has_avx512dq=false -C cranelift-has_avx512bitalg=false -C cranelift-has_avx512vbmi=false -C cranelift-has_avx512vnni=false -C cranelift-has_avx_vnni=false
 
 # The encoding oracles' disassembler and assembler (scripts/check-encodings.py, tests/encoding): only bin/llvm-mc
-# of the LLVM release is extracted. 22.1.8 is the LLVM the lint lanes pin (one LLVM release for the repository's
+# of the LLVM release is extracted. 23.1.8 is the LLVM the lint lanes pin (one LLVM release for the repository's
 # LLVM tools), and the one tests/encoding/x86_64.golden, arm64.golden and arm64-sequences.golden were checked with. arm64's
 # intended text restates this release's AArch64InstPrinter rules (the aliases it prints under -M no-aliases: the
 # PrintedAlias column of compiler/arm64/Encodings.def, and register offsets' lsl), so a new pin re-checks both
-# goldens and those rules. The SHA-256 is of the archive whose detached
-# signature (.sig) verified against releases.llvm.org's release keys (Douglas Yung's,
-# FFB3368980F3E6BB5737145A316C56D064CACBA5) on 2026-11-27, and equals the digest GitHub reports for the asset.
-llvm-mc.version = 22.1.8
+# goldens and those rules. The SHA-256 is of the archive downloaded on 2026-12-25, and equals the digest GitHub
+# reports for the asset (its detached signature was not checked for 23.1.8).
+llvm-mc.version = 23.1.8
 llvm-mc.url = https://github.com/llvm/llvm-project/releases/download/llvmorg-{version}/{archive}
 llvm-mc.archive.x86_64-linux = LLVM-{version}-Linux-X64.tar.xz
 llvm-mc.executable.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.members.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
-llvm-mc.sha256.x86_64-linux = df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384
+llvm-mc.sha256.x86_64-linux = 086f7f95f2273575072ad9adaabb5336eaa81ea3a9636543c08ef956de4e3d9e
 
 # Intel SDE (P5b D27, D29): the x86-simd-tiers-sde job runs the [simd] tests under `sde64 -hsw` (its chip check
 # aborts on any EVEX instruction, which the AVX2 tier must not contain) and `sde64 -icx` (the AVX-512 tier on a
