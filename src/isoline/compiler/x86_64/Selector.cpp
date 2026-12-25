@@ -2770,12 +2770,12 @@ namespace
                 auto const access = fieldAccessOf(index);
                 if (access.kind == FieldKind::ArrayElement)
                     facts = facts.with(Fact::ElementAccess);
-                if (auto const* const checked = checkedAccessOf(access))
-                {
+                auto const* const checked = checkedAccessOf(access);
+                if (checked != nullptr)
                     facts = facts.with(Fact::ObjectChecked);
-                    if (access.kind == FieldKind::StructField && access.reach > checked->checked.reach)
-                        facts = facts.with(Fact::ReachGrows);
-                }
+                if (access.kind == FieldKind::StructField
+                    && (checked == nullptr || access.reach > checked->checked.reach))
+                    facts = facts.with(Fact::ReachGrows);
             }
             // A global.set's value is its operand, whose type no immediate names.
             if (instruction.operation == Operation::StoreGlobal && _function.typeOf(operands[0]) == Type::Ref)

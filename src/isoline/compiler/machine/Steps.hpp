@@ -32,15 +32,17 @@ namespace isoline::compiler::machine
 /// row's requirement, decided when the row is chosen.
 enum class Fact : uint8_t
 {
-    OffsetIsZero,           ///< The instruction's static offset is 0.
-    OffsetFitsDisplacement, ///< The offset fits the target's address displacement.
-    ImmediateEncodes,       ///< The instruction's immediate encodes in the form's immediate field.
-    SpectreGuard,           ///< The function compiles with SpectreGuard::Enabled: a guard clamps its result.
-    SpeculationBarrier,     ///< A barrier follows the clamp (arm64's csdb).
-    IndexClamp,             ///< The memory's index is clamped by its layout (memoryClampOf()).
-    HighHalfZero,           ///< The index register's high half is known to be zero.
-    AddressFolded,          ///< The guarded address folds into its access: the guard emits nothing.
-    SharedLimit,            ///< The memory's bound is read from its shared limit.
+    OffsetIsZero, ///< The instruction's static offset is 0.
+    /// The offset fits the target's displacement form: what one access's address takes as it is (x86-64's
+    /// signed 32-bit displacement; arm64's ldur unscaled or ldr scaled offset of the access's size).
+    OffsetFitsDisplacement,
+    ImmediateEncodes,   ///< The instruction's immediate encodes in the form's immediate field.
+    SpectreGuard,       ///< The function compiles with SpectreGuard::Enabled: a guard clamps its result.
+    SpeculationBarrier, ///< A barrier follows the clamp (arm64's csdb).
+    IndexClamp,         ///< The memory's index is clamped by its layout (memoryClampOf()).
+    HighHalfZero,       ///< The index register's high half is known to be zero.
+    AddressFolded,      ///< The guarded address folds into its access: the guard emits nothing.
+    SharedLimit,        ///< The memory's bound is read from its shared limit.
     /// The offset plus the access's span, saturated at 2^64 - 1 (intermediate::staticEndOverflows()), fits
     /// the target's address displacement (x86-64's checkMemory end).
     EndFitsDisplacement,
@@ -119,15 +121,18 @@ enum class Fact : uint8_t
     /// The access is narrower than a 32-bit register write, 1 or 2 bytes: what it leaves in a register is
     /// wrapped to its width after.
     AccessIsNarrow,
-    /// The value the instruction moves is a Ref, two words of a RawValue cell (x86-64's global.get and
-    /// global.set of a reference).
+    /// The value the instruction moves is a Ref, two words of a RawValue cell (global.get and global.set of a
+    /// reference: the global's type, or the stored operand's).
     ReferenceValue,
-    // Facts of a GC heap access (#540), of the block's checks of objects so far (x86-64's CheckedObject
+    // Facts of a GC heap access (#540), of the block's checks of objects so far (the selector's CheckedObject
     // memo).
     /// The object was checked against the heap's bound before in the block, under the same heapBase: its
-    /// offsets are the block's, and no new check is made.
+    /// offsets are the block's, and no new check is made. An array element's access has it too.
     ObjectChecked,
-    /// The access reaches past the bytes the block's check of its object covered: the check is extended.
+    /// A struct field's access reaches past the bytes the block's check of its object covered, or the block
+    /// has no check of its object: the check is made or extended. Never an array element's (ElementAccess). A
+    /// row that extends a check tests it with ObjectChecked (x86-64's), one that also makes the first tests
+    /// it alone (arm64's): both read the same bit.
     ReachGrows,
     /// The access is an array element's, whose checkArrayIndex checked it: only the object's offset is
     /// needed.
