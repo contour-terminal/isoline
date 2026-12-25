@@ -340,10 +340,10 @@ anything, as its `wast` does: a component is validated, never instantiated, and 
 | Source | Repository | Commit |
 |---|---|---|
 | `component-model` | [WebAssembly/component-model](https://github.com/WebAssembly/component-model) `test/` | `f78ac03c178ad0f51b307852087792f1f164dc34` |
-| `component-wasm-tools` | [bytecodealliance/wasm-tools](https://github.com/bytecodealliance/wasm-tools) 1.263.0 `tests/cli/component-model/` | `7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32` |
+| `component-wasm-tools` | [bytecodealliance/wasm-tools](https://github.com/bytecodealliance/wasm-tools) 1.264.0 `tests/cli/component-model/` | `9929c14cfcaf56a0024eb43f7e41495bcda14cbc` |
 | `component-wasmtime` | [bytecodealliance/wasmtime](https://github.com/bytecodealliance/wasmtime) 52.0.1 `tests/misc_testsuite/component-model/`, a curated list | `f2806c6e85233af950703a0b7df4a804458563ed` |
 
-The oracle is wasm-tools 1.263.0, whose component model submodule is at `1a743de6`. A command is skipped
+The oracle is wasm-tools 1.264.0, whose component model submodule is at `1a743de6`. A command is skipped
 only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runner refuses any other of:
 
 - a rule of the importer's `FILE_SKIPS` skips a whole file: `gated <emoji>` for a gate Isoline refuses

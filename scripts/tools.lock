@@ -5,7 +5,7 @@
 # {archive}, and per platform its `archive` and the `executable` inside it (templates of {version})
 # and the archive's `sha256`; optionally the `members` to extract, when not the whole archive.
 
-wasm-tools.version = 1.263.0
+wasm-tools.version = 1.264.0
 wasm-tools.url = https://github.com/bytecodealliance/wasm-tools/releases/download/v{version}/{archive}
 wasm-tools.archive.x86_64-linux = wasm-tools-{version}-x86_64-linux.tar.gz
 wasm-tools.archive.aarch64-linux = wasm-tools-{version}-aarch64-linux.tar.gz
@@ -15,10 +15,10 @@ wasm-tools.executable.x86_64-linux = wasm-tools-{version}-x86_64-linux/wasm-tool
 wasm-tools.executable.aarch64-linux = wasm-tools-{version}-aarch64-linux/wasm-tools
 wasm-tools.executable.aarch64-macos = wasm-tools-{version}-aarch64-macos/wasm-tools
 wasm-tools.executable.x86_64-windows = wasm-tools-{version}-x86_64-windows/wasm-tools.exe
-wasm-tools.sha256.x86_64-linux = 21c036c1740a0552124c79c6e2170cb61c5b016005671a6d5bc06cf642165431
-wasm-tools.sha256.aarch64-linux = 773b5e6bf957f0d93a9a337c9c5fc4c35509706301a80799f57a76fa367fd1ca
-wasm-tools.sha256.aarch64-macos = b568f04746a699c4068b8d751779b60b501cf2cab6d259a3bc973eb5eeb1f62b
-wasm-tools.sha256.x86_64-windows = 0803df158b4dbea6b029d11f4206c414f432f0447af91542817061e4f0bd912e
+wasm-tools.sha256.x86_64-linux = cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1
+wasm-tools.sha256.aarch64-linux = 1646cc35fb7c740c466595608588ee82e98b09f46b3976c6c79340c942df5bda
+wasm-tools.sha256.aarch64-macos = d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1
+wasm-tools.sha256.x86_64-windows = 6426c58f28d0b835967e68a82f3b0d34e73371b5095df0c58d4b374731fc2d45
 
 # The C toolchain of the extension world's C guest (tests/component/extension/build-guests.sh): wit-bindgen
 # generates its bindings, and wasi-sdk's clang builds it for wasm32-unknown-unknown without a libc. Neither is
@@ -351,7 +351,7 @@ source.component-model.features-from = lock
 source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map,cm-forward
 # The wasm-tools release the oracle is (wasm-tools.version above).
 source.component-wasm-tools.repository = https://github.com/bytecodealliance/wasm-tools
-source.component-wasm-tools.commit = 7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32
+source.component-wasm-tools.commit = 9929c14cfcaf56a0024eb43f7e41495bcda14cbc
 source.component-wasm-tools.tests = tests/cli/component-model
 source.component-wasm-tools.features-from = run-line
 # Wasmtime 52.0.1.

@@ -829,7 +829,7 @@ class ComponentSourcesTest(unittest.TestCase):
         self.assertEqual(lock["source.component-model.repository"], "https://github.com/WebAssembly/component-model")
         self.assertEqual(lock["source.component-model.commit"], "f78ac03c178ad0f51b307852087792f1f164dc34")
         self.assertEqual(lock["source.component-wasm-tools.repository"], "https://github.com/bytecodealliance/wasm-tools")
-        self.assertEqual(lock["source.component-wasm-tools.commit"], "7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32")
+        self.assertEqual(lock["source.component-wasm-tools.commit"], "9929c14cfcaf56a0024eb43f7e41495bcda14cbc")
         self.assertEqual(lock["source.component-wasmtime.repository"], "https://github.com/bytecodealliance/wasmtime")
         self.assertEqual(lock["source.component-wasmtime.commit"], "f2806c6e85233af950703a0b7df4a804458563ed")
         for source in ("component-model", "component-wasm-tools", "component-wasmtime"):
