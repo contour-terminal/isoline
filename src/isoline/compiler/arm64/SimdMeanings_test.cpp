@@ -23,6 +23,7 @@
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/RelaxedChoices.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/StepRows.hpp>
 #include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
@@ -31,13 +32,12 @@
 using isoline::compiler::arm64::EmitterKind;
 using isoline::compiler::arm64::Mnemonic;
 using isoline::compiler::arm64::SelectionRow;
-using isoline::compiler::arm64::SequenceOperand;
-using isoline::compiler::arm64::SequenceSlot;
 using isoline::compiler::intermediate::OperandSignature;
 using isoline::compiler::intermediate::OperationMeaning;
 using isoline::compiler::intermediate::operationVariableOf;
 using isoline::compiler::intermediate::testing::bitsOf;
 using isoline::compiler::machine::BitVector;
+using isoline::compiler::machine::Slot;
 
 namespace
 {
@@ -58,15 +58,22 @@ std::optional<OperationMeaning> integerMeaningOf(SelectionRow const& row)
     return relaxedMeaningOf(row.root, choice->choice); // none for a float operator's: stage 4's
 }
 
-/// The registers and NZCV a composition runs on.
+/// The registers and NZCV a composition runs on, by machine::Slot.
 struct Machine
 {
-    std::array<BitVector, static_cast<std::size_t>(SequenceSlot::Zero)> slots {};
+    std::array<BitVector, isoline::compiler::machine::SlotCount> slots {};
     BitVector nzcv { .width = 4 };
 };
 
+/// One operand of an instruction a composition runs: a register slot, or a value.
+struct RunOperand
+{
+    Slot slot = Slot::None; ///< Its register slot (ZeroSlot for the zero register); None for a value.
+    uint64_t value = 0;     ///< A value's bits.
+};
+
 /// Runs @p form over @p operands as its meaning says, writing its destination (operand 0) and NZCV.
-void run(Mnemonic form, std::span<SequenceOperand const> operands, Machine& machine)
+void run(Mnemonic form, std::span<RunOperand const> operands, Machine& machine)
 {
     auto const meaning = isoline::compiler::arm64::meaningOf(form);
     INFO("form " << isoline::compiler::arm64::encodingRow(form).name);
@@ -77,78 +84,129 @@ void run(Mnemonic form, std::span<SequenceOperand const> operands, Machine& mach
     {
         auto const position = static_cast<std::size_t>(index);
         auto& variable = variables[isoline::compiler::arm64::operandVariableOf(position)];
-        switch (operand.slot)
-        {
-            case SequenceSlot::Immediate:
-            case SequenceSlot::Condition:
-                variable = BitVector { .low = static_cast<uint64_t>(operand.value), .width = 64 };
-                break;
-            case SequenceSlot::Zero: variable = BitVector { .width = 64 }; break;
-            default:
-                variable = position == 0
-                                   && isoline::compiler::arm64::registerRoleOf(encoding, 0)
-                                          != isoline::compiler::machine::OperandRole::UseDef
-                               ? BitVector { .width = 128 }
-                               : machine.slots[std::to_underlying(operand.slot)];
-                break;
-        }
+        if (operand.slot == Slot::None)
+            variable = BitVector { .low = operand.value, .width = 64 };
+        else if (operand.slot == isoline::compiler::arm64::ZeroSlot)
+            variable = BitVector { .width = 64 };
+        else
+            variable = position == 0
+                               && isoline::compiler::arm64::registerRoleOf(encoding, 0)
+                                      != isoline::compiler::machine::OperandRole::UseDef
+                           ? BitVector { .width = 128 }
+                           : machine.slots[std::to_underlying(operand.slot)];
     }
     variables[isoline::compiler::arm64::FlagsVariable] = machine.nzcv;
     if (meaning->flags)
         machine.nzcv = isoline::compiler::machine::evaluate(meaning->nodes, *meaning->flags, variables);
-    if (meaning->result && operands[0].slot != SequenceSlot::Zero)
+    if (meaning->result && operands[0].slot != isoline::compiler::arm64::ZeroSlot)
         machine.slots[std::to_underlying(operands[0].slot)] =
             isoline::compiler::machine::evaluate(meaning->nodes, *meaning->result, variables);
+}
+
+/// The operand @p operand of a step, its InstructionImmediate of @p constants (each operand's constant).
+RunOperand runOperandOf(isoline::compiler::machine::StepOperand const& operand,
+                        std::span<uint64_t const> constants)
+{
+    using isoline::compiler::arm64::ImmediateSource;
+    using isoline::compiler::arm64::ImmediateTransform;
+    switch (operand.slot)
+    {
+        case Slot::Immediate:
+        case Slot::Condition: return RunOperand { .value = static_cast<uint64_t>(operand.value) };
+        case Slot::InstructionImmediate: {
+            REQUIRE(static_cast<ImmediateSource>(operand.value) == ImmediateSource::OperandConstant);
+            return RunOperand { .value = static_cast<uint64_t>(isoline::compiler::arm64::transformedImmediate(
+                                    static_cast<ImmediateTransform>(operand.b), constants[operand.a], 32)) };
+        }
+        default: return RunOperand { .slot = operand.slot };
+    }
 }
 
 /// What @p row emits on @p operands (and @p count, a constant shift's), each instruction's meaning in order.
 BitVector composedResultOf(SelectionRow const& row, std::array<BitVector, 3> const& operands, uint64_t count)
 {
-    using namespace isoline::compiler::arm64::sequences;
     auto machine = Machine {};
-    constexpr auto OperandSlots =
-        std::array { SequenceSlot::Operand0, SequenceSlot::Operand1, SequenceSlot::Operand2 };
-    for (auto const position: std::views::iota(std::size_t { 0 }, OperandSlots.size()))
-        machine.slots[std::to_underlying(OperandSlots[position])] = operands[position];
+    for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+        machine.slots[std::to_underlying(Slot::Operand0) + position] = operands[position];
     auto const& emitter = row.emitter;
+    auto const constants = std::array<uint64_t, 4> { 0, count, 0, 0 };
     switch (emitter.kind)
     {
-        case EmitterKind::Unary: run(emitter.form, std::array { Res, Op0 }, machine); break;
-        case EmitterKind::Binary: run(emitter.form, std::array { Res, Op0, Op1 }, machine); break;
-        case EmitterKind::SwappedBinary: run(emitter.form, std::array { Res, Op1, Op0 }, machine); break;
+        case EmitterKind::SwappedBinary:
+            run(emitter.form,
+                std::array { RunOperand { .slot = Slot::Result },
+                             RunOperand { .slot = Slot::Operand1 },
+                             RunOperand { .slot = Slot::Operand0 } },
+                machine);
+            break;
         case EmitterKind::VectorShiftImmediate: {
             // The selector's: the count modulo the lane's bits, a count of 0 the alternate form.
             auto const masked = count & (uint64_t { emitter.parameter } - 1U);
             run(masked == 0 ? emitter.alternate : emitter.form,
-                std::array { Res, Op0, imm(static_cast<int64_t>(masked)) },
+                std::array { RunOperand { .slot = Slot::Result },
+                             RunOperand { .slot = Slot::Operand0 },
+                             RunOperand { .value = masked } },
                 machine);
             break;
         }
         case EmitterKind::VectorSequence: {
+            // A sequence's slots, by machine::Slot (Res, Op0 … Op2, V0 … V5, G0, G1, the zero register).
+            using isoline::compiler::arm64::SequenceSlot;
+            auto const slotOf = [](SequenceSlot slot) {
+                if (slot == SequenceSlot::Zero)
+                    return isoline::compiler::arm64::ZeroSlot;
+                if (slot == SequenceSlot::General0 || slot == SequenceSlot::General1)
+                    return static_cast<Slot>(std::to_underlying(Slot::General0) + std::to_underlying(slot)
+                                             - std::to_underlying(SequenceSlot::General0));
+                if (slot >= SequenceSlot::Vector0)
+                    return static_cast<Slot>(std::to_underlying(Slot::Vector0) + std::to_underlying(slot)
+                                             - std::to_underlying(SequenceSlot::Vector0));
+                return static_cast<Slot>(std::to_underlying(slot));
+            };
             auto const& sequence = isoline::compiler::arm64::vectorSequenceRow(
                 static_cast<isoline::compiler::arm64::VectorSequence>(emitter.parameter));
             for (auto const& step: std::span(sequence.steps).first(sequence.count))
             {
                 if (step.kind == isoline::compiler::arm64::SequenceStepKind::Constant)
                 {
-                    machine.slots[std::to_underlying(step.operands[0].slot)] =
+                    machine.slots[std::to_underlying(slotOf(step.operands[0].slot))] =
                         BitVector { .low = step.constant, .width = 64 };
                     continue;
                 }
-                run(step.form, std::span(step.operands).first(step.count), machine);
+                auto runOperands = std::vector<RunOperand> {};
+                for (auto const& operand: std::span(step.operands).first(step.count))
+                    runOperands.push_back(operand.slot == SequenceSlot::Immediate
+                                                  || operand.slot == SequenceSlot::Condition
+                                              ? RunOperand { .value = static_cast<uint64_t>(operand.value) }
+                                              : RunOperand { .slot = slotOf(operand.slot) });
+                run(step.form, runOperands, machine);
+            }
+            break;
+        }
+        case EmitterKind::Steps: {
+            // Each step of the row, a row form's in the selection row's form (#528's E2).
+            for (auto const& step: isoline::compiler::arm64::stepRow(
+                                       static_cast<isoline::compiler::arm64::StepRowId>(emitter.parameter))
+                                       .used())
+            {
+                REQUIRE(step.kind == isoline::compiler::machine::StepKind::Instruction);
+                auto runOperands = std::vector<RunOperand> {};
+                for (auto const& operand: std::span(step.operands).first(step.count))
+                    runOperands.push_back(runOperandOf(operand, constants));
+                run(isoline::compiler::arm64::formOf(step, emitter), runOperands, machine);
             }
             break;
         }
         default: FAIL("an emitter of C++"); break;
     }
-    return machine.slots[std::to_underlying(SequenceSlot::Result)];
+    return machine.slots[std::to_underlying(Slot::Result)];
 }
 
 /// Whether @p kind is data whose instructions compose: the kinds composedResultOf() runs.
 bool composes(EmitterKind kind)
 {
-    return kind == EmitterKind::Unary || kind == EmitterKind::Binary || kind == EmitterKind::SwappedBinary
-           || kind == EmitterKind::VectorShiftImmediate || kind == EmitterKind::VectorSequence;
+    return kind == EmitterKind::SwappedBinary || kind == EmitterKind::VectorShiftImmediate
+           || kind == EmitterKind::VectorSequence || kind == EmitterKind::Steps;
 }
 
 } // namespace

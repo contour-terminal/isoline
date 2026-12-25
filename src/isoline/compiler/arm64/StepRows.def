@@ -6,10 +6,11 @@
 //
 //   ISOLINE_ARM64_STEP_ROW(Name, step, …)
 //
-// A step is instruction(form, {operands}), pseudo(form, {operands}), trap(form, code, {operands}) (a trap site,
-// its condition first, its code after it), cset(condition) (a comparison's result, its last step) or
-// bind({operands}) (the result as a guarded address: def(Result), its base, its index, its offset), any of them
-// followed by .when(facts…) and .unless(facts…). The operands are def(slot), use(slot), useDef(slot) and
+// A step is instruction(form, {operands}), rowForm({operands}) or rowAlternate({operands}) (an instruction of the
+// selection row's own form, which it names: steps(row, form, alternate)), pseudo(form, {operands}),
+// trap(form, code, {operands}) (a trap site, its condition first, its code after it), cset(condition) (a
+// comparison's result, its last step) or bind({operands}) (the result as a guarded address: def(Result), its
+// base, its index, its offset), any of them followed by .when(facts…) and .unless(facts…). The operands are def(slot), use(slot), useDef(slot) and
 // early(slot) of a register slot (Result, Operand0 … Operand3, Folded0 and Folded1 (the operands of the
 // instruction the row folds), General0 …, Vector0 …) or of Zero (wzr or xzr, read as 0 or written to discard),
 // imm(n), cond(c), immediateOf(k) (the IR instruction's immediate k), constantOf(operand, transform) (an
@@ -598,3 +599,10 @@ ISOLINE_ARM64_STEP_ROW(I32CtzCssc, instruction(CtzW, { def(Result), use(Operand0
 ISOLINE_ARM64_STEP_ROW(I32PopcntCssc, instruction(CntW, { def(Result), use(Operand0) }))
 ISOLINE_ARM64_STEP_ROW(I64CtzCssc, instruction(CtzX, { def(Result), use(Operand0) }))
 ISOLINE_ARM64_STEP_ROW(I64PopcntCssc, instruction(CntX, { def(Result), use(Operand0) }))
+
+// The shared rows (#528's E2): one instruction of the selection row's own form (rowForm()), which names it
+// (steps(row, form)), so that one row serves every selection row of its shape. Unary: the form of the operand's
+// register (abs, neg, cnt, dup of a General register, saddlp, sshll); Binary: of both operands' registers in
+// order (add, cmeq, smull, tbl).
+ISOLINE_ARM64_STEP_ROW(Unary, rowForm({ def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(Binary, rowForm({ def(Result), use(Operand0), use(Operand1) }))

@@ -68,6 +68,10 @@ struct StepInputs
     std::optional<intermediate::Type> operandType = std::nullopt;
     /// The selector's registers its Derive steps read; none where no step reads one.
     StepProviders* providers = nullptr;
+    /// The selection row's main form, which a step of the row form names (machine::rowForm(), #528's E2).
+    Mnemonic form = Mnemonic::Brk;
+    /// The selection row's alternate form, which a step of the row alternate names (machine::rowAlternate()).
+    Mnemonic alternate = Mnemonic::Brk;
 };
 
 /// The most results a row binds: a wide arithmetic's two halves.

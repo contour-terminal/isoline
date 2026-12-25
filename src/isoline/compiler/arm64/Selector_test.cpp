@@ -441,7 +441,7 @@ std::vector<Mnemonic> stepFormsOf(isoline::compiler::arm64::Emission const& emit
     for (auto const& step:
          isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
         if (step.kind == isoline::compiler::machine::StepKind::Instruction)
-            forms.push_back(static_cast<Mnemonic>(step.form));
+            forms.push_back(isoline::compiler::arm64::formOf(step, emitter));
     return forms;
 }
 
@@ -488,7 +488,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                 }
                 names.push_back(
                     { step.kind == isoline::compiler::machine::StepKind::Instruction
-                          ? encodingRow(static_cast<Mnemonic>(step.form)).name
+                          ? encodingRow(isoline::compiler::arm64::formOf(step, emitter)).name
                           : isoline::compiler::arm64::opcodeName(opcodeOf(static_cast<Pseudo>(step.form))) });
             }
             return names;
@@ -692,7 +692,11 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
         case EmitterKind::VectorSequence:
             return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
-        case EmitterKind::Steps: return emitters::steps(static_cast<StepRowId>(emitter.parameter));
+        case EmitterKind::Steps:
+            return emitter.form == Mnemonic::Brk ? emitters::steps(static_cast<StepRowId>(emitter.parameter))
+                                                 : emitters::steps(static_cast<StepRowId>(emitter.parameter),
+                                                                   emitter.form,
+                                                                   emitter.alternate);
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));

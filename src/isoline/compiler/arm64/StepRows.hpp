@@ -607,6 +607,19 @@ namespace stepRows
         return stepOf(machine::StepKind::Instruction, std::to_underlying(form), operands);
     }
 
+    /// The selection row's main form of @p operands (machine::rowForm(), #528's E2): one row of steps serves
+    /// every selection row of its shape, each naming its own form (emitters::steps(row, form)).
+    constexpr RowStep rowForm(std::initializer_list<machine::StepOperand> operands) noexcept
+    {
+        return RowStep { machine::rowForm(operands) };
+    }
+
+    /// The selection row's alternate form of @p operands (machine::rowAlternate()).
+    constexpr RowStep rowAlternate(std::initializer_list<machine::StepOperand> operands) noexcept
+    {
+        return RowStep { machine::rowAlternate(operands) };
+    }
+
     /// The pseudo-instruction @p form of @p operands.
     constexpr RowStep pseudo(Pseudo form, std::initializer_list<machine::StepOperand> operands) noexcept
     {
@@ -826,13 +839,33 @@ inline constexpr auto StepRowTable = [] {
     return steps.first(steps.size() - 1);
 }
 
-static_assert(std::ranges::all_of(StepRowTable,
-                                  [](StepRow const& row) {
-                                      return row.count <= MaxRowSteps && ComputedFacts.containsAll(row.named)
-                                             && machine::isWellFormed(row.used())
-                                                    == machine::WellFormedness::Ok;
-                                  }),
-              "every row of StepRows.def must be well formed under every combination of its facts");
+/// Whether StepRowTable's rows from index @p first, below @p last, are well formed under every combination of
+/// their facts, of no more steps than a row holds, and name only facts the selector computes.
+/// @param first The first row's index.
+/// @param last The index past the last row's (clamped to the table's size).
+/// @return Whether every row checked is.
+[[nodiscard]] constexpr bool stepRowsAreWellFormed(std::size_t first, std::size_t last) noexcept
+{
+    return std::ranges::all_of(std::views::iota(first, std::min(last, StepRowTable.size())),
+                               [](std::size_t index) {
+                                   auto const& row = StepRowTable[index];
+                                   return row.count <= MaxRowSteps && ComputedFacts.containsAll(row.named)
+                                          && machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
+                               });
+}
+
+/// The rows each part of the well-formedness check takes: it runs in four parts, each within the build's
+/// constexpr budget (#528's split), since the ForEach checks made each row's dearer.
+inline constexpr auto StepRowCheckPart = (StepRowTable.size() + 3) / 4;
+
+static_assert(stepRowsAreWellFormed(0 * StepRowCheckPart, 1 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 1)");
+static_assert(stepRowsAreWellFormed(1 * StepRowCheckPart, 2 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 2)");
+static_assert(stepRowsAreWellFormed(2 * StepRowCheckPart, 3 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 3)");
+static_assert(stepRowsAreWellFormed(3 * StepRowCheckPart, 4 * StepRowCheckPart),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 4)");
 static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, StepRowTable.size()),
                                   [](std::size_t index) {
                                       return std::to_underlying(StepRowTable[index].row) == index;
