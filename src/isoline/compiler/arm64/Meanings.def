@@ -1321,4 +1321,181 @@ ISOLINE_ARM64_MEANING(Zip1SixteenBytes, 33, ([](auto& build) {
     return writes(meaning::perLane(128, 8, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, lane / 2, 8); }));
 }))
 
+
+// The forms i8x16.shuffle's patterns emit (ShufflePatterns.def, #537): dup of a lane, ins of a lane into a Kept
+// destination, rev16/32/64, trn1/2, uzp1/2, zip1/2. tbl of two registers reads a register its operand does not name
+// and has no meaning yet.
+ISOLINE_ARM64_MEANING(DupElementEightHalfwords, 15, ([](auto& build) {
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 2, 64), 7, 0), 128), build.constant(4, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 1, 128), offset), 15, 0);
+    return writes(meaning::perLane(128, 16, [&](unsigned) { return element; }));
+}))
+ISOLINE_ARM64_MEANING(DupElementFourWords, 11, ([](auto& build) {
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 2, 64), 7, 0), 128), build.constant(5, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 1, 128), offset), 31, 0);
+    return writes(meaning::perLane(128, 32, [&](unsigned) { return element; }));
+}))
+ISOLINE_ARM64_MEANING(DupElementSixteenBytes, 23, ([](auto& build) {
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 2, 64), 7, 0), 128), build.constant(3, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 1, 128), offset), 7, 0);
+    return writes(meaning::perLane(128, 8, [&](unsigned) { return element; }));
+}))
+ISOLINE_ARM64_MEANING(DupElementTwoDoublewords, 9, ([](auto& build) {
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 2, 64), 7, 0), 128), build.constant(6, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 1, 128), offset), 63, 0);
+    return writes(meaning::perLane(128, 64, [&](unsigned) { return element; }));
+}))
+ISOLINE_ARM64_MEANING(InsElementByte, 90, ([](auto& build) {
+    auto const kept = sourceOf(build, 0, 128);
+    auto const written = meaning::extract(sourceOf(build, 1, 64), 7, 0);
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 3, 64), 7, 0), 128), build.constant(3, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 2, 128), offset), 7, 0);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::equal(written, build.constant(lane, 8)), element, meaning::lane(kept, lane, 8));
+    }));
+}))
+ISOLINE_ARM64_MEANING(InsElementHalfword, 50, ([](auto& build) {
+    auto const kept = sourceOf(build, 0, 128);
+    auto const written = meaning::extract(sourceOf(build, 1, 64), 7, 0);
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 3, 64), 7, 0), 128), build.constant(4, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 2, 128), offset), 15, 0);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::equal(written, build.constant(lane, 8)), element, meaning::lane(kept, lane, 16));
+    }));
+}))
+ISOLINE_ARM64_MEANING(InsElementWord, 30, ([](auto& build) {
+    auto const kept = sourceOf(build, 0, 128);
+    auto const written = meaning::extract(sourceOf(build, 1, 64), 7, 0);
+    auto const offset = meaning::shl(meaning::zeroExtend(meaning::extract(sourceOf(build, 3, 64), 7, 0), 128), build.constant(5, 128));
+    auto const element = meaning::extract(meaning::lshr(sourceOf(build, 2, 128), offset), 31, 0);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::ifThenElse(meaning::equal(written, build.constant(lane, 8)), element, meaning::lane(kept, lane, 32));
+    }));
+}))
+ISOLINE_ARM64_MEANING(Rev16SixteenBytes, 32, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) { return meaning::lane(source, lane ^ 1U, 8); }));
+}))
+ISOLINE_ARM64_MEANING(Rev32EightHalfwords, 16, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 128);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) { return meaning::lane(source, lane ^ 1U, 16); }));
+}))
+ISOLINE_ARM64_MEANING(Rev32SixteenBytes, 32, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) { return meaning::lane(source, lane ^ 3U, 8); }));
+}))
+ISOLINE_ARM64_MEANING(Rev64EightHalfwords, 16, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 128);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) { return meaning::lane(source, lane ^ 3U, 16); }));
+}))
+ISOLINE_ARM64_MEANING(Rev64SixteenBytes, 32, ([](auto& build) {
+    auto const source = sourceOf(build, 1, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) { return meaning::lane(source, lane ^ 7U, 8); }));
+}))
+ISOLINE_ARM64_MEANING(Trn1EightHalfwords, 17, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane & ~1U) + 0U, 16);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Trn1FourWords, 9, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane & ~1U) + 0U, 32);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Trn1SixteenBytes, 33, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane & ~1U) + 0U, 8);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Trn2EightHalfwords, 17, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane & ~1U) + 1U, 16);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Trn2FourWords, 9, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane & ~1U) + 1U, 32);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Trn2SixteenBytes, 33, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane & ~1U) + 1U, 8);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Uzp1FourWords, 9, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::lane(lane < 2 ? first : second, (2 * (lane % 2)) + 0, 32);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Uzp1SixteenBytes, 33, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::lane(lane < 8 ? first : second, (2 * (lane % 8)) + 0, 8);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Uzp2FourWords, 9, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) {
+        return meaning::lane(lane < 2 ? first : second, (2 * (lane % 2)) + 1, 32);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Uzp2SixteenBytes, 33, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::lane(lane < 8 ? first : second, (2 * (lane % 8)) + 1, 8);
+    }));
+}))
+ISOLINE_ARM64_MEANING(Zip1EightHalfwords, 17, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, lane / 2, 16); }));
+}))
+ISOLINE_ARM64_MEANING(Zip1FourWords, 9, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, lane / 2, 32); }));
+}))
+ISOLINE_ARM64_MEANING(Zip1TwoDoublewords, 5, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 64, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, lane / 2, 64); }));
+}))
+ISOLINE_ARM64_MEANING(Zip2EightHalfwords, 17, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 16, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2) + 4U, 16); }));
+}))
+ISOLINE_ARM64_MEANING(Zip2FourWords, 9, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 32, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2) + 2U, 32); }));
+}))
+ISOLINE_ARM64_MEANING(Zip2SixteenBytes, 33, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2) + 8U, 8); }));
+}))
+ISOLINE_ARM64_MEANING(Zip2TwoDoublewords, 5, ([](auto& build) {
+    auto const first = sourceOf(build, 1, 128);
+    auto const second = sourceOf(build, 2, 128);
+    return writes(meaning::perLane(128, 64, [&](unsigned lane) { return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2) + 1U, 64); }));
+}))
+
 // clang-format on

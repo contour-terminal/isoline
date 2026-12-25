@@ -1593,4 +1593,162 @@ ISOLINE_X86_64_MEANING(VpunpcklwdRRR, 17, ([](auto& build) {
 }))
 
 
+
+// The forms i8x16.shuffle's patterns emit (ShufflePatterns.def, #537): copies, movss/movsd's low lane, the quadword
+// unpacks, pshufhw, shufps (its low half the first source's doublewords, its high half the second's), palignr (bytes
+// imm … imm + 15 of the destination above the source; past 31 zero), pblendw, pinsrw and vpermi2b (each index byte's
+// bit 4 choosing the third operand, its low four bits the byte).
+ISOLINE_X86_64_MEANING(MovapsRR, 1, ([](auto& build) {
+    return writing(operand(build, 1, 128));
+}))
+ISOLINE_X86_64_MEANING(VmovapsRR, 1, ([](auto& build) {
+    return writing(operand(build, 1, 128));
+}))
+ISOLINE_X86_64_MEANING(MovssRR, 5, ([](auto& build) {
+    return writing(meaning::concat(meaning::extract(operand(build, 0, 128), 127, 32), meaning::extract(operand(build, 1, 128), 31, 0)));
+}))
+ISOLINE_X86_64_MEANING(VmovssRRR, 5, ([](auto& build) {
+    return writing(meaning::concat(meaning::extract(operand(build, 1, 128), 127, 32), meaning::extract(operand(build, 2, 128), 31, 0)));
+}))
+ISOLINE_X86_64_MEANING(MovsdRR, 5, ([](auto& build) {
+    return writing(meaning::concat(meaning::extract(operand(build, 0, 128), 127, 64), meaning::extract(operand(build, 1, 128), 63, 0)));
+}))
+ISOLINE_X86_64_MEANING(VmovsdRRR, 5, ([](auto& build) {
+    return writing(meaning::concat(meaning::extract(operand(build, 1, 128), 127, 64), meaning::extract(operand(build, 2, 128), 63, 0)));
+}))
+ISOLINE_X86_64_MEANING(PunpcklqdqRR, 5, ([](auto& build) {
+    auto const first = operand(build, 0, 128);
+    auto const second = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2), 64);
+    }));
+}))
+ISOLINE_X86_64_MEANING(VpunpcklqdqRRR, 5, ([](auto& build) {
+    auto const first = operand(build, 1, 128);
+    auto const second = operand(build, 2, 128);
+    return writing(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2), 64);
+    }));
+}))
+ISOLINE_X86_64_MEANING(PunpckhqdqRR, 5, ([](auto& build) {
+    auto const first = operand(build, 0, 128);
+    auto const second = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2) + 1U, 64);
+    }));
+}))
+ISOLINE_X86_64_MEANING(VpunpckhqdqRRR, 5, ([](auto& build) {
+    auto const first = operand(build, 1, 128);
+    auto const second = operand(build, 2, 128);
+    return writing(meaning::perLane(128, 64, [&](unsigned lane) {
+        return meaning::lane(lane % 2 == 0 ? first : second, (lane / 2) + 1U, 64);
+    }));
+}))
+ISOLINE_X86_64_MEANING(PshufhwRRI, 45, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    auto const order = operand(build, 2);
+    return writing(meaning::perLane(128, 16, [&](unsigned lane) {
+        if (lane < 4)
+            return meaning::lane(source, lane, 16);
+        auto const selected = meaning::extract(order, static_cast<uint8_t>((2 * (lane - 4)) + 1), static_cast<uint8_t>(2 * (lane - 4)));
+        auto const word = meaning::add(meaning::zeroExtend(selected, 128), build.constant(4, 128));
+        return meaning::extract(meaning::lshr(source, meaning::shl(word, build.constant(4, 128))), 15, 0);
+    }));
+}))
+ISOLINE_X86_64_MEANING(VpshufhwRRI, 45, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    auto const order = operand(build, 2);
+    return writing(meaning::perLane(128, 16, [&](unsigned lane) {
+        if (lane < 4)
+            return meaning::lane(source, lane, 16);
+        auto const selected = meaning::extract(order, static_cast<uint8_t>((2 * (lane - 4)) + 1), static_cast<uint8_t>(2 * (lane - 4)));
+        auto const word = meaning::add(meaning::zeroExtend(selected, 128), build.constant(4, 128));
+        return meaning::extract(meaning::lshr(source, meaning::shl(word, build.constant(4, 128))), 15, 0);
+    }));
+}))
+ISOLINE_X86_64_MEANING(ShufpsRRI, 30, ([](auto& build) {
+    auto const first = operand(build, 0, 128);
+    auto const second = operand(build, 1, 128);
+    auto const order = operand(build, 2);
+    return writing(meaning::perLane(128, 32, [&](unsigned lane) {
+        auto const selected = meaning::extract(order, static_cast<uint8_t>((2 * lane) + 1), static_cast<uint8_t>(2 * lane));
+        auto const offset = meaning::shl(meaning::zeroExtend(selected, 128), build.constant(5, 128));
+        return meaning::extract(meaning::lshr(lane < 2 ? first : second, offset), 31, 0);
+    }));
+}))
+ISOLINE_X86_64_MEANING(VshufpsRRRI, 30, ([](auto& build) {
+    auto const first = operand(build, 1, 128);
+    auto const second = operand(build, 2, 128);
+    auto const order = operand(build, 3);
+    return writing(meaning::perLane(128, 32, [&](unsigned lane) {
+        auto const selected = meaning::extract(order, static_cast<uint8_t>((2 * lane) + 1), static_cast<uint8_t>(2 * lane));
+        auto const offset = meaning::shl(meaning::zeroExtend(selected, 128), build.constant(5, 128));
+        return meaning::extract(meaning::lshr(lane < 2 ? first : second, offset), 31, 0);
+    }));
+}))
+ISOLINE_X86_64_MEANING(PalignrRRI, 276, ([](auto& build) {
+    auto const high = operand(build, 0, 128);
+    auto const low = operand(build, 1, 128);
+    auto const shift = meaning::zeroExtend(meaning::extract(operand(build, 2), 7, 0), 16);
+    return writing(meaning::perLane(128, 8, [&](unsigned lane) {
+        auto const index = meaning::add(shift, build.constant(lane, 16));
+        auto const sixteen = build.constant(16, 16);
+        return meaning::ifThenElse(meaning::unsignedLess(index, sixteen), meaning::byteAt(low, index),
+                                   meaning::byteAt(high, meaning::sub(index, sixteen)));
+    }));
+}))
+ISOLINE_X86_64_MEANING(VpalignrRRRI, 276, ([](auto& build) {
+    auto const high = operand(build, 1, 128);
+    auto const low = operand(build, 2, 128);
+    auto const shift = meaning::zeroExtend(meaning::extract(operand(build, 3), 7, 0), 16);
+    return writing(meaning::perLane(128, 8, [&](unsigned lane) {
+        auto const index = meaning::add(shift, build.constant(lane, 16));
+        auto const sixteen = build.constant(16, 16);
+        return meaning::ifThenElse(meaning::unsignedLess(index, sixteen), meaning::byteAt(low, index),
+                                   meaning::byteAt(high, meaning::sub(index, sixteen)));
+    }));
+}))
+ISOLINE_X86_64_MEANING(PblendwRRI, 42, ([](auto& build) {
+    auto const first = operand(build, 0, 128);
+    auto const second = operand(build, 1, 128);
+    auto const mask = operand(build, 2);
+    return writing(meaning::perLane(128, 16, [&](unsigned lane) {
+        auto const bit = static_cast<uint8_t>(lane);
+        return meaning::ifThenElse(meaning::extract(mask, bit, bit), meaning::lane(second, lane, 16), meaning::lane(first, lane, 16));
+    }));
+}))
+ISOLINE_X86_64_MEANING(VpblendwRRRI, 42, ([](auto& build) {
+    auto const first = operand(build, 1, 128);
+    auto const second = operand(build, 2, 128);
+    auto const mask = operand(build, 3);
+    return writing(meaning::perLane(128, 16, [&](unsigned lane) {
+        auto const bit = static_cast<uint8_t>(lane);
+        return meaning::ifThenElse(meaning::extract(mask, bit, bit), meaning::lane(second, lane, 16), meaning::lane(first, lane, 16));
+    }));
+}))
+ISOLINE_X86_64_MEANING(PinsrwRRI, 44, ([](auto& build) {
+    auto const vector = operand(build, 0, 128);
+    auto const scalar = meaning::extract(operand(build, 1), 15, 0);
+    auto const lane = meaning::extract(operand(build, 2), 2, 0);
+    return writing(meaning::perLane(128, 16, [&](unsigned index) {
+        return meaning::ifThenElse(meaning::equal(lane, build.constant(index, 3)), scalar, meaning::lane(vector, index, 16));
+    }));
+}))
+ISOLINE_X86_64_MEANING(VpinsrwRRRI, 44, ([](auto& build) {
+    auto const vector = operand(build, 1, 128);
+    auto const scalar = meaning::extract(operand(build, 2), 15, 0);
+    auto const lane = meaning::extract(operand(build, 3), 2, 0);
+    return writing(meaning::perLane(128, 16, [&](unsigned index) {
+        return meaning::ifThenElse(meaning::equal(lane, build.constant(index, 3)), scalar, meaning::lane(vector, index, 16));
+    }));
+}))
+ISOLINE_X86_64_MEANING(Vpermi2bRRR, 258, ([](auto& build) {
+    auto const first = operand(build, 1, 128);
+    auto const second = operand(build, 2, 128);
+    return writing(meaning::lanewise(operand(build, 0, 128), 8, [&](auto index) {
+        auto const within = meaning::bitAnd(index, meaning::constantLike(index, 15));
+        return meaning::ifThenElse(meaning::extract(index, 4, 4), meaning::byteAt(second, within), meaning::byteAt(first, within));
+    }));
+}))
+
 // clang-format on
