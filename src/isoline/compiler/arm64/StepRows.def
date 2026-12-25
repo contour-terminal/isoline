@@ -482,3 +482,24 @@ ISOLINE_ARM64_STEP_ROW(LoadTableRow,
     instruction(LdurX, { def(General0), memoryAt(Operand0, 1) }),
     trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1) }),
     bind({ def(Result), use(General0) }))
+
+// checkTable: the index (operand 0) below the table's size, else the trap the instruction carries (immediate 1),
+// naming the index where its code has a subject (TrapHasSubject); then the slot's pointer, data + (index << 4).
+// The table's view (immediate 0, the selector's: Derivation::TableView) holds its data and size, adjacent words,
+// read by one ldp. An i32 index is its low word, zero-extended by a W move unless its high half is known 0; an i64
+// is read whole. Under SpectreGuard::Enabled the pointer is 0 past the size (csel lo, the trap's hs inverted),
+// then csdb under SpeculationBarrier.
+ISOLINE_ARM64_STEP_ROW(CheckTable,
+    derive(Derivation::TableView, { def(General0) }),
+    instruction(LdpX, { def(General1), def(General2), memoryAtOffset(General0, TableViewData) }),
+    instruction(OrrW, { def(General3), use(Zero), use(Operand0) }).unless(HighHalfZero, IndexIsWide),
+    derive(Derivation::SameAs, { def(General3), valueOf(Operand0) }).when(HighHalfZero),
+    derive(Derivation::SameAs, { def(General3), valueOf(Operand0) }).when(IndexIsWide).unless(HighHalfZero),
+    instruction(SubsX, { def(Zero), use(General3), use(General2) }),
+    trap(Pseudo::TrapIfSubject, { cond(CarrySet), trapCodeOf(1), use(General3) }).when(TrapHasSubject),
+    trap(Pseudo::TrapIf, { cond(CarrySet), trapCodeOf(1) }).unless(TrapHasSubject),
+    instruction(AddShiftedX, { def(General4), use(General1), use(General3), imm(0), imm(RefSlotShift) }),
+    bind({ def(Result), use(General4) }).unless(SpectreGuard),
+    instruction(CselX, { def(General5), use(General4), use(Zero), cond(CarryClear) }).when(SpectreGuard),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
+    bind({ def(Result), use(General5) }).when(SpectreGuard))

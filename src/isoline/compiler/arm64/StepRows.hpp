@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
@@ -202,7 +204,18 @@ enum class Derivation : uint8_t
     /// A new register for the slot its operand names (an Immediate of the Slot's value), created here, before
     /// the step that defines it: where the handwritten code created a register before an earlier step's.
     Reserved,
+    /// The register of the slot its operand reads (valueOf()): the same value under a second name, where a
+    /// fact leaves an earlier step out (an index that needs no zero-extension is its own).
+    SameAs,
+    // The selector's own (StepProviders): registers it keeps per function or block, made where it has not
+    // made them yet.
+    TableView, ///< The view of the table the instruction's immediate 0 names (its data and size words).
 };
+
+/// Where a Memory operand's displacement comes from (stepRows::memoryAt(), memoryAtOffset()): set in its
+/// `value`, whose low byte then names the instruction's immediate that is the displacement; clear, `value` is
+/// the displacement.
+inline constexpr auto DisplacementFromImmediate = int32_t { 1 } << 30;
 
 /// What an InstructionImmediate operand's value is read from, before its transform: its `value`.
 enum class ImmediateSource : uint8_t
@@ -268,11 +281,12 @@ enum class ImmediateSource : uint8_t
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
 inline constexpr auto ComputedFacts = machine::Facts {
-    machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier, machine::Fact::ImmediateEncodes,
-    machine::Fact::DivisionByShift,    machine::Fact::DivisionAddsBack,   machine::Fact::DivisorIsOne,
-    machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,       machine::Fact::ResultIsFloat,
-    machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,       machine::Fact::OffsetEncodes,
-    machine::Fact::SpanIsOne,          machine::Fact::OffsetAlignedToSpan
+    machine::Fact::SpectreGuard,       machine::Fact::SpeculationBarrier,  machine::Fact::ImmediateEncodes,
+    machine::Fact::DivisionByShift,    machine::Fact::DivisionAddsBack,    machine::Fact::DivisorIsOne,
+    machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,        machine::Fact::ResultIsFloat,
+    machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,        machine::Fact::OffsetEncodes,
+    machine::Fact::SpanIsOne,          machine::Fact::OffsetAlignedToSpan, machine::Fact::IndexIsWide,
+    machine::Fact::HighHalfZero,       machine::Fact::TrapHasSubject
 };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
@@ -339,6 +353,11 @@ namespace stepRows
     inline constexpr auto IntegerDivideByZero = runtime::TrapCode::IntegerDivideByZero;         ///< Its code.
     inline constexpr auto IntegerOverflow = runtime::TrapCode::IntegerOverflow;                 ///< Its code.
     inline constexpr auto UnalignedAtomic = runtime::TrapCode::UnalignedAtomic;                 ///< Its code.
+
+    /// A table slot's index shifted to its offset: log2 of RefSlotBytes.
+    inline constexpr auto RefSlotShift = static_cast<int64_t>(std::countr_zero(RefSlotBytes));
+    /// Where a table view's data word lies, its size word right above it (TableViewField).
+    inline constexpr auto TableViewData = static_cast<int32_t>(layoutOf(TableViewField::Data).offset);
 
     // The widths a pseudo-instruction's width operand names.
     inline constexpr auto W32 = static_cast<int64_t>(std::to_underlying(OperandWidth::W32)); ///< 32 bits.
@@ -419,14 +438,26 @@ namespace stepRows
     }
 
     /// The memory operand [@p base, #displacement], the displacement the IR instruction's immediate @p which:
-    /// a Memory slot without an index (Slot::None), whose `value` names the immediate.
+    /// a Memory slot without an index (Slot::None), whose `value` names the immediate
+    /// (DisplacementFromImmediate).
     constexpr machine::StepOperand memoryAt(machine::Slot base, uint8_t which) noexcept
     {
         return { .slot = machine::Slot::Memory,
                  .role = machine::Role::Value,
                  .a = std::to_underlying(base),
                  .b = std::to_underlying(machine::Slot::None),
-                 .value = which };
+                 .value = DisplacementFromImmediate | which };
+    }
+
+    /// The memory operand [@p base, #@p displacement]: a Memory slot without an index, of a constant
+    /// displacement.
+    constexpr machine::StepOperand memoryAtOffset(machine::Slot base, int32_t displacement) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(machine::Slot::None),
+                 .value = displacement };
     }
 
     /// The constant the IR instruction's operand @p which holds (a folded constant), or the folded
@@ -587,8 +618,9 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     for (auto const& [step]: steps)
     {
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
-        // A Derive step reads its operand's value through its provider, not its register.
-        if (step.kind == machine::StepKind::Derive)
+        // A Derive step reads its operand's value through its provider, not its register; SameAs reads its
+        // register.
+        if (step.kind == machine::StepKind::Derive && step.derive != std::to_underlying(Derivation::SameAs))
             continue;
         for (auto const& operand: std::span { step.operands }.first(step.count))
         {

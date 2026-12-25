@@ -279,6 +279,11 @@ class Evaluator
             case Mnemonic::LdrX:
             case Mnemonic::LdrXRegister:
             case Mnemonic::LdurX: load(operands[0], operands[1], 8); return;
+            case Mnemonic::LdpX:
+                // Two adjacent words: the first's, then the one right above it.
+                load(operands[0], operands[2], 8);
+                write(operands[1], _read(addressOf(operands[2]) + 8, 8));
+                return;
             case Mnemonic::LdrW:
             case Mnemonic::LdrWRegister: load(operands[0], operands[1], 4); return;
             default: ++_evaluation.misunderstood; return;

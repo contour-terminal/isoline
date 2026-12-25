@@ -66,6 +66,8 @@ enum class Fact : uint8_t
     ResultIsVector = VectorType,         ///< arm64's synonym, until the reconciliation (#536).
     SpanIsOne = AccessIsByte,            ///< arm64's synonym, until the reconciliation (#536).
     OffsetAlignedToSpan = OffsetAligned, ///< arm64's synonym, until the reconciliation (#536).
+    IndexIsWide = Index64,               ///< arm64's synonym, until the reconciliation (#536).
+    TrapHasSubject = TrapNamesSubject,   ///< arm64's synonym, until the reconciliation (#536).
 };
 
 /// A set of Facts: one bit per Fact.

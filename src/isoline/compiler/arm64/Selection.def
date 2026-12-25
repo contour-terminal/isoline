@@ -266,7 +266,7 @@ ISOLINE_ARM64_SELECTION(AtomicCompareExchangeLse, AtomicCompareExchange, Any,   
 ISOLINE_ARM64_SELECTION(AtomicCompareExchange, AtomicCompareExchange, Any,             Baseline, 8,  atomic(AtomicCompareExchange, Exclusive))
 ISOLINE_ARM64_SELECTION(Fence,              Fence,             Any,                    Baseline, 1,  of(Fence, DmbIsh))
 ISOLINE_ARM64_SELECTION(SharedMemorySize,   SharedMemorySize,  Any,                    Baseline, 4,  special(SharedMemorySize))
-ISOLINE_ARM64_SELECTION(CheckTable,         CheckTable,        Any,                    Baseline, 8,  special(CheckTable))
+ISOLINE_ARM64_SELECTION(CheckTable,         CheckTable,        Any,                    Baseline, 8,  steps(arm64::StepRowId::CheckTable))
 ISOLINE_ARM64_SELECTION(LoadTableElement,   LoadTableElement,  Any,                    Baseline, 1,  special(LoadTableElement))
 ISOLINE_ARM64_SELECTION(StoreTableElement,  StoreTableElement, Any,                    Baseline, 12, special(StoreTableElement))
 ISOLINE_ARM64_SELECTION(TableSize,          TableSize,         Any,                    Baseline, 3,  special(TableSize))

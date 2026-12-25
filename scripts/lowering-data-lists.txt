@@ -30,7 +30,6 @@ arm64:CheckArrayIndex
 arm64:CheckFunctionReference
 arm64:CheckMemory
 arm64:CheckMemoryContained
-arm64:CheckTable
 arm64:ConvertView
 arm64:CopyArrayInline
 arm64:CountdownPastEntry

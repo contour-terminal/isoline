@@ -21,6 +21,25 @@
 namespace isoline::compiler::arm64
 {
 
+/// The registers a row's Derive steps take from the selector (Derivation::TableView and those after it):
+/// what it keeps per function or block for the instruction whose row it emits, made by the call where it has
+/// not made them yet, so that a row reuses them as the handwritten code did.
+class StepProviders
+{
+  public:
+    StepProviders() = default;
+    StepProviders(StepProviders const&) = delete;
+    StepProviders& operator=(StepProviders const&) = delete;
+    StepProviders(StepProviders&&) = delete;
+    StepProviders& operator=(StepProviders&&) = delete;
+    virtual ~StepProviders() = default;
+
+    /// The register @p derivation names for the instruction.
+    /// @param derivation One of the selector's derivations.
+    /// @return Its register.
+    [[nodiscard]] virtual machine::VirtualRegister derived(Derivation derivation) = 0;
+};
+
 /// What the interpreter reads of the IR instruction whose row it emits.
 struct StepInputs
 {
@@ -43,6 +62,8 @@ struct StepInputs
     /// Each operand's guarded address, where an earlier guard's steps bound it to one, else none.
     std::span<std::optional<IndexedAddress> const> guarded;
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.
+    /// The selector's registers its Derive steps read; none where no step reads one.
+    StepProviders* providers = nullptr;
 };
 
 /// The most results a row binds: a wide arithmetic's two halves.

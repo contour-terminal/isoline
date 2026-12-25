@@ -588,8 +588,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::TableSize:
         case EmitterKind::LoadGlobal:
         case EmitterKind::StoreGlobal: return { { "LdrX" } };
-        case EmitterKind::CheckTable:
-            return { { "SubsX" }, { "TrapIf", "TrapIfSubject" }, { "AddShiftedX" } };
         case EmitterKind::LoadTableElement: return { { "LdurX" } };
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
@@ -660,7 +658,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CheckMemory:
         case EmitterKind::MemoryBase:
         case EmitterKind::MemoryBound:
-        case EmitterKind::CheckTable:
         case EmitterKind::LoadTableElement:
         case EmitterKind::StoreTableElement:
         case EmitterKind::TableSize:
