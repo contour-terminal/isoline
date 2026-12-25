@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <ranges>
 #include <span>
 #include <type_traits>
 
@@ -379,4 +380,19 @@ TEST_CASE("Meaning.divisionIsSmtLibs")
 
     CHECK(smtLibOf(quotient.nodes, quotient.root) == "(bvudiv v0 v1)");
     CHECK(smtLibOf(remainder.nodes, remainder.root) == "(bvurem v0 v1)");
+}
+
+TEST_CASE("Meaning.sharedNodesAreEvaluatedOnce")
+{
+    // x(k+1) = x(k) + x(k), 64 deep: a DAG of 65 nodes that is 2^64 nodes as a tree. Each node is evaluated
+    // once, so it is quick; v0 = 1 doubles 64 times, which wraps to 0 at 64 bits.
+    auto builder = MeaningBuilder<66> {};
+    auto term = builder.variable(0, 64);
+    for ([[maybe_unused]] auto const level: std::views::iota(0, 64))
+        term = meaning::add(term, term);
+    auto const built = builder.finish(term);
+    auto const one = std::array { bits(1, 64) };
+    CHECK(valueOf(built, one) == bits(0, 64));
+    auto const three = std::array { bits(3, 64) };
+    CHECK(valueOf(built, three) == bits(0, 64));
 }
