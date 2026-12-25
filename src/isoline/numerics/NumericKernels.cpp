@@ -8,6 +8,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -72,6 +73,12 @@ namespace
     [[nodiscard]] V128 simdBinary(std::span<V128 const> operands) noexcept
     {
         return simdBinaryKernel(Operator)(operands[0], operands[1]);
+    }
+
+    template <Opcode Operator, uint8_t Choice>
+    [[nodiscard]] V128 relaxed(std::span<V128 const> operands) noexcept
+    {
+        return evaluateRelaxed(Operator, Choice, operands);
     }
 
 } // namespace

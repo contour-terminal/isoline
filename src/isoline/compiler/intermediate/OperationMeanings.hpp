@@ -20,6 +20,8 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
+#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
@@ -73,6 +75,11 @@ struct OperationMeaning
     /// The 1-bit node of where it clamps, of a ClampRule::OwnCondition guard; none for any other, which
     /// clamps where trapsWhen holds or nowhere.
     std::optional<uint16_t> clampWhen;
+    /// How its NaN results bind a lowering (#538): Exact for every operation but a float one's column says.
+    machine::NanRule nanRule = machine::NanRule::Exact;
+    /// Under NanRule::AnyNan, the 1-bit node of whether operationResultVariable() holds a result it allows
+    /// (machine::meaning::isAllowedUnderAnyNan()); none under every other rule.
+    std::optional<uint16_t> accepts;
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
@@ -131,6 +138,14 @@ enum class OperationContext : uint8_t
                                  + std::to_underlying(context));
 }
 
+/// The variable of an operation's meaning that holds a result a lowering computed, of its result's width,
+/// after the contexts': what a NanRule::AnyNan row's OperationMeaning::accepts reads.
+/// @return Its index.
+[[nodiscard]] constexpr uint16_t operationResultVariable() noexcept
+{
+    return static_cast<uint16_t>(operationVariableOf(OperationContext::ExecutionState) + 1);
+}
+
 /// What a row of OperationMeanings.def builds: its result and, where it traps, its trap condition.
 /// @tparam N The builder's capacity.
 template <std::size_t N>
@@ -143,6 +158,8 @@ struct OperationTerms
     ClampRule clamp = ClampRule::None; ///< Where its lowering selects under SpectreGuard::Enabled.
     std::optional<machine::MeaningTerm<N>> clampedResult {}; ///< What it gives where it clamps, if it does.
     std::optional<machine::MeaningTerm<N>> clampWhen {}; ///< The 1-bit condition of an OwnCondition clamp.
+    /// A NanRule::AnyNan row's 1-bit predicate over operationResultVariable(); none for any other row.
+    std::optional<machine::MeaningTerm<N>> accepts = std::nullopt;
 };
 
 /// The terms of a row that never traps.
@@ -253,6 +270,7 @@ struct BuiltOperationMeaning
     ClampRule clamp = ClampRule::None;                             ///< Where its lowering selects.
     std::optional<uint16_t> clampedResult;                         ///< What it gives where it clamps.
     std::optional<uint16_t> clampWhen; ///< Where it clamps, of an OwnCondition clamp.
+    std::optional<uint16_t> accepts;   ///< The node of its NanRule::AnyNan predicate, if any.
 };
 
 /// Builds a row's meaning with @p build.
@@ -269,6 +287,8 @@ template <std::size_t N, typename Build>
     if (terms.secondTrapsWhen.has_value())
         Require(terms.trapsWhen.has_value() && terms.secondTrapsWhen->width == 1);
     Require(terms.result.has_value() || terms.trapsWhen.has_value());
+    if (terms.accepts.has_value())
+        Require(terms.result.has_value() && terms.accepts->width == 1);
     auto const indexOf = [](auto const& term) {
         return term.index;
     };
@@ -279,7 +299,8 @@ template <std::size_t N, typename Build>
              .secondTrap = terms.secondTrap,
              .clamp = terms.clamp,
              .clampedResult = terms.clampedResult.transform(indexOf),
-             .clampWhen = terms.clampWhen.transform(indexOf) };
+             .clampWhen = terms.clampWhen.transform(indexOf),
+             .accepts = terms.accepts.transform(indexOf) };
 }
 
 // The integer operations' building blocks (Task 8 of #536): what Wasm's integer instructions share.
@@ -389,6 +410,144 @@ template <std::size_t N>
     return machine::meaning::load(machine::meaning::add(record, record.builder->constant(offset, 64)), 8);
 }
 
+// The float operations' building blocks (#538): what Wasm's float instructions share.
+
+/// Float operand @p operand, @p width bits of its register: an F32's low 32 bits, an F64's 64, a V128's 128.
+/// @return Its term.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> floatOperand(machine::MeaningBuilder<N>& build,
+                                                             unsigned operand,
+                                                             uint8_t width)
+{
+    return build.variable(operationVariableOf(operand), width);
+}
+
+/// The terms of a NanRule::AnyNan row that never traps: @p result, and the predicate that a result a lowering
+/// computes (operationResultVariable()) is one it allows, a NaN of any payload where a lane of @p result is a
+/// NaN (machine::meaning::isAllowedUnderAnyNan()).
+/// @param result Its result.
+/// @param laneBits Its float lanes' width: 32 or 64, a scalar's whole width.
+/// @return Its terms.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> anyNanTerms(machine::MeaningTerm<N> result, uint8_t laneBits)
+{
+    auto terms = operationTerms(result);
+    terms.accepts = machine::meaning::isAllowedUnderAnyNan(
+        result, result.builder->variable(operationResultVariable(), result.width), laneBits);
+    return terms;
+}
+
+/// The terms of the checked truncation @p operation of a float of @p width bits: where it does not trap, the
+/// saturating truncation @p kernel computes (which agrees with it there); it traps InvalidConversionToInteger
+/// (its row's Trap) where the operand is a NaN, else IntegerOverflow where it lies outside the open interval
+/// of TruncationBoundTable. Both conditions are exact predicates on the operand's bits, which a solver checks
+/// without the kernel.
+/// @return Its terms.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> checkedTruncationTerms(machine::MeaningBuilder<N>& build,
+                                                                 Operation operation,
+                                                                 uint8_t width,
+                                                                 numerics::NumericKernel kernel)
+{
+    namespace meaning = machine::meaning;
+    auto const bounds = truncationBoundsOf(operation);
+    Require(bounds.has_value());
+    auto const value = floatOperand(build, 0, width);
+    return doublyTrappingTerms(
+        meaning::apply(kernel, value),
+        meaning::isNan(value),
+        meaning::bitNot(meaning::isInsideOpenInterval(value, bounds->lower, bounds->upper)),
+        runtime::TrapCode::IntegerOverflow);
+}
+
+/// What a relaxed min or max gives, where its choices differ (numerics/RelaxedResults.hpp's ExtremumRules).
+enum class ExtremumPick : uint8_t
+{
+    First,   ///< The first operand's bits.
+    Second,  ///< The second operand's bits.
+    Ordered, ///< The zero ordered by sign: -0 for min, +0 for max.
+};
+
+/// One choice of relaxed min and max, from 1: what it picks where the first operand is a NaN, else where the
+/// second is, else for zeros of opposite signs; elsewhere it is Wasm's min or max.
+struct ExtremumChoice
+{
+    ExtremumPick firstNan;  ///< The first operand is a NaN.
+    ExtremumPick secondNan; ///< The second is, the first not.
+    ExtremumPick zeros;     ///< Zeros of opposite signs.
+};
+
+/// Relaxed min and max's choices 1 to 3, at index choice - 1, as RelaxedResults.hpp states them.
+inline constexpr auto ExtremumChoices = std::to_array<ExtremumChoice>({
+    { .firstNan = ExtremumPick::First, .secondNan = ExtremumPick::First, .zeros = ExtremumPick::First },
+    { .firstNan = ExtremumPick::Second, .secondNan = ExtremumPick::Second, .zeros = ExtremumPick::Second },
+    { .firstNan = ExtremumPick::Second, .secondNan = ExtremumPick::First, .zeros = ExtremumPick::Ordered },
+});
+
+/// Choice @p choice (1 to 3) of relaxed min or max of @p first and @p second, lane by lane of @p laneBits:
+/// the operand ExtremumChoices picks, or @p orderedZero, where the choices differ; elsewhere @p scalarKernel
+/// (Wasm's min or max) of the two lanes, which there is exact. Bit for bit (NanRule::Exact).
+/// @return Its term.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> relaxedExtremumOf(numerics::NumericKernel scalarKernel,
+                                                                  uint8_t laneBits,
+                                                                  uint64_t orderedZero,
+                                                                  uint8_t choice,
+                                                                  machine::MeaningTerm<N> first,
+                                                                  machine::MeaningTerm<N> second)
+{
+    namespace meaning = machine::meaning;
+    Require(choice >= 1 && choice <= ExtremumChoices.size());
+    auto const& rule = ExtremumChoices[choice - 1U];
+    return meaning::perLane(first.width, laneBits, [&](unsigned index) {
+        auto const lhs = meaning::lane(first, index, laneBits);
+        auto const rhs = meaning::lane(second, index, laneBits);
+        auto const picked = [&](ExtremumPick pick) {
+            switch (pick)
+            {
+                case ExtremumPick::First: return lhs;
+                case ExtremumPick::Second: return rhs;
+                case ExtremumPick::Ordered: break;
+            }
+            return first.builder->constant(orderedZero, laneBits);
+        };
+        auto const oppositeZeros =
+            meaning::bitAnd(meaning::bitAnd(meaning::isFloatZero(lhs), meaning::isFloatZero(rhs)),
+                            meaning::bitNot(meaning::equal(lhs, rhs)));
+        return meaning::ifThenElse(
+            meaning::isNan(lhs),
+            picked(rule.firstNan),
+            meaning::ifThenElse(meaning::isNan(rhs),
+                                picked(rule.secondNan),
+                                meaning::ifThenElse(oppositeZeros,
+                                                    picked(rule.zeros),
+                                                    meaning::apply(scalarKernel, lhs, rhs))));
+    });
+}
+
+/// Relaxed madd's (or nmadd's) choice @p choice of @p a, @p b and @p c, lane by lane of @p laneBits: choice 0
+/// fused, @p fused (a * b + c rounded once), choice 1 @p multiply then @p add, each rounded. nmadd negates
+/// @p a first (@p negated): on its sign bits, exactly.
+/// @return Its term.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> relaxedMultiplyAddOf(numerics::NumericKernel fused,
+                                                                     numerics::NumericKernel multiply,
+                                                                     numerics::NumericKernel add,
+                                                                     uint64_t signMask,
+                                                                     uint8_t choice,
+                                                                     machine::MeaningTerm<N> a,
+                                                                     machine::MeaningTerm<N> b,
+                                                                     machine::MeaningTerm<N> c)
+{
+    namespace meaning = machine::meaning;
+    Require(choice <= 1);
+    auto const factor =
+        signMask == 0 ? a : meaning::bitXor(a, meaning::constant128(*a.builder, signMask, signMask));
+    if (choice == 0)
+        return meaning::apply(fused, factor, b, c);
+    return meaning::apply(add, meaning::apply(multiply, factor, b), c);
+}
+
 namespace detail
 {
     namespace meaning = machine::meaning;
@@ -401,7 +560,21 @@ namespace detail
     ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
 #define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build) \
     inline constexpr auto Name##Relaxed##Choice##Meaning = buildOperationMeaning<Nodes>(Build);
+#define ISOLINE_FLOAT_OPERATION_MEANING(Name, Nodes, Rule, Build)                                            \
+    ISOLINE_OPERATION_MEANING(Name, Nodes, Build)                                                            \
+    static_assert(Name##Meaning.accepts.has_value() == (machine::NanRule::Rule == machine::NanRule::AnyNan), \
+                  #Name ": a NanRule::AnyNan row states its predicate (anyNanTerms()), no other row one");
+#define ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(Name, Nodes, Rule, Trap, Build) \
+    ISOLINE_FLOAT_OPERATION_MEANING(Name, Nodes, Rule, Build)
+#define ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Rule, Build) \
+    ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)                 \
+    static_assert(Name##Relaxed##Choice##Meaning.accepts.has_value()              \
+                      == (machine::NanRule::Rule == machine::NanRule::AnyNan),    \
+                  #Name ": a NanRule::AnyNan row states its predicate (anyNanTerms()), no other row one");
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_RELAXED_FLOAT_OPERATION_MEANING
+#undef ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING
+#undef ISOLINE_FLOAT_OPERATION_MEANING
 #undef ISOLINE_RELAXED_OPERATION_MEANING
 #undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING
@@ -410,7 +583,7 @@ namespace detail
 
 /// Every operation's meaning, one row per row of OperationMeanings.def, keyed by its operation.
 inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
-#define ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source)       \
+#define ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source, Rule) \
     { .operation = Operation::Name,                             \
       .nodes = detail::Name##Meaning.meaning.nodes,             \
       .result = detail::Name##Meaning.result,                   \
@@ -421,14 +594,25 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
       .secondTrap = detail::Name##Meaning.secondTrap,           \
       .clamp = detail::Name##Meaning.clamp,                     \
       .clampedResult = detail::Name##Meaning.clampedResult,     \
-      .clampWhen = detail::Name##Meaning.clampWhen },
+      .clampWhen = detail::Name##Meaning.clampWhen,             \
+      .nanRule = machine::NanRule::Rule,                        \
+      .accepts = detail::Name##Meaning.accepts },
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
-    ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row)
-#define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row)
+    ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row, Exact)
+#define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) \
+    ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row, Exact)
 #define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build) \
-    ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, TrapImmediate)
+    ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, TrapImmediate, Exact)
 #define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)
+#define ISOLINE_FLOAT_OPERATION_MEANING(Name, Nodes, Rule, Build) \
+    ISOLINE_OPERATION_MEANING_ROW(Name, Unreachable, Row, Rule)
+#define ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(Name, Nodes, Rule, Trap, Build) \
+    ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row, Rule)
+#define ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Rule, Build)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_RELAXED_FLOAT_OPERATION_MEANING
+#undef ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING
+#undef ISOLINE_FLOAT_OPERATION_MEANING
 #undef ISOLINE_RELAXED_OPERATION_MEANING
 #undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_OPERATION_MEANING
@@ -453,7 +637,7 @@ namespace detail
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build)
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build)
 #define ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build)
-#define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)                 \
+#define ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Rule, Build)     \
     { .meaning = { .operation = Operation::Name,                                      \
                    .nodes = Name##Relaxed##Choice##Meaning.meaning.nodes,             \
                    .result = Name##Relaxed##Choice##Meaning.result,                   \
@@ -462,9 +646,20 @@ namespace detail
                    .trapSource = TrapCodeSource::Row,                                 \
                    .secondTrapsWhen = Name##Relaxed##Choice##Meaning.secondTrapsWhen, \
                    .secondTrap = Name##Relaxed##Choice##Meaning.secondTrap,           \
-                   .clamp = Name##Relaxed##Choice##Meaning.clamp },                   \
-      .choice = Choice },
+                   .clamp = Name##Relaxed##Choice##Meaning.clamp,                     \
+                   .clampedResult = Name##Relaxed##Choice##Meaning.clampedResult,     \
+                   .clampWhen = Name##Relaxed##Choice##Meaning.clampWhen,             \
+                   .nanRule = machine::NanRule::Rule,                                 \
+                   .accepts = Name##Relaxed##Choice##Meaning.accepts },               \
+      .choice = (Choice) },
+#define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build) \
+    ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Exact, Build)
+#define ISOLINE_FLOAT_OPERATION_MEANING(Name, Nodes, Rule, Build)
+#define ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(Name, Nodes, Rule, Trap, Build)
 #include <isoline/compiler/intermediate/OperationMeanings.def>
+#undef ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING
+#undef ISOLINE_FLOAT_OPERATION_MEANING
+#undef ISOLINE_RELAXED_FLOAT_OPERATION_MEANING
 #undef ISOLINE_RELAXED_OPERATION_MEANING
 #undef ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING
 #undef ISOLINE_TRAPPING_OPERATION_MEANING

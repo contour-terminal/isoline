@@ -8,3 +8,536 @@
 // that the build's constexpr budget holds per row, not per file.
 //
 // The file has no include guard; it is included only by OperationMeanings.def.
+
+// clang-format off
+
+// Scalar constants and reinterpretations: the bits themselves, exact.
+ISOLINE_FLOAT_OPERATION_MEANING(F32Const, 1, Exact, ([](auto& build) {
+    return operationTerms(build.variable(operationVariableOf(ImmediateField::Value), 32));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Const, 1, Exact, ([](auto& build) {
+    return operationTerms(build.variable(operationVariableOf(ImmediateField::Value), 64));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32ReinterpretF32, 1, Exact, ([](auto& build) { return operationTerms(floatOperand(build, 0, 32)); }))
+ISOLINE_FLOAT_OPERATION_MEANING(I64ReinterpretF64, 1, Exact, ([](auto& build) { return operationTerms(floatOperand(build, 0, 64)); }))
+ISOLINE_FLOAT_OPERATION_MEANING(F32ReinterpretI32, 1, Exact, ([](auto& build) { return operationTerms(integerOperand(build, 0, 32)); }))
+ISOLINE_FLOAT_OPERATION_MEANING(F64ReinterpretI64, 1, Exact, ([](auto& build) { return operationTerms(integerOperand(build, 0, 64)); }))
+
+// The sign operations, on bits (a NaN keeps its payload; spec 4.3.3's fabs, fneg, fcopysign), exact.
+ISOLINE_FLOAT_OPERATION_MEANING(F32Abs, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitAnd(floatOperand(build, 0, 32), build.constant(0x7FFF'FFFF, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Neg, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitXor(floatOperand(build, 0, 32), build.constant(0x8000'0000, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Copysign, 7, Exact, ([](auto& build) {
+    auto const magnitude = meaning::bitAnd(floatOperand(build, 0, 32), build.constant(0x7FFF'FFFF, 32));
+    auto const sign = meaning::bitAnd(floatOperand(build, 1, 32), build.constant(0x8000'0000, 32));
+    return operationTerms(meaning::bitOr(magnitude, sign));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Abs, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitAnd(floatOperand(build, 0, 64), build.constant(0x7FFF'FFFF'FFFF'FFFF, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Neg, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitXor(floatOperand(build, 0, 64), build.constant(0x8000'0000'0000'0000, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Copysign, 7, Exact, ([](auto& build) {
+    auto const magnitude = meaning::bitAnd(floatOperand(build, 0, 64), build.constant(0x7FFF'FFFF'FFFF'FFFF, 64));
+    auto const sign = meaning::bitAnd(floatOperand(build, 1, 64), build.constant(0x8000'0000'0000'0000, 64));
+    return operationTerms(meaning::bitOr(magnitude, sign));
+}))
+
+// Arithmetic, square root, min and max, rounding: the kernel's result; a NaN may be any NaN.
+ISOLINE_FLOAT_OPERATION_MEANING(F32Add, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Add, floatOperand(build, 0, 32), floatOperand(build, 1, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Sub, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Sub, floatOperand(build, 0, 32), floatOperand(build, 1, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Mul, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Mul, floatOperand(build, 0, 32), floatOperand(build, 1, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Div, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Div, floatOperand(build, 0, 32), floatOperand(build, 1, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Min, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Min, floatOperand(build, 0, 32), floatOperand(build, 1, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Max, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Max, floatOperand(build, 0, 32), floatOperand(build, 1, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Sqrt, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Sqrt, floatOperand(build, 0, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Ceil, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Ceil, floatOperand(build, 0, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Floor, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Floor, floatOperand(build, 0, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Trunc, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Trunc, floatOperand(build, 0, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Nearest, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32Nearest, floatOperand(build, 0, 32)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Add, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Add, floatOperand(build, 0, 64), floatOperand(build, 1, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Sub, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Sub, floatOperand(build, 0, 64), floatOperand(build, 1, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Mul, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Mul, floatOperand(build, 0, 64), floatOperand(build, 1, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Div, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Div, floatOperand(build, 0, 64), floatOperand(build, 1, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Min, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Min, floatOperand(build, 0, 64), floatOperand(build, 1, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Max, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Max, floatOperand(build, 0, 64), floatOperand(build, 1, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Sqrt, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Sqrt, floatOperand(build, 0, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Ceil, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Ceil, floatOperand(build, 0, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Floor, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Floor, floatOperand(build, 0, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Trunc, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Trunc, floatOperand(build, 0, 64)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Nearest, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64Nearest, floatOperand(build, 0, 64)), 64);
+}))
+
+// Comparisons: the kernel's 1-bit truth as an i32 1 or 0, exact (a NaN operand makes each false but ne).
+ISOLINE_FLOAT_OPERATION_MEANING(F32Eq, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F32Eq, floatOperand(build, 0, 32), floatOperand(build, 1, 32))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Ne, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F32Ne, floatOperand(build, 0, 32), floatOperand(build, 1, 32))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Lt, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F32Lt, floatOperand(build, 0, 32), floatOperand(build, 1, 32))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Gt, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F32Gt, floatOperand(build, 0, 32), floatOperand(build, 1, 32))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Le, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F32Le, floatOperand(build, 0, 32), floatOperand(build, 1, 32))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32Ge, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F32Ge, floatOperand(build, 0, 32), floatOperand(build, 1, 32))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Eq, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F64Eq, floatOperand(build, 0, 64), floatOperand(build, 1, 64))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Ne, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F64Ne, floatOperand(build, 0, 64), floatOperand(build, 1, 64))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Lt, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F64Lt, floatOperand(build, 0, 64), floatOperand(build, 1, 64))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Gt, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F64Gt, floatOperand(build, 0, 64), floatOperand(build, 1, 64))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Le, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F64Le, floatOperand(build, 0, 64), floatOperand(build, 1, 64))));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64Ge, 4, Exact, ([](auto& build) {
+    return operationTerms(truthOf(meaning::apply(numerics::NumericKernel::F64Ge, floatOperand(build, 0, 64), floatOperand(build, 1, 64))));
+}))
+
+// Conversions from integers (exact: no NaN arises), demote and promote (a NaN may be any NaN).
+ISOLINE_FLOAT_OPERATION_MEANING(F32ConvertI32S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32ConvertI32S, integerOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32ConvertI32U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32ConvertI32U, integerOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32ConvertI64S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32ConvertI64S, integerOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32ConvertI64U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32ConvertI64U, integerOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64ConvertI32S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64ConvertI32S, integerOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64ConvertI32U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64ConvertI32U, integerOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64ConvertI64S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64ConvertI64S, integerOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64ConvertI64U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64ConvertI64U, integerOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32DemoteF64, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32DemoteF64, floatOperand(build, 0, 64)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64PromoteF32, 32, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64PromoteF32, floatOperand(build, 0, 32)), 64);
+}))
+
+// The checked truncations: the saturating truncation where they do not trap, which agrees with them there; they
+// trap InvalidConversionToInteger on a NaN, else IntegerOverflow outside TruncationBoundTable's open interval, both
+// exact predicates on the operand's bits (checkedTruncationTerms()).
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I32TruncF32S, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I32TruncF32S, 32, numerics::NumericKernel::I32TruncSatF32S);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I32TruncF32U, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I32TruncF32U, 32, numerics::NumericKernel::I32TruncSatF32U);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I32TruncF64S, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I32TruncF64S, 64, numerics::NumericKernel::I32TruncSatF64S);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I32TruncF64U, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I32TruncF64U, 64, numerics::NumericKernel::I32TruncSatF64U);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I64TruncF32S, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I64TruncF32S, 32, numerics::NumericKernel::I64TruncSatF32S);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I64TruncF32U, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I64TruncF32U, 32, numerics::NumericKernel::I64TruncSatF32U);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I64TruncF64S, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I64TruncF64S, 64, numerics::NumericKernel::I64TruncSatF64S);
+}))
+ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(I64TruncF64U, 24, Exact, InvalidConversionToInteger, ([](auto& build) {
+    return checkedTruncationTerms(build, Operation::I64TruncF64U, 64, numerics::NumericKernel::I64TruncSatF64U);
+}))
+
+// The saturating truncations: the kernel's, exact (a NaN gives 0).
+ISOLINE_FLOAT_OPERATION_MEANING(I32TruncSatF32S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32TruncSatF32S, floatOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32TruncSatF32U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32TruncSatF32U, floatOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32TruncSatF64S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32TruncSatF64S, floatOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32TruncSatF64U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32TruncSatF64U, floatOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I64TruncSatF32S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I64TruncSatF32S, floatOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I64TruncSatF32U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I64TruncSatF32U, floatOperand(build, 0, 32)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I64TruncSatF64S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I64TruncSatF64S, floatOperand(build, 0, 64)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I64TruncSatF64U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I64TruncSatF64U, floatOperand(build, 0, 64)));
+}))
+
+// canonicalizeNan (Deterministic mode, after an AnyNan result): the canonical NaN of the operand's type for a NaN,
+// the operand elsewhere, exactly. An f32 operand's result is its 32 bits, zero-extended to the 64 an f64's has.
+ISOLINE_FLOAT_OPERATION_MEANING(CanonicalizeNan, 32, CanonicalWhenDeterministic, ([](auto& build) {
+    auto const bits = floatOperand(build, 0, 64);
+    auto const isF64 = meaning::equal(build.variable(operationTypeVariableOf(0), 8), build.constant(std::to_underlying(Type::F64), 8));
+    auto const single = meaning::zeroExtend(meaning::canonicalized(meaning::extract(bits, 31, 0)), 64);
+    return operationTerms(meaning::ifThenElse(isF64, meaning::canonicalized(bits), single));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(CanonicalizeNanVector, 96, CanonicalWhenDeterministic, ([](auto& build) {
+    auto const vector = floatOperand(build, 0, 128);
+    auto const isF64 = meaning::equal(build.variable(operationVariableOf(ImmediateField::Lanes), 8), build.constant(std::to_underlying(Type::F64), 8));
+    auto const lanesOf = [&](uint8_t laneBits) {
+        return meaning::perLane(128, laneBits, [&](unsigned index) { return meaning::canonicalized(meaning::lane(vector, index, laneBits)); });
+    };
+    return operationTerms(meaning::ifThenElse(isF64, lanesOf(64), lanesOf(32)));
+}))
+
+// The vector float operations (P5b Decision D13: Wasm's semantics lane by lane). A splat's lanes are the scalar's
+// bits (a NaN keeps its payload), exact.
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Splat, 8, Exact, ([](auto& build) {
+    auto const scalar = floatOperand(build, 0, 32);
+    return operationTerms(meaning::perLane(128, 32, [&](unsigned) { return scalar; }));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Splat, 4, Exact, ([](auto& build) {
+    auto const scalar = floatOperand(build, 0, 64);
+    return operationTerms(meaning::perLane(128, 64, [&](unsigned) { return scalar; }));
+}))
+// Sign operations on bits, exact.
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Abs, 5, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitAnd(floatOperand(build, 0, 128), meaning::constant128(build, 0x7FFF'FFFF'7FFF'FFFF, 0x7FFF'FFFF'7FFF'FFFF)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Neg, 5, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitXor(floatOperand(build, 0, 128), meaning::constant128(build, 0x8000'0000'8000'0000, 0x8000'0000'8000'0000)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Abs, 5, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitAnd(floatOperand(build, 0, 128), meaning::constant128(build, 0x7FFF'FFFF'FFFF'FFFF, 0x7FFF'FFFF'FFFF'FFFF)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Neg, 5, Exact, ([](auto& build) {
+    return operationTerms(meaning::bitXor(floatOperand(build, 0, 128), meaning::constant128(build, 0x8000'0000'0000'0000, 0x8000'0000'0000'0000)));
+}))
+// Arithmetic, square root, min and max, rounding: the kernel's lanes; a NaN lane may be any NaN.
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Add, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Add, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Sub, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Sub, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Mul, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Mul, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Div, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Div, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Min, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Min, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Max, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Max, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Sqrt, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Sqrt, floatOperand(build, 0, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Ceil, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Ceil, floatOperand(build, 0, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Floor, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Floor, floatOperand(build, 0, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Trunc, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Trunc, floatOperand(build, 0, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Nearest, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Nearest, floatOperand(build, 0, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Add, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Add, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Sub, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Sub, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Mul, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Mul, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Div, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Div, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Min, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Min, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Max, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Max, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Sqrt, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Sqrt, floatOperand(build, 0, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Ceil, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Ceil, floatOperand(build, 0, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Floor, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Floor, floatOperand(build, 0, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Trunc, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Trunc, floatOperand(build, 0, 128)), 64);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Nearest, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Nearest, floatOperand(build, 0, 128)), 64);
+}))
+// pmin and pmax pick an operand's bits (b < a ? b : a), and comparisons give lane masks: exact.
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Pmin, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Pmin, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Pmax, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Pmax, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Eq, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Eq, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Ne, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Ne, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Lt, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Lt, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Gt, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Gt, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Le, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Le, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4Ge, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4Ge, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Pmin, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Pmin, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Pmax, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Pmax, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Eq, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Eq, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Ne, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Ne, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Lt, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Lt, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Gt, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Gt, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Le, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Le, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2Ge, 3, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2Ge, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+// The vector conversions: to and from integer lanes exact; demote and promote a NaN lane may be any NaN (demote's
+// upper lanes are zero, which the predicate holds exactly).
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4ConvertI32x4S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4ConvertI32x4S, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4ConvertI32x4U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F32x4ConvertI32x4U, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32x4TruncSatF32x4S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32x4TruncSatF32x4S, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32x4TruncSatF32x4U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32x4TruncSatF32x4U, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2ConvertLowI32x4S, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2ConvertLowI32x4S, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2ConvertLowI32x4U, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::F64x2ConvertLowI32x4U, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32x4TruncSatF64x2SZero, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32x4TruncSatF64x2SZero, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(I32x4TruncSatF64x2UZero, 2, Exact, ([](auto& build) {
+    return operationTerms(meaning::apply(numerics::NumericKernel::I32x4TruncSatF64x2UZero, floatOperand(build, 0, 128)));
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F32x4DemoteF64x2Zero, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4DemoteF64x2Zero, floatOperand(build, 0, 128)), 32);
+}))
+ISOLINE_FLOAT_OPERATION_MEANING(F64x2PromoteLowF32x4, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2PromoteLowF32x4, floatOperand(build, 0, 128)), 64);
+}))
+
+// The relaxed float operations, one row per choice of RelaxedResults.hpp (#528's E11): a deterministic row (the
+// operator's own operation) at the text's deterministic profile's choice, a production row at every choice, so
+// that the choice a target's RelaxedChoices.hpp names has its meaning. madd and nmadd: choice 0 fused, 1 mul then
+// add, a NaN lane any NaN; min and max: choice 0 Wasm's (any NaN), 1 to 3 an operand's bits (exact).
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMadd, 1, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F32x4FusedMultiplyAdd, numerics::NumericKernel::F32x4Mul, numerics::NumericKernel::F32x4Add, 0, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedMultiplyAddF32x4, 0, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F32x4FusedMultiplyAdd, numerics::NumericKernel::F32x4Mul, numerics::NumericKernel::F32x4Add, 0, 0,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedMultiplyAddF32x4, 1, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F32x4FusedMultiplyAdd, numerics::NumericKernel::F32x4Mul, numerics::NumericKernel::F32x4Add, 0, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedNmadd, 1, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F32x4FusedMultiplyAdd, numerics::NumericKernel::F32x4Mul, numerics::NumericKernel::F32x4Add, 0x8000'0000'8000'0000, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedNegatedMultiplyAddF32x4, 0, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F32x4FusedMultiplyAdd, numerics::NumericKernel::F32x4Mul, numerics::NumericKernel::F32x4Add, 0x8000'0000'8000'0000, 0,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedNegatedMultiplyAddF32x4, 1, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F32x4FusedMultiplyAdd, numerics::NumericKernel::F32x4Mul, numerics::NumericKernel::F32x4Add, 0x8000'0000'8000'0000, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMin, 0, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Min, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMinProduction, 0, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Min, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMinProduction, 1, 160, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F32Min, 32, 0x8000'0000, 1, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMinProduction, 2, 160, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F32Min, 32, 0x8000'0000, 2, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMinProduction, 3, 160, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F32Min, 32, 0x8000'0000, 3, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMax, 0, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Max, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMaxProduction, 0, 96, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F32x4Max, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 32);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMaxProduction, 1, 160, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F32Max, 32, 0, 1, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMaxProduction, 2, 160, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F32Max, 32, 0, 2, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F32x4RelaxedMaxProduction, 3, 160, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F32Max, 32, 0, 3, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMadd, 1, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F64x2FusedMultiplyAdd, numerics::NumericKernel::F64x2Mul, numerics::NumericKernel::F64x2Add, 0, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedMultiplyAddF64x2, 0, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F64x2FusedMultiplyAdd, numerics::NumericKernel::F64x2Mul, numerics::NumericKernel::F64x2Add, 0, 0,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedMultiplyAddF64x2, 1, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F64x2FusedMultiplyAdd, numerics::NumericKernel::F64x2Mul, numerics::NumericKernel::F64x2Add, 0, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedNmadd, 1, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F64x2FusedMultiplyAdd, numerics::NumericKernel::F64x2Mul, numerics::NumericKernel::F64x2Add, 0x8000'0000'0000'0000, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedNegatedMultiplyAddF64x2, 0, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F64x2FusedMultiplyAdd, numerics::NumericKernel::F64x2Mul, numerics::NumericKernel::F64x2Add, 0x8000'0000'0000'0000, 0,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(FusedNegatedMultiplyAddF64x2, 1, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(relaxedMultiplyAddOf(numerics::NumericKernel::F64x2FusedMultiplyAdd, numerics::NumericKernel::F64x2Mul, numerics::NumericKernel::F64x2Add, 0x8000'0000'0000'0000, 1,
+                                            floatOperand(build, 0, 128), floatOperand(build, 1, 128), floatOperand(build, 2, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMin, 0, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Min, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMinProduction, 0, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Min, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMinProduction, 1, 96, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Min, 64, 0x8000'0000'0000'0000, 1, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMinProduction, 2, 96, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Min, 64, 0x8000'0000'0000'0000, 2, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMinProduction, 3, 96, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Min, 64, 0x8000'0000'0000'0000, 3, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMax, 0, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Max, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMaxProduction, 0, 64, AnyNan, ([](auto& build) {
+    return anyNanTerms(meaning::apply(numerics::NumericKernel::F64x2Max, floatOperand(build, 0, 128), floatOperand(build, 1, 128)), 64);
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMaxProduction, 1, 96, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Max, 64, 0, 1, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMaxProduction, 2, 96, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Max, 64, 0, 2, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(F64x2RelaxedMaxProduction, 3, 96, Exact, ([](auto& build) {
+    return operationTerms(relaxedExtremumOf(numerics::NumericKernel::F64Max, 64, 0, 3, floatOperand(build, 0, 128), floatOperand(build, 1, 128)));
+}))
+// clang-format on

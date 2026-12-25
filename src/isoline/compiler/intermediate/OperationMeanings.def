@@ -8,11 +8,16 @@
 //     ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build)
 //     ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Name, Nodes, Build)
 //     ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build)
+//     ISOLINE_FLOAT_OPERATION_MEANING(Name, Nodes, Rule, Build)
+//     ISOLINE_FLOAT_TRAPPING_OPERATION_MEANING(Name, Nodes, Rule, Trap, Build)
+//     ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Rule, Build)
 //
 // Name   the Operation enumerator.
 // Nodes  the most nodes its meaning builds.
 // Trap   the TrapCode it traps with where its condition holds; an immediate-trapping row (a guard's) traps with
 //        the code its instruction's `trap` immediate names (TrapCodeSource::TrapImmediate).
+// Rule   a float row's machine::NanRule (#538): Exact, AnyNan (its Build returns anyNanTerms(), whose predicate
+//        states that a NaN result may be any NaN) or CanonicalWhenDeterministic (canonicalizeNan's).
 // Choice a relaxed operation's choice of numerics/RelaxedResults.hpp (RelaxedChoiceTable's index for its
 //        operator) that the row's meaning computes: one row per choice a target's RelaxedChoices.hpp names, kept
 //        in RelaxedOperationMeaningTable beside the operations' (#528's E11); a relaxed row is not the operation's
@@ -30,7 +35,7 @@
 // The rows of stages 3 to 7 are in a file of their own each, included at the end: OperationMeaningsSimd.def (#537),
 // …Float.def (#538), …Atomic.def (#539), …Memory.def (#540) and …Control.def (#541).
 //
-// The file has no include guard; each includer defines all four macros.
+// The file has no include guard; each includer defines all seven macros.
 
 // i32.add: the sum modulo 2^32.
 ISOLINE_OPERATION_MEANING(I32Add, 3, ([](auto& build) {

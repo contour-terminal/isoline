@@ -49,12 +49,12 @@ std::optional<OperationMeaning> integerMeaningOf(SelectionRow const& row)
     if (testing::isIntegerVectorOperation(row.root))
         return meaningOf(row.root);
     auto const opcode = testing::relaxedOpcodeOfProduction(row.root);
-    if (!opcode)
-        return std::nullopt;
+    if (!opcode || nameOf(row.root).starts_with("f32") || nameOf(row.root).starts_with("f64"))
+        return std::nullopt; // a float operator's: Arm64Steps.floatRowsComputeTheirOperationsMeaning's
     auto const& choices = isoline::compiler::arm64::Arm64RelaxedChoiceTable;
     auto const choice =
         std::ranges::find(choices, *opcode, &isoline::compiler::arm64::RelaxedChoiceOfRow::opcode);
-    return relaxedMeaningOf(row.root, choice->choice); // none for a float operator's: stage 4's
+    return relaxedMeaningOf(row.root, choice->choice);
 }
 
 /// The registers and NZCV a composition runs on, by machine::Slot.

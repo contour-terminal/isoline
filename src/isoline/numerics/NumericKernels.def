@@ -126,3 +126,8 @@ ISOLINE_NUMERIC_KERNEL(I32x4TruncSatF64x2SZero, "i32x4.trunc_sat_f64x2_s_zero", 
 ISOLINE_NUMERIC_KERNEL(I32x4TruncSatF64x2UZero, "i32x4.trunc_sat_f64x2_u_zero", 1, 128, 128, (simdUnary<Opcode::I32x4TruncSatF64x2UZero>))
 ISOLINE_NUMERIC_KERNEL(F32x4DemoteF64x2Zero, "f32x4.demote_f64x2_zero", 1, 128, 128, (simdUnary<Opcode::F32x4DemoteF64x2Zero>))
 ISOLINE_NUMERIC_KERNEL(F64x2PromoteLowF32x4, "f64x2.promote_low_f32x4", 1, 128, 128, (simdUnary<Opcode::F64x2PromoteLowF32x4>))
+
+// Stage 4 (#538): relaxed madd's fused choice (RelaxedResults.hpp's choice 0, R_fmadd 1), lane by lane a * b + c
+// rounded once; nmadd's is it of the first operand negated, and the unfused choice is mul then add.
+ISOLINE_NUMERIC_KERNEL(F32x4FusedMultiplyAdd, "f32x4.fused_multiply_add", 3, 128, 128, (relaxed<Opcode::F32x4RelaxedMadd, 0>))
+ISOLINE_NUMERIC_KERNEL(F64x2FusedMultiplyAdd, "f64x2.fused_multiply_add", 3, 128, 128, (relaxed<Opcode::F64x2RelaxedMadd, 0>))

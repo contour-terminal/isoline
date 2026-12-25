@@ -247,8 +247,13 @@ TEST_CASE("OperationMeanings.relaxedIntegerChoicesAgreeWithRelaxedResults")
     auto rows = 0U;
     for (auto const& row: RelaxedOperationMeaningTable)
     {
+        // A relaxed float operator's rows are OperationMeanings.everyRelaxedFloatChoiceAgreesWithNumerics'
+        // (#538).
+        auto const name = isoline::compiler::intermediate::nameOf(row.meaning.operation);
+        if (name.starts_with("f32") || name.starts_with("f64"))
+            continue;
         auto const opcode = relaxedOpcodeOfProduction(row.meaning.operation);
-        CAPTURE(isoline::compiler::intermediate::nameOf(row.meaning.operation), row.choice);
+        CAPTURE(name, row.choice);
         REQUIRE(opcode.has_value());
         CHECK_FALSE(meaningOf(row.meaning.operation).has_value());
         for (auto const index: std::views::iota(std::size_t { 0 }, vectors.size()))
