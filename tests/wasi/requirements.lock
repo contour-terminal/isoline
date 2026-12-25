@@ -1,15 +1,15 @@
 # The Python packages of the upstream wasi-testsuite runner (test-runner/requirements/common.txt: requests and
 # colorama) and requests' dependencies, each an exact version and the SHA-256 of its pure-Python wheel, installed by
 # scripts/fetch-wasi-testsuite.py into the build tree's venv with `pip --require-hashes --no-deps --only-binary :all:`.
-# Each release was at least two weeks old when pinned (2026-12-19); the digests are those PyPI publishes.
+# Each release was at least two weeks old when pinned (2026-12-25); the digests are those PyPI publishes.
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
 charset-normalizer==3.5.3 \
     --hash=sha256:96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132
 colorama==0.4.6 \
     --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
-idna==3.21 \
-    --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+idna==3.22 \
+    --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
 urllib3==2.8.0 \
