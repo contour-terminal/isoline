@@ -1903,3 +1903,57 @@ ISOLINE_ARM64_STEP_ROW(CopyArrayInline,
     stubCall(RuntimeStub::CopyElements, { use(General36), use(General38), use(General34) }))
 
 #undef ISOLINE_ARM64_TABLE_VIEW
+
+// load_context [field] (#541's L2): the step countdown from the execution state (ContextCountdown); memory 0's base
+// or bound (ContextMemoryBound) through its view, which it loads from the instance context. Two loads of the view's
+// adjacent words, the base and then the bound (the view's only two, so that only a base's load is paired), are one
+// ldp (ContextViewPaired: the selector binds the bound's load to General1, viewLoadPairedWith()); a load whose value
+// is bound already does nothing (ContextValueBound: the second of such a pair, or the entry block's load of the
+// countdown the FunctionEntry poll left in EntryCountdown).
+ISOLINE_ARM64_STEP_ROW(LoadContext,
+    instruction(LdrX, { def(Result), stateAt(ExecutionStateField::StepsLeft) }).when(ContextCountdown).unless(ContextValueBound),
+    instruction(LdrX, { def(General0), contextAt(InstanceContextField::Memory0) }).unless(ContextCountdown, ContextValueBound),
+    instruction(LdpX, { def(Result), def(General1), memoryAtOffset(General0, MemoryViewBase) }).when(ContextViewPaired).unless(ContextCountdown, ContextMemoryBound, ContextValueBound),
+    instruction(LdrX, { def(Result), memoryAtOffset(General0, MemoryViewBase) }).unless(ContextCountdown, ContextMemoryBound, ContextViewPaired, ContextValueBound),
+    instruction(LdrX, { def(Result), memoryAtOffset(General0, MemoryViewBytes) }).when(ContextMemoryBound).unless(ContextCountdown, ContextValueBound),
+    noResult().when(ContextValueBound))
+
+// store_context(countdown) [field]: the step countdown into the execution state (the one field it stores).
+ISOLINE_ARM64_STEP_ROW(StoreContext,
+    instruction(StrX, { use(Operand0), stateAt(ExecutionStateField::StepsLeft) }),
+    noResult())
+
+// trap_countdown(countdown): named to the block's trap sites after it, each of which stores it on its trap path, so
+// that no store runs on the path that does not trap; no code.
+ISOLINE_ARM64_STEP_ROW(TrapCountdown, derive(Derivation::TrapsStore, { use(Operand0) }), noResult())
+
+// countdown_past_entry(countdown): subs #1, which carries unless it borrows, as only a countdown of 0 does, then csel
+// of it where it carried, else that 0.
+ISOLINE_ARM64_STEP_ROW(CountdownPastEntry,
+    instruction(SubsImmediateX, { def(General0), use(Operand0), imm(1), imm(0) }),
+    instruction(CselX, { def(Result), use(General0), use(Operand0), cond(CarrySet) }))
+
+// interrupt_flag_address: the interrupt flag's address, from the execution state.
+ISOLINE_ARM64_STEP_ROW(InterruptFlagAddress,
+    instruction(LdrX, { def(Result), stateAt(ExecutionStateField::InterruptFlag) }))
+
+// poll(countdown, flag) [site]: Pseudo::Poll of the countdown's own copy (orr from xzr), which it decrements in place,
+// so that the operand keeps its value for any other use, the flag's address, its site and the registers its slow
+// path keeps (the Safepoint convention's clobbers: a loop's values stay in their registers across it), a call site
+// of one stub word (PollCallSite); the copy is its result.
+ISOLINE_ARM64_STEP_ROW(Poll,
+    instruction(OrrX, { def(Result), use(Zero), use(Operand0) }),
+    pseudo(Pseudo::Poll, { useDef(Result), use(Operand1), immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(Derivation::PollCallSite, {}))
+
+// poll_countdown(countdown) [site]: Poll's without the flag (Pseudo::PollCountdown).
+ISOLINE_ARM64_STEP_ROW(PollCountdown,
+    instruction(OrrX, { def(Result), use(Zero), use(Operand0) }),
+    pseudo(Pseudo::PollCountdown, { useDef(Result), immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(Derivation::PollCallSite, {}))
+
+// poll_stored [site] past the function's entry: Pseudo::PollStored of its site, the stored countdown its own.
+ISOLINE_ARM64_STEP_ROW(PollStored,
+    pseudo(Pseudo::PollStored, { immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(Derivation::PollCallSite, {}),
+    noResult())

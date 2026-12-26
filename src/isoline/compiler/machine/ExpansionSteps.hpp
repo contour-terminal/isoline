@@ -141,7 +141,9 @@ enum class ExpansionSlot : uint8_t
     FrameValue, ///< The frame quantity `value` (FrameQuantity), an immediate the target computes.
     StateField, ///< The displacement of the execution-state field `value` (StateField).
     Physical,   ///< The physical register numbered `value` in the target's General register file.
-    Element,    ///< The element of the enclosing ForEach's iteration (only inside one).
+    /// The element of the enclosing ForEach's iteration (only inside one): its register `value`, 0 but for
+    /// the second of a pair's (ExpansionElement::part).
+    Element,
     /// The function label `value` (FunctionLabel), its argument `index`: a branch's target, which the step's
     /// `label` then does not name.
     FunctionLabel,
@@ -226,10 +228,13 @@ enum class ExpansionFact : uint8_t
     /// A poll's site charges a step (its PollSiteTable row): it counts the countdown down and goes slow where
     /// it borrows, else only tests it for 0 (#541's L2).
     ChargesStep,
+    /// The function holds vectors, so that a slow path keeps a Float register's 16 bytes whole (arm64's
+    /// machine::WideValues::Yes; #541's L2).
+    KeepsVectors,
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::ChargesStep;
+inline constexpr auto LastExpansionFact = ExpansionFact::KeepsVectors;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -641,6 +646,9 @@ struct ExpansionElement
 {
     ExpansionIteration iteration; ///< The list.
     std::size_t index = 0;        ///< Which of its elements.
+    /// Which register of the element an Element operand names, its `value`: 0 its first, 1 the second of an
+    /// element that is a pair of registers (arm64's stp and ldp of the kept registers, #541's L2).
+    uint8_t part = 0;
 };
 
 /// Walks a well-formed body (isWellFormedExpansion()) as a target's expandSteps() emits it: each step that
@@ -795,10 +803,10 @@ namespace expansion
         return { .slot = ExpansionSlot::Physical, .value = number };
     }
 
-    /// The enclosing ForEach's element.
-    constexpr ExpansionOperand element() noexcept
+    /// The enclosing ForEach's element: its register @p part, the second of a pair's for 1.
+    constexpr ExpansionOperand element(uint8_t part = 0) noexcept
     {
-        return { .slot = ExpansionSlot::Element };
+        return { .slot = ExpansionSlot::Element, .value = part };
     }
 
     /// The memory operand where the enclosing ForEach's element is kept.

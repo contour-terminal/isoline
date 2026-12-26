@@ -260,7 +260,9 @@ template <typename Trait>
             if constexpr (requires { trait.element(ExpansionElement {}); })
             {
                 Require(element.has_value()); // isWellFormedExpansion(): only inside a ForEach
-                return trait.element(*element);
+                return trait.element(ExpansionElement { .iteration = element->iteration,
+                                                        .index = element->index,
+                                                        .part = static_cast<uint8_t>(operand.value) });
             }
             break;
         case ExpansionSlot::None: break;

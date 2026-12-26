@@ -282,6 +282,9 @@ namespace
                             static_cast<int64_t>(RowConstantTable[static_cast<std::size_t>(operand.value)])
                     };
                 case Slot::Edge: return labelOf(operand.a);
+                case Slot::Clobber:
+                    return machine::ClobberOperand { .convention =
+                                                         static_cast<machine::Convention>(operand.value) };
                 case Slot::SpreadCount: {
                     auto const size = spreadSizeOf(machine::spreadRuleOf(operand));
                     Require(operand.a <= size);
@@ -405,6 +408,20 @@ namespace
                 _bindings.registers[std::to_underlying(slot)] = created(slot);
                 return;
             }
+            if (derivation == Derivation::TrapsStore)
+            {
+                // The countdown named to the block's trap sites after it: no register defined.
+                Require(step.count == 1 && step.operands[0].role == Role::Use
+                        && _inputs.providers != nullptr);
+                _inputs.providers->trapsStore(registerOf(step.operands[0].slot, Role::Use));
+                return;
+            }
+            if (derivation == Derivation::PollCallSite)
+            {
+                Require(step.count == 0 && _inputs.providers != nullptr);
+                _inputs.providers->addPollCallSite();
+                return;
+            }
             if (derivation == Derivation::OperandRegister)
             {
                 // An operand past the four slots, its register made here where the selector has not.
@@ -496,7 +513,9 @@ namespace
                 case Derivation::GuardedBase:
                 case Derivation::HeapOf:
                 case Derivation::CheckedObject:
-                case Derivation::OperandRegister: break;
+                case Derivation::OperandRegister:
+                case Derivation::TrapsStore:
+                case Derivation::PollCallSite: break;
             }
             return std::nullopt;
         }

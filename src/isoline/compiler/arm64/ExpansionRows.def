@@ -133,4 +133,108 @@ ISOLINE_ARM64_EXPANSION_ROW(Switch, Only,
     instruction(form(Mnemonic::AddX), { SwitchTable, SwitchTable, SwitchClamped }),
     instruction(form(Mnemonic::Br), { SwitchTable }))
 
+// A poll (countdown, flag, site, the registers its slow path keeps; #541's L2): ldrb w16 of the flag and cbnz to its
+// slow path, then the countdown tested before it is decremented (P6 Decision "Interrupt flag"): cbz to the slow path,
+// and where its site charges a step (ChargesStep) sub #1. x16 and x17 are no allocatable register. A site that
+// charges nothing (the Atomic poll) still tests the countdown, which an observed store lends as 0, so that its every
+// poll reaches the observer. Out of line, with the body's paths, the slow path: the countdown stored, every
+// allocatable register the host call clobbers kept below the frame around PollSlow of its site (sub sp; the General
+// ones in stp pairs, then the Float ones in pairs of d, or one q each in a function of vectors, KeepsVectors), the
+// bytes given back, the countdown the stub left reloaded after the restore, and back. A failed status leaves for
+// the pending exit, which restores sp from the frame pointer.
+ISOLINE_ARM64_EXPANSION_ROW(Poll, Only,
+    defer(DeferredOrder::Body, Slow),
+        instruction(form(Mnemonic::StrX), { PollCountdown, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, KeptBytes, imm(0) }),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::StpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            unless(Vectors, instruction(form(Mnemonic::StpD), { element(0), element(1), elementAddress() },
+                                        ExpansionAccess::Memory)),
+            when(Vectors, instruction(form(Mnemonic::StrQ), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        stubCall(std::to_underlying(RuntimeStub::PollSlow), { PollSiteWord }),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            unless(Vectors, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() },
+                                        ExpansionAccess::Memory)),
+            when(Vectors, instruction(form(Mnemonic::LdrQ), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, KeptBytes, imm(0) }),
+        instruction(form(Mnemonic::LdrX), { PollCountdown, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Resume) }),
+    endDefer(),
+    instruction(form(Mnemonic::LdrB), { PollFlag, FlagAddress }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::CbnzW), { PollFlag, label() }, Slow),
+    branchTo(form(Mnemonic::CbzX), { PollCountdown, label() }, Slow),
+    when(Charges, instruction(form(Mnemonic::SubImmediateX), { PollCountdown, PollCountdown, imm(1), imm(0) })))
+
+// A poll of the countdown alone (countdown, site, kept registers): Poll's without the flag's test, which a callee's
+// entry poll covers (translation/BackEdgePolls.hpp).
+ISOLINE_ARM64_EXPANSION_ROW(PollCountdown, Only,
+    defer(DeferredOrder::Body, Slow),
+        instruction(form(Mnemonic::StrX), { PollCountdown, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, KeptBytes, imm(0) }),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::StpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            unless(Vectors, instruction(form(Mnemonic::StpD), { element(0), element(1), elementAddress() },
+                                        ExpansionAccess::Memory)),
+            when(Vectors, instruction(form(Mnemonic::StrQ), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        stubCall(std::to_underlying(RuntimeStub::PollSlow), { PollSiteWord }),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            unless(Vectors, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() },
+                                        ExpansionAccess::Memory)),
+            when(Vectors, instruction(form(Mnemonic::LdrQ), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, KeptBytes, imm(0) }),
+        instruction(form(Mnemonic::LdrX), { PollCountdown, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Resume) }),
+    endDefer(),
+    branchTo(form(Mnemonic::CbzX), { PollCountdown, label() }, Slow),
+    when(Charges, instruction(form(Mnemonic::SubImmediateX), { PollCountdown, PollCountdown, imm(1), imm(0) })))
+
+// A poll of the stored countdown (site, kept registers): the flag's address loaded into x16 first, and the countdown
+// the execution state holds loaded into x17, tested and, where its site charges a step, decremented and stored back;
+// its slow path stores and reloads no register.
+ISOLINE_ARM64_EXPANSION_ROW(PollStored, Only,
+    defer(DeferredOrder::Body, Slow),
+        instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, KeptBytes, imm(0) }),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::StpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            unless(Vectors, instruction(form(Mnemonic::StpD), { element(0), element(1), elementAddress() },
+                                        ExpansionAccess::Memory)),
+            when(Vectors, instruction(form(Mnemonic::StrQ), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        stubCall(std::to_underlying(RuntimeStub::PollSlow), { PollSiteWord }),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            unless(Vectors, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() },
+                                        ExpansionAccess::Memory)),
+            when(Vectors, instruction(form(Mnemonic::LdrQ), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, KeptBytes, imm(0) }),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Resume) }),
+    endDefer(),
+    instruction(form(Mnemonic::LdrX), { PollFlag, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrB), { PollFlag, FlagAddress }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::CbnzW), { PollFlag, label() }, Slow),
+    instruction(form(Mnemonic::LdrX), { StoredSteps, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::CbzX), { StoredSteps, label() }, Slow),
+    when(Charges, instruction(form(Mnemonic::SubImmediateX), { StoredSteps, StoredSteps, imm(1), imm(0) })),
+    when(Charges, instruction(form(Mnemonic::StrX), { StoredSteps, stateAddress(StateField::StepsLeft) },
+                              ExpansionAccess::Memory)))
+
 // clang-format on

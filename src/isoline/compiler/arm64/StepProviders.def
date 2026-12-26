@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // arm64's providers of Derive steps (#528): each defines its step's first operand as a register that already
-// holds the value it names. StepRows.hpp generates the Derivation enumerator and DerivationTable's row from each.
+// holds the value it names (but TrapsStore and PollCallSite, which tell the selector a fact of the block
+// instead). StepRows.hpp generates the Derivation enumerator and DerivationTable's row from each.
 // The step interpreter derives each itself, from the selector's values (StepInputs). One that may emit code would
 // be C++ a step calls rather than data: scripts/lowering-data-lists.txt's [provider] lists each, empty since
 // #541's L9 made the last of them steps, and the lint refuses one that joins it.
@@ -64,3 +65,9 @@ ISOLINE_ARM64_STEP_PROVIDER(OperandRegister, EmitsNothing,
     "The register of the instruction's operand its Immediate operand names (StepProviders::operandRegisterOf()), "
     "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "
     "it replaces read it (#541's L0).")
+ISOLINE_ARM64_STEP_PROVIDER(TrapsStore, EmitsNothing,
+    "Names its Use operand, the step countdown, to the block's trap sites after it, which store it on their trap "
+    "paths (StepProviders::trapsStore(), #541's L2): it defines no register.")
+ISOLINE_ARM64_STEP_PROVIDER(PollCallSite, EmitsNothing,
+    "Records the poll just emitted as a call site of one stub word under the host convention "
+    "(StepProviders::addPollCallSite(), #541's L2): it defines no register.")

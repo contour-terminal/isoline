@@ -224,10 +224,17 @@ enum class Fact : uint8_t
     /// The comparison folded into the instruction is a float ordering, ucomiss or ucomisd of Float registers
     /// (x86-64's FoldedComparison): a branch on it is Pseudo::FloatCompareBranch (#541's L1).
     FoldedFloat,
+    /// A context value's register is bound already, so that its load emits nothing (arm64's: the entry
+    /// block's load of the countdown the FunctionEntry poll left in its register, or the second of two view
+    /// loads one ldp read; #541's L2).
+    ContextValueBound,
+    /// A load of a word of memory 0's view reads the next instruction's word, right above its own, by the
+    /// same ldp (arm64's viewLoadPairedWith()).
+    ContextViewPaired,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::FoldedFloat;
+inline constexpr auto LastFact = Fact::ContextViewPaired;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).

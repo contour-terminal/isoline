@@ -47,6 +47,14 @@ class StepProviders
     /// Writes @p operand into operand @p position of the function's Entry pseudo-instruction (an EntryOperand
     /// step, #541's E17).
     virtual void setEntryOperand(std::size_t position, machine::MachineOperand const& operand) = 0;
+
+    /// Names @p countdown to the block's trap sites after it, which store it on their trap paths
+    /// (Derivation::TrapsStore, #541's L2).
+    virtual void trapsStore(machine::VirtualRegister countdown) = 0;
+
+    /// Records the instruction just emitted, a poll, as a call site of one stub word under the host
+    /// convention: what its slow path's call needs below the stack pointer (Derivation::PollCallSite).
+    virtual void addPollCallSite() = 0;
 };
 
 /// What the interpreter reads of the IR instruction whose row it emits.

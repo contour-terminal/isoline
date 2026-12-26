@@ -66,15 +66,6 @@ namespace
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
 
-    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
-    /// form.
-    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
-    {
-        if (kind == EmitterKind::Poll)
-            return Pseudo::Poll;
-        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
-    }
-
     /// The operand width of an integer type: W for I32, X for every other (I64, Ref, Pointer).
     [[nodiscard]] constexpr OperandWidth widthOf(Type type) noexcept
     {
@@ -1677,33 +1668,24 @@ namespace
             }
         }
 
-        /// A context value's load: an execution-state field through x28, or a word of memory 0's
-        /// view, two adjacent ones by one ldp (viewLoadPairedWith()).
-        void emitLoadContext(uint32_t index)
+        /// What a context value's load is (LoadContext's row, #541's L2): the step countdown, an
+        /// execution-state field (ContextCountdown), or memory 0's bound (ContextMemoryBound) or base; its
+        /// value bound already (ContextValueBound: the entry block's load of the countdown emitEntry() bound
+        /// to the FunctionEntry poll's register, or the second of two view loads one ldp read); or the first
+        /// of such a pair (ContextViewPaired, viewLoadPairedWith()).
+        [[nodiscard]] machine::Facts contextFactsOf(uint32_t index) const
         {
-            if (index == _entryCountdownLoad)
-                return; // emitEntry() bound it to the entry poll's countdown
             auto const& context = ContextValueTable[immediatesOf(index)[0]];
+            auto facts = machine::Facts {};
             if (context.state)
-            {
-                _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), stateAt(*context.state) });
-                return;
-            }
-            if (index == _pairedViewLoad)
-                return; // the load before it read both of the view's words (viewLoadPairedWith())
-            auto const view = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Memory0) });
-            auto const offset = static_cast<int64_t>(layoutOf(context.view).offset);
-            if (auto const next = viewLoadPairedWith(index))
-            {
-                // Both words of the view by one ldp: this load's, then the next one's, right above it.
-                _writer.emit(
-                    Mnemonic::LdpX,
-                    { _writer.def(resultOf(index)), _writer.def(resultOf(*next)), _writer.at(view, offset) });
-                _pairedViewLoad = next;
-                return;
-            }
-            _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), _writer.at(view, offset) });
+                facts = facts.with(machine::Fact::ContextCountdown);
+            if (context.value == intermediate::ContextValue::Memory0Bound)
+                facts = facts.with(machine::Fact::ContextMemoryBound);
+            if (index == _entryCountdownLoad || (!context.state && index == _pairedViewLoad))
+                return facts.with(machine::Fact::ContextValueBound);
+            if (!context.state && viewLoadPairedWith(index))
+                facts = facts.with(machine::Fact::ContextViewPaired);
+            return facts;
         }
 
         /// Whether @p reference is non-null at the instruction at @p index: a trapIf on its ref.is_null (as
@@ -2072,14 +2054,6 @@ namespace
                 }
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::LoadContext:
-                case EmitterKind::StoreContext:
-                case EmitterKind::TrapCountdown:
-                case EmitterKind::CountdownPastEntry:
-                case EmitterKind::InterruptFlagAddress:
-                case EmitterKind::Poll:
-                case EmitterKind::PollCountdown:
-                case EmitterKind::PollStored:
                 case EmitterKind::EnterFrame:
                 case EmitterKind::EntryCharge:
                 case EmitterKind::LeaveFrame:
@@ -2153,36 +2127,6 @@ namespace
             for (auto const [position, value]:
                  core::views::enumerate(_function.operands(_function.instruction(index).results)))
                 bind(value, registers[static_cast<std::size_t>(position)]);
-        }
-
-        /// The poll at @p index, of @p kind (Poll, PollCountdown or PollStored): a register countdown's own
-        /// copy, decremented in place, and for Poll the interrupt flag's address, then the site and the
-        /// clobbers of the slow path's host call; the countdown left in that copy is the poll's result.
-        void emitPoll(uint32_t index, EmitterKind kind, std::span<ValueId const> operands)
-        {
-            auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
-            auto steps = std::optional<VirtualRegister> {};
-            if (kind != EmitterKind::PollStored)
-            {
-                // The countdown's own register, decremented in place: a copy, so that the operand keeps its
-                // value for any other use.
-                steps = _writer.create(RegisterClass::General);
-                _writer.emit(
-                    Mnemonic::OrrX,
-                    { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
-                pollOperands.push_back(_writer.useDef(*steps));
-                if (kind == EmitterKind::Poll)
-                    pollOperands.push_back(use(operands[1]));
-            }
-            pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
-            // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values stay in
-            // their registers across the poll.
-            pollOperands.emplace_back(
-                machine::ClobberOperand { .convention = pseudoRows::Safepoint.convention });
-            auto const poll = _writer.append(pollPseudoOf(kind), pollOperands);
-            _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));
-            if (steps)
-                define(index, *steps);
         }
 
         /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow),
@@ -3154,6 +3098,11 @@ namespace
                                             machine::Fact::ArrayReachGrows },
                   .holds = nullptr,
                   .holdsOfRow = &FunctionSelection::arrayCheckFactsOf },
+                { .facts = machine::Facts { machine::Fact::ContextCountdown,
+                                            machine::Fact::ContextMemoryBound,
+                                            machine::Fact::ContextValueBound,
+                                            machine::Fact::ContextViewPaired },
+                  .holds = &FunctionSelection::contextFactsOf },
                 { .facts = machine::Facts { machine::Fact::CastToConcreteType,
                                             machine::Fact::CastToFunction,
                                             machine::Fact::CastAcceptsNull },
@@ -3203,6 +3152,15 @@ namespace
             void setEntryOperand(std::size_t position, MachineOperand const& operand) override
             {
                 _selection._machine.operands(_selection._entryInstruction)[position] = operand;
+            }
+
+            void trapsStore(VirtualRegister countdown) override { _selection._writer.trapsStore(countdown); }
+
+            void addPollCallSite() override
+            {
+                auto& machine = _selection._machine;
+                Require(machine.instructionCount() != 0);
+                machine.addCallSite(machine.instructionCount() - 1, stubOutgoingBytes(1, _selection._memory));
             }
 
           private:
@@ -3441,6 +3399,17 @@ namespace
             };
             switch (row)
             {
+                case StepRowId::LoadContext:
+                    // The ldp of two view words read the next load's too: its result, which that load's row
+                    // then leaves bound (ContextValueBound).
+                    if (auto const& next = bindings.registers[std::to_underlying(machine::Slot::General1)])
+                    {
+                        auto const paired = viewLoadPairedWith(index);
+                        Require(paired.has_value()); // ContextViewPaired
+                        define(*paired, *next);
+                        _pairedViewLoad = paired;
+                    }
+                    return;
                 case StepRowId::HeapBase: {
                     if (_heaps.empty())
                         _heaps.resize(_function.valueCount());
@@ -4087,35 +4056,6 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::LoadContext: emitLoadContext(index); return;
-            case EmitterKind::StoreContext: {
-                auto const& context = ContextValueTable[immediatesOf(index)[0]];
-                Require(context.state.has_value()); // only the countdown is stored
-                _writer.emit(Mnemonic::StrX, { use(operands[0]), stateAt(*context.state) });
-            }
-                return;
-            // The countdown the block's trap sites after it store as they trap (Operations.def): each names
-            // it, and its trap path stores it, so that no store runs on the path that does not trap.
-            case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
-            case EmitterKind::CountdownPastEntry: {
-                // subs carries unless it borrows, which only a countdown of 0 does: csel keeps that 0.
-                auto const less = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::SubsImmediateX,
-                             { _writer.def(less), use(operands[0]), immediate(1), immediate(0) });
-                _writer.emit(Mnemonic::CselX,
-                             { _writer.def(resultOf(index)),
-                               _writer.use(less),
-                               use(operands[0]),
-                               conditionOperand(ConditionCode::CarrySet) });
-                return;
-            }
-            case EmitterKind::InterruptFlagAddress:
-                _writer.emit(Mnemonic::LdrX,
-                             { _writer.def(resultOf(index)), stateAt(ExecutionStateField::InterruptFlag) });
-                return;
-            case EmitterKind::Poll:
-            case EmitterKind::PollCountdown:
-            case EmitterKind::PollStored: emitPoll(index, emitter.kind, operands); return;
             case EmitterKind::EnterFrame:
                 adjustFrameCounts(immediatesOf(index)[0],
                                   _frameAccounting == intermediate::FrameAccounting::Charged

@@ -378,7 +378,8 @@ struct PollCounts
     std::size_t charged = 0; ///< Those whose cbz is followed by its countdown's sub #1.
 };
 
-/// The polls of @p words (FunctionLowering::poll()'s fast path), their countdown in a register or stored.
+/// The polls of @p words (the fast paths of the polls' rows of ExpansionRows.def), their countdown in a register
+/// or stored.
 [[nodiscard]] PollCounts pollCountsOf(std::span<uint32_t const> words)
 {
     auto const isAt = [&](std::size_t index, Mnemonic mnemonic) {

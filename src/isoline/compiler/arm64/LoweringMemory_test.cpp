@@ -131,6 +131,10 @@ class GivenProviders final: public arm64::StepProviders
         FAIL("no memory row writes the Entry pseudo-instruction");
     }
 
+    void trapsStore(VirtualRegister) override { FAIL("no memory row names the countdown to its trap sites"); }
+
+    void addPollCallSite() override { FAIL("no memory row polls"); }
+
     /// The heap the given base and bound are of.
     arm64::HeapRegisters heap {};
     /// The block's check of an array the given length and relative offset are of.

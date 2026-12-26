@@ -13114,6 +13114,9 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
             FAIL("no provider writes the Entry pseudo-instruction");
         }
         [[nodiscard]] machine::VirtualRegister operandRegisterOf(std::size_t) override { return _reg; }
+        // TrapsStore and PollCallSite tell the selector a fact of the block, which no test here keeps.
+        void trapsStore(machine::VirtualRegister /*countdown*/) override {}
+        void addPollCallSite() override {}
 
       private:
         machine::VirtualRegister _reg;
@@ -13154,6 +13157,9 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                 case arm64::Derivation::SameAs:
                     return derive(provider.derivation, { def(General0), use(Operand0) }).step;
                 case arm64::Derivation::OperandRegister: return operandRegister(General0, 4).step;
+                case arm64::Derivation::TrapsStore:
+                    return derive(provider.derivation, { use(Operand0) }).step;
+                case arm64::Derivation::PollCallSite: return derive(provider.derivation, {}).step;
                 default: return derive(provider.derivation, { def(General0) }).step;
             }
         }();
@@ -20578,4 +20584,26 @@ TEST_CASE("Arm64Steps.captureOldPollFamilyEmissions", "[.capture]")
         out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
             << ")text\" },\n";
     }
+}
+
+namespace
+{
+
+/// What the old emitters of the context values and polls selected for PollCases, captured from the tree
+/// before their rows were converted (Arm64Steps.captureOldPollFamilyEmissions).
+constexpr auto OldPollEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldPollEmissions.inc>
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.pollFamiliesEmitTheOldCode")
+{
+    // The context values and polls are steps (#541's L2): the step countdown loaded from the execution state,
+    // or the entry poll's register bound; memory 0's base and bound through its view, two adjacent words by
+    // one ldp; the countdown stored, named to the trap sites after it and taken past a leaf callee's entry
+    // (subs #1, csel hs back); the interrupt flag's address loaded; and a poll's pseudo-instruction on the
+    // countdown's own copy (and the flag's address), its site and the registers its slow path keeps, a call
+    // site of one stub word.
+    checkStageSevenCases(PollCases, OldPollEmissions);
 }

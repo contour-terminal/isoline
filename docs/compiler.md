@@ -1583,8 +1583,12 @@ target or instruction form is a matter of rows.
   (`machine/Routines.hpp`: `RoutineRow` per `RoutineKind`) the same form. A table operand (`TableOperand`) is a
   memory or constant operand the trait makes of the pseudo's registers (a jump table's entry and address). Rows so
   far: arm64's exclusive loops and subject traps (`TrapIfSubject`, `TrapIfZeroSubject`), switch (`Switch`, its
-  barrier and a count of two instructions as facts, the count's instructions table forms) and traps (`Trap`,
-  `TrapIf`, `TrapIfZero`, `TrapIfPending`); x86-64's atomic loop
+  barrier and a count of two instructions as facts, the count's instructions table forms), traps (`Trap`,
+  `TrapIf`, `TrapIfZero`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site
+  charges a step a fact, the slow path a section keeping the registers the host call clobbers in pairs, `ForEach`
+  over the kept General registers and then the Float ones, a pair's second register its `Element`'s part 1, the
+  Float ones one q each where the function holds vectors, `KeepsVectors`, around a `StubCall` of PollSlow); x86-64's
+  atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a

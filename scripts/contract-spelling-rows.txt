@@ -300,6 +300,9 @@ compiler/arm64/LoweringFrame.cpp | FunctionLowering::callUnwindingStub | 1 | all
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::enterBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::expand | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::emitSection | 2 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::pollKeeping | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | PollTrait::frameValue | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | PollTrait::stubCall | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | moveThunkArguments | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::moveTailArguments | 1 | calls a function that may throw
@@ -327,10 +330,11 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitFlags | 2 | allocates (std:
 compiler/arm64/Selector.cpp | FunctionSelection::emitTailCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitShuffle | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 8 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 7 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::elementCheckOf | 1 | a throwing interface
-compiler/arm64/Selector.cpp | FunctionSelection::keepBindings | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::keepBindings | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | InstructionProviders::addPollCallSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::typeSectionValueOf | 2 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::matches | 2 | calls a function that may throw
 compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing interface
@@ -351,7 +355,7 @@ compiler/arm64/StepInterpreter.cpp | StepEmission::memoryOf | 1 | allocates (std
 compiler/arm64/StepInterpreter.cpp | StepEmission::displacementOf | 1 | a throwing interface
 compiler/arm64/StepInterpreter.cpp | StepEmission::conditionOf | 2 | a throwing interface
 compiler/arm64/StepInterpreter.cpp | StepEmission::bind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 10 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 12 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::passedRegisterOf | 6 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::spreadSizeOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::labelOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)

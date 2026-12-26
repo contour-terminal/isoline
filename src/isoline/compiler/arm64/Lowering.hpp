@@ -373,7 +373,6 @@ class FunctionLowering final: public IPseudoExpander
             /// row of the instruction's pseudo, the section its Defer's label `section` names, placed where
             /// `order` says.
             Section,
-            PollSlow,  ///< A poll's slow path.
             EntryPoll, ///< The FunctionEntry poll's slow path, before the frame.
             HostCall,  ///< A dispatched call's host-call path.
             /// A dispatched tail call's host-call path: the host function called from this frame, then this
@@ -395,9 +394,7 @@ class FunctionLowering final: public IPseudoExpander
         /// dispatched call's in-line call, its site, which the host path's CallHost records as its exit (P5b
         /// Decision D15), in the assembler that emitted it.
         std::optional<uint64_t> site {};
-        uint32_t instruction = 0;                        ///< The instruction it belongs to.
-        runtime::PollSite pollSite {};                   ///< PollSlow: the poll's site.
-        std::optional<machine::PhysicalRegister> reg {}; ///< PollSlow: the countdown.
+        uint32_t instruction = 0; ///< The instruction it belongs to.
     };
 
     /// What a subject trap's slots are (TrapIfSubject's and TrapIfZeroSubject's rows): LoweringFrame.cpp's.
@@ -405,6 +402,23 @@ class FunctionLowering final: public IPseudoExpander
     class TrapTrait;
     class TrapSiteTrait;
     class SwitchTrait;
+    class PollTrait;
+
+    /// What a poll's slow path keeps around PollSlow (#541's L2), the same for every poll of the function:
+    /// the General registers by pairs, the Float ones by pairs, or one q each in a function of vectors, each
+    /// by its first register and its slot (keptSlotsOf()), and the bytes they take below the frame
+    /// (pollPathBytes()).
+    struct PollKeeping
+    {
+        std::pmr::vector<SavedRegister> generals;           ///< The General pairs.
+        std::pmr::vector<SavedRegister> floats;             ///< The Float pairs, or single vectors.
+        uint64_t bytes = 0;                                 ///< The slots' bytes, rounded to 16.
+        machine::WideValues wide = machine::WideValues::No; ///< Whether the function holds vectors.
+    };
+
+    /// What a poll's slow path keeps: made the first time a poll's expansion asks, so that its fast path and
+    /// its section share it.
+    [[nodiscard]] PollKeeping const& pollKeeping();
 
     /// How a block is entered.
     enum class BlockEntry : uint8_t
@@ -450,16 +464,6 @@ class FunctionLowering final: public IPseudoExpander
     /// Moves sp from the body's bottom back to x29, at the save area: mov sp, x29, nothing when the frame has
     /// no body (sp is x29 already).
     void releaseBody(IAssembler& assembler) const;
-    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
-    /// Pseudo::PollCountdown's countdown alone, which tests no flag.
-    struct PollRegisters
-    {
-        machine::PhysicalRegister steps; ///< The countdown.
-        /// The interrupt flag's address (Operation::InterruptFlagAddress); none for a PollCountdown.
-        std::optional<machine::PhysicalRegister> flag;
-    };
-    void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
-    void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void dispatchedTailTarget(IAssembler& assembler, uint32_t instruction);
     void untailedRowPath(IAssembler& assembler, OutOfLinePath const& path);
@@ -519,6 +523,7 @@ class FunctionLowering final: public IPseudoExpander
     std::optional<LocalLabel> _unwoundExit {}; ///< unwoundExit(), once named.
     std::size_t _prologueTrapSites = 0;        ///< The trap sites the prologue named, which every body keeps.
     std::size_t _prologueDeferred = 0;         ///< The paths the prologue deferred, which every body keeps.
+    std::optional<PollKeeping> _pollKeeping {}; ///< pollKeeping(), once asked.
     /// What the prologue's entry did, which the tail entry (tailEntry()) repeats: whether it polled, how it
     /// accounted for the frame and at what cost, and where its poll and its native check begin.
     struct EntryShape

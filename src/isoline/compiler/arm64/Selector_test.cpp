@@ -503,16 +503,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return names;
         }
         case EmitterKind::Shuffle: return {};
-        // The countdown right after the entry poll is the copy out of EntryCountdown, in the entry block.
-        case EmitterKind::LoadContext: return { { "LdrX", "OrrX" } };
-        case EmitterKind::StoreContext: return { { "StrX" } };
-        // The trap sites after it name the countdown: their trap paths store it.
-        case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
-        case EmitterKind::CountdownPastEntry: return { { "SubsImmediateX" }, { "CselX" } };
-        case EmitterKind::InterruptFlagAddress: return { { "LdrX" } };
-        case EmitterKind::Poll: return { { "Poll" } };
-        case EmitterKind::PollCountdown: return { { "PollCountdown" } };
-        case EmitterKind::PollStored: return { { "PollStored" } };
         case EmitterKind::EntryCharge: return { { "Entry" } };
         case EmitterKind::EnterFrame:
             return { { "SubsImmediateW" }, { "SubsImmediateX", "SubsX" }, { "TrapIf" } };
@@ -538,14 +528,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::LoadContext:
-        case EmitterKind::StoreContext:
-        case EmitterKind::TrapCountdown:
-        case EmitterKind::CountdownPastEntry:
-        case EmitterKind::InterruptFlagAddress:
-        case EmitterKind::Poll:
-        case EmitterKind::PollCountdown:
-        case EmitterKind::PollStored:
         case EmitterKind::EnterFrame:
         case EmitterKind::EntryCharge:
         case EmitterKind::LeaveFrame:

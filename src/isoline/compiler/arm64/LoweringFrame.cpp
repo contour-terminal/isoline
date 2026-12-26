@@ -56,16 +56,6 @@ namespace
     constexpr auto WordBytes = int64_t { 8 };   ///< A slot's bytes.
     /// The farthest a word's str or ldr reaches from its base: its unsigned 12-bit immediate, scaled by 8.
     constexpr auto ScaledWordReach = uint64_t { 4095 } * 8;
-    /// Where a poll's site immediate is: after the registers it has (pseudoRows::PollLayout: the countdown
-    /// and the interrupt flag's address; PollCountdownLayout: the countdown alone; PollStoredLayout: none).
-    template <typename Registers>
-    [[nodiscard]] constexpr std::size_t pollSiteOperand(std::optional<Registers> const& registers) noexcept
-    {
-        if (!registers)
-            return 0; // uncovered(stored-poll-only-at-entry)
-        return registers->flag ? 2 : 1;
-    }
-
     /// The signature a dispatched call's or tail call's trailing Immediates give (CallDispatched's,
     /// TailCallDispatched's), past @p lead of its operands: its parameters' types, then its results'.
     struct TrailingSignature
@@ -1161,97 +1151,6 @@ void FunctionLowering::leaveFrame(IAssembler& assembler)
     emit(assembler, Mnemonic::Ret, {});
 }
 
-void FunctionLowering::poll(IAssembler& assembler,
-                            uint32_t instruction,
-                            std::optional<PollRegisters> registers)
-{
-    // ldrb w16, [xFlag]; cbnz w16, slow; then the countdown tested before it is decremented (P6 Decision
-    // "Interrupt flag"): cbz, sub. The flag's address is an operand (Operation::InterruptFlagAddress), which
-    // a loop keeps in a register; a stored poll loads it into x16 first (ldr x16, [x28, #InterruptFlag]). x16
-    // and x17 are no allocatable register. A site that charges no step (runtime::StepCharge::None, the Atomic
-    // poll) still tests the countdown, which an observed store lends as 0 so that its every poll reaches the
-    // observer, but decrements nothing.
-    auto const operands = _function->operands(instruction);
-    auto const site = static_cast<runtime::PollSite>(immediateOf(operands[pollSiteOperand(registers)]));
-    auto const charges =
-        runtime::PollSiteTable[static_cast<std::size_t>(site)].charge != runtime::StepCharge::None;
-    auto const slow = assembler.label();
-    auto const resume = assembler.label();
-    auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
-    // A PollCountdown tests no flag: a callee's entry poll covers it (translation/BackEdgePolls.hpp).
-    if (!registers || registers->flag)
-    {
-        if (registers)
-            emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(*registers->flag) });
-        // uncovered-begin(stored-poll-only-at-entry)
-        else
-        {
-            emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-            emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
-        }
-        // uncovered-end(stored-poll-only-at-entry)
-        branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
-    }
-    if (steps)
-    {
-        branch(assembler, Mnemonic::CbzX, { operandOf(*steps), label() }, slow);
-        if (charges)
-            emit(assembler,
-                 Mnemonic::SubImmediateX,
-                 { operandOf(*steps), operandOf(*steps), immediate(1), immediate(0) });
-    }
-    // uncovered-begin(stored-poll-only-at-entry)
-    else
-    {
-        emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-        branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, slow);
-        if (charges)
-        {
-            emit(assembler,
-                 Mnemonic::SubImmediateX,
-                 { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
-            emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-        }
-    }
-    // uncovered-end(stored-poll-only-at-entry)
-    assembler.bind(resume);
-    _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
-                                        .label = slow,
-                                        .resume = resume,
-                                        .instruction = instruction,
-                                        .pollSite = site,
-                                        .reg = steps });
-}
-
-void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& path)
-{
-    auto const site = static_cast<int64_t>(std::to_underlying(path.pollSite));
-    // The poll clobbers nothing (the Safepoint convention): every allocatable register the host call would
-    // clobber is kept below the frame around it, in pairs. A failed status leaves for the pending exit, which
-    // restores sp from the frame pointer.
-    auto const wide = _function->wideValues();
-    auto const kept = pollKeptRegisters(*_memory, wide);
-    auto const saves = keptSlotsOf(kept, 0, wide, *_memory).first;
-    auto const bytes = pollPathBytes(wide);
-    assembler.bind(path.label);
-    if (path.reg)
-        emit(assembler, Mnemonic::StrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
-    allocateStack(assembler, bytes, *_memory, UnwindRecording::Omitted);
-    transferKept(assembler, saves, SaveTransfer::Save, wide);
-    callStubNow(assembler, RuntimeStub::PollSlow, site, pendingExit(assembler), *_memory);
-    transferKept(assembler, saves, SaveTransfer::Restore, wide);
-    emit(assembler,
-         Mnemonic::AddImmediateX,
-         { reg(GeneralRegister::StackPointer),
-           reg(GeneralRegister::StackPointer),
-           immediate(static_cast<int64_t>(bytes)),
-           immediate(0) });
-    // After the restore: the countdown the stub left, not the one kept.
-    if (path.reg)
-        emit(assembler, Mnemonic::LdrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
-    branch(assembler, Mnemonic::B, { label() }, path.resume);
-}
-
 void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const& path)
 {
     // Before the frame: the arguments are still in their registers and x30 holds the return address, all of
@@ -1558,6 +1457,204 @@ class FunctionLowering::SwitchTrait
     std::pmr::vector<SynthesisStep> _count;
 };
 
+FunctionLowering::PollKeeping const& FunctionLowering::pollKeeping()
+{
+    if (_pollKeeping)
+        return *_pollKeeping;
+    auto const wide = _function->wideValues();
+    auto keeping = PollKeeping { .generals = std::pmr::vector<SavedRegister> { _memory },
+                                 .floats = std::pmr::vector<SavedRegister> { _memory },
+                                 .bytes = pollPathBytes(wide),
+                                 .wide = wide };
+    // Each pair by its first register, its slot the pair's: the words of either file, which keptSlotsOf()
+    // lays out adjacent; a function of vectors' Float registers each alone, a q slot each.
+    auto const isSecondOf = [](SavedRegister const& first, SavedRegister const& second) {
+        return second.reg.registerClass == first.reg.registerClass
+               && second.reg.number == first.reg.number + 1 && second.offset == first.offset + WordBytes;
+    };
+    auto const saves = keptSlotsOf(pollKeptRegisters(*_memory, wide), 0, wide, *_memory).first;
+    auto pending = std::optional<SavedRegister> {};
+    for (auto const& save: saves)
+    {
+        auto& list = save.reg.registerClass == RegisterClass::General ? keeping.generals : keeping.floats;
+        if (save.reg.registerClass == RegisterClass::Float && wide == machine::WideValues::Yes)
+        {
+            list.push_back(save);
+            continue;
+        }
+        if (!pending)
+        {
+            pending = save;
+            continue;
+        }
+        Require(isSecondOf(*pending, save)); // every word the slow path keeps is one of a pair
+        list.push_back(*pending);
+        pending.reset();
+    }
+    Require(!pending.has_value());
+    _pollKeeping = std::move(keeping);
+    return *_pollKeeping;
+}
+
+/// What a poll's slots are (Poll's, PollCountdown's and PollStored's rows, #541's L2): its operands
+/// (countdown, flag, site, kept registers; the countdown and the flag only as far as it has them), whether
+/// its site charges a step and its function holds vectors, the registers its slow path keeps around PollSlow
+/// and their slots (pollKeeping(): the General ones in pairs, the Float ones in pairs of words or one q
+/// each), the roles its rows name, the stub's call to the pending exit, and its slow path deferred with the
+/// body's paths.
+class FunctionLowering::PollTrait
+{
+  public:
+    /// The trait of poll @p pseudo, instruction @p instruction of @p operands, lowered by @p lowering into
+    /// @p assembler.
+    PollTrait(FunctionLowering& lowering,
+              IAssembler& assembler,
+              uint32_t instruction,
+              Pseudo pseudo,
+              std::span<MachineOperand const> operands) noexcept:
+        _lowering { &lowering },
+        _assembler { &assembler },
+        _instruction { instruction },
+        _pseudo { pseudo },
+        _operands { operands },
+        _site { static_cast<runtime::PollSite>(immediateOf(operands[sitePositionOf(pseudo)])) }
+    {
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    /// @return ChargesStep where its site charges a step, KeepsVectors where its function holds vectors.
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+    {
+        auto facts = machine::ExpansionFacts {};
+        if (runtime::PollSiteTable[static_cast<std::size_t>(_site)].charge != runtime::StepCharge::None)
+            facts = facts.with(machine::ExpansionFact::ChargesStep);
+        if (_lowering->_function->wideValues() == machine::WideValues::Yes)
+            facts = facts.with(machine::ExpansionFact::KeepsVectors);
+        return facts;
+    }
+
+    /// @return The Mnemonic of @p form: the rows name no table form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+        return static_cast<Mnemonic>(form);
+    }
+
+    /// @return The register of @p role: the execution state's, sp, or x16 and x17 (Scratch 0 and 1).
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        switch (role)
+        {
+            case machine::ExpansionRole::ExecutionState: return reg(ExecutionStateRegister);
+            case machine::ExpansionRole::StackPointer: return reg(GeneralRegister::StackPointer);
+            default: break;
+        }
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2);
+        return reg(index == 0 ? Scratch : SecondValue);
+    }
+
+    /// @return The bytes its slow path keeps its registers in below the frame (pollPathBytes()).
+    [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const
+    {
+        ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::KeptBytes);
+        auto const bytes = _lowering->pollKeeping().bytes;
+        Require(bytes < 4096); // one sub immediate takes it, as allocateStack() did
+        return static_cast<int64_t>(bytes);
+    }
+
+    /// @return How many pairs of General registers its slow path keeps, or how many runs of Float ones:
+    /// pairs, or single q registers in a function of vectors.
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const
+    {
+        return keptOf(iteration).size();
+    }
+
+    /// @return The register @p element names: a pair's first, or its second for part 1.
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const
+    {
+        auto const& kept = keptOf(element.iteration);
+        ISOLINE_PRECONDITION(element.index < kept.size() && element.part < 2);
+        auto const first = kept[element.index].reg;
+        return operandOf(PhysicalRegister { .registerClass = first.registerClass,
+                                            .number = static_cast<uint8_t>(first.number + element.part) });
+    }
+
+    /// @return The slot of @p element, below the frame at sp.
+    [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const
+    {
+        auto const& kept = keptOf(element.iteration);
+        ISOLINE_PRECONDITION(element.index < kept.size());
+        return at(GeneralRegister::StackPointer, kept[element.index].offset);
+    }
+
+    /// @return Its site, PollSlow's word.
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollImmediate::Site)));
+        return std::to_underlying(_site);
+    }
+
+    /// @return The interrupt flag: at its flag operand's register (Poll), else at x16 (PollStored).
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const
+    {
+        ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::FlagAddress)));
+        if (_pseudo == Pseudo::Poll)
+            return at(physicalOf(_operands[1]));
+        return at(Scratch);
+    }
+
+    /// Calls PollSlow of its site as callStubNow() does, a failed status to the body's pending exit.
+    void stubCall(uint16_t stub, std::span<MachineOperand const> words) const
+    {
+        Require(words.size() == 1);
+        callStubNow(*_assembler,
+                    static_cast<RuntimeStub>(stub),
+                    immediateOf(words[0]),
+                    _lowering->pendingExit(*_assembler),
+                    *_lowering->_memory);
+    }
+
+    /// Defers its slow path @p section, with the body's paths.
+    void defer(machine::DeferredSection<LocalLabel> const& section) const
+    {
+        _lowering->_deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::Section,
+                                                       .section = section.entry,
+                                                       .order = section.order,
+                                                       .label = section.label,
+                                                       .resume = section.resume.value_or(LocalLabel {}),
+                                                       .instruction = _instruction });
+    }
+
+  private:
+    /// Where @p pseudo's site immediate is: past its countdown and its flag, as far as it has them.
+    [[nodiscard]] static constexpr std::size_t sitePositionOf(Pseudo pseudo) noexcept
+    {
+        switch (pseudo)
+        {
+            case Pseudo::Poll: return 2;
+            case Pseudo::PollCountdown: return 1;
+            default: return 0;
+        }
+    }
+
+    [[nodiscard]] std::pmr::vector<SavedRegister> const& keptOf(machine::ExpansionIteration iteration) const
+    {
+        auto const& keeping = _lowering->pollKeeping();
+        ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::KeptGeneralRegisters
+                             || iteration == machine::ExpansionIteration::KeptFloatRegisters);
+        return iteration == machine::ExpansionIteration::KeptGeneralRegisters ? keeping.generals
+                                                                              : keeping.floats;
+    }
+
+    FunctionLowering* _lowering;
+    IAssembler* _assembler;
+    uint32_t _instruction;
+    Pseudo _pseudo;
+    std::span<MachineOperand const> _operands;
+    runtime::PollSite _site;
+};
+
 void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& path)
 {
     auto const pseudo = pseudoOf(_function->instruction(path.instruction).opcode);
@@ -1570,12 +1667,25 @@ void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& p
     auto const section = machine::DeferredSection<LocalLabel> {
         .order = path.order, .entry = path.section, .label = path.label, .resume = resume
     };
-    // every pseudo whose row defers a section has its trait here
-    Require(*pseudo == Pseudo::TrapIfSubject || *pseudo == Pseudo::TrapIfZeroSubject);
-    expandSection(assembler,
-                  steps,
-                  section,
-                  TrapSubjectTrait { *this, path.instruction, _function->operands(path.instruction) });
+    // Every pseudo whose row defers a section has its trait here.
+    auto const operands = _function->operands(path.instruction);
+    switch (*pseudo)
+    {
+        case Pseudo::TrapIfSubject:
+        case Pseudo::TrapIfZeroSubject:
+            expandSection(assembler, steps, section, TrapSubjectTrait { *this, path.instruction, operands });
+            return;
+        case Pseudo::Poll:
+        case Pseudo::PollCountdown:
+        case Pseudo::PollStored:
+            expandSection(assembler,
+                          steps,
+                          section,
+                          PollTrait { *this, assembler, path.instruction, *pseudo, operands });
+            return;
+        default: break;
+    }
+    Require(false); // uncovered(pseudo-of-no-section)
 }
 
 void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instruction) const
@@ -2513,18 +2623,12 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::LoadIncomingVector: loadIncoming(assembler, operands, pseudo); return;
         case Pseudo::LoadVectorConstant: loadVectorConstant(assembler, operands); return;
         case Pseudo::Poll:
-            poll(assembler,
-                 instruction,
-                 PollRegisters { .steps = physicalOf(operands[0]), .flag = physicalOf(operands[1]) });
-            return;
         case Pseudo::PollCountdown:
-            poll(assembler,
-                 instruction,
-                 PollRegisters { .steps = physicalOf(operands[0]), .flag = std::nullopt });
+        case Pseudo::PollStored:
+            expandSteps(assembler,
+                        expansionRowOf(pseudo).used(),
+                        PollTrait { *this, assembler, instruction, pseudo, operands });
             return;
-        // uncovered-begin(stored-poll-only-at-entry)
-        case Pseudo::PollStored: poll(assembler, instruction, std::nullopt); return;
-        // uncovered-end(stored-poll-only-at-entry)
         case Pseudo::Trap:
         case Pseudo::TrapIf:
         case Pseudo::TrapIfZero:
@@ -2611,7 +2715,6 @@ void FunctionLowering::finish(IAssembler& assembler)
                 if (path.order == machine::DeferredOrder::Body)
                     emitSection(assembler, path);
                 break;
-            case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
             case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
             case OutOfLinePath::Kind::HostCall:
             case OutOfLinePath::Kind::HostTailCall: hostCallPath(assembler, path); break;

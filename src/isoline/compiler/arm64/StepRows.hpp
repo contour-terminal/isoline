@@ -690,7 +690,11 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::ArrayReachGrows,
                                                        machine::Fact::CastToConcreteType,
                                                        machine::Fact::CastToFunction,
-                                                       machine::Fact::CastAcceptsNull };
+                                                       machine::Fact::CastAcceptsNull,
+                                                       machine::Fact::ContextCountdown,
+                                                       machine::Fact::ContextMemoryBound,
+                                                       machine::Fact::ContextValueBound,
+                                                       machine::Fact::ContextViewPaired };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -1044,6 +1048,15 @@ namespace stepRows
         return { .slot = machine::Slot::Pool,
                  .role = machine::Role::Value,
                  .value = std::to_underlying(constant) };
+    }
+
+    /// The registers a call of @p convention clobbers, as one operand (Slot::Clobber, #541's L2): what a
+    /// poll's slow path keeps.
+    constexpr machine::StepOperand clobber(machine::Convention convention) noexcept
+    {
+        return { .slot = machine::Slot::Clobber,
+                 .role = machine::Role::Value,
+                 .value = std::to_underlying(convention) };
     }
 
     /// The condition @p condition.
@@ -1455,9 +1468,10 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
             row.inputs =
                 std::max(row.inputs, namesSource ? SelectorInputs::HeapAndSource : SelectorInputs::Heap);
         }
-        // A Derive step reads its operand's value through its provider, not its register; SameAs reads its
-        // register.
-        if (step.kind == machine::StepKind::Derive && step.derive != std::to_underlying(Derivation::SameAs))
+        // A Derive step reads its operand's value through its provider, not its register; SameAs and
+        // TrapsStore read its register.
+        if (step.kind == machine::StepKind::Derive && step.derive != std::to_underlying(Derivation::SameAs)
+            && step.derive != std::to_underlying(Derivation::TrapsStore))
             continue;
         for (auto const& operand: std::span { step.operands }.first(step.count))
         {

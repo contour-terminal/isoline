@@ -6,7 +6,8 @@
 // 17), which the register allocator sees as one instruction each, the traps that name their subject
 // (TrapIfSubject, TrapIfZeroSubject; #541's E21: their sites out-of-line sections), and the traps and the
 // switch
-// (#541's L1) with the shared trap site they branch to (TrapSiteBody). The loops' forms come of
+// (#541's L1) with the shared trap site they branch to (TrapSiteBody), and the polls with their slow paths
+// (#541's L2). The loops' forms come of
 // the pseudo's width and operation immediates through AtomicWidthTable and AtomicOperationTable
 // (ExclusiveForm), so no row names a width; expandSteps() interprets them, and verifyExclusivePairs() still
 // checks the code they make.
@@ -87,6 +88,20 @@ enum class SwitchOperand : uint8_t
     CountSecondShift, ///< Its third.
     /// The jump table's entry [x17, w16, uxtw #2]: the target's 32-bit displacement from the table.
     Entry,
+};
+
+/// An immediate of a poll's table (machine::ExpansionSlot::TableImmediate), computed of its pseudo's site
+/// (#541's L2).
+enum class PollImmediate : uint8_t
+{
+    Site, ///< Its runtime::PollSite: PollSlow's word.
+};
+
+/// An operand of a poll's table (machine::ExpansionSlot::TableOperand), made of its registers.
+enum class PollOperand : uint8_t
+{
+    FlagAddress, ///< The interrupt flag, [flag]: at its flag operand's register, or at x16 a stored poll
+                 ///< loaded.
 };
 
 /// Which of a pseudo's bodies its operands choose (ExpansionRows.def's Variant): an exclusive loop's
@@ -218,11 +233,26 @@ namespace expansionRows
     /// The adr's displacement: the table starts four words past it (adr, ldrsw, add, br).
     inline constexpr auto TableDisplacement = imm(16);
 
+    // A poll's (#541's L2): its countdown (Poll's and PollCountdown's operand 0), x16 the flag, x17 a stored
+    // poll's countdown, its site, the flag, the slow path's registers and their slots, and its facts.
+    inline constexpr auto PollCountdown = slot(ExpansionSlot::Operand0);
+    inline constexpr auto PollFlag = slot(ExpansionSlot::Scratch0);    ///< x16: the flag's address, its byte.
+    inline constexpr auto StoredSteps = slot(ExpansionSlot::Scratch1); ///< x17: the stored countdown.
+    inline constexpr auto PollSiteWord = tableImmediate(std::to_underlying(PollImmediate::Site));
+    inline constexpr auto FlagAddress = tableOperand(std::to_underlying(PollOperand::FlagAddress));
+    inline constexpr auto StackRegister = role(machine::ExpansionRole::StackPointer); ///< sp.
+    inline constexpr auto KeptBytes = frameValue(machine::FrameQuantity::KeptBytes);  ///< pollPathBytes().
+    /// Where its site charges a step.
+    inline constexpr auto Charges = machine::ExpansionFacts { machine::ExpansionFact::ChargesStep };
+    /// Where its function holds vectors: a Float register kept whole, a q each.
+    inline constexpr auto Vectors = machine::ExpansionFacts { machine::ExpansionFact::KeepsVectors };
+
     // A body's local labels.
     inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
     inline constexpr auto Loop = uint8_t { 0 };  ///< The loop's start: its ldaxr.
     inline constexpr auto Store = uint8_t { 1 }; ///< A compare-exchange's stlxr, where it matched.
     inline constexpr auto Exit = uint8_t { 2 };  ///< Past a compare-exchange's loop, where it did not.
+    inline constexpr auto Slow = uint8_t { 0 };  ///< A poll's slow path: its section's entry.
 
     /// The row @p variant of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo,

@@ -275,25 +275,15 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,            ///< Emits nothing: a removed instruction.
-    LoadContext,        ///< A context value: the step countdown, memory 0's base or bound.
-    StoreContext,       ///< The step countdown stored.
-    TrapCountdown,      ///< The step countdown stored for the block's trap sites after it: on arm64, before
-                        ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
-    CountdownPastEntry, ///< The countdown less one, or 0: subs #1, then csel hs of it and the countdown.
-    /// The interrupt flag's address, loaded from the execution state.
-    InterruptFlagAddress,
-    Poll,          ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
-    PollCountdown, ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
-    PollStored,    ///< Pseudo::PollStored.
-    EnterFrame,    ///< The call depth, then the stack values, each trapping CallStackExhausted.
-    EntryCharge,   ///< The frame's charge, run by the prologue: Pseudo::Entry's.
-    LeaveFrame,    ///< The depth and the stack values given back.
-    Call,          ///< A direct call (Pseudo::CallDirect).
-    CallImport,    ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
-    CallStub,      ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    CallIndirect,  ///< A call through loadTableRow's or checkFunctionReference's row
-                   ///< (Pseudo::CallDispatched).
+    Nothing,      ///< Emits nothing: a removed instruction.
+    EnterFrame,   ///< The call depth, then the stack values, each trapping CallStackExhausted.
+    EntryCharge,  ///< The frame's charge, run by the prologue: Pseudo::Entry's.
+    LeaveFrame,   ///< The depth and the stack values given back.
+    Call,         ///< A direct call (Pseudo::CallDirect).
+    CallImport,   ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
+    CallStub,     ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
+    CallIndirect, ///< A call through loadTableRow's or checkFunctionReference's row
+                  ///< (Pseudo::CallDispatched).
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,

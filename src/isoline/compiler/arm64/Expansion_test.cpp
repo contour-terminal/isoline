@@ -707,6 +707,33 @@ TEST_CASE("Arm64Expansion.branchesAndTrapsEmitTheOldBytes")
     }
 }
 
+TEST_CASE("Arm64Expansion.pollsEmitTheOldBytes")
+{
+    // The polls are rows of ExpansionRows.def, their slow paths out-of-line sections: the countdown stored,
+    // the registers the host call clobbers kept around PollSlow below the frame (the words in stp pairs, the
+    // Float registers in pairs of d or one q each with vectors), the bytes given back, the countdown reloaded
+    // and back; they emit what poll() and pollSlowPath() emitted, alone and within whole functions under
+    // every OS ABI and execution mode, without the Spectre guard and with the observer polls (#541's L2).
+    for (auto const pseudo: { arm64::Pseudo::Poll, arm64::Pseudo::PollCountdown, arm64::Pseudo::PollStored })
+    {
+        INFO(std::to_underlying(pseudo));
+        REQUIRE(arm64::hasExpansionRow(pseudo));
+        CHECK(machine::isWellFormedExpansion(arm64::expansionRowOf(pseudo).used())
+              == machine::ExpansionWellFormedness::Ok);
+    }
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldPollBytes.inc"
+    });
+    auto const texts = pollTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
 TEST_CASE("Arm64Expansion.pendingWordsAreTwoHalfwords")
 {
     // A subject trap's pending word is written by movz of its low halfword and movk of its high one, as
