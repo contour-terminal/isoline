@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The registry of the C API's enum tables, as meta/EnumTables.def is the core libraries': every table an enum
+// indexes, sizes or keys in isoline::c's headers, and every Last constant there, one row each, in that file's
+// row forms. Names are relative to isoline::. Read only by the C API's enum-table check
+// (meta/reflection/CEnumTablesScope.hpp), where reflection is native and the C API is built; each table keeps
+// its own C++23 check beside it. Source-local tables stay meta/EnumTables.def's ISOLINE_SOURCE_LOCAL_TABLE
+// rows, which scripts/check-enum-tables.py reads, as do the Last constants of the C++ API's errors that size
+// the C API's EnumErrorRows. The file has no include guard; each includer defines every row form's macro.
+
+// isoline::c: the C boundary's conversions between its constants and the C++ API's.
+ISOLINE_ENUM_TABLE(c::detail::ExternKindRows, binary::LastExternKind, c::detail::ExternKindRow::kind)
+ISOLINE_ENUM_TABLE(c::detail::MutabilityRows, binary::LastMutability, c::detail::MutabilityRow::mutability)
+ISOLINE_ENUM_TABLE(c::detail::AddressTypeRows, binary::LastAddressType, c::detail::AddressTypeRow::addressType)
+ISOLINE_ENUM_TABLE(c::detail::ReentrancyRows, c::detail::LastReentry, c::detail::ReentrancyRow::entry)
+ISOLINE_ENUM_TABLE(c::detail::CallFailureRows, api::LastCallFailure, c::detail::CallFailureRow::failure)
+ISOLINE_ENUM_TABLE(c::detail::TrapCodeRows, runtime::LastTrapCode, c::detail::TrapCodeRow::code)
+ISOLINE_ENUM_TABLE(c::detail::RefusalRows, runtime::LastRefusal, c::detail::RefusalRow::refusal)
+ISOLINE_KEYED_TABLE(c::detail::HeapRows, "one row per heap a module may declare: every AbstractHeapType but Bot and, until the C API has them, GC's")
+ISOLINE_ENUM_TABLE(c::detail::InstantiationFailureRows, component::runtime::InstantiationFailureKind::HostMemoryExhausted, c::detail::InstantiationFailureRow::kind)
