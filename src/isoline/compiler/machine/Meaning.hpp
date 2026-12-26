@@ -545,7 +545,7 @@ namespace meaning
     template <std::size_t N>
     [[nodiscard]] constexpr MeaningTerm<N> lane(MeaningTerm<N> value, unsigned index, uint8_t laneBits)
     {
-        Require(laneBits >= 1 && value.width % laneBits == 0 && index < value.width / laneBits);
+        Require(laneBits >= 1 && value.width % laneBits == 0 && index < unsigned { value.width } / laneBits);
         auto const low = static_cast<uint8_t>(index * laneBits);
         return extract(value, static_cast<uint8_t>(low + laneBits - 1U), low);
     }

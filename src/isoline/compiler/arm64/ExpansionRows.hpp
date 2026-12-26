@@ -971,7 +971,7 @@ inline constexpr auto HostTailBody = [] {
         return imm(std::to_underlying(is));
     };
     constexpr auto Pointer = general(GeneralRegister::X8);
-    constexpr auto Value = general(GeneralRegister::X12);
+    constexpr auto Word = general(GeneralRegister::X12);
     return machine::measured(std::to_array<machine::ExpansionStep>({
         defer(DeferredOrder::Body, HostEntry),
 #define ISOLINE_ARM64_SLOT_ADDRESS                                                                         \
@@ -1048,7 +1048,7 @@ inline constexpr auto HostTailBody = [] {
                            ExpansionAccess::Memory)),
         endForEach(),
 #undef ISOLINE_ARM64_SLOT_ADDRESS
-        instruction(form(Mnemonic::StpXPreIndex), { Pointer, Value, PushPointer }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::StpXPreIndex), { Pointer, Word, PushPointer }, ExpansionAccess::Memory),
         instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X2), Zero, Address }),
         instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X0), Zero, StateRegister }),
         instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X1), Zero, ContextRegister }),
@@ -1069,8 +1069,7 @@ inline constexpr auto HostTailBody = [] {
         unless(ExitsRecorded,
                branchToFunction(form(Mnemonic::CbnzW),
                                 { general(GeneralRegister::X0), functionLabel(FunctionLabel::PendingExit) })),
-        instruction(
-            form(Mnemonic::LdpXPostIndex), { Pointer, Value, PoppedPointer }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::LdpXPostIndex), { Pointer, Word, PoppedPointer }, ExpansionAccess::Memory),
         when(TypedAndSeveral, bind(CellResults)),
         instruction(
             form(Mnemonic::LdrX), { Cells, stateAddress(StateField::HostScratch) }, ExpansionAccess::Memory),
