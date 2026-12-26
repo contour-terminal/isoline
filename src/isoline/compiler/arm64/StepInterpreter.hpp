@@ -151,7 +151,7 @@ inline constexpr auto MaxStepResults = std::size_t { 2 };
 struct StepBindings
 {
     /// Each register slot's register, by machine::Slot; none for a slot no step defined.
-    std::array<std::optional<machine::VirtualRegister>, machine::SlotCount> registers {};
+    machine::SlotRegisters<machine::VirtualRegister> registers {};
     std::optional<IndexedAddress> address {}; ///< The result as a guarded address, where a Bind step made it.
     /// The registers a Bind step bound the instruction's results to, in order: the first `resultCount`.
     std::array<machine::VirtualRegister, MaxStepResults> results {};

@@ -949,3 +949,27 @@ TEST_CASE("Steps.stubCallDefinesOnlyItsResult")
     };
     CHECK(isWellFormed(Again) == WellFormedness::DefinedTwice);
 }
+
+TEST_CASE("Steps.slotRegistersBindAndUnbindBySlot")
+{
+    enum class Register : uint32_t
+    {
+    };
+    auto registers = isoline::compiler::machine::SlotRegisters<Register> {};
+    // None is bound at first, the highest slot's index included.
+    CHECK_FALSE(registers[std::to_underlying(Slot::Result)].has_value());
+    CHECK_FALSE(registers[std::to_underlying(Slot::None)].has_value());
+    registers.bind(Slot::General38, Register { 7 });
+    registers.bind(Slot::Result, Register { 3 });
+    CHECK(registers[std::to_underlying(Slot::General38)] == Register { 7 });
+    CHECK(registers[std::to_underlying(Slot::Result)] == Register { 3 });
+    CHECK(registers.contains(Slot::General38));
+    CHECK_FALSE(registers.contains(Slot::General37));
+    // Rebinding replaces; binding none, or unbinding, leaves it unbound.
+    registers.bind(Slot::Result, Register { 4 });
+    CHECK(registers[std::to_underlying(Slot::Result)] == Register { 4 });
+    registers.bind(Slot::Result, std::optional<Register> {});
+    CHECK_FALSE(registers[std::to_underlying(Slot::Result)].has_value());
+    registers.unbind(Slot::General38);
+    CHECK_FALSE(registers.contains(Slot::General38));
+}

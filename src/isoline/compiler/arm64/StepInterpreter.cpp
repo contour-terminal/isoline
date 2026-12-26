@@ -50,21 +50,23 @@ namespace
     class StepEmission
     {
       public:
-        StepEmission(Writer const& writer, StepInputs const& inputs) noexcept:
+        StepEmission(Writer const& writer, StepInputs const& inputs, StepBindings& bindings) noexcept:
             _writer { writer },
             _inputs { inputs },
+            _bindings { bindings },
             _bits { inputs.operandType.value_or(inputs.resultType) == intermediate::Type::I64 ? 64U : 32U }
         {
             for (auto const position: std::views::iota(std::size_t { 0 }, inputs.operands.size()))
             {
                 Require(position < 4);
-                _bindings.registers[std::to_underlying(Slot::Operand0) + position] =
-                    inputs.operands[position];
+                _bindings.registers.bind(static_cast<Slot>(std::to_underlying(Slot::Operand0) + position),
+                                         inputs.operands[position]);
             }
             for (auto const position: std::views::iota(std::size_t { 0 }, inputs.folded.size()))
             {
                 Require(position < 2);
-                _bindings.registers[std::to_underlying(Slot::Folded0) + position] = inputs.folded[position];
+                _bindings.registers.bind(static_cast<Slot>(std::to_underlying(Slot::Folded0) + position),
+                                         inputs.folded[position]);
             }
         }
 
@@ -138,9 +140,6 @@ namespace
                 false); // no arm64 row has a Copy or ForEach step yet (StepRows.hpp: appliesEveryStepOf())
         }
 
-        /// What the steps left.
-        [[nodiscard]] StepBindings const& bindings() const noexcept { return _bindings; }
-
       private:
         /// @return Whether one of @p step's operands spreads (machine::isSpread()).
         [[nodiscard]] static bool spreads(Step const& step) noexcept
@@ -199,19 +198,15 @@ namespace
                 _inputs.providers->callStub(static_cast<RuntimeStub>(step.form),
                                             std::span<VirtualRegister const>(registers).first(words.size()));
             if (hasValue)
-                _bindings.registers[std::to_underlying(operands.back().slot)] = value;
+                _bindings.registers.bind(operands.back().slot, value);
         }
 
         /// The register of @p slot: created here where @p role defines it anew, else the one defined before.
         [[nodiscard]] VirtualRegister registerOf(Slot slot, Role role)
         {
-            auto& bound = _bindings.registers[std::to_underlying(slot)];
-            if (role == Role::Def || role == Role::Early)
-            {
-                if (!bound.has_value())
-                    bound = created(slot);
-                return *bound;
-            }
+            if ((role == Role::Def || role == Role::Early) && !_bindings.registers.contains(slot))
+                _bindings.registers.bind(slot, created(slot));
+            auto const bound = _bindings.registers[std::to_underlying(slot)];
             Require(bound.has_value()); // isWellFormed(): defined before it is read
             return *bound;
         }
@@ -390,14 +385,13 @@ namespace
             if (auto const reg = passedRegisterOf(step, derivation))
             {
                 Require(step.count == 1 + namesSourceArray(step) && step.operands[0].role == Role::Def);
-                _bindings.registers[std::to_underlying(step.operands[0].slot)] = *reg;
+                _bindings.registers.bind(step.operands[0].slot, *reg);
                 return;
             }
             if (derivation == Derivation::SameAs)
             {
                 Require(step.count == 2 && step.operands[0].role == Role::Def);
-                _bindings.registers[std::to_underlying(step.operands[0].slot)] =
-                    registerOf(step.operands[1].slot, Role::Use);
+                _bindings.registers.bind(step.operands[0].slot, registerOf(step.operands[1].slot, Role::Use));
                 return;
             }
             if (derivation == Derivation::Reserved)
@@ -405,7 +399,7 @@ namespace
                 // A new register, created now, for the slot a later step defines.
                 Require(step.count == 1 && step.operands[0].slot == Slot::Immediate);
                 auto const slot = static_cast<Slot>(step.operands[0].value);
-                _bindings.registers[std::to_underlying(slot)] = created(slot);
+                _bindings.registers.bind(slot, created(slot));
                 return;
             }
             if (derivation == Derivation::TrapsStore)
@@ -427,8 +421,9 @@ namespace
                 // An operand past the four slots, its register made here where the selector has not.
                 Require(step.count == 2 && step.operands[0].role == Role::Def
                         && step.operands[1].slot == Slot::Immediate && _inputs.providers != nullptr);
-                _bindings.registers[std::to_underlying(step.operands[0].slot)] =
-                    _inputs.providers->operandRegisterOf(static_cast<std::size_t>(step.operands[1].value));
+                _bindings.registers.bind(
+                    step.operands[0].slot,
+                    _inputs.providers->operandRegisterOf(static_cast<std::size_t>(step.operands[1].value)));
                 return;
             }
             if (derivation == Derivation::HeapOf)
@@ -440,7 +435,7 @@ namespace
                 };
                 for (auto const [operand, reg]:
                      std::views::zip(std::span { step.operands }.first(4), registers))
-                    _bindings.registers[std::to_underlying(operand.slot)] = reg;
+                    _bindings.registers.bind(operand.slot, reg);
                 return;
             }
             if (derivation == Derivation::CheckedObject)
@@ -450,12 +445,12 @@ namespace
                 auto const* const checked = checkedOf(step);
                 auto const named = step.count - namesSourceArray(step);
                 Require((named == 2 || named == 3) && checked != nullptr);
-                _bindings.registers[std::to_underlying(step.operands[0].slot)] = checked->offset;
-                _bindings.registers[std::to_underlying(step.operands[1].slot)] = checked->relative;
+                _bindings.registers.bind(step.operands[0].slot, checked->offset);
+                _bindings.registers.bind(step.operands[1].slot, checked->relative);
                 if (named == 3)
                 {
                     Require(checked->pointer.has_value()); // made with the check
-                    _bindings.registers[std::to_underlying(step.operands[2].slot)] = *checked->pointer;
+                    _bindings.registers.bind(step.operands[2].slot, *checked->pointer);
                 }
                 return;
             }
@@ -464,9 +459,9 @@ namespace
             auto const operand = static_cast<std::size_t>(std::to_underlying(step.operands[1].slot)
                                                           - std::to_underlying(Slot::Operand0));
             Require(operand < _inputs.guarded.size() && _inputs.guarded[operand].has_value());
-            _bindings.registers[std::to_underlying(step.operands[0].slot)] =
-                derivation == Derivation::GuardedBase ? _inputs.guarded[operand]->base
-                                                      : _inputs.guarded[operand]->index;
+            _bindings.registers.bind(step.operands[0].slot,
+                                     derivation == Derivation::GuardedBase ? _inputs.guarded[operand]->base
+                                                                           : _inputs.guarded[operand]->index);
         }
 
         /// @return 1 where a Derive step's last operand is the Immediate 3 that names operand 3's array,
@@ -533,7 +528,7 @@ namespace
                 for (auto const position: std::views::iota(std::size_t { 1 }, std::size_t { step.count }))
                     _bindings.results[position - 1] = registerOf(step.operands[position].slot, Role::Use);
                 _bindings.resultCount = static_cast<uint8_t>(step.count - 1U);
-                _bindings.registers[std::to_underlying(Slot::Result)] = _bindings.results[0];
+                _bindings.registers.bind(Slot::Result, _bindings.results[0]);
                 return;
             }
             auto const offset = step.operands[3].a;
@@ -545,7 +540,7 @@ namespace
 
         Writer const& _writer;
         StepInputs const& _inputs;
-        StepBindings _bindings {};
+        StepBindings& _bindings; ///< What the steps left: emitSteps()'s result, written in place.
         std::array<MachineOperand, machine::MaxStepOperands> _operands {};
         uint64_t _bits =
             32; ///< The width of its operands (else its result), which an immediate's transform reads.
@@ -676,17 +671,18 @@ StepBindings emitSteps(Writer const& writer,
                        machine::Facts facts,
                        StepInputs const& inputs)
 {
-    auto emission = StepEmission { writer, inputs };
+    auto bindings = StepBindings {};
+    auto emission = StepEmission { writer, inputs, bindings };
     // A Single row (machine::StepRowShape): its one plain instruction, without the loop's fact tests.
     if (machine::shapeOf(steps) == machine::StepRowShape::Single)
     {
         emission.emit(steps.front());
-        return emission.bindings();
+        return bindings;
     }
     for (auto const& step: steps)
         if (machine::appliesUnder(step, facts))
             emission.emit(step);
-    return emission.bindings();
+    return bindings;
 }
 
 } // namespace isoline::compiler::arm64

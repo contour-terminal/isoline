@@ -1239,7 +1239,7 @@ struct StepInputs
 /// made the result.
 struct StepBindings
 {
-    std::array<std::optional<machine::VirtualRegister>, machine::SlotCount> registers {}; ///< By Slot.
+    machine::SlotRegisters<machine::VirtualRegister> registers {}; ///< By Slot.
     std::optional<GuardedAddress> address {}; ///< The result, where a Bind step bound it.
 };
 

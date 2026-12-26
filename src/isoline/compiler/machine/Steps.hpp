@@ -776,6 +776,50 @@ class SlotSet
     uint64_t _high = 0; ///< Slots 64 to 127.
 };
 
+/// The register each slot of a row's steps is bound to, by the slot's index, and the set of those bound: what
+/// a target's interpreter keeps of a row per instruction. A slot is unbound until bound, and a new one has
+/// none bound; its words are written once, at its making, a slot's only when it is bound, and unbinding all
+/// of them clears the set alone (#541: a std::optional per slot is twice the bytes to clear and copy).
+/// @tparam Register The target's register (machine::VirtualRegister).
+template <typename Register>
+class SlotRegisters
+{
+  public:
+    /// @return The register the slot of index @p slot is bound to, none where it is unbound.
+    [[nodiscard]] constexpr std::optional<Register> operator[](std::size_t slot) const noexcept
+    {
+        if (!contains(static_cast<Slot>(slot)))
+            return std::nullopt;
+        return _registers[slot];
+    }
+
+    /// @return Whether @p slot is bound.
+    [[nodiscard]] constexpr bool contains(Slot slot) const noexcept { return _bound.contains(slot); }
+
+    /// Binds @p slot to @p reg.
+    constexpr void bind(Slot slot, Register reg) noexcept
+    {
+        _registers[std::to_underlying(slot)] = reg;
+        _bound = _bound.with(slot);
+    }
+
+    /// Binds @p slot to @p reg where it holds one, else unbinds it.
+    constexpr void bind(Slot slot, std::optional<Register> reg) noexcept
+    {
+        if (reg)
+            bind(slot, *reg);
+        else
+            unbind(slot);
+    }
+
+    /// Unbinds @p slot.
+    constexpr void unbind(Slot slot) noexcept { _bound = _bound.minus(SlotSet { slot }); }
+
+  private:
+    std::array<Register, SlotCount> _registers {}; ///< Each bound slot's register, by the slot's index.
+    SlotSet _bound {};                             ///< The slots bound.
+};
+
 /// How a step's operand takes its slot: the Writer's operand kinds, and a value that is no register.
 enum class Role : uint8_t
 {

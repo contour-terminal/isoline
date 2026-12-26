@@ -61,12 +61,12 @@ namespace
     class StepRun
     {
       public:
-        StepRun(Writer const& writer, StepInputs const& inputs) noexcept:
-            _writer { writer }, _inputs { inputs }
+        StepRun(Writer const& writer, StepInputs const& inputs, StepBindings& bindings) noexcept:
+            _writer { writer }, _inputs { inputs }, _bindings { bindings }
         {
             for (auto const position: std::views::iota(std::size_t { 0 }, inputs.operands.size()))
-                _bindings.registers[std::to_underlying(Slot::Operand0) + position] =
-                    inputs.operands[position];
+                _bindings.registers.bind(static_cast<Slot>(std::to_underlying(Slot::Operand0) + position),
+                                         inputs.operands[position]);
         }
 
         /// Emits @p step.
@@ -120,25 +120,22 @@ namespace
             auto const count = iterationCountOf(source);
             Require(step.count >= 1 && count <= step.operands[0].value);
             auto const carries = step.count == 3;
-            auto const carry = std::to_underlying(step.operands[1].slot);
-            auto const next = std::to_underlying(step.operands[2].slot);
+            auto const carry = step.operands[1].slot;
+            auto const next = step.operands[2].slot;
             for (auto const iteration: std::views::iota(std::size_t { 0 }, static_cast<std::size_t>(count)))
             {
                 _iteration = iteration;
                 auto const facts = _inputs.facts.unitedWith(
                     iterationFactsOf(source, _inputs.immediates, _inputs.facts, iteration));
                 if (carries)
-                    _bindings.registers[next] = std::nullopt;
+                    _bindings.registers.unbind(next);
                 for (auto const& inner: body)
                     if (machine::appliesUnder(inner, facts))
                         run(inner);
-                if (carries && _bindings.registers[next])
-                    _bindings.registers[carry] = _bindings.registers[next];
+                if (carries && _bindings.registers.contains(next))
+                    _bindings.registers.bind(carry, _bindings.registers[std::to_underlying(next)]);
             }
         }
-
-        /// What the steps bound.
-        [[nodiscard]] StepBindings const& bindings() const noexcept { return _bindings; }
 
       private:
         /// How many elements the instruction's list of @p rule has: its edges (SpreadRule::Edges), the one
@@ -189,9 +186,12 @@ namespace
         /// one; or the one a Reserve step created for it.
         [[nodiscard]] VirtualRegister created(Slot slot)
         {
-            auto& reserved = _reserved[std::to_underlying(slot)];
-            if (reserved)
-                return *std::exchange(reserved, std::nullopt);
+            if (_reserved && _reserved->contains(slot))
+            {
+                auto const reserved = *(*_reserved)[std::to_underlying(slot)];
+                _reserved->unbind(slot);
+                return reserved;
+            }
             if (slot == Slot::Result)
                 switch (_inputs.result)
                 {
@@ -217,7 +217,7 @@ namespace
         void bindTo(StepOperand const& operand, VirtualRegister reg)
         {
             Require(operand.role == Role::Def && machine::isRegisterSlot(operand.slot));
-            _bindings.registers[std::to_underlying(operand.slot)] = reg;
+            _bindings.registers.bind(operand.slot, reg);
         }
 
         /// The value of the Immediate @p operand: its own, or the WideConstant it names.
@@ -396,7 +396,7 @@ namespace
                 case Role::Def:
                 case Role::Early: {
                     auto const reg = created(operand.slot);
-                    _bindings.registers[std::to_underlying(operand.slot)] = reg;
+                    _bindings.registers.bind(operand.slot, reg);
                     return operand.role == Role::Def ? _writer.def(reg) : _writer.early(reg);
                 }
                 case Role::Use: return _writer.use(registerOf(operand.slot));
@@ -603,7 +603,10 @@ namespace
                 case StepProvider::Reserve: {
                     Require(operands.size() == 1 && operands[0].slot == Slot::Immediate);
                     auto const slot = static_cast<Slot>(operands[0].value);
-                    _reserved[std::to_underlying(slot)] = created(slot);
+                    auto const reg = created(slot);
+                    if (!_reserved)
+                        _reserved.emplace();
+                    _reserved->bind(slot, reg);
                 }
                     return;
                 case StepProvider::Unused:
@@ -759,9 +762,10 @@ namespace
 
         Writer const& _writer;
         StepInputs const& _inputs;
-        StepBindings _bindings {};
-        /// The registers Reserve steps created, by Slot, until the step that defines each.
-        std::array<std::optional<VirtualRegister>, machine::SlotCount> _reserved {};
+        StepBindings& _bindings; ///< What the steps bound: emitSteps()'s result, written in place.
+        /// The registers Reserve steps created, by Slot, until the step that defines each: made at the first,
+        /// as few rows have one.
+        std::optional<machine::SlotRegisters<VirtualRegister>> _reserved {};
         std::optional<ConditionCode>
             _foldedCondition {};    ///< The folded comparison's condition, once emitted.
         std::size_t _iteration = 0; ///< The index of the ForEach iteration that runs, in a loop's body.
@@ -778,7 +782,8 @@ bool operandHighHalfIsZero(Writer const& writer,
 
 StepBindings emitSteps(Writer const& writer, std::span<Step const> steps, StepInputs const& inputs)
 {
-    auto run = StepRun { writer, inputs };
+    auto bindings = StepBindings {};
+    auto run = StepRun { writer, inputs, bindings };
     // The steps up to the end of the last loop's body, which the loop ran.
     auto bodyEnd = std::size_t { 0 };
     for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
@@ -799,7 +804,7 @@ StepBindings emitSteps(Writer const& writer, std::span<Step const> steps, StepIn
         if (machine::appliesUnder(step, inputs.facts))
             run.run(step);
     }
-    return run.bindings();
+    return bindings;
 }
 
 } // namespace isoline::compiler::x86_64
