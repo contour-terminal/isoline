@@ -210,9 +210,10 @@ template <typename Trait>
 /// @param trait The target's trait for the pseudo-instruction (the members above).
 /// @param element The ForEach element the step is emitted for; none outside a ForEach's body.
 template <typename Trait>
-[[nodiscard]] MachineOperand expansionOperandOf(ExpansionOperand const& operand,
-                                                Trait const& trait,
-                                                [[maybe_unused]] std::optional<ExpansionElement> element)
+ISOLINE_ALWAYS_INLINE [[nodiscard]] MachineOperand expansionOperandOf(
+    ExpansionOperand const& operand,
+    Trait const& trait,
+    [[maybe_unused]] std::optional<ExpansionElement> element)
 {
     // What the trait gives for the slot, or a refusal where it has no member that gives it.
     auto const operandAt = [&](std::size_t position) -> MachineOperand {
