@@ -760,9 +760,14 @@ void checkAgainst(std::span<OldBytes const> old, std::string_view prefix, Texts 
 }
 
 /// The old output.
-constexpr auto Old = std::to_array<OldBytes>({
+[[nodiscard]] std::span<OldBytes const> oldFrames()
+{
+    // Not constexpr: its text takes most of the steps a constant may.
+    static auto const rows = std::to_array<OldBytes>({
 #include "testing/OldFrameBytes.inc"
-});
+    });
+    return rows;
+}
 
 /// Every OS ABI.
 constexpr auto Abis = std::to_array({ machine::OperatingSystemAbi::SystemV,
@@ -780,8 +785,8 @@ TEST_CASE("Arm64Frames.prologueRowsEmitTheOldBytes")
     STATIC_CHECK(machine::isWellFormedFrameTable(arm64::FrameRowTable));
     for (auto const abi: Abis)
         CHECK(arm64::frameRowOf(abi).abi == abi);
-    checkAgainst(Old, "prologue ", prologueTexts());
-    checkAgainst(Old, "frames ", moduleTextsOf("frames "));
+    checkAgainst(oldFrames(), "prologue ", prologueTexts());
+    checkAgainst(oldFrames(), "frames ", moduleTextsOf("frames "));
 }
 
 TEST_CASE("Arm64Frames.epilogueRowsEmitTheOldBytes")
@@ -792,8 +797,8 @@ TEST_CASE("Arm64Frames.epilogueRowsEmitTheOldBytes")
     for (auto const abi: Abis)
         CHECK(arm64::frameRowOf(abi).epilogue.data()
               == arm64::expansionRowOf(arm64::Pseudo::Return).used().data());
-    checkAgainst(Old, "epilogue ", epilogueTexts());
-    checkAgainst(Old, "catch ", moduleTextsOf("catch "));
+    checkAgainst(oldFrames(), "epilogue ", epilogueTexts());
+    checkAgainst(oldFrames(), "catch ", moduleTextsOf("catch "));
 }
 
 TEST_CASE("Arm64Frames.pseudoRowsEmitTheOldBytes")
@@ -815,7 +820,7 @@ TEST_CASE("Arm64Frames.pseudoRowsEmitTheOldBytes")
     }
     auto texts = loweredPseudoTexts();
     std::ranges::move(frameFreeTexts(), std::back_inserter(texts));
-    checkAgainst(Old, "pseudo ", texts);
+    checkAgainst(oldFrames(), "pseudo ", texts);
 }
 
 TEST_CASE("Arm64Frames.hardeningRowsStandWhereTheirFactsHold")
@@ -847,7 +852,8 @@ TEST_CASE("Arm64Frames.tailCallsEmitTheOldBytes")
     // A tail call ends its function's frame: by layout, hardening, branch form, the stack arguments that came
     // in and go out, and what its release leaves to the callee's tail entry, with the frame records of the
     // callee's entry and of the function past it.
-    constexpr auto OldTails = std::to_array<OldBytes>({
+    // Not constexpr: its text takes most of the steps a constant may.
+    auto const oldTails = std::to_array<OldBytes>({
 #include "testing/OldTailCallUnitBytes.inc"
     });
     for (auto const pseudo: { arm64::Pseudo::TailCallDirect, arm64::Pseudo::TailCallDispatched })
@@ -855,7 +861,7 @@ TEST_CASE("Arm64Frames.tailCallsEmitTheOldBytes")
         INFO(std::to_underlying(pseudo));
         CHECK(arm64::hasExpansionRow(pseudo));
     }
-    checkAgainst(OldTails, "tail ", tailCallTexts());
+    checkAgainst(oldTails, "tail ", tailCallTexts());
 }
 
 TEST_CASE("Arm64Frames.tailEntriesAreSteps")

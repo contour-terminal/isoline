@@ -312,12 +312,13 @@ TEST_CASE("Arm64Routines.everyRoutineEmitsTheOldBytes")
     // under each hardening.
     STATIC_CHECK(machine::isWellFormedRoutineTable<arm64::RoutineKind>(arm64::RoutineTable));
     STATIC_CHECK(arm64::RoutineTable.size() == 5);
-    constexpr auto Old = std::to_array<OldRoutine>({
+    // Not constexpr: its text takes most of the steps a constant may.
+    auto const oldRoutines = std::to_array<OldRoutine>({
 #include "testing/OldRoutineBytes.inc"
     });
     auto const texts = routineTexts();
-    REQUIRE(texts.size() == Old.size());
-    for (auto const& [old, text]: std::views::zip(Old, texts))
+    REQUIRE(texts.size() == oldRoutines.size());
+    for (auto const& [old, text]: std::views::zip(oldRoutines, texts))
     {
         INFO(old.name);
         CHECK(text.first == old.name);

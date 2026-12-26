@@ -21013,22 +21013,18 @@ namespace
 }
 } // namespace
 
-namespace
-{
-/// The throws' and caught values' old emissions.
-constexpr auto OldExceptionEmissions = std::to_array<StageSevenRecord>({
-#include <isoline/compiler/arm64/testing/OldExceptionEmissions.inc>
-});
-} // namespace
-
 TEST_CASE("Arm64Steps.exceptionFamiliesEmitTheOldCode")
 {
     // A throw is a row of steps over its payload (#541's L6): each value to its cell of the host scratch, the
     // stub's call, the landing pads its block's successors, and its exit; a caught value one over the cell it
     // is read from.
+    // Not constexpr: its text takes most of the steps a constant may.
+    auto const oldEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldExceptionEmissions.inc>
+    });
     auto const cases = exceptionCases();
-    REQUIRE(cases.size() == OldExceptionEmissions.size());
-    for (auto const& [thrown, record]: std::views::zip(cases, OldExceptionEmissions))
+    REQUIRE(cases.size() == oldEmissions.size());
+    for (auto const& [thrown, record]: std::views::zip(cases, oldEmissions))
     {
         INFO(thrown.name);
         CHECK(record.first == thrown.name);

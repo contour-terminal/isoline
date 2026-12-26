@@ -1052,12 +1052,13 @@ TEST_CASE("Arm64Expansion.tailCallsEmitTheOldBytes")
 {
     // A tail call within whole functions: its arguments moved, its frame's release handed on, its row's paths
     // and its host path; and each module's whole code, whose tail entries the calls go to.
-    constexpr auto Old = std::to_array<OldBytes>({
+    // Not constexpr: its text takes most of the steps a constant may.
+    auto const oldTexts = std::to_array<OldBytes>({
 #include "testing/OldTailCallBytes.inc"
     });
     auto const texts = tailCallTexts();
-    REQUIRE(texts.size() == Old.size());
-    for (auto const& [old, text]: std::views::zip(Old, texts))
+    REQUIRE(texts.size() == oldTexts.size());
+    for (auto const& [old, text]: std::views::zip(oldTexts, texts))
     {
         INFO(old.name);
         CHECK(text.first == old.name);
