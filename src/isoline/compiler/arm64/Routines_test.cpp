@@ -24,9 +24,11 @@
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
+#include <isoline/compiler/arm64/Routines.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/Routines.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
 namespace
@@ -312,8 +314,11 @@ TEST_CASE("Arm64Routines.captureOldRoutineBytes", "[.capture]")
 
 TEST_CASE("Arm64Routines.everyRoutineEmitsTheOldBytes")
 {
-    // Every routine emits what its C++ emitted: its bytes and its frame's records, for every signature of the
-    // corpus under every OS ABI, the host adapters under each hardening.
+    // Every routine is its row of Routines.def, the table well formed, and emits what its C++ emitted: its
+    // bytes and its frame's records, for every signature of the corpus under every OS ABI, the host adapters
+    // under each hardening.
+    STATIC_CHECK(machine::isWellFormedRoutineTable<arm64::RoutineKind>(arm64::RoutineTable));
+    STATIC_CHECK(arm64::RoutineTable.size() == 5);
     constexpr auto Old = std::to_array<OldRoutine>({
 #include "testing/OldRoutineBytes.inc"
     });

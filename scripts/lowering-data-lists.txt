@@ -34,8 +34,3 @@ x86_64:TailCallDispatched
 x86_64:ThrowExit
 
 [routine]
-arm64:EntryAdapter
-arm64:EntryTrampoline
-arm64:HostAdapter
-arm64:TrapExit
-arm64:TypedEntry

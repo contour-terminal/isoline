@@ -345,10 +345,11 @@ enum class ExpansionFact : uint8_t
     MovesArguments, ///< It moves stack arguments into its caller's incoming area.
     CoversFrame,    ///< They may move over its saves and its frame record, which is read first.
     ElementLowPart, ///< An element's offset has low bits, which its address adds last.
+    ElementStored,  ///< The element is written to its place, rather than read from it (#541's L8).
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::ElementLowPart;
+inline constexpr auto LastExpansionFact = ExpansionFact::ElementStored;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -491,6 +492,12 @@ enum class ExpansionIteration : uint8_t
     TailMoveEnds, ///< The ends its stack arguments move from and to, none where it moves none.
     EntryStack,   ///< The stack pointer its function was entered with, which signed its return address.
     CalleeStack,  ///< The stack pointer its callee enters with, none where it is that already.
+    // A generated routine's (#541's L8), each of at most one element but the first two.
+    HostArguments, ///< A typed entry's arguments as the host passes them, its record first.
+    RoutineInputs, ///< What an entry adapter keeps of its inputs: the cells' address and the function's code.
+    RoutineFunction, ///< The function's code, read back from there.
+    RoutineCells,    ///< The cells' address, read back.
+    ResultAreaBase,  ///< The address of the result area the routine passes, none where it passes none.
 };
 
 /// What an ExpansionStep does to memory: what isWellFormedExpansion() judges a body by.

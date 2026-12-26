@@ -504,7 +504,7 @@ TEST_CASE("Arm64Executed.zeroExtendedI32Indices")
 TEST_CASE("Arm64Executed.cellsPastTheImmediateReach")
 {
     // 33 results back through the adapter's cells, and 33 arguments and results through a host import's:
-    // past stp's reach from one base, so the CellCursor advances it.
+    // past stp's reach from one base, so the loop over them advances it.
     constexpr auto Count = 33;
     auto results = std::string {};
     auto constants = std::string {};

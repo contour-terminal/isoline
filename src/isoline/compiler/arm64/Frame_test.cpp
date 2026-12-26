@@ -1658,7 +1658,7 @@ namespace
 
 TEST_CASE("Arm64Lowering.cellsPastTheImmediateReach")
 {
-    // A signature's RawValue cells are reached from a base the CellCursor advances every 32 cells, so that no
+    // A signature's RawValue cells are reached from a base the adapter advances every 32 cells, so that no
     // access passes its form's immediate (stp's 504, ldrh's 8'190, ldr w's 16'380): an adapter's 33 results
     // and 513 Ref parameters, a host import's 33 parameters and results, and past raised DecodeLimits
     // 2'100 i32 parameters.
@@ -1696,7 +1696,7 @@ TEST_CASE("Arm64Lowering.cellsPastTheImmediateReach")
 TEST_CASE("Arm64Lowering.hostStackPastTheImmediateReach")
 {
     // A host import's stack arguments are read, and its stack results written, sp-relative: past ldr w's
-    // 16'380 and str x's 32'760 they are reached through x16 (transferSlot()), not refused by the encoder. An
+    // 16'380 and str x's 32'760 they are reached through x16, not refused by the encoder. An
     // import of 2'060 i32 parameters puts its last arguments past the first; one of 4'000 i64 parameters and
     // 4'000 results its results past the second, beyond the result area.
     struct Row

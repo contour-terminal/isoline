@@ -134,12 +134,6 @@ namespace
         return physicalOf(operands[position]);
     }
 
-    [[nodiscard]] GeneralRegister generalOf(PhysicalRegister physicalRegister)
-    {
-        Require(physicalRegister.registerClass == RegisterClass::General);
-        return static_cast<GeneralRegister>(physicalRegister.number);
-    }
-
     void emit(IAssembler& assembler, Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
     {
         assembler.emit(mnemonic, std::span { operands.begin(), operands.size() });
@@ -165,74 +159,10 @@ namespace
         return machine::LabelOperand {};
     }
 
-    [[nodiscard]] MachineOperand condition(ConditionCode code) noexcept
-    {
-        return immediate(std::to_underlying(code));
-    }
-
     /// mov xD, xS between General registers (orr from the zero register), sp excluded.
     void moveGeneral(IAssembler& assembler, GeneralRegister destination, GeneralRegister source)
     {
         emit(assembler, Mnemonic::OrrX, { reg(destination), reg(GeneralRegister::Zero), reg(source) });
-    }
-
-    /// mov between sp and a register: add #0, whose slots name sp.
-    void moveStack(IAssembler& assembler, GeneralRegister destination, GeneralRegister source)
-    {
-        emit(assembler,
-             Mnemonic::AddImmediateX,
-             { reg(destination), reg(source), immediate(0), immediate(0) });
-    }
-
-    /// What a stack adjustment reaches with immediates alone: two add or sub immediates, the high one
-    /// shifted by 12.
-    constexpr auto ImmediateStackReach = uint64_t { 1 } << 24;
-
-    /// @p destination = @p base ± @p bytes (General registers or sp; Require: below 2^32): one or two add or
-    /// sub immediates within ImmediateStackReach, else the bytes in w17 (movz, movk), added or subtracted
-    /// zero-extended. Only x17 is written besides @p destination, so that what x16 holds survives it.
-    void offsetRegister(IAssembler& assembler,
-                        GeneralRegister destination,
-                        GeneralRegister base,
-                        uint64_t bytes,
-                        StackDirection direction)
-    {
-        Require(bytes <= UINT32_MAX);
-        auto const up = direction == StackDirection::Up;
-        if (bytes >= ImmediateStackReach)
-        {
-            emit(assembler,
-                 Mnemonic::MovzW,
-                 { reg(SecondValue), immediate(static_cast<int64_t>(bytes & 0xFFFF)), immediate(0) });
-            emit(assembler,
-                 Mnemonic::MovkW,
-                 { reg(SecondValue), immediate(static_cast<int64_t>(bytes >> 16)), immediate(1) });
-            emit(assembler,
-                 up ? Mnemonic::AddExtendedX : Mnemonic::SubExtendedX,
-                 { reg(destination), reg(base), reg(SecondValue), immediate(UnsignedExtendWord) });
-            return;
-        }
-        auto source = base;
-        for (auto const& [shift, part]: { std::pair { 1, bytes >> 12 }, std::pair { 0, bytes & 0xFFF } })
-        {
-            if (part == 0)
-                continue;
-            emit(assembler,
-                 up ? Mnemonic::AddImmediateX : Mnemonic::SubImmediateX,
-                 { reg(destination), reg(source), immediate(static_cast<int64_t>(part)), immediate(shift) });
-            source = destination;
-        }
-        // No bytes: a copy (add #0), which names sp too.
-        if (source != destination)
-            moveStack(assembler, destination, base);
-    }
-
-    /// sp moved by @p bytes in @p direction (offsetRegister()): nothing for none.
-    void moveStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection direction)
-    {
-        if (bytes != 0)
-            offsetRegister(
-                assembler, GeneralRegister::StackPointer, GeneralRegister::StackPointer, bytes, direction);
     }
 
     /// The register a dispatched tail call's code is loaded into: an allocatable one, which no operand of
@@ -294,14 +224,14 @@ namespace
         return *found;
     }
 
-    /// How transferSaves() moves one run of saves.
+    /// How a frame moves one run of saves.
     enum class SaveRun : uint8_t
     {
         Single, ///< One register alone: str, ldr.
         Pair,   ///< Two adjacent registers of one file in adjacent slots: stp, ldp.
     };
 
-    /// Visits @p saves as transferSaves() moves them: adjacent registers of one file in adjacent slots as a
+    /// Visits @p saves as a frame moves them: adjacent registers of one file in adjacent slots as a
     /// SaveRun::Pair (the first register named), any other one alone.
     template <typename Visit>
     void forEachSaveRun(std::span<SavedRegister const> saves, Visit const& visit)
@@ -441,11 +371,6 @@ namespace
 static_assert(pseudoRows::Internal.stackArgumentCleanup == machine::StackArgumentCleanup::Callee,
               "arm64's lowering pops stack arguments in the callee: the internal row must be callee-pop");
 
-void adjustStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection direction)
-{
-    moveStackPointer(assembler, bytes, direction);
-}
-
 // --- The frame ------------------------------------------------------------------------------------------
 
 Type typeOf(binary::ValueType const& type) noexcept
@@ -461,37 +386,6 @@ Type typeOf(binary::ValueType const& type) noexcept
     }
     core::unreachable(); // uncovered(value-kind-without-case)
 } // uncovered(value-kind-without-case)
-
-/// Saves or restores @p saves relative to @p base: adjacent registers of one file as a pair, any other one
-/// alone.
-void transferSaves(IAssembler& assembler,
-                   std::span<SavedRegister const> saves,
-                   GeneralRegister base,
-                   SaveTransfer transfer,
-                   UnwindRecording recording)
-{
-    Require(recording == UnwindRecording::Omitted
-            || (base == GeneralRegister::StackPointer && transfer == SaveTransfer::Save));
-    forEachSaveRun(saves, [&](SavedRegister const& first, SaveRun run) {
-        auto const paired = run == SaveRun::Pair;
-        auto const& forms = saveFormsOf(first.reg.registerClass);
-        if (paired)
-            emit(assembler,
-                 transfer == SaveTransfer::Save ? forms.pairStore : forms.pairLoad,
-                 { operandOf(first.reg),
-                   operandOf(PhysicalRegister { .registerClass = first.reg.registerClass,
-                                                .number = static_cast<uint8_t>(first.reg.number + 1) }),
-                   at(base, first.offset) });
-        else
-            emit(assembler,
-                 transfer == SaveTransfer::Save ? forms.store : forms.load,
-                 { operandOf(first.reg), at(base, first.offset) });
-        if (recording == UnwindRecording::Recorded)
-            assembler.recordUnwind(paired ? forms.pairSaved : forms.saved,
-                                   first.reg.number,
-                                   static_cast<uint32_t>(first.offset));
-    });
-}
 
 FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_resource& memory)
 {
@@ -587,80 +481,6 @@ void callStubNow(IAssembler& assembler,
     callThroughStubTable(assembler, stub, failed);
 }
 
-void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed)
-{
-    Require(operand != GeneralRegister::X0 && operand != GeneralRegister::X1);
-    moveGeneral(assembler, GeneralRegister::X2, operand);
-    passContext(assembler);
-    callThroughStubTable(assembler, stub, failed);
-}
-
-int64_t CellCursor::displacementOf(IAssembler& assembler, std::size_t index)
-{
-    Require(index >= _first);
-    while (index - _first >= CellWindow)
-    {
-        emit(assembler,
-             Mnemonic::AddImmediateX,
-             { reg(_base),
-               reg(_base),
-               immediate(static_cast<int64_t>(CellWindow) * CellBytes),
-               immediate(0) });
-        _first += CellWindow;
-    }
-    return static_cast<int64_t>(index - _first) * CellBytes;
-}
-
-void refWordToCell(IAssembler& assembler,
-                   GeneralRegister word,
-                   GeneralRegister base,
-                   int64_t cell,
-                   GeneralRegister first,
-                   GeneralRegister second)
-{
-    refWordToCellOf(
-        [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-            emit(assembler, mnemonic, operands);
-        },
-        [&](RefRegister which, machine::OperandRole /*role*/) {
-            return reg(std::array { word, first, second }[std::to_underlying(which)]);
-        },
-        at(base, cell),
-        at(base, cell + WordBytes));
-}
-
-void refWordFromCell(IAssembler& assembler,
-                     GeneralRegister word,
-                     GeneralRegister base,
-                     int64_t cell,
-                     GeneralRegister temporary)
-{
-    // Word 0's kinds go straight into the word's own register, which the or then completes.
-    refWordFromCellOf(
-        [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-            emit(assembler, mnemonic, operands);
-        },
-        [&](RefRegister which, machine::OperandRole /*role*/) {
-            return reg(std::array { word, word, temporary }[std::to_underlying(which)]);
-        },
-        at(base, cell),
-        at(base, cell + WordBytes));
-}
-
-void transferSlot(IAssembler& assembler,
-                  machine::PhysicalRegister value,
-                  int64_t offset,
-                  SaveTransfer transfer,
-                  machine::ValueWidth width)
-{
-    Require(offset >= 0 && offset <= int64_t { UINT32_MAX });
-    auto const slot = machine::Location::slot(value.registerClass, static_cast<uint32_t>(offset), width);
-    auto const inRegister = machine::Location::of(value, width);
-    expandMove(assembler,
-               transfer == SaveTransfer::Save ? machine::Move { .from = inRegister, .to = slot }
-                                              : machine::Move { .from = slot, .to = inRegister });
-}
-
 // --- The lowering ---------------------------------------------------------------------------------------
 
 FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
@@ -753,31 +573,6 @@ void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningS
     for (auto const& hardening: HardeningTable)
         if (hardening.site == site && trait.facts().containsAll(hardening.when))
             expandSteps(assembler, hardening.steps, trait);
-}
-
-void enterCallTarget(IAssembler& assembler, OsHardeningRow const& row)
-{
-    expandSteps(assembler, frameRows::CallTargetSequence, HardeningTrait { row });
-}
-
-void pushFrameRecord(IAssembler& assembler, uint64_t bytes)
-{
-    Require(bytes % 16 == 0 && bytes <= 512);
-    emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { reg(GeneralRegister::FramePointer),
-           reg(GeneralRegister::LinkRegister),
-           at(GeneralRegister::StackPointer, -static_cast<int64_t>(bytes)) });
-    assembler.recordUnwind(UnwindOperation::SaveFramePointerPair,
-                           std::to_underlying(GeneralRegister::FramePointer),
-                           static_cast<uint32_t>(bytes));
-}
-
-void setFramePointer(IAssembler& assembler)
-{
-    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
-    assembler.recordUnwind(
-        UnwindOperation::SetFramePointer, std::to_underlying(GeneralRegister::FramePointer), 0);
 }
 
 bool FunctionLowering::entersWithCode(machine::BlockId block) const
@@ -2345,63 +2140,43 @@ void FunctionLowering::emitHostCall(IAssembler& assembler, OutOfLinePath const& 
                   HostCallTrait { *this, assembler, path, pseudoRows::DispatchedLayout.size() });
 }
 
-namespace
+OffsetAddress::OffsetAddress(GeneralRegister target, GeneralRegister base, uint64_t bytes):
+    _target { target }, _base { base }, _bytes { bytes }
 {
-    /// A register made of another moved up by an offset (AddressPart, #541's L5), as offsetRegister() does
-    /// it: by two adds' immediates, or past them by the offset whole in x17.
-    class OffsetAddress
-    {
-      public:
-        /// @p target made of @p base moved up by @p bytes (Require: a 32-bit offset, not 0).
-        OffsetAddress(GeneralRegister target, GeneralRegister base, uint64_t bytes):
-            _target { target }, _base { base }, _bytes { bytes }
-        {
-            Require(bytes != 0 && bytes <= UINT32_MAX);
-        }
+    Require(bytes <= UINT32_MAX);
+}
 
-        /// @return SlotAddressWhole, or which of its two parts it has: SlotPastReach the high one,
-        /// ElementLowPart the low.
-        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
-        {
-            using machine::ExpansionFact;
-            if (_bytes >= NumberParts::ImmediateReach)
-                return machine::ExpansionFacts { ExpansionFact::SlotAddressWhole };
-            auto facts = machine::ExpansionFacts {};
-            if (hasHigh())
-                facts = facts.with(ExpansionFact::SlotPastReach);
-            if ((_bytes & 0xFFFU) != 0)
-                facts = facts.with(ExpansionFact::ElementLowPart);
-            return facts;
-        }
+machine::ExpansionFacts OffsetAddress::facts() const noexcept
+{
+    using machine::ExpansionFact;
+    if (_bytes >= NumberParts::ImmediateReach)
+        return machine::ExpansionFacts { ExpansionFact::SlotAddressWhole };
+    auto facts = machine::ExpansionFacts {};
+    if (hasHigh())
+        facts = facts.with(ExpansionFact::SlotPastReach);
+    if ((_bytes & 0xFFFU) != 0 || _bytes == 0)
+        facts = facts.with(ExpansionFact::ElementLowPart);
+    return facts;
+}
 
-        /// @return The operand @p part names.
-        [[nodiscard]] MachineOperand operandOf(AddressPart part) const noexcept
-        {
-            auto const number = [](uint64_t value) {
-                return immediate(static_cast<int64_t>(value));
-            };
-            switch (part)
-            {
-                case AddressPart::Target: return reg(_target);
-                case AddressPart::Base: return reg(_base);
-                case AddressPart::High: return number(_bytes >> 12U);
-                case AddressPart::LowBase: return reg(hasHigh() ? _target : _base);
-                case AddressPart::Low: return number(_bytes & 0xFFFU);
-                case AddressPart::LowHalf: return number(_bytes & 0xFFFFU);
-                case AddressPart::HighHalf: return number(_bytes >> 16U);
-            }
-            ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
-            return {};                // uncovered(exhaustive-switch)
-        }
-
-      private:
-        [[nodiscard]] bool hasHigh() const noexcept { return (_bytes >> 12U) != 0; }
-
-        GeneralRegister _target;
-        GeneralRegister _base;
-        uint64_t _bytes;
+MachineOperand OffsetAddress::operandOf(AddressPart part) const noexcept
+{
+    auto const number = [](uint64_t value) {
+        return immediate(static_cast<int64_t>(value));
     };
-} // namespace
+    switch (part)
+    {
+        case AddressPart::Target: return reg(_target);
+        case AddressPart::Base: return reg(_base);
+        case AddressPart::High: return number(_bytes >> 12U);
+        case AddressPart::LowBase: return reg(hasHigh() ? _target : _base);
+        case AddressPart::Low: return number(_bytes & 0xFFFU);
+        case AddressPart::LowHalf: return number(_bytes & 0xFFFFU);
+        case AddressPart::HighHalf: return number(_bytes >> 16U);
+    }
+    ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+    return {};                // uncovered(exhaustive-switch)
+}
 
 /// What a tail call's steps read (ExpansionRows.def's TailCallDirect and TailCallDispatched, UntailedRowBody;
 /// #541's L5): the frame's saves from x29, the cost it hands on or gives back, and the addresses its
@@ -2857,391 +2632,6 @@ bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std:
         return type != Type::Ref;
     };
     return std::ranges::all_of(parameters, typed) && std::ranges::all_of(results, typed);
-}
-
-namespace
-{
-    /// One argument of a host adapter's thunk: its parameter's type, and where the internal convention put
-    /// it.
-    struct ThunkWord
-    {
-        Type type;                     ///< Its parameter's type.
-        machine::ValueLocation source; ///< Its parameter's place.
-    };
-
-    /// Moves a host adapter's arguments to where its thunk takes them under the host convention, after the
-    /// callable and the frame: each number a 64-bit word, each V128 a native vector.
-    /// @param assembler The adapter's assembler, sp lowered by the thunk's stack arguments.
-    /// @param words The arguments, in order.
-    /// @param host The thunk's call under the host convention: callable, frame, then the words.
-    /// @param shift What sp was lowered by since the internal stack arguments' offsets held.
-    void moveThunkArguments(IAssembler& assembler,
-                            std::span<ThunkWord const> words,
-                            machine::CallAssignment const& host,
-                            int64_t shift)
-    {
-        constexpr auto VectorScratch = physical(FloatRegister::V16);
-        auto const destinationOf = [&](std::size_t word) {
-            return host.arguments.locations[word + 2];
-        };
-        // The stack word at @p offset from sp: within a word's scaled reach directly, past it through its
-        // address in x17, which nothing else holds while the words move.
-        auto const stackWord = [&](int64_t offset) {
-            Require(offset >= 0);
-            if (std::cmp_less_equal(offset, ScaledWordReach))
-                return at(GeneralRegister::StackPointer, offset);
-            offsetRegister(assembler,
-                           SecondValue,
-                           GeneralRegister::StackPointer,
-                           static_cast<uint64_t>(offset),
-                           StackDirection::Up);
-            return at(SecondValue, 0);
-        };
-        // A V128 argument into vector register @p target from its source.
-        auto const loadVector = [&](PhysicalRegister target, ThunkWord const& word) {
-            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-            {
-                if (*inRegister != target)
-                    emit(assembler,
-                         Mnemonic::OrrSixteenBytes,
-                         { operandOf(target), operandOf(*inRegister), operandOf(*inRegister) });
-                return;
-            }
-            auto const offset =
-                shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
-            offsetRegister(assembler,
-                           SecondValue,
-                           GeneralRegister::StackPointer,
-                           static_cast<uint64_t>(offset),
-                           StackDirection::Up);
-            emit(assembler, Mnemonic::LdrQ, { operandOf(target), at(SecondValue, 0) });
-        };
-        // A word into general register @p target from its source.
-        auto const load = [&](GeneralRegister target, ThunkWord const& word) {
-            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-            {
-                if (inRegister->registerClass == RegisterClass::General)
-                    moveGeneral(assembler, target, generalOf(*inRegister));
-                else if (word.type == Type::F32)
-                    emit(assembler, Mnemonic::FmovWS, { reg(target), operandOf(*inRegister) });
-                else
-                    emit(assembler, Mnemonic::FmovXD, { reg(target), operandOf(*inRegister) });
-                return;
-            }
-            auto const offset =
-                shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
-            emit(assembler, Mnemonic::LdrX, { reg(target), stackWord(offset) });
-        };
-        auto const isGeneral = [](machine::ValueLocation const& location) {
-            auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
-            return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
-        };
-        // The words the thunk takes on the stack, every source still in place.
-        for (auto const [index, word]: core::views::enumerate(words))
-        {
-            auto const destination = destinationOf(static_cast<std::size_t>(index));
-            if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
-            {
-                if (word.type == Type::V128)
-                {
-                    loadVector(VectorScratch, word);
-                    offsetRegister(assembler,
-                                   SecondValue,
-                                   GeneralRegister::StackPointer,
-                                   slot->bytes,
-                                   StackDirection::Up);
-                    emit(assembler, Mnemonic::StrQ, { operandOf(VectorScratch), at(SecondValue, 0) });
-                    continue;
-                }
-                load(Scratch, word);
-                emit(assembler,
-                     Mnemonic::StrX,
-                     { reg(Scratch), stackWord(static_cast<int64_t>(slot->bytes)) });
-            }
-        }
-        // General registers to general registers, the highest first: a word's register is past its
-        // parameter's, which the two words in front (callable, frame) and every earlier word push up, so none
-        // is overwritten before it is read.
-        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()) | std::views::reverse)
-            if (isGeneral(words[index].source) && isGeneral(destinationOf(index)))
-            {
-                auto const target = generalOf(std::get<PhysicalRegister>(destinationOf(index)));
-                Require(std::to_underlying(target)
-                        > std::to_underlying(generalOf(std::get<PhysicalRegister>(words[index].source))));
-                load(target, words[index]);
-            }
-        // Floats and stack arguments into the general registers left: their sources are no general register.
-        for (auto const [index, word]: core::views::enumerate(words))
-        {
-            auto const destination = destinationOf(static_cast<std::size_t>(index));
-            if (isGeneral(destination) && !isGeneral(word.source))
-                load(generalOf(std::get<PhysicalRegister>(destination)), word);
-        }
-        // V128s into their vector registers, the lowest first: a V128's register is at or below its
-        // parameter's, which every float before it pushes up in the internal convention and not in the
-        // thunk's, so none is overwritten before it is read; the floats left for words above.
-        for (auto const [index, word]: core::views::enumerate(words))
-        {
-            auto const destination = destinationOf(static_cast<std::size_t>(index));
-            auto const* const target = std::get_if<PhysicalRegister>(&destination);
-            if (word.type != Type::V128 || target == nullptr)
-                continue;
-            if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
-                Require(target->number <= source->number);
-            loadVector(*target, word);
-        }
-    }
-} // namespace
-
-void emitHostAdapter(IAssembler& assembler,
-                     std::span<Type const> parameters,
-                     std::span<Type const> results,
-                     LocalLabel entry,
-                     OsHardeningRow const& hardening,
-                     std::pmr::memory_resource& memory)
-{
-    // Entered by bl from a host-call path, the row's record in x13, the arguments where the internal
-    // convention put them; x16 and x17 its scratch. A frame of its own, a call target's: the frame record,
-    // signed where the ABI signs, and, where the results take a result area, the result pointer (x8, a tail
-    // call's area) beside it, so that one adapter serves tail calls too. It returns its status in x17.
-    constexpr auto PointerAt = int64_t { 16 };
-    constexpr auto KeptBytes = int64_t { 16 }; // the outcome around the HostReturn poll's slow path
-    auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, memory);
-    auto const keepsPointer = assignment.resultPointer.has_value();
-    auto const recordBytes = keepsPointer ? int64_t { 32 } : int64_t { 16 };
-    auto const hidden = assignment.arguments.locations.size() - parameters.size();
-    auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
-    auto const generic = assembler.label();
-    auto const pending = assembler.label();
-    auto const slowReturn = assembler.label();
-    auto const polled = assembler.label();
-    auto const failed = assembler.label();
-    auto const leave = [&](HostAdapterStatus status) {
-        if (status == HostAdapterStatus::Done)
-            moveGeneral(assembler, SecondValue, GeneralRegister::Zero);
-        else
-            expandConstant(assembler, SecondValue, std::to_underlying(status), OperandWidth::X64, memory);
-        if (keepsPointer)
-            emit(assembler,
-                 Mnemonic::LdrX,
-                 { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
-        emit(assembler,
-             Mnemonic::LdpXPostIndex,
-             { reg(GeneralRegister::FramePointer),
-               reg(GeneralRegister::LinkRegister),
-               at(GeneralRegister::StackPointer, recordBytes) });
-        placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
-        emit(assembler, Mnemonic::Ret, {});
-    };
-    // The frame starts at the entry, before its signing.
-    assembler.bind(entry);
-    enterCallTarget(assembler, hardening);
-    pushFrameRecord(assembler, static_cast<uint64_t>(recordBytes));
-    if (keepsPointer)
-        emit(assembler,
-             Mnemonic::StrX,
-             { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
-    // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its
-    // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
-    // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
-    // as it returned.
-    auto const cost = uint64_t { parameters.size() + results.size() + 1 };
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
-    if (cost < 4096)
-        emit(assembler,
-             Mnemonic::SubsImmediateX,
-             { reg(GeneralRegister::Zero),
-               reg(Scratch),
-               immediate(static_cast<int64_t>(cost)),
-               immediate(0) });
-    else
-    {
-        expandConstant(assembler, SecondValue, cost, OperandWidth::X64, memory);
-        emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(Scratch), reg(SecondValue) });
-    }
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
-    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn
-    // poll's too; with fewer, the generic path polls step by step. The HostReturn poll is then the flag's
-    // alone, its slow path giving the step back before PollSlow takes it.
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
-    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, generic);
-    emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-    emit(assembler,
-         Mnemonic::SubsImmediateX,
-         { reg(SecondValue), reg(SecondValue), immediate(2), immediate(0) });
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
-    emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-    // 3. The thunk's arguments under the host convention: thunk(callable, frame, arguments...), each number a
-    // 64-bit word, each V128 a native vector (runtime::typed::NativeVector), in the convention's vector
-    // registers; a V128 result comes back in v0 (ISOLINE_TYPED_HOST_NATIVE_VECTORS).
-    auto words = std::pmr::vector<ThunkWord> { &memory };
-    auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
-    for (auto const [index, type]: core::views::enumerate(parameters))
-    {
-        words.push_back(
-            ThunkWord { .type = type,
-                        .source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)] });
-        thunkTypes.push_back(type == Type::V128 ? Type::V128 : Type::I64);
-    }
-    auto const vectorResult = results.size() == 1 && results[0] == Type::V128;
-    auto const thunkResults = vectorResult ? std::pmr::vector<Type>({ Type::V128 }, &memory)
-                                           : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
-    auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
-    auto const outgoing = static_cast<uint64_t>(host.arguments.memoryBytes);
-    if (outgoing != 0)
-        moveStackPointer(assembler, outgoing, StackDirection::Down);
-    // The internal stack arguments, where they lie above what the adapter pushed.
-    auto const shift = static_cast<int64_t>(outgoing) + recordBytes;
-    moveThunkArguments(assembler, words, host, shift);
-    offsetRegister(assembler,
-                   GeneralRegister::X1,
-                   ExecutionStateRegister,
-                   layoutOf(ExecutionStateField::TypedHostFrame).offset,
-                   StackDirection::Up);
-    constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
-    constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
-    // A context callable's record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this
-    // instance's context, written where the executor's frame around its call reads it.
-    auto const untagged = assembler.label();
-    branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, untagged);
-    emit(assembler,
-         Mnemonic::SubImmediateX,
-         { reg(HostAdapterRecord), reg(HostAdapterRecord), immediate(1), immediate(0) });
-    // Its HostReturn poll is the executor's frame's, through the store: the step taken for it given back.
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
-    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
-    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
-    emit(assembler,
-         Mnemonic::StrX,
-         { reg(InstanceContextRegister),
-           stateAt(ExecutionStateField::TypedHostFrame,
-                   static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))) });
-    assembler.bind(untagged);
-    emit(assembler, Mnemonic::LdrX, { reg(GeneralRegister::X0), at(HostAdapterRecord, CallableAt) });
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(HostAdapterRecord, ThunkAt) });
-    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
-    if (outgoing != 0)
-        moveStackPointer(assembler, outgoing, StackDirection::Up);
-    // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
-    // replaces the host's. x0 (the status) and x1 (the value) wait across it. A context callable's call took
-    // its polls in the executor's frame, and says how it ended.
-    // A V128 result comes back whole in x0 and x1, its status apart in the frame (vectorStatus), read into
-    // x2.
-    auto const vector = results.size() == 1 && results[0] == Type::V128;
-    auto const status = vector ? GeneralRegister::X2 : GeneralRegister::X0;
-    auto const vectorStatus = stateAt(ExecutionStateField::TypedHostFrame,
-                                      static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus)));
-    auto const readStatus = [&] {
-        if (vector)
-            emit(assembler, Mnemonic::LdrX, { reg(status), vectorStatus });
-    };
-    auto const clearStatus = [&] {
-        if (vector)
-            emit(assembler, Mnemonic::StrX, { reg(GeneralRegister::Zero), vectorStatus });
-    };
-    auto const nonzero = assembler.label();
-    auto const leafReturn = assembler.label();
-    auto const deliver = assembler.label();
-    auto const resumed = assembler.label();
-    readStatus();
-    branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, nonzero);
-    assembler.bind(leafReturn);
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
-    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slowReturn);
-    assembler.bind(polled);
-    readStatus();
-    branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, failed);
-    assembler.bind(deliver);
-    if (vector)
-    {
-        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
-        if (target != returned)
-        // uncovered-begin(vector-result-in-v0)
-        {
-            emit(assembler,
-                 Mnemonic::OrrSixteenBytes,
-                 { operandOf(target), operandOf(returned), operandOf(returned) });
-        }
-        // uncovered-end(vector-result-in-v0)
-    }
-    else if (results.size() == 1)
-    {
-        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        if (target.registerClass == RegisterClass::General)
-            moveGeneral(assembler, generalOf(target), GeneralRegister::X1);
-        else
-            emit(assembler,
-                 results[0] == Type::F32 ? Mnemonic::FmovSW : Mnemonic::FmovDX,
-                 { operandOf(target), reg(GeneralRegister::X1) });
-    }
-    leave(HostAdapterStatus::Done);
-    // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
-    // context callable's exception that a Wasm frame catches, or an end already pending.
-    assembler.bind(nonzero);
-    auto const statusIs = [&](uint64_t value, LocalLabel target) {
-        emit(assembler,
-             Mnemonic::SubsImmediateX,
-             { reg(GeneralRegister::Zero),
-               reg(status),
-               immediate(static_cast<int64_t>(value)),
-               immediate(0) });
-        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, target);
-    };
-    // A leaf's abrupt end keeps its status, read again once polled; every other is spent here.
-    statusIs(runtime::TypedHostAbrupt, leafReturn);
-    clearStatus();
-    statusIs(runtime::TypedHostContextReturned, deliver);
-    statusIs(runtime::TypedHostResumed, resumed);
-    branch(assembler, Mnemonic::B, { label() }, pending);
-    // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
-    assembler.bind(slowReturn);
-    auto const pollFailed = assembler.label();
-    // The step the entry took for this poll, given back: PollSlow takes it, as the generic path's poll would.
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
-    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
-    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
-    // A V128 result waits in v0, which PollSlow may clobber: kept below the pair.
-    auto const keptBytes = vector ? 2 * KeptBytes : KeptBytes;
-    emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { reg(GeneralRegister::X0),
-           reg(GeneralRegister::X1),
-           at(GeneralRegister::StackPointer, -keptBytes) });
-    if (vector)
-        emit(assembler,
-             Mnemonic::StrQ,
-             { operandOf(physical(FloatRegister::V0)), at(GeneralRegister::StackPointer, KeptBytes) });
-    callStubNow(assembler,
-                RuntimeStub::PollSlow,
-                static_cast<int64_t>(std::to_underlying(runtime::PollSite::HostReturn)),
-                pollFailed,
-                memory);
-    if (vector)
-        emit(assembler,
-             Mnemonic::LdrQ,
-             { operandOf(physical(FloatRegister::V0)), at(GeneralRegister::StackPointer, KeptBytes) });
-    emit(
-        assembler,
-        Mnemonic::LdpXPostIndex,
-        { reg(GeneralRegister::X0), reg(GeneralRegister::X1), at(GeneralRegister::StackPointer, keptBytes) });
-    branch(assembler, Mnemonic::B, { label() }, polled);
-    assembler.bind(pollFailed);
-    moveStackPointer(assembler, static_cast<uint64_t>(keptBytes), StackDirection::Up);
-    clearStatus();
-    branch(assembler, Mnemonic::B, { label() }, pending);
-    // The Abrupt the thunk left in the frame, pending: the stub never succeeds.
-    assembler.bind(failed);
-    clearStatus();
-    callStubNow(assembler, RuntimeStub::TypedHostFailed, std::nullopt, pending, memory);
-    assembler.bind(pending);
-    leave(HostAdapterStatus::Pending);
-    assembler.bind(resumed);
-    leave(HostAdapterStatus::Resumed);
-    assembler.bind(generic);
-    leave(HostAdapterStatus::Generic);
 }
 
 void FunctionLowering::describeBuiltFrame(IAssembler& assembler)

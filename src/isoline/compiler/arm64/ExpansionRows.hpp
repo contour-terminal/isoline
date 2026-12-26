@@ -563,7 +563,7 @@ namespace expansionRows
         general(GeneralRegister::X14); ///< The countdown its caller hands it.
     inline constexpr auto TailReleased =
         general(GeneralRegister::X14); ///< The cost its slow path gives back.
-    /// The bytes a host path's cells' base moves on by: a window of cells (CellCursor's, Lowering.hpp).
+    /// The bytes a host path's cells' base moves on by: a window of cells (CellWindow, Lowering.hpp).
     inline constexpr auto CellWindowBytes = int32_t { 512 };
 
     /// The part @p part of a host path's element.

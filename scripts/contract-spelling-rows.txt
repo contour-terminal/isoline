@@ -292,7 +292,6 @@ compiler/arm64/Hardening.cpp | verifyTailBranches | 1 | a throwing interface
 compiler/arm64/Immediates.cpp | synthesizeConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Lowering.cpp | Writer::emitTrap | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | CellCursor::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::enterBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::expand | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::emitSection | 2 | calls a function that may throw
@@ -319,20 +318,13 @@ compiler/arm64/LoweringFrame.cpp | TailCallTrait::functionLabel | 3 | calls a fu
 compiler/arm64/LoweringFrame.cpp | UntailedRowTrait::functionLabel | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | HostTailTrait::element | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | PollTrait::stubCall | 1 | calls a function that may throw
-compiler/arm64/LoweringFrame.cpp | moveThunkArguments | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | callStubWith | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | frameShapeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | generalOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | immediateOf | 1 | a throwing interface
-compiler/arm64/LoweringFrame.cpp | offsetRegister | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | physicalOf | 1 | a throwing interface
-compiler/arm64/LoweringFrame.cpp | pushFrameRecord | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | TrapTrait::functionLabel | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | SwitchTrait::SwitchTrait | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | saveFormsOf | 1 | a throwing interface
-compiler/arm64/LoweringFrame.cpp | transferSlot | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may throw
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::bind | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | argumentIndexOf | 1 | a throwing interface
@@ -379,10 +371,14 @@ compiler/arm64/Target.cpp | Arm64Target::constraints | 1 | a throwing interface
 compiler/arm64/Target.cpp | Arm64Target::encode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | Arm64Target::select | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | verifyFunctionHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Trampoline.cpp | Arm64Target::emitTypedEntry | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Trampoline.cpp | moveArgumentsInRegisters | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Trampoline.cpp | passArgumentsThroughArea | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | RoutineFrame::RoutineFrame | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | EntryAdapterTrait::placed | 1 | calls a function that may throw
+compiler/arm64/Trampoline.cpp | TypedEntryTrait::TypedEntryTrait | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | TypedEntryTrait::addMoves | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | HostAdapterTrait::HostAdapterTrait | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | HostMove::operand | 2 | calls a function that may throw
+compiler/arm64/Trampoline.cpp | HostAdapterTrait::addMoves | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | Arm64Target::emitTypedEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | verifyFixedHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
