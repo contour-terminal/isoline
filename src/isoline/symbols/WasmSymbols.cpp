@@ -431,7 +431,9 @@ StepPlan WasmSymbols::stepPlan(LogicalFrame const& /*frame*/,
     return { .kind = kind };
 }
 
-std::optional<StepPlan> WasmSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind kind)
+std::optional<StepPlan> WasmSymbols::finishStep(debug::CodeLocation const& where,
+                                                debug::ResumeKind kind,
+                                                SteppedFrame /*frame*/)
 {
     // A step in from code with a source goes on until this function calls another or returns.
     auto const body = _map.bodyOf(where.function);

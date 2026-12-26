@@ -33,7 +33,11 @@ std::expected<void, SymbolError> writeScalar(Types const& types,
     if (!isScalar(type.kind))
         return refused("it is made of parts, which are changed one by one");
     if (auto const there = place.read(guest, count); !there.has_value())
-        return refused(textOf(there.error()));
+    {
+        // Of what an optimiser put there the text says less than the explanation.
+        auto const why = explanationOf(there.error());
+        return refused(why.empty() ? textOf(there.error()) : why);
+    }
     if (!place.isKept(count))
         return refused("the program does not keep it: it is computed, or a constant");
     auto const value = parseScalar(types, type, count, text);
@@ -45,8 +49,8 @@ std::expected<void, SymbolError> writeScalar(Types const& types,
     };
     if (auto const whole = place.wasmBits(guest); whole.has_value() && *whole > count)
     {
-        auto const before = place.read(guest, *whole);
-        if (before.has_value() && *before == extended(*before, *whole))
+        auto const all = place.read(guest, *whole);
+        if (all.has_value() && *all == extended(*all, *whole))
             return place.write(guest, *whole, extended(*value, *whole)).transform_error(notWritable);
     }
     return place.write(guest, count, *value).transform_error(notWritable);

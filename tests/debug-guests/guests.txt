@@ -38,13 +38,14 @@
 #   `size N`; `may have expired`, for a weak_ptr; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
 #   &NAME               is the address of the variable or the function NAME,
 #   *                   as a child's name is what a pointer points to, and
-#   not available       says that the optimiser left the variable no place there.
+#   not available       says that the optimiser left the variable no place there, or put another value in it.
 # A base is a child with its type's name; an unnamed member's name is (anonymous union) or (anonymous struct).
 
 scalars-o0-v4     | scalars.c      | -O0 -gdwarf-4
 scalars-o0-v4-m64 | scalars.c      | -O0 -gdwarf-4 --target=wasm64 -nostdlib
 shapes-o0-v4      | shapes.cpp     | -O0 -gdwarf-4
 shapes-o0-v5      | shapes.cpp     | -O0 -gdwarf-5
+inlined-o1-v5     | inlined.cpp    | -O1 -gdwarf-5
 inlined-o2-v5     | inlined.cpp    | -O2 -gdwarf-5
 blocks-o0-v5      | blocks.cpp     | -O0 -gdwarf-5
 blocks-o2-v5      | blocks.cpp     | -O2 -gdwarf-5

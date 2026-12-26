@@ -363,6 +363,8 @@ namespace
             auto const found = placeOf(offset == 0 ? size : 0);
             _group = {};
             _stack.clear();
+            _bit += size;
+            _target.beginPiece(_bit);
             // A size of 0 in a Piece would mean the whole variable.
             if (size == 0)
                 return {};
@@ -746,6 +748,7 @@ namespace
         ByteReader _reader;
         std::vector<StackValue> _stack {};
         std::vector<Piece> _pieces {};
+        uint64_t _bit = 0;                ///< Where the current piece begins in the variable.
         std::vector<KnownType> _types {}; ///< Those the expression named so far.
         Group _group {};
     };
@@ -760,6 +763,43 @@ std::optional<RegisterBits> ITarget::readRegister(uint64_t /*number*/)
 std::optional<uint64_t> ITarget::callFrameAddress()
 {
     return std::nullopt;
+}
+
+void ITarget::beginPiece(uint64_t /*bit*/)
+{
+}
+
+std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Unit const& unit)
+{
+    using detail::OperatorKind;
+    auto whole = std::vector<ExpressionPiece> { { .operators = expression } };
+    auto result = std::vector<ExpressionPiece> {};
+    auto counters = ReadCounters {};
+    auto reader = ByteReader { expression, SectionId::Info, counters };
+    auto begin = std::size_t { 0 };
+    auto bit = uint64_t { 0 };
+    while (!reader.atEnd())
+    {
+        auto const before = static_cast<std::size_t>(reader.offset());
+        auto const next = detail::readOperator(reader, unit.addressSize());
+        if (!next.has_value() || next->kind == OperatorKind::Skip || next->kind == OperatorKind::Branch)
+            return whole;
+        if (next->kind != OperatorKind::Piece && next->kind != OperatorKind::BitPiece)
+            continue;
+        auto const unitBits = next->kind == OperatorKind::Piece ? uint64_t { BitsPerByte } : uint64_t { 1 };
+        if (next->operands[0] > std::numeric_limits<uint32_t>::max() / unitBits)
+            return whole;
+        auto const size = next->operands[0] * unitBits;
+        result.push_back({ .bit = bit,
+                           .size = size,
+                           .from = next->kind == OperatorKind::BitPiece ? next->operands[1] : 0,
+                           .operators = expression.subspan(begin, before - begin) });
+        bit += size;
+        begin = static_cast<std::size_t>(reader.offset());
+    }
+    if (result.empty() || begin != expression.size())
+        return whole;
+    return result;
 }
 
 Location evaluate(std::span<std::byte const> expression,

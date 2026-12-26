@@ -102,6 +102,7 @@ std::optional<FrameView> VariableSource::viewOf(LogicalFrame const& frame, Frame
         view->files = std::move(standing.files);
         view->frameBase = standing.frameBase;
         view->sourceFiles = std::move(standing.sourceFiles);
+        view->writes = std::move(standing.writes);
     }
     return view;
 }

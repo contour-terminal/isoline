@@ -100,15 +100,18 @@ class ScriptedSource final: public ISymbolSource
         return { .kind = kind, .within = { { .begin = begin, .end = begin + 1 } } };
     }
 
-    /// Within [2000, …) at NotDone and those behind it, but Lineless.
+    /// Within [2000, …) at NotDone and those behind it, but Lineless, or [2100, …) once the frame the step
+    /// began in ended.
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
-                                                     ResumeKind kind) override
+                                                     ResumeKind kind,
+                                                     SteppedFrame begunIn) override
     {
         if (where.offset < NotDone)
             return std::nullopt;
         if (where.offset == Lineless)
             return StepPlan { .kind = kind, .within = { Body } };
-        return StepPlan { .kind = kind, .within = { { .begin = 2000, .end = 2001 } } };
+        auto const begin = begunIn == SteppedFrame::Ended ? 2100U : 2000U;
+        return StepPlan { .kind = kind, .within = { { .begin = begin, .end = begin + 1 } } };
     }
 
     [[nodiscard]] std::vector<std::string> files() override { return {}; }
@@ -161,6 +164,7 @@ struct Stop
     Lines breakpoints {};
     Code code = Code::First;
     bool answersPauseRequest = false;
+    std::size_t depth = 1; ///< Of the physical stack.
 };
 
 /// What happens to a driver, and what it makes of it, as text: `in 1003` for a plan by its kind and where its
@@ -185,6 +189,7 @@ class ScriptedProgram final: public IPausedProgram
 
     [[nodiscard]] InnermostCode innermost() override { return _code; }
     [[nodiscard]] bool answersPauseRequest() override { return _stop->answersPauseRequest; }
+    [[nodiscard]] std::size_t depth() override { return _stop->depth; }
     [[nodiscard]] debug::OffsetRange innermostBody() override { return ScriptedSource::Body; }
     [[nodiscard]] std::vector<LogicalFrame> frames() override
     {
@@ -296,6 +301,31 @@ struct Script
             { Stop { .frames = { inside("f", 4) } }, "shows f:4" },
             { Out, "out 1004" },
             { Stop { .frames = { inside("main", 9) } }, "shows main:9" } } },
+        // The source is told whether the frame that the step began in ended, at every stop anew.
+        { "aStepThatWentOverACallIsInItsFrame",
+          { { Stop { .reason = StopReason::Pause, .frames = { inside("f", 3) }, .depth = 2 }, "shows f:3" },
+            { Over, "over 1003" },
+            // The step came by a deeper frame, and is back in its own.
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "over 2000" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 2 }, "over 2000" },
+            { Stop { .frames = { inside("f", 4) }, .depth = 2 }, "shows f:4" } } },
+        // Once for each time it comes back: where it goes on from there is the next code of the frame it is
+        // in.
+        { "aStepThatReturnedIsInTheFrameItCameBackTo",
+          { { Stop { .reason = StopReason::Pause, .frames = { inside("g", 3) }, .depth = 4 }, "shows g:3" },
+            { Out, "out 1003" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "out 2100" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "out 2000" },
+            // By way of a call that it made there.
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 4 }, "out 2000" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "out 2000" },
+            // Through two frames at once, as an exception takes it.
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 1 }, "out 2100" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 1 }, "out 2000" },
+            { Stop { .frames = { inside("f", 4) }, .depth = 1 }, "shows f:4" },
+            // The next step begins here.
+            { Over, "over 1004" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 1 }, "over 2000" } } },
         { "aStopThatNoStepAskedForIsShown",
           { begin(),
             { Stop { .offset = ScriptedSource::NotDone, .frames = { inside("f", 4) } }, "shows f:4" } } },
@@ -465,6 +495,29 @@ TEST_CASE("ShownFrames.areThoseThatRunOrThatABreakpointIsFor")
     CHECK(shownFrames({}, StopReason::Step).empty());
     // A stack always has a frame to show.
     CHECK(textOf(shownFrames(std::span { frames }.first(2), StopReason::Step)) == "g:20");
+}
+
+TEST_CASE("PausedProgram.countsThePhysicalFrames")
+{
+    /// A program that says of its stack no more than it must.
+    class Plain final: public IPausedProgram
+    {
+      public:
+        explicit Plain(Frames frames): _frames { std::move(frames) } {}
+        [[nodiscard]] InnermostCode innermost() override { return {}; }
+        [[nodiscard]] bool answersPauseRequest() override { return false; }
+        [[nodiscard]] debug::OffsetRange innermostBody() override { return {}; }
+        [[nodiscard]] std::vector<LogicalFrame> frames() override { return _frames; }
+
+      private:
+        Frames _frames;
+    };
+    CHECK(Plain { {} }.depth() == 0);
+    // An inlined call is no frame of its own: coming out of it ends none.
+    auto frames = Frames { inside("inlined", 5, 1), inside("f", 3), inside("main", 9) };
+    frames.back().physicalFrame = 1;
+    CHECK(Plain { frames }.depth() == 2);
+    CHECK(Plain { { frames[1], frames[2] } }.depth() == 2);
 }
 
 TEST_CASE("StepDriver.answersEachStop")

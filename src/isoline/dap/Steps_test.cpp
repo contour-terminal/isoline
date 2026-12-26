@@ -48,6 +48,7 @@ using isoline::dap::testing::stopAt;
 using isoline::dap::testing::textAt;
 using isoline::dap::testing::threadOne;
 using isoline::debug::ResumeKind;
+using isoline::symbols::testing::Places;
 using isoline::symbols::testing::Walk;
 using isoline::symbols::testing::walks;
 namespace json = isoline::json;
@@ -69,6 +70,15 @@ constexpr auto StepRequests = std::to_array<StepRequest>({
     { .kind = ResumeKind::StepOver, .command = "next" },
     { .kind = ResumeKind::StepOut, .command = "stepOut" },
 });
+
+/// The walks that a client can take: one that sets a breakpoint at a line gets the places of the line, and no
+/// others (Places::EveryPiece).
+[[nodiscard]] std::vector<Walk> walksOfAClient()
+{
+    auto result = walks();
+    std::erase_if(result, [](Walk const& walk) { return walk.start.places != Places::First; });
+    return result;
+}
 
 /// The request that stops the guest where a walk begins, and the one that takes that back.
 [[nodiscard]] BreakpointsRequest beginOf(Walk const& walk)
@@ -350,7 +360,7 @@ class ParkedEverywhere final: public detail::IGuestAccess, public detail::IReque
 
 TEST_CASE("dap.Steps: a person sees the same as the step driver shows, line by line", "[dap]")
 {
-    for (auto const& walk: walks())
+    for (auto const& walk: walksOfAClient())
         DYNAMIC_SECTION(walk.name)
         {
             CHECK(walked(walk, Meanwhile::Nothing) == walk.seen);
@@ -361,7 +371,7 @@ TEST_CASE("dap.Steps: breakpoints that are set right behind the request for a st
 {
     // The steps are short: most of these are served at the stop. Those that come while a step runs are the
     // next case's, and that of `works.wat`.
-    for (auto const& walk: walks())
+    for (auto const& walk: walksOfAClient())
         DYNAMIC_SECTION(walk.name)
         {
             CHECK(walked(walk, Meanwhile::SetsBreakpoints) == walk.seen);
@@ -370,7 +380,7 @@ TEST_CASE("dap.Steps: breakpoints that are set right behind the request for a st
 
 TEST_CASE("dap.Steps: a park of the session at every instruction ends no step", "[dap]")
 {
-    for (auto const& walk: walks())
+    for (auto const& walk: walksOfAClient())
         DYNAMIC_SECTION(walk.name)
         {
             CHECK(ParkedEverywhere { walk }.walked() == walk.seen);
@@ -536,7 +546,7 @@ TEST_CASE("dap.Steps: a step goes on over a call that suspends the thread of a c
 
 TEST_CASE("dap.Steps: a step that the person has continued from stops nothing", "[dap]")
 {
-    auto const all = walks();
+    auto const all = walksOfAClient();
     auto const walk =
         std::ranges::find(all, std::string_view { "overInlinedCallsWithoutOptimisation" }, &Walk::name);
     REQUIRE(walk != all.end());
