@@ -3292,7 +3292,7 @@ namespace
         /// @return The body's pending exit, the one function label its rows name but their way back.
         [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
         {
-            ISOLINE_PRECONDITION(label == machine::FunctionLabel::PendingExit);
+            Require(label == machine::FunctionLabel::PendingExit);
             return _emitter->pendingExit(FramePhase::Body);
         }
 
