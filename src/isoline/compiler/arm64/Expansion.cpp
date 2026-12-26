@@ -14,6 +14,9 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/compiler/arm64/FrameRows.hpp>
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::arm64
 {
 
@@ -49,10 +52,6 @@ namespace
 
     /// The most units a scaled 12-bit offset counts: a slot's word, or a vector slot's 16 bytes.
     constexpr auto ScaledUnits = uint32_t { 4095 };
-
-    /// The first allocation past what subtractFromStackPointer()'s two sub immediates reach: 16 MiB, 12 bits
-    /// shifted by 12 and 12 more.
-    constexpr auto SubtractReach = uint64_t { 1 } << 24;
 
     /// One move of a slot's word, by its register's file and its direction: the row it is.
     struct SlotAccessRow
@@ -153,45 +152,6 @@ namespace
         assembler.emit(slotAccessOf(registerClass).store, operands);
     }
 
-    /// @p target moved down from @p source by @p bytes of one sub: imm12, or a multiple of 4096 up to
-    /// 0xFFF000 shifted by 12.
-    void subtractImmediate(IAssembler& assembler,
-                           GeneralRegister target,
-                           GeneralRegister source,
-                           uint64_t bytes)
-    {
-        auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bytes));
-        Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs);
-        auto const operands = std::to_array({ reg(target),
-                                              reg(source),
-                                              immediate(encoded->immediate12),
-                                              immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-        assembler.emit(Mnemonic::SubImmediateX, operands);
-    }
-
-    /// sp moved down by @p bytes (a multiple of 16 below SubtractReach): the multiple of 4096, then the rest,
-    /// each one sub, recorded as @p recording asks.
-    void subtractFromStackPointer(IAssembler& assembler, uint64_t bytes, UnwindRecording recording)
-    {
-        Require(bytes < SubtractReach);
-        for (auto const part: { bytes & ~uint64_t { 0xFFF }, bytes & uint64_t { 0xFFF } })
-        {
-            if (part == 0)
-                continue;
-            subtractImmediate(assembler, GeneralRegister::StackPointer, GeneralRegister::StackPointer, part);
-            if (recording == UnwindRecording::Recorded)
-                assembler.recordUnwind(UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(part));
-        }
-    }
-
-    /// mov @p destination, sp: add #0, whose slots name sp.
-    void moveStackPointerTo(IAssembler& assembler, GeneralRegister destination)
-    {
-        auto const operands = std::to_array(
-            { reg(destination), reg(GeneralRegister::StackPointer), immediate(0), immediate(0) });
-        assembler.emit(Mnemonic::AddImmediateX, operands);
-    }
-
     /// The Immediate of @p operand (Require: one).
     int64_t immediateOf(MachineOperand const& operand)
     {
@@ -200,35 +160,107 @@ namespace
         return value->value;
     }
 
-    /// The General register @p operand names (Require: a physical one of the file).
-    GeneralRegister generalOf(MachineOperand const& operand)
+    /// What a constant's slots are (Pseudo::MoveConstant's row, #541's L3): its operands (register, value,
+    /// width) and the instructions synthesizeConstant() gives of its value at its width.
+    class ConstantTrait
     {
-        auto const* named = std::get_if<RegisterOperand>(&operand);
-        Require(named != nullptr && named->name.kind == machine::RegisterKind::Physical
-                && named->name.registerClass == RegisterClass::General && named->name.number < 31);
-        return static_cast<GeneralRegister>(named->name.number);
-    }
+      public:
+        ConstantTrait(std::span<MachineOperand const> operands, std::pmr::memory_resource& memory):
+            _operands { operands },
+            _width { static_cast<OperandWidth>(immediateOf(operands[2])) },
+            _parts { NumberParts::synthesized(
+                static_cast<uint64_t>(immediateOf(operands[1])) & maskOf(_width), _width, memory) }
+        {
+        }
 
-    /// Emits a MoveConstant's steps: its General Def, its constant, its width.
-    void expandMoveConstant(IAssembler& assembler,
-                            std::span<MachineOperand const> operands,
-                            std::pmr::memory_resource& memory)
-    {
-        Require(operands.size() == 3);
-        auto const width = static_cast<OperandWidth>(immediateOf(operands[2]));
-        auto const value = static_cast<uint64_t>(immediateOf(operands[1])) & maskOf(width);
-        expandConstant(assembler, generalOf(operands[0]), value, width, memory);
-    }
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
 
-    /// Emits an AllocateStack: its bytes.
-    void expandAllocateStack(IAssembler& assembler,
-                             std::span<MachineOperand const> operands,
-                             std::pmr::memory_resource& memory)
+        /// @return Its first instruction's Mnemonic, or movk at its width.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            if (form == expansionRows::table(ConstantForm::First))
+                return _parts.firstForm();
+            ISOLINE_PRECONDITION(form == expansionRows::table(ConstantForm::Rest));
+            return _width == OperandWidth::W32 ? Mnemonic::MovkW : Mnemonic::MovkX;
+        }
+
+        /// @return An operand of its first instruction.
+        [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+        {
+            return _parts.firstOperand(
+                static_cast<ConstantOperand>(which) == ConstantOperand::FirstValue ? 1 : 2);
+        }
+
+        /// @return How many movk follow the first instruction.
+        [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+        {
+            ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::ConstantParts);
+            return _parts.size();
+        }
+
+        /// @return A movk's halfword or shift.
+        [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const noexcept
+        {
+            return _parts.element(element);
+        }
+
+      private:
+        std::span<MachineOperand const> _operands;
+        OperandWidth _width;
+        NumberParts _parts;
+    };
+
+    /// What a stack allocation's slots are (Pseudo::AllocateStack's row and FrameRows.def's Allocation,
+    /// #541's L3): the allocation's, sp, x16, x17 and the zero register.
+    class AllocationTrait
     {
-        Require(operands.size() == 1);
-        allocateStack(
-            assembler, static_cast<uint64_t>(immediateOf(operands[0])), memory, UnwindRecording::Omitted);
-    }
+      public:
+        explicit AllocationTrait(StackAllocation const& allocation) noexcept: _allocation { &allocation } {}
+
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _allocation->facts(); }
+
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            return machine::isExpansionTableForm(form) ? _allocation->formOf(form)
+                                                       : static_cast<Mnemonic>(form);
+        }
+
+        /// @return sp, x16 (Scratch 0) or x17 (Scratch 1).
+        [[nodiscard]] static MachineOperand role(machine::ExpansionRole role, uint8_t index) noexcept
+        {
+            if (role == machine::ExpansionRole::StackPointer)
+                return reg(GeneralRegister::StackPointer);
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2);
+            return reg(index == 0 ? AddressScratch : ValueScratch);
+        }
+
+        [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+        /// @return Its bytes.
+        [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
+        {
+            ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::AllocatedBytes);
+            return static_cast<int64_t>(_allocation->bytes());
+        }
+
+        [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+        {
+            return _allocation->tableOperand(which);
+        }
+
+        [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+        {
+            return _allocation->partsOf(iteration).size();
+        }
+
+        [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const noexcept
+        {
+            return _allocation->partsOf(element.iteration).element(element);
+        }
+
+      private:
+        StackAllocation const* _allocation;
+    };
 
     /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands: a frame-free one
     /// here, every other through @p lowering.
@@ -241,8 +273,17 @@ namespace
     {
         switch (pseudo)
         {
-            case Pseudo::MoveConstant: expandMoveConstant(assembler, operands, memory); return;
-            case Pseudo::AllocateStack: expandAllocateStack(assembler, operands, memory); return;
+            case Pseudo::MoveConstant:
+                Require(operands.size() == 3);
+                expandSteps(assembler, expansionRowOf(pseudo).used(), ConstantTrait { operands, memory });
+                return;
+            case Pseudo::AllocateStack:
+                Require(operands.size() == 1);
+                allocateStack(assembler,
+                              static_cast<uint64_t>(immediateOf(operands[0])),
+                              memory,
+                              UnwindRecording::Omitted);
+                return;
             case Pseudo::ExclusiveReadModifyWrite:
             case Pseudo::ExclusiveCompareExchange: expandExclusiveLoop(assembler, pseudo, operands); return;
             case Pseudo::Entry:
@@ -739,48 +780,105 @@ void expandConstantMove(IAssembler& assembler,
     expandConstant(assembler, static_cast<GeneralRegister>(to.index), bits, width, memory);
 }
 
+NumberParts NumberParts::ofImmediates(uint64_t value)
+{
+    Require(value < ImmediateReach);
+    auto parts = NumberParts {};
+    for (auto const& [shift, part]: { std::pair { 1, value >> 12 }, std::pair { 0, value & 0xFFF } })
+        if (part != 0)
+            parts._parts[parts._count++] =
+                NumberPart { .immediate = immediate(static_cast<int64_t>(part)),
+                             .shift = immediate(shift),
+                             .bytes = static_cast<uint32_t>(part << (12 * shift)) };
+    return parts;
+}
+
+NumberParts NumberParts::synthesized(uint64_t value, OperandWidth width, std::pmr::memory_resource& memory)
+{
+    auto parts = NumberParts {};
+    auto const steps = synthesizeConstant(value, width, memory);
+    Require(!steps.empty() && steps.size() <= MostParts + 1);
+    parts._first = steps.front();
+    for (auto const& step: std::span { steps }.subspan(1))
+    {
+        Require(step.operation == SynthesisOperation::Movk); // every instruction past the first
+        auto const operands = synthesisOperands(step, ValueScratch);
+        parts._parts[parts._count++] = NumberPart { .immediate = operands[1], .shift = operands[2] };
+    }
+    return parts;
+}
+
+MachineOperand NumberParts::element(machine::ExpansionElement element) const noexcept
+{
+    ISOLINE_PRECONDITION(element.index < _count && element.part < 3);
+    auto const& part = _parts[element.index];
+    if (element.part == 2)
+        return immediate(part.bytes);
+    return element.part == 0 ? part.immediate : part.shift;
+}
+
+Mnemonic NumberParts::firstForm() const noexcept
+{
+    ISOLINE_PRECONDITION(_first.has_value());
+    return mnemonicOf(*_first);
+}
+
+MachineOperand NumberParts::firstOperand(std::size_t position) const noexcept
+{
+    ISOLINE_PRECONDITION(_first.has_value());
+    return synthesisOperands(*_first, ValueScratch)[position];
+}
+
+StackAllocation::StackAllocation(uint64_t bytes, std::pmr::memory_resource& memory): _bytes { bytes }
+{
+    Require(bytes % 16 == 0 && bytes <= UINT32_MAX); // sp stays 16-byte aligned at every instruction boundary
+    if (bytes != 0)
+        _facts = _facts.with(machine::ExpansionFact::Allocates);
+    if (bytes > ProbePageBytes)
+    {
+        _facts = _facts.with(machine::ExpansionFact::Probes);
+        _pages = NumberParts::synthesized(bytes / ProbePageBytes, OperandWidth::X64, memory);
+    }
+    auto const isLarge = bytes >= NumberParts::ImmediateReach;
+    if (isLarge)
+        _facts = _facts.with(machine::ExpansionFact::LargeAllocation);
+    _parts = NumberParts::ofImmediates(isLarge ? bytes % ProbePageBytes : bytes);
+}
+
+NumberParts const& StackAllocation::partsOf(machine::ExpansionIteration iteration) const noexcept
+{
+    return iteration == machine::ExpansionIteration::ProbePageParts ? _pages : _parts;
+}
+
+Mnemonic StackAllocation::formOf(uint16_t form) const noexcept
+{
+    ISOLINE_PRECONDITION(form == expansionRows::allocationTable(AllocationForm::PagesFirst));
+    return _pages.firstForm();
+}
+
+MachineOperand StackAllocation::tableOperand(int32_t which) const noexcept
+{
+    switch (static_cast<AllocationOperand>(which))
+    {
+        case AllocationOperand::PagesFirstValue: return _pages.firstOperand(1);
+        case AllocationOperand::PagesFirstShift: return _pages.firstOperand(2);
+        case AllocationOperand::AtAddress:
+            return MemoryOperand { .base = RegisterName::of(physical(AddressScratch)) };
+    }
+    ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+    return {};                // uncovered(exhaustive-switch)
+}
+
 void allocateStack(IAssembler& assembler,
                    uint64_t bytes,
                    std::pmr::memory_resource& memory,
                    UnwindRecording recording)
 {
-    Require(bytes % 16 == 0); // sp stays 16-byte aligned at every instruction boundary
-    if (bytes > ProbePageBytes)
-    {
-        // A page at a time below sp, touching each, x16 walking down and x17 counting; sp is left alone until
-        // the probe is done, so that an unwinder finds it where the frame's records say anywhere in the loop.
-        moveStackPointerTo(assembler, AddressScratch);
-        expandConstant(assembler, ValueScratch, bytes / ProbePageBytes, OperandWidth::X64, memory);
-        auto const probe = assembler.label();
-        assembler.bind(probe);
-        subtractImmediate(assembler, AddressScratch, AddressScratch, ProbePageBytes);
-        auto const touch = std::to_array(
-            { reg(GeneralRegister::Zero),
-              MachineOperand { MemoryOperand { .base = RegisterName::of(physical(AddressScratch)) } } });
-        assembler.emit(Mnemonic::StrX, touch);
-        auto const count =
-            std::to_array({ reg(ValueScratch), reg(ValueScratch), immediate(1), immediate(0) });
-        assembler.emit(Mnemonic::SubsImmediateX, count);
-        auto const loop =
-            std::to_array({ immediate(1), MachineOperand { machine::LabelOperand {} } }); // b.ne
-        assembler.branchTo(Mnemonic::BCond, loop, probe);
-    }
-    if (bytes < SubtractReach)
-    {
-        subtractFromStackPointer(assembler, bytes, recording);
-        return;
-    }
-    // Past what two sub immediates reach, so probed: the loop left x16 at the last page it touched. The rest
-    // goes below it, and sp moves there at once, the one instruction the record names (alloc_l on Windows,
-    // which the frame rule's largest frame keeps within reach).
-    Require(bytes <= UINT32_MAX);
-    if (auto const rest = bytes % ProbePageBytes; rest != 0)
-        subtractImmediate(assembler, AddressScratch, AddressScratch, rest);
-    auto const move = std::to_array(
-        { reg(GeneralRegister::StackPointer), reg(AddressScratch), immediate(0), immediate(0) });
-    assembler.emit(Mnemonic::AddImmediateX, move);
-    if (recording == UnwindRecording::Recorded)
-        assembler.recordUnwind(UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(bytes));
+    auto const allocation = StackAllocation { bytes, memory };
+    auto const steps = recording == UnwindRecording::Recorded
+                           ? std::span<machine::ExpansionStep const> { frameRows::AllocationSteps }
+                           : expansionRowOf(Pseudo::AllocateStack).used();
+    expandSteps(assembler, steps, AllocationTrait { allocation });
 }
 
 namespace

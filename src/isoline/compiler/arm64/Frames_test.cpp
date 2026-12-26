@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <format>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory_resource>
 #include <optional>
@@ -25,10 +26,14 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/ExpansionRows.hpp>
+#include <isoline/compiler/arm64/FrameRows.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ExpansionSteps.hpp>
+#include <isoline/compiler/machine/Frames.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -511,6 +516,39 @@ constexpr auto CatchModule = std::string_view { R"((module
     return texts;
 }
 
+/// Checks @p texts against the recorded ones whose name starts with @p prefix, in order.
+void checkAgainst(std::span<OldBytes const> old, std::string_view prefix, Texts const& texts)
+{
+    auto const recorded =
+        old | std::views::filter([prefix](OldBytes const& row) { return row.name.starts_with(prefix); })
+        | std::ranges::to<std::vector>();
+    REQUIRE(texts.size() == recorded.size());
+    for (auto const& [row, text]: std::views::zip(recorded, texts))
+    {
+        INFO(row.name);
+        CHECK(text.first == row.name);
+        CHECK(text.second == row.hex);
+    }
+}
+
+/// The module texts whose name starts with @p prefix.
+[[nodiscard]] Texts moduleTextsOf(std::string_view prefix)
+{
+    auto texts = moduleTexts();
+    std::erase_if(texts, [prefix](auto const& text) { return !text.first.starts_with(prefix); });
+    return texts;
+}
+
+/// The old output.
+constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldFrameBytes.inc"
+});
+
+/// Every OS ABI.
+constexpr auto Abis = std::to_array({ machine::OperatingSystemAbi::SystemV,
+                                      machine::OperatingSystemAbi::Windows,
+                                      machine::OperatingSystemAbi::Apple });
+
 } // namespace
 
 TEST_CASE("Arm64Frames.captureOldFrameBytes", "[.capture]")
@@ -519,4 +557,75 @@ TEST_CASE("Arm64Frames.captureOldFrameBytes", "[.capture]")
          { prologueTexts(), epilogueTexts(), loweredPseudoTexts(), frameFreeTexts(), moduleTexts() })
         for (auto const& [name, hex]: texts)
             std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("Arm64Frames.prologueRowsEmitTheOldBytes")
+{
+    // Every OS ABI's frame is a row of FrameRows.def, well formed; its prologue, body entry and out-of-line
+    // section emit what prologue(), entrySlowPath() and finish() emitted, with the same frame records: per
+    // layout, Entry pseudo-instruction and hardening, its branches short and relaxed, with the tail entries
+    // that go on in it, and within whole functions under every OS ABI and execution mode.
+    STATIC_CHECK(machine::isWellFormedFrameTable(arm64::FrameRowTable));
+    for (auto const abi: Abis)
+        CHECK(arm64::frameRowOf(abi).abi == abi);
+    checkAgainst(Old, "prologue ", prologueTexts());
+    checkAgainst(Old, "frames ", moduleTextsOf("frames "));
+}
+
+TEST_CASE("Arm64Frames.epilogueRowsEmitTheOldBytes")
+{
+    // The epilogue is Pseudo::Return's row, every OS ABI's: it emits what leaveFrame() emitted, per
+    // hardening, layout and the bytes of stack arguments it pops, and within whole functions, a landing pad's
+    // bti j and the resume sequence's shadow-stack pop among them.
+    for (auto const abi: Abis)
+        CHECK(arm64::frameRowOf(abi).epilogue.data()
+              == arm64::expansionRowOf(arm64::Pseudo::Return).used().data());
+    checkAgainst(Old, "epilogue ", epilogueTexts());
+    checkAgainst(Old, "catch ", moduleTextsOf("catch "));
+}
+
+TEST_CASE("Arm64Frames.pseudoRowsEmitTheOldBytes")
+{
+    // The frame's other pseudo-instructions are rows: a stack parameter of each class within its load's reach
+    // and past it, the context restored, constants of every synthesis rule, stack allocations.
+    for (auto const pseudo: { arm64::Pseudo::Entry,
+                              arm64::Pseudo::Return,
+                              arm64::Pseudo::LoadIncomingGeneral,
+                              arm64::Pseudo::LoadIncomingFloat,
+                              arm64::Pseudo::LoadIncomingVector,
+                              arm64::Pseudo::LoadVectorConstant,
+                              arm64::Pseudo::RestoreInstanceContext,
+                              arm64::Pseudo::MoveConstant,
+                              arm64::Pseudo::AllocateStack })
+    {
+        INFO(std::to_underlying(pseudo));
+        CHECK(arm64::hasExpansionRow(pseudo));
+    }
+    auto texts = loweredPseudoTexts();
+    std::ranges::move(frameFreeTexts(), std::back_inserter(texts));
+    checkAgainst(Old, "pseudo ", texts);
+}
+
+TEST_CASE("Arm64Frames.hardeningRowsStandWhereTheirFactsHold")
+{
+    // Each hardening row is in line, under one of Arm's hardening facts; a function's facts are its OS row's:
+    // BTI's under its landing pads, PAC's under its signing, GCS's always, whose code tests for it as it
+    // runs.
+    using machine::ExpansionFact;
+    STATIC_CHECK(machine::isWellFormedHardeningTable<arm64::HardeningSite>(arm64::HardeningTable));
+    for (auto const& row: arm64::HardeningTable)
+    {
+        INFO(std::to_underlying(row.site));
+        CHECK(machine::isInLine(row.steps));
+        CHECK(row.when.intersects(
+            machine::ExpansionFacts { ExpansionFact::ArmBti, ExpansionFact::ArmPac, ExpansionFact::ArmGcs }));
+    }
+    for (auto const& hardening: hardeningCases())
+    {
+        INFO(hardening.name);
+        auto const facts = arm64::hardeningFactsOf(hardening.row);
+        CHECK(facts.contains(ExpansionFact::ArmGcs));
+        CHECK(facts.contains(ExpansionFact::ArmBti) == (hardening.row.pads == arm64::LandingPads::Bti));
+        CHECK(facts.contains(ExpansionFact::ArmPac) == (hardening.row.signing != ReturnAddressSigning::None));
+    }
 }

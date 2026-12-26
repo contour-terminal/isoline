@@ -373,8 +373,10 @@ class FunctionLowering final: public IPseudoExpander
             /// row of the instruction's pseudo, the section its Defer's label `section` names, placed where
             /// `order` says.
             Section,
-            EntryPoll, ///< The FunctionEntry poll's slow path, before the frame.
-            HostCall,  ///< A dispatched call's host-call path.
+            /// A section of the prologue's steps (FrameRows.def): the FunctionEntry poll's slow path, before
+            /// the frame.
+            FrameSection,
+            HostCall, ///< A dispatched call's host-call path.
             /// A dispatched tail call's host-call path: the host function called from this frame, then this
             /// function returns its results (P5b Decision D7: only a host row takes call-then-return).
             HostTailCall,
@@ -384,9 +386,9 @@ class FunctionLowering final: public IPseudoExpander
             UntailedRow,
         };
 
-        Kind kind = Kind::Section;                                   ///< Which.
-        uint8_t section = 0;                                         ///< Section: its Defer's label.
-        machine::DeferredOrder order = machine::DeferredOrder::Body; ///< Section: where it is placed.
+        Kind kind = Kind::Section; ///< Which.
+        uint8_t section = 0;       ///< Section, FrameSection: its Defer's label.
+        machine::DeferredOrder order = machine::DeferredOrder::Body; ///< Section, FrameSection: its place.
         LocalLabel label {};                                         ///< Where it starts.
         LocalLabel resume {}; ///< Where it returns to (a Section's only where it does).
         LocalLabel host {};   ///< UntailedRow: the tail call's host-call path.
@@ -403,6 +405,9 @@ class FunctionLowering final: public IPseudoExpander
     class TrapSiteTrait;
     class SwitchTrait;
     class PollTrait;
+    class FrameTrait;
+    class IncomingTrait;
+    class VectorConstantTrait;
 
     /// What a poll's slow path keeps around PollSlow (#541's L2), the same for every poll of the function:
     /// the General registers by pairs, the Float ones by pairs, or one q each in a function of vectors, each
@@ -419,6 +424,34 @@ class FunctionLowering final: public IPseudoExpander
     /// What a poll's slow path keeps: made the first time a poll's expansion asks, so that its fast path and
     /// its section share it.
     [[nodiscard]] PollKeeping const& pollKeeping();
+
+    /// Registers a frame's or a slow path's steps save and restore by one instruction (transferSaves()): the
+    /// first of two of one file in adjacent slots, or one alone.
+    struct SavedRun
+    {
+        SavedRegister first;   ///< The first register, and its slot, the run's.
+        bool isPaired = false; ///< Whether the next register is the run's too.
+    };
+
+    /// What the function's frame is to its steps (FrameRows.def, Pseudo::Return's row; #541's L3), computed
+    /// once per function: its facts, the runs its prologue saves, the entry poll's kept ones, and its
+    /// numbers' parts.
+    struct FrameValues
+    {
+        StackAllocation body;             ///< The body below the save area.
+        machine::ExpansionFacts facts {}; ///< Of its Entry, its frame and its hardening.
+        std::pmr::vector<SavedRun> saves; ///< The callee-saved registers' runs.
+        std::pmr::vector<SavedRun>
+            keptGenerals; ///< The entry poll's General registers' runs; none without one.
+        std::pmr::vector<SavedRun> keptFloats; ///< Its Float registers': pairs, or single vectors.
+        uint64_t keptBytes = 0;                ///< What it keeps them in, its frame record included.
+        NumberParts cost {};                   ///< The frame's cost.
+        NumberParts bytes {};                  ///< The frame's bytes, as the native stack check adds them.
+        NumberParts popped {};                 ///< The stack arguments a return pops.
+    };
+
+    /// The function's frame values: made the first time a frame's steps ask.
+    [[nodiscard]] FrameValues const& frameValues();
 
     /// How a block is entered.
     enum class BlockEntry : uint8_t
@@ -456,15 +489,14 @@ class FunctionLowering final: public IPseudoExpander
                            std::optional<uint64_t> exit,
                            std::optional<uint32_t> site);
     void resumeSequence(IAssembler& assembler);
-    void entryPoll(IAssembler& assembler);
-    void entryCharge(IAssembler& assembler, uint64_t frameCost, EntryFrame frame);
-    void nativeStackCheck(IAssembler& assembler);
-    void buildFrame(IAssembler& assembler);
+    /// Emits the epilogue (its OS ABI's frame row's): a return's, or a tail call's that returned here
+    /// instead.
     void leaveFrame(IAssembler& assembler);
     /// Moves sp from the body's bottom back to x29, at the save area: mov sp, x29, nothing when the frame has
     /// no body (sp is x29 already).
     void releaseBody(IAssembler& assembler) const;
-    void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
+    /// Emits the prologue's out-of-line section @p path (OutOfLinePath::Kind::FrameSection).
+    void emitFrameSection(IAssembler& assembler, OutOfLinePath const& path);
     void dispatchedTailTarget(IAssembler& assembler, uint32_t instruction);
     void untailedRowPath(IAssembler& assembler, OutOfLinePath const& path);
     void tailEntry(IAssembler& assembler);
@@ -501,11 +533,6 @@ class FunctionLowering final: public IPseudoExpander
     /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the
     /// function has safepoints (P5b Decision D16).
     void recordReturnAddress(IAssembler& assembler, uint32_t instruction) const;
-    void loadVectorConstant(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
-    void loadIncoming(IAssembler& assembler,
-                      std::span<machine::MachineOperand const> operands,
-                      Pseudo pseudo);
-
     machine::MachineFunction const* _function;
     machine::FrameLayout const* _frame;
     machine::ModuleLabels const* _labels;
@@ -524,6 +551,7 @@ class FunctionLowering final: public IPseudoExpander
     std::size_t _prologueTrapSites = 0;        ///< The trap sites the prologue named, which every body keeps.
     std::size_t _prologueDeferred = 0;         ///< The paths the prologue deferred, which every body keeps.
     std::optional<PollKeeping> _pollKeeping {}; ///< pollKeeping(), once asked.
+    std::optional<FrameValues> _frameValues {}; ///< frameValues(), once asked.
     /// What the prologue's entry did, which the tail entry (tailEntry()) repeats: whether it polled, how it
     /// accounted for the frame and at what cost, and where its poll and its native check begin.
     struct EntryShape
@@ -531,7 +559,7 @@ class FunctionLowering final: public IPseudoExpander
         bool polls = false;                  ///< Whether it runs the FunctionEntry poll.
         EntryFrame frame = EntryFrame::None; ///< How it accounts for the frame.
         uint64_t cost = 0;                   ///< The frame's cost in stack values.
-        LocalLabel afterSigning {};          ///< Right after the call target's hardening: the poll.
+        LocalLabel pastSigning {};           ///< Right after the call target's hardening: the poll.
         LocalLabel nativeCheck {};           ///< The native stack check, after the frame's accounting.
     };
     EntryShape _entry {};

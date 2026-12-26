@@ -7,6 +7,8 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/arm64/ExpansionRows.hpp>
+#include <isoline/compiler/arm64/FrameRows.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
@@ -102,4 +104,60 @@ TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
         ++checked;
     }
     CHECK(checked == 4);
+}
+
+namespace
+{
+/// Whether every record a step of @p steps makes is one @p contract names (a frame's record an unwind step),
+/// and every stub a step calls one it calls.
+[[nodiscard]] bool stepsKeepTo(std::span<machine::ExpansionStep const> steps,
+                               machine::PseudoContract const& contract)
+{
+    return std::ranges::all_of(steps, [&](machine::ExpansionStep const& step) {
+        if (step.kind == machine::ExpansionStepKind::StubCall)
+            return contract.stubs.calls(static_cast<isoline::compiler::RuntimeStub>(step.form));
+        if (step.kind != machine::ExpansionStepKind::Record)
+            return true;
+        auto const record = static_cast<machine::ExpansionRecord>(step.form);
+        return (record == machine::ExpansionRecord::UnwindStep
+                || record == machine::ExpansionRecord::FrameRecord)
+               && contract.records.contains(machine::ContractRecord::UnwindStep);
+    });
+}
+} // namespace
+
+TEST_CASE("Arm64Contracts.entryContract")
+{
+    // The Entry pseudo-instruction stands for the prologue (FrameRows.def, #541's L3): its contract states
+    // what every OS ABI's prologue does. It builds the frame, records each step of it, polls (PollSlow, the
+    // entry poll's slow path, a failed status through the trap exit) and charges the countdown; a check of
+    // the call depth or the native stack traps at a pre-frame trap site. It reads no operand: the prologue
+    // reads its immediates. A return's epilogue releases the frame and records nothing.
+    auto const& entry = arm64::PseudoContractTable[std::to_underlying(arm64::Pseudo::Entry)];
+    CHECK(entry.stack == machine::ContractStack::BuildsFrame);
+    CHECK(entry.countdown == machine::ContractCountdown::Charges);
+    CHECK(entry.traps == machine::ContractTraps::TrapExit);
+    CHECK(entry.stubs.calls(isoline::compiler::RuntimeStub::PollSlow));
+    CHECK(entry.records.contains(machine::ContractRecord::UnwindStep));
+    CHECK(entry.clobbers.kind == machine::ClobberKind::None);
+    auto const& ret = arm64::PseudoContractTable[std::to_underlying(arm64::Pseudo::Return)];
+    CHECK(ret.stack == machine::ContractStack::ReleasesFrame);
+    for (auto const& row: arm64::FrameRowTable)
+    {
+        INFO(static_cast<int>(std::to_underlying(row.abi)));
+        CHECK(stepsKeepTo(row.prologue, entry));
+        CHECK(stepsKeepTo(row.bodyEntry, entry));
+        CHECK(stepsKeepTo(row.epilogue, ret));
+        CHECK(std::ranges::none_of(row.epilogue, [](machine::ExpansionStep const& step) {
+            return step.kind == machine::ExpansionStepKind::Record
+                   || step.kind == machine::ExpansionStepKind::StubCall;
+        }));
+        // The prologue polls and builds the frame: a PollSlow call, and a record of each step it builds.
+        CHECK(std::ranges::any_of(row.prologue, [](machine::ExpansionStep const& step) {
+            return step.kind == machine::ExpansionStepKind::StubCall;
+        }));
+    }
+    // Its row is empty: nothing of the entry is left in the body.
+    CHECK(arm64::hasExpansionRow(arm64::Pseudo::Entry));
+    CHECK(arm64::expansionRowOf(arm64::Pseudo::Entry).used().empty());
 }

@@ -12,6 +12,7 @@
 //     std::size_t countOf(ExpansionIteration) const;           ForEach
 //     MachineOperand element(ExpansionElement) const;          Element
 //     MachineOperand elementAddress(ExpansionElement) const;   ElementAddress
+//     ExpansionFacts elementFacts(ExpansionElement) const;     the facts of one iteration of a ForEach
 //     MachineOperand role(ExpansionRole, uint8_t) const;       Role, Scratch0 and Scratch1, StateAddress's
 //     and
 //                                                              FrameAddress's base
@@ -20,7 +21,8 @@
 //     MachineOperand tableOperand(int32_t) const;              TableOperand
 //     int64_t frameValue(FrameQuantity) const;                 FrameValue, FrameAddress's displacement
 //     MachineOperand physical(int32_t) const;                  Physical
-//     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's FunctionLabel (but Resume)
+//     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's FunctionLabel (but Resume), a
+//                                                              BindFunctionLabel's
 //     void defer(DeferredSection<Label> const&) const;         Defer: the section, for the target to place
 //     uint32_t instruction() const;                            Record ReturnAddress: the pseudo's instruction
 //     void record(ExpansionRecord, std::span<MachineOperand const>) const;
@@ -71,6 +73,9 @@ inline constexpr auto StateFieldTable = std::to_array<StateFieldRow>({
       .state = ExecutionStateField::Pending,
       .pending = PendingAbruptField::SubjectBits },
     { .field = StateField::InterruptFlag, .state = ExecutionStateField::InterruptFlag },
+    { .field = StateField::NativeStackFloor, .state = ExecutionStateField::NativeStackFloor },
+    { .field = StateField::CallDepthLeft, .state = ExecutionStateField::CallDepthLeft },
+    { .field = StateField::StackValuesLeft, .state = ExecutionStateField::StackValuesLeft },
 });
 
 static_assert(
@@ -79,7 +84,7 @@ static_assert(
         for (auto const& row: StateFieldTable)
             if (std::to_underlying(row.field) != index++)
                 return false;
-        return index == std::size_t { std::to_underlying(StateField::InterruptFlag) } + 1;
+        return index == std::size_t { std::to_underlying(StateField::StackValuesLeft) } + 1;
     }(),
     "StateFieldTable holds one row per StateField, at its index");
 
@@ -319,6 +324,21 @@ void expansionRecordOf(ExpansionStep const& step,
     }
 }
 
+/// @return Whether @p sink takes @p step without its operands: an instruction it only counts, or a record it
+/// keeps
+///         none of (its readsOperands() is false; a sink without the member reads them all). What a branch, a
+///         stub call or a label names is read whatever the sink.
+template <typename Sink>
+[[nodiscard]] constexpr bool isSizedAlone([[maybe_unused]] ExpansionStep const& step,
+                                          [[maybe_unused]] Sink const& sink) noexcept
+{
+    if constexpr (requires { sink.readsOperands(); })
+        return !sink.readsOperands()
+               && (step.kind == ExpansionStepKind::Instruction || step.kind == ExpansionStepKind::Record);
+    else
+        return false;
+}
+
 /// Emits @p steps through @p sink, as @p trait says their slots are: a body, or one of its out-of-line
 /// sections
 /// (@p section, as its body deferred it). Each step that holds under the trait's facts, in order, a ForEach's
@@ -331,7 +351,8 @@ void expansionRecordOf(ExpansionStep const& step,
 ///        std::span<MachineOperand const>)`, `void branch(uint16_t form, std::span<MachineOperand const>,
 ///        Label, ExpansionReach)`, `void emitCode(std::span<std::byte const>)`, `Architecture architecture()
 ///        const`, and for the records a body makes `void recordReturnAddress(uint32_t)`, `void
-///        recordFrame(ReturnAddressSigning)`, `void recordUnwind(UnwindOperation, uint8_t, uint32_t)`.
+///        recordFrame(ReturnAddressSigning)`, `void recordUnwind(UnwindOperation, uint8_t, uint32_t)`;
+///        optionally `bool readsOperands() const`, false for one that only counts (isSizedAlone()).
 /// @param section The section @p steps are, entered at its label, which the sink binds first; none for a
 /// body.
 template <typename Label, typename Trait, typename Sink>
@@ -364,8 +385,10 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
         expansionFactsOf(trait),
         [&](ExpansionIteration iteration) { return expansionCountOf(trait, iteration); },
         [&](ExpansionStep const& step, std::optional<ExpansionElement> element) {
-            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-                operandArray[position] = expansionOperandOf(step.operands[position], trait, element);
+            // A sink that only counts reads no operand of an instruction or a record: none is made for it.
+            if (!isSizedAlone(step, sink))
+                for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                    operandArray[position] = expansionOperandOf(step.operands[position], trait, element);
             auto const operandsOfStep = std::span<MachineOperand const> { operandArray }.first(step.count);
             switch (step.kind)
             {
@@ -401,7 +424,7 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                                                              .entry = step.label,
                                                              .label = labelOf(step.label) };
                     entries.set(step.label);
-                    if (namesFunctionLabel(deferredSectionOf(steps, step.label), FunctionLabel::Resume))
+                    if (sectionResumes(steps, static_cast<std::size_t>(&step - steps.data())))
                     {
                         deferred.resume = sink.label();
                         resumes[resumeCount++] = deferred.resume;
@@ -412,7 +435,10 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                         Require(false); // a trait of a body with a section places it
                     return;
                 }
-                case ExpansionStepKind::Record: expansionRecordOf(step, operandsOfStep, trait, sink); return;
+                case ExpansionStepKind::Record:
+                    if (!isSizedAlone(step, sink))
+                        expansionRecordOf(step, operandsOfStep, trait, sink);
+                    return;
                 case ExpansionStepKind::StubCall:
                     if constexpr (requires { trait.stubCall(step.form, operandsOfStep); })
                         trait.stubCall(step.form, operandsOfStep);
@@ -423,11 +449,31 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                     sink.emitCode(
                         expansionCodeOf(sink.architecture(), static_cast<ExpansionCode>(step.form)));
                     return;
+                case ExpansionStepKind::BindResume:
+                    for (auto const& resume: std::span { resumes }.first(resumeCount))
+                        sink.bind(*resume);
+                    resumeCount = 0;
+                    return;
+                case ExpansionStepKind::BindFunctionLabel: {
+                    auto const named = functionLabelOf(step);
+                    if constexpr (requires { trait.functionLabel(FunctionLabel {}, uint8_t {}); })
+                        sink.bind(
+                            trait.functionLabel(static_cast<FunctionLabel>(named->value), named->index));
+                    else
+                        Require(false); // a trait of a body binding a function label makes it
+                    return;
+                }
                 case ExpansionStepKind::ForEach:
                 case ExpansionStepKind::EndForEach:
                 case ExpansionStepKind::EndDefer: break;
             }
             Require(false); // runExpansion() visits no loop's ends and no section's end
+        },
+        [&]([[maybe_unused]] ExpansionElement const& element) {
+            if constexpr (requires { trait.elementFacts(element); })
+                return trait.elementFacts(element);
+            else
+                return ExpansionFacts {};
         });
     for (auto const& resume: std::span { resumes }.first(resumeCount))
         sink.bind(*resume);

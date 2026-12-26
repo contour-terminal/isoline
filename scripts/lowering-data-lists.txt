@@ -77,18 +77,9 @@ x86_64:ThrowReference
 [provider]
 
 [expansion]
-arm64:AllocateStack
 arm64:CallDirect
 arm64:CallDispatched
 arm64:CallStub
-arm64:Entry
-arm64:LoadIncomingFloat
-arm64:LoadIncomingGeneral
-arm64:LoadIncomingVector
-arm64:LoadVectorConstant
-arm64:MoveConstant
-arm64:RestoreInstanceContext
-arm64:Return
 arm64:TailCallDirect
 arm64:TailCallDispatched
 arm64:ThrowExit

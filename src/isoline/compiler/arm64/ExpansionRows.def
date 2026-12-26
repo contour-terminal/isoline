@@ -237,4 +237,95 @@ ISOLINE_ARM64_EXPANSION_ROW(PollStored, Only,
     when(Charges, instruction(form(Mnemonic::StrX), { StoredSteps, stateAddress(StateField::StepsLeft) },
                               ExpansionAccess::Memory)))
 
+// A function's entry (#541's L3): nothing in the body. Its operands (the poll, the frame, the cost, the stack
+// arguments' bytes) are what the prologue reads (FrameRows.def), before the frame, where its steps run.
+ISOLINE_ARM64_EXPANSION_ROW(Entry, Only)
+
+// A return (its result registers): the epilogue, every OS ABI's (FrameRows.def's rows name it). sp from x29, at the
+// save area, where the frame has a body: sp is at the body's bottom wherever a frame is left (the slow paths' saves
+// popped, the outgoing area the caller's again, and a landing pad resumed there), and the copy is off the chain of sp
+// updates the prologue's sub starts, which measured faster on Apple M1 than add sp (#248's arm64 counterpart). Then
+// the saves, a pair by ldp and one alone by ldr, and the frame record. sp is the caller's again, what the entry
+// signed against: the BeforeReturn site's hardening (FrameRows.hpp holds it to its HardeningRow). Then the stack
+// arguments the caller passed popped (StackArgumentCleanup::Callee, P5b Decision D7), past 16 MiB through w17; ret.
+ISOLINE_ARM64_EXPANSION_ROW(Return, Only,
+    unless(NoBody, instruction(form(Mnemonic::AddImmediateX), { StackRegister, FrameRegister, imm(0), imm(0) })),
+    forEach(machine::ExpansionIteration::RestoredRegisters),
+        when(Paired, unless(OfFloats, instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() },
+                                                          ExpansionAccess::Memory))),
+        unless(PairOrFloats, instruction(form(Mnemonic::LdrX), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        when(PairOfFloats, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() },
+                                       ExpansionAccess::Memory)),
+        when(OfFloats, unless(Paired, instruction(form(Mnemonic::LdrD), { element(), elementAddress() },
+                                                          ExpansionAccess::Memory))),
+    endForEach(),
+    instruction(form(Mnemonic::LdpXPostIndex), { FrameRegister, LinkRegister, PushedRecord }, ExpansionAccess::Memory),
+    when(ArmPacCode, instruction(form(Mnemonic::Autiasp), {})),
+    when(PopsWide, instruction(form(Mnemonic::MovzW), { CountScratch, PoppedLow, imm(0) })),
+    when(PopsWide, instruction(form(Mnemonic::MovkW), { CountScratch, PoppedHigh, imm(1) })),
+    when(PopsWide, instruction(form(Mnemonic::AddExtendedX),
+                               { StackRegister, StackRegister, CountScratch, imm(UnsignedExtendWordOption) })),
+    forEach(machine::ExpansionIteration::PoppedParts),
+        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift }),
+    endForEach(),
+    instruction(form(Mnemonic::Ret), {}))
+
+// A stack parameter (its register, then its offset among the incoming arguments): its slot class's load from above
+// the frame, [sp, #frame + offset]; past the load's scaled reach [x16, #low] after add x16, sp, #high, lsl #12; and
+// where that add does not reach either, or a vector's offset is no multiple of its 16 bytes, [x16] after the
+// offset's halfwords in w16 (movz, movk) and add x16, sp, w16, uxtw.
+#define ISOLINE_ARM64_LOAD_INCOMING_STEPS                                                                             \
+    when(FarSlot, instruction(form(Mnemonic::AddImmediateX), { AddressScratch, StackRegister, SlotHigh, imm(1) })),   \
+    when(WholeSlot, instruction(form(Mnemonic::MovzW), { AddressScratch, SlotLow, imm(0) })),                         \
+    when(WholeSlot, instruction(form(Mnemonic::MovkW), { AddressScratch, SlotHigh, imm(1) })),                        \
+    when(WholeSlot, instruction(form(Mnemonic::AddExtendedX),                                                         \
+                                { AddressScratch, StackRegister, AddressScratch, imm(UnsignedExtendWordOption) })),   \
+    instruction(table(IncomingForm::Load), { slot(ExpansionSlot::Operand0), IncomingSlot }, ExpansionAccess::Memory)
+ISOLINE_ARM64_EXPANSION_ROW(LoadIncomingGeneral, Only, ISOLINE_ARM64_LOAD_INCOMING_STEPS)
+ISOLINE_ARM64_EXPANSION_ROW(LoadIncomingFloat, Only, ISOLINE_ARM64_LOAD_INCOMING_STEPS)
+ISOLINE_ARM64_EXPANSION_ROW(LoadIncomingVector, Only, ISOLINE_ARM64_LOAD_INCOMING_STEPS)
+#undef ISOLINE_ARM64_LOAD_INCOMING_STEPS
+
+// A vector constant (its register, its low and high quadwords): its page in x16, then its 16 bytes at their offset in
+// it, ±4 GiB from anywhere in the module, with no island (P5b Decision D11). The pool is the module's, emitted after
+// its functions.
+ISOLINE_ARM64_EXPANSION_ROW(LoadVectorConstant, Only,
+    branchToFunction(form(Mnemonic::Adrp), { AddressScratch, functionLabel(FunctionLabel::VectorConstant) }),
+    branchToFunction(form(Mnemonic::LdrQPageOffset),
+                     { slot(ExpansionSlot::Operand0), functionLabel(FunctionLabel::VectorConstant) }))
+
+// x27 from its operand, after a dispatched call that may have set another instance's.
+ISOLINE_ARM64_EXPANSION_ROW(RestoreInstanceContext, Only,
+    instruction(form(Mnemonic::OrrX), { ContextRegister, Zero, slot(ExpansionSlot::Operand0) }))
+
+// An integer constant (its register, value and width): the instructions synthesizeConstant() gives, movz, movn or orr
+// of a logical immediate, then a movk for each halfword still to set.
+ISOLINE_ARM64_EXPANSION_ROW(MoveConstant, Only,
+    instruction(table(ConstantForm::First), { slot(ExpansionSlot::Operand0), ConstantFirstValue, ConstantFirstShift }),
+    forEach(machine::ExpansionIteration::ConstantParts),
+        instruction(table(ConstantForm::Rest), { slot(ExpansionSlot::Operand0), PartImmediate, PartShift }),
+    endForEach())
+
+// Stack allocated below sp (its bytes, a multiple of 16), sp moved by at most two subs of an immediate each. Past a
+// page the pages below sp are touched first, top down, x16 walking and x17 counting: sp is left alone until the probe
+// is done, so that an unwinder finds it where the frame's records say anywhere in the loop. Past 16 MiB, what two
+// immediates reach, the loop left x16 at the last page it touched: the rest goes below it, and sp moves there at
+// once. A frame's own allocation is the same, each move of sp recorded (FrameRows.def's Allocation).
+ISOLINE_ARM64_EXPANSION_ROW(AllocateStack, Only,
+    when(ProbesPages, instruction(form(Mnemonic::AddImmediateX), { AddressScratch, StackRegister, imm(0), imm(0) })),
+    when(ProbesPages, instruction(allocationTable(AllocationForm::PagesFirst), { CountScratch, PagesFirstValue, PagesFirstShift })),
+    forEach(machine::ExpansionIteration::ProbePageParts),
+        instruction(form(Mnemonic::MovkX), { CountScratch, PartImmediate, PartShift }),
+    endForEach(),
+    when(ProbesPages, bind(Probe)),
+    when(ProbesPages, instruction(form(Mnemonic::SubImmediateX), { AddressScratch, AddressScratch, imm(1), imm(1) })),
+    when(ProbesPages, instruction(form(Mnemonic::StrX), { Zero, AtAddressScratch }, ExpansionAccess::Memory)),
+    when(ProbesPages, instruction(form(Mnemonic::SubsImmediateX), { CountScratch, CountScratch, imm(1), imm(0) })),
+    when(ProbesPages, branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::NotEqual), label() }, Probe)),
+    forEach(machine::ExpansionIteration::AllocationParts),
+        unless(AllocatesWide, instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift })),
+        when(AllocatesWide, instruction(form(Mnemonic::SubImmediateX), { AddressScratch, AddressScratch, PartImmediate, PartShift })),
+    endForEach(),
+    when(AllocatesWide, instruction(form(Mnemonic::AddImmediateX), { StackRegister, AddressScratch, imm(0), imm(0) })))
+
 // clang-format on

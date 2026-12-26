@@ -458,6 +458,131 @@ TEST_CASE("ExpansionSteps.deferredSectionsKeepTheirOrder")
     CHECK(placedTrait.deferred().empty());
 }
 
+TEST_CASE("ExpansionSteps.resumeBindsWhereItsStepIs")
+{
+    // A prologue's entry poll (#541's L3): its slow path goes back past the poll, not past the body's last
+    // step, so a BindResume step binds the Resume of every section deferred before it, there. A branch to a
+    // section's entry may stand under facts its Defer does not: the Defer, under none, binds the entry
+    // wherever the body is emitted.
+    constexpr auto Polls = ExpansionFacts { ExpansionFact::Charged };
+    constexpr auto Steps = std::to_array({
+        defer(DeferredOrder::Last, 1),
+        when(Polls, instruction(Second, {})),
+        when(Polls, branchToFunction(Jump, { functionLabel(FunctionLabel::Resume) })),
+        endDefer(),
+        when(Polls, branchTo(BranchIfNonZero, { label() }, 1)),
+        machine::expansion::bindResume(),
+        instruction(After, {}),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+    auto sink = RecordingSink { machine::Architecture::X64 };
+    auto const trait = RecordingTrait { sink };
+    machine::interpretExpansion<TestLabel>(Steps, trait, sink);
+    using Lines = std::vector<std::string>;
+    // Label 100 the section's entry, 101 its Resume, bound before the last instruction; the trait holds no
+    // facts, so the branch is left out.
+    CHECK(sink.lines() == Lines { "bind 101", "instruction 15 of 0" });
+    REQUIRE(trait.deferred().size() == 1);
+    CHECK(trait.deferred()[0].resume == std::optional { 101 });
+    // A BindResume stands in the body alone, under no facts, outside a loop.
+    constexpr auto Conditional = std::to_array({ when(Polls, machine::expansion::bindResume()) });
+    STATIC_CHECK(isWellFormedExpansion(Conditional) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto InSection =
+        std::to_array({ defer(DeferredOrder::Body, 0), machine::expansion::bindResume(), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(InSection) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto InLoop = std::to_array(
+        { forEach(ExpansionIteration::SavedRegisters), machine::expansion::bindResume(), endForEach() });
+    STATIC_CHECK(isWellFormedExpansion(InLoop) == ExpansionWellFormedness::MalformedDefer);
+}
+
+TEST_CASE("ExpansionSteps.functionLabelsAreBoundWhereTheirStepIs")
+{
+    // A prologue binds the labels a tail entry goes on from (#541's L3), the trait's, where their steps
+    // stand: in the body alone, under no facts, outside a loop, one label each.
+    using machine::expansion::bindFunctionLabel;
+    constexpr auto Steps = std::to_array({
+        instruction(First, {}),
+        bindFunctionLabel(FunctionLabel::NativeCheck),
+        instruction(After, {}),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+    auto sink = RecordingSink { machine::Architecture::Arm64 };
+    auto const trait = RecordingTrait { sink };
+    machine::interpretExpansion<TestLabel>(Steps, trait, sink);
+    REQUIRE(sink.lines().size() == 3);
+    CHECK(sink.lines()[1] == std::format("bind {}", trait.functionLabel(FunctionLabel::NativeCheck, 0)));
+    constexpr auto Conditional = std::to_array(
+        { when(ExpansionFacts { ExpansionFact::Probes }, bindFunctionLabel(FunctionLabel::NativeCheck)) });
+    STATIC_CHECK(isWellFormedExpansion(Conditional) == ExpansionWellFormedness::LabelConditionsDiffer);
+    constexpr auto InSection = std::to_array(
+        { defer(DeferredOrder::Body, 0), bindFunctionLabel(FunctionLabel::NativeCheck), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(InSection) == ExpansionWellFormedness::LabelConditionsDiffer);
+    constexpr auto InLoop = std::to_array({ forEach(ExpansionIteration::SavedRegisters),
+                                            bindFunctionLabel(FunctionLabel::NativeCheck),
+                                            endForEach() });
+    STATIC_CHECK(isWellFormedExpansion(InLoop) == ExpansionWellFormedness::LabelBoundInForEach);
+}
+
+TEST_CASE("ExpansionSteps.elementFactsHoldForTheirIteration")
+{
+    // An element's own facts (#541's L3: a save of two registers) select its iteration's steps beside the
+    // body's, and none past it.
+    constexpr auto Paired = ExpansionFacts { ExpansionFact::PairedElement };
+    constexpr auto Steps = std::to_array({
+        forEach(ExpansionIteration::SavedRegisters),
+        when(Paired, instruction(First, {})),
+        unless(Paired, instruction(Second, {})),
+        when(ExpansionFacts { ExpansionFact::HasFrame }, instruction(Third, {})),
+        endForEach(),
+        when(Paired, instruction(Fourth, {})),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+    auto visited = std::vector<uint16_t> {};
+    machine::runExpansion(
+        Steps,
+        ExpansionFacts { ExpansionFact::HasFrame },
+        [](ExpansionIteration) { return std::size_t { 2 }; },
+        [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> const&) {
+            visited.push_back(step.form);
+        },
+        [&](machine::ExpansionElement const& element) {
+            return element.index == 0 ? Paired : ExpansionFacts {};
+        });
+    CHECK(visited == std::vector<uint16_t> { First, Third, Second, Third });
+}
+
+TEST_CASE("ExpansionSteps.measuredBodiesAreWalkedAlike")
+{
+    // A row measured at build time (#541's L3) says how far each loop and section reaches and whether the
+    // section goes back, so that no walk searches for it; a walk of it visits what one of the row as spelled
+    // does.
+    constexpr auto Spelled = std::to_array({
+        defer(DeferredOrder::Last, 1),
+        instruction(Second, {}),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::Resume) }),
+        endDefer(),
+        defer(DeferredOrder::Body, 2),
+        instruction(Third, {}),
+        endDefer(),
+        forEach(ExpansionIteration::SavedRegisters),
+        instruction(First, {}),
+        instruction(Fourth, {}),
+        endForEach(),
+        instruction(After, {}),
+    });
+    constexpr auto Measured = machine::measured(Spelled);
+    STATIC_CHECK(Measured[0].extent == 2);
+    STATIC_CHECK(Measured[0].sectionReturn == machine::SectionReturn::Resumes);
+    STATIC_CHECK(Measured[4].extent == 1);
+    STATIC_CHECK(Measured[4].sectionReturn == machine::SectionReturn::Never);
+    STATIC_CHECK(Measured[7].extent == 2);
+    STATIC_CHECK(isWellFormedExpansion(Measured) == ExpansionWellFormedness::Ok);
+    CHECK(visitedOf(Measured, {}, 2) == visitedOf(Spelled, {}, 2));
+    for (auto const position: { std::size_t { 0 }, std::size_t { 4 } })
+        CHECK(machine::sectionResumes(Measured, position) == machine::sectionResumes(Spelled, position));
+    CHECK(machine::deferredSectionOf(Measured, 1).size() == machine::deferredSectionOf(Spelled, 1).size());
+}
+
 TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
 {
     // A section is closed, alone, unconditional, outside loops and exclusive pairs, and names of the body's
