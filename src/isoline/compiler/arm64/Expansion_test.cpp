@@ -697,6 +697,117 @@ constexpr auto CatchCallModule = std::string_view { R"((module
   (func (param i32) (result i32) (return_call $hostOne (local.get 0)))
 ))" };
 
+/// The size and an FNV-1a hash of the arm64 code of the module @p wat under @p abi in @p mode.
+[[nodiscard]] std::string codeHashOf(std::string_view wat,
+                                     machine::OperatingSystemAbi abi,
+                                     isoline::runtime::ExecutionMode mode)
+{
+    namespace testing = isoline::execution::testing;
+    auto const module = testing::moduleOf(wat);
+    auto config = testing::configFor(machine::Architecture::Arm64, mode, {});
+    config.target.abi = abi;
+    auto const code = testing::compileModule(*module, config);
+    REQUIRE(code.has_value());
+    auto const& compiled = (*code)->compiled();
+    auto hash = uint64_t { 0xCBF2'9CE4'8422'2325 };
+    for (auto const byte: std::as_bytes(std::span { compiled.code }))
+        hash = (hash ^ std::to_integer<uint64_t>(byte)) * 0x100'0000'01B3U;
+    return std::format("{} {:016x}", compiled.code.size(), hash);
+}
+
+/// Tail calls (#541's L5), between functions of every relation of their frames' costs and stack arguments: a
+/// callee that costs less, more and the same; of fewer, more and as many stack arguments, over the frame
+/// record too; with saves of both files and without a body; through rows of a Wasm function, a host's and one
+/// without a tail entry; leaves only checked and charged functions, whose tail entries each kind reaches.
+constexpr auto TailModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (type $two (func (param i32 i32) (result i32)))
+  (type $wide (func (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (type $wider (func (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (type $results (func (param i32) (result i32 i32 i32 v128 f64 v128 f32 funcref i64 f64)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (import "h" "wide" (func $hostWide (type $wide)))
+  (import "h" "results" (func $hostResults (type $results)))
+  (table $t 4 funcref)
+  (elem (table $t) (i32.const 0) func $leaf $hostOne $big)
+  (func $leaf (type $one) (local.get 0))
+  (func $big (type $one) (local i64 i64 i64 i64 f64 f64 v128) (call $leaf (call $leaf (local.get 0))))
+  (func $wideLeaf (type $wide) (i32.add (local.get 0) (local.get 11)))
+  (func $widerCalls (type $wider) (call $leaf (local.get 17)))
+  (func (type $one) (return_call $leaf (local.get 0)))
+  (func (type $one) (return_call $big (local.get 0)))
+  (func (type $one) (local i64 i64 i64 i64 i64 i64) (return_call $leaf (call $leaf (local.get 0))))
+  (func (type $two) (return_call $leaf (local.get 1)))
+  (func (type $one) (call $leaf (local.get 0)) (local.set 0) (return_call $big (local.get 0)))
+  (func $grows (type $one) (return_call $wideLeaf (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+    (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+  (func $keeps (type $wide) (return_call $wideLeaf (local.get 11) (local.get 10) (local.get 9) (local.get 8)
+    (local.get 7) (local.get 6) (local.get 5) (local.get 4) (local.get 3) (local.get 2) (local.get 1) (local.get 0)))
+  (func $shrinks (type $wider) (return_call $wideLeaf (local.get 17) (local.get 16) (local.get 15) (local.get 14)
+    (local.get 13) (local.get 12) (local.get 11) (local.get 10) (local.get 9) (local.get 8) (local.get 7) (local.get 6)))
+  (func $overTheRecord (type $wide) (return_call $widerCalls (local.get 0) (local.get 1) (local.get 2) (local.get 3)
+    (local.get 4) (local.get 5) (local.get 6) (local.get 7) (local.get 8) (local.get 9) (local.get 10) (local.get 11)
+    (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)))
+  (func (type $one) (return_call_indirect $t (type $one) (local.get 0) (local.get 0)))
+  (func (type $one) (call $leaf (local.get 0)) (local.set 0)
+    (return_call_indirect $t (type $one) (local.get 0) (local.get 0)))
+  (func (param i32 (ref $wide)) (result i32) (return_call_ref $wide (local.get 0) (local.get 0) (local.get 0)
+    (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+    (local.get 0) (local.get 1)))
+  (func (type $one) (return_call $hostOne (local.get 0)))
+  (func (type $wide) (return_call $hostWide (local.get 11) (local.get 10) (local.get 9) (local.get 8) (local.get 7)
+    (local.get 6) (local.get 5) (local.get 4) (local.get 3) (local.get 2) (local.get 1) (local.get 0)))
+  (func (type $results) (return_call $hostResults (local.get 0)))
+  (func (type $one) (local $x f64) (local $y i64)
+    (local.set $x (f64.convert_i32_s (call $leaf (local.get 0))))
+    (local.set $y (i64.extend_i32_s (call $leaf (local.get 0))))
+    (drop (call $leaf (local.get 0)))
+    (return_call $big (i32.add (i32.trunc_f64_s (local.get $x)) (i32.wrap_i64 (local.get $y)))))
+))" };
+
+/// A module whose functions catch, so that its tail calls' host paths record their exits (#541's L5).
+constexpr auto CatchTailModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (type $many (func (param i32) (result i32 i32 i32 i64)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (import "h" "many" (func $hostMany (type $many)))
+  (tag $e (param i32))
+  (table $t 2 funcref)
+  (elem (table $t) (i32.const 0) func $throws $hostOne)
+  (func $throws (type $one) (throw $e (local.get 0)))
+  (func (type $one)
+    (block $h (result i32) (try_table (result i32) (catch $e $h) (call $throws (local.get 0))))
+    (local.set 0) (return_call $hostOne (local.get 0)))
+  (func (type $many)
+    (drop (block $h (result i32) (try_table (result i32) (catch $e $h) (call $throws (local.get 0)))))
+    (return_call $hostMany (local.get 0)))
+  (func (type $one) (drop (call $throws (local.get 0)))
+    (return_call_indirect $t (type $one) (local.get 0) (local.get 0)))
+))" };
+
+/// Each function of the tail call modules under each OS ABI and execution mode, its tail entries after it.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> tailCallTexts()
+{
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    for (auto const& [name, wat]:
+         { std::pair { "tails", TailModule }, std::pair { "catch tails", CatchTailModule } })
+        for (auto& [function, hex]:
+             isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::Arm64))
+            texts.emplace_back(std::format("{} {}", name, function), std::move(hex));
+    // The whole code of each, its tail entries too, by size and hash.
+    for (auto const& [name, wat]:
+         { std::pair { "tails", TailModule }, std::pair { "catch tails", CatchTailModule } })
+        for (auto const abi: { machine::OperatingSystemAbi::SystemV,
+                               machine::OperatingSystemAbi::Windows,
+                               machine::OperatingSystemAbi::Apple })
+            for (auto const mode: { isoline::runtime::ExecutionMode::Production,
+                                    isoline::runtime::ExecutionMode::Deterministic })
+                texts.emplace_back(
+                    std::format("{} code {} {}", name, std::to_underlying(abi), std::to_underlying(mode)),
+                    codeHashOf(wat, abi, mode));
+    return texts;
+}
+
 /// Each function of the call modules under each OS ABI and execution mode.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> callTexts()
 {
@@ -715,7 +826,6 @@ constexpr auto CatchCallModule = std::string_view { R"((module
 /// adr's 1 MiB behind it from 70'000 on (#541's L4).
 [[nodiscard]] std::string farExitTextOf(uint32_t operations)
 {
-    namespace testing = isoline::execution::testing;
     auto wat = std::string { R"((module (type $one (func (param i32) (result i32))) (table $t 1 funcref)
         (elem (table $t) (i32.const 0) func $leaf) (tag $e (param i32))
         (func $leaf (type $one) (throw $e (local.get 0)))
@@ -725,20 +835,16 @@ constexpr auto CatchCallModule = std::string_view { R"((module
     for (auto const operation: std::views::iota(uint32_t { 0 }, operations))
         wat += std::format("(local.set {0} (i32.xor (local.get 0) (local.get 1)))", operation % 2);
     wat += "(local.get 0)))";
-    auto const module = testing::moduleOf(wat);
-    auto config =
-        testing::configFor(machine::Architecture::Arm64, isoline::runtime::ExecutionMode::Production, {});
-    config.target.abi = machine::OperatingSystemAbi::SystemV;
-    auto const code = testing::compileModule(*module, config);
-    REQUIRE(code.has_value());
-    auto const& compiled = (*code)->compiled();
-    auto hash = uint64_t { 0xCBF2'9CE4'8422'2325 };
-    for (auto const byte: std::as_bytes(std::span { compiled.code }))
-        hash = (hash ^ std::to_integer<uint64_t>(byte)) * 0x100'0000'01B3U;
-    return std::format("{} {:016x}", compiled.code.size(), hash);
+    return codeHashOf(wat, machine::OperatingSystemAbi::SystemV, isoline::runtime::ExecutionMode::Production);
 }
 
 } // namespace
+
+TEST_CASE("Arm64Expansion.captureOldTailCallBytes", "[.capture]")
+{
+    for (auto const& [name, text]: tailCallTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
+}
 
 TEST_CASE("Arm64Expansion.captureOldCallBytes", "[.capture]")
 {
@@ -923,4 +1029,21 @@ TEST_CASE("Arm64Expansion.farExitsEmitTheOldCode")
     // HostCallBody).
     CHECK(farExitTextOf(1000) == "6588 17861fdd36a2bf6c");
     CHECK(farExitTextOf(280'000) == "1122652 325239cd12ffece2");
+}
+
+TEST_CASE("Arm64Expansion.tailCallsEmitTheOldBytes")
+{
+    // A tail call within whole functions: its arguments moved, its frame's release handed on, its row's paths
+    // and its host path; and each module's whole code, whose tail entries the calls go to.
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldTailCallBytes.inc"
+    });
+    auto const texts = tailCallTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
 }

@@ -24,13 +24,17 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/ExpansionRows.hpp>
 #include <isoline/compiler/arm64/FrameRows.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/Frames.hpp>
@@ -212,7 +216,14 @@ class FrameHarness
                  arm64::OsHardeningRow const& hardening,
                  EntryCase const& entry,
                  arm64::BranchForm form,
-                 TailEntries tailEntries = TailEntries::None):
+                 TailEntries tailEntries = TailEntries::None,
+                 isoline::compiler::RowContextEntry contextEntry =
+                     isoline::compiler::RowContextEntry::SameInstanceKept):
+        _function { _memory,
+                    machine::ContextReload::None,
+                    machine::ContextSlot::None,
+                    isoline::compiler::SpeculationBarrier::None,
+                    contextEntry },
         _frame { frame },
         _forms(MostFarBranches, form),
         _ownTailEntries(tailEntries == TailEntries::Bound ? machine::TailEntryKinds : 0),
@@ -249,11 +260,43 @@ class FrameHarness
                + framesTextOf(_buffer.frames(), _buffer.unwindRecords());
     }
 
+    /// The text of the tail call @p pseudo of @p operands, a function's last instruction, its out-of-line
+    /// paths after it: the module's callees have tail entries where @p callees says so. A label's distance
+    /// past the code tells which it branches to: the callee's own entry, then its tail entries by kind.
+    [[nodiscard]] std::string tailTextOf(arm64::Pseudo pseudo,
+                                         std::vector<MachineOperand> const& operands,
+                                         TailEntries callees)
+    {
+        auto const instruction = _function.append(_block, arm64::opcodeOf(pseudo), operands);
+        auto entries =
+            std::vector<machine::CodeLabel>(callees == TailEntries::Bound ? machine::TailEntryKinds : 0);
+        std::ranges::generate(entries, [&] { return _buffer.createLabel(); });
+        auto const labels = machine::ModuleLabels { .functions = _functions,
+                                                    .tailEntries = entries,
+                                                    .trapExit = _buffer.createLabel() };
+        auto lowering = arm64::FunctionLowering { _function, _frame, labels, _hardening, _memory };
+        auto inner = arm64::BufferAssembler { _buffer, _blockLabels, _memory };
+        auto assembler = arm64::FarBranchAssembler { inner, _forms, nullptr };
+        lowering.beginBody();
+        lowering.expand(assembler, instruction, pseudo, _function.operands(instruction));
+        lowering.finish(assembler);
+        _buffer.bind(labels.trapExit);
+        entries.insert(entries.begin(), _functions.front());
+        for (auto const label: entries)
+        {
+            _buffer.emitLittleEndian(0, 4);
+            _buffer.bind(label);
+        }
+        REQUIRE(_buffer.resolve().has_value());
+        return isoline::compiler::testing::hexOfBytes(std::as_bytes(_buffer.bytes())) + " "
+               + framesTextOf(_buffer.frames(), _buffer.unwindRecords());
+    }
+
   private:
     static constexpr auto MostFarBranches = std::size_t { 64 };
 
     std::pmr::monotonic_buffer_resource _memory {};
-    machine::MachineFunction _function { _memory };
+    machine::MachineFunction _function;
     machine::BlockId _block = _function.createBlock(machine::Hotness::Normal);
     FrameLayout _frame;
     machine::CodeBuffer _buffer { _memory };
@@ -370,6 +413,136 @@ class FrameHarness
         FrameLayout { .totalBytes = 16 },
         Pseudo::RestoreInstanceContext,
         { allocated(arm64::physical(GeneralRegister::X20)) });
+    return texts;
+}
+
+/// The operands of a tail call of @p layout: @p lead, then no argument in a register, and @p trailing.
+[[nodiscard]] std::vector<MachineOperand> tailOperands(arm64::CallLayout const& layout,
+                                                       std::initializer_list<int64_t> lead,
+                                                       std::vector<int64_t> const& trailing)
+{
+    auto operands = std::vector<MachineOperand>(layout.size(), immediate(0));
+    std::ranges::transform(lead, operands.begin(), immediate);
+    std::ranges::transform(trailing, std::back_inserter(operands), immediate);
+    return operands;
+}
+
+/// Each tail call of the harness cases (#541's L5): of a module's function and through a dispatch row, by the
+/// bytes of stack arguments that came in and go out, by what its frame's release leaves to the callee's tail
+/// entry (nothing, less, as much and more than the callee's cost, one constant and several), with tail
+/// entries in the module and without, where it releases its frame itself; by layout, hardening, branch form
+/// and the policy of entering the row's context.
+[[nodiscard]] Texts tailCallTexts()
+{
+    using arm64::Pseudo;
+    using isoline::compiler::RowContextEntry;
+    constexpr auto None = arm64::NoPendingRelease;
+    auto texts = Texts {};
+    auto const layouts = layoutCases();
+    auto const hardenings = hardeningCases();
+    auto const i32 = int64_t { std::to_underlying(isoline::compiler::intermediate::Type::I32) };
+    struct Shape
+    {
+        LayoutCase const& layout;
+        HardeningCase const& hardening;
+        int64_t incoming = 0;
+        int64_t outgoing = 0;
+        arm64::BranchForm form = arm64::BranchForm::Short;
+        RowContextEntry context = RowContextEntry::SameInstanceKept;
+    };
+    auto const nameOf = [](Shape const& shape) {
+        return std::format("{} {} {}->{} {}{}",
+                           shape.hardening.name,
+                           shape.layout.name,
+                           shape.incoming,
+                           shape.outgoing,
+                           shape.form == arm64::BranchForm::Short ? "short" : "far",
+                           shape.context == RowContextEntry::AlwaysLoaded ? " loaded" : "");
+    };
+    auto const harnessOf = [](Shape const& shape) {
+        auto const entry =
+            EntryCase { .name = {},
+                        .entry = shape.incoming != 0 ? std::vector<int64_t> { 0, 0, 0, shape.incoming }
+                                                     : std::vector<int64_t> { 0, 0, 0 } };
+        return FrameHarness { shape.layout.frame, shape.hardening.row, entry,
+                              shape.form,         TailEntries::None,   shape.context };
+    };
+    auto const direct = [&](Shape const& shape, int64_t pending, int64_t callee, TailEntries callees) {
+        auto harness = harnessOf(shape);
+        auto const operands =
+            tailOperands(arm64::pseudoRows::TailDirectLayout,
+                         { 0, pending, callee, 0 },
+                         shape.outgoing != 0 ? std::vector { shape.outgoing } : std::vector<int64_t> {});
+        texts.emplace_back(std::format("tail direct {} {}/{} {}",
+                                       nameOf(shape),
+                                       pending,
+                                       callee,
+                                       callees == TailEntries::Bound ? "entries" : "none"),
+                           harness.tailTextOf(Pseudo::TailCallDirect, operands, callees));
+    };
+    auto const dispatched = [&](Shape const& shape, int64_t pending, TailEntries callees) {
+        auto harness = harnessOf(shape);
+        // Its outgoing bytes are its signature's: eight i32 in registers, each two past them 16 bytes.
+        auto const count = shape.outgoing == 0 ? 1 : 8 + (shape.outgoing / 8);
+        auto trailing = std::vector<int64_t> { count };
+        trailing.insert(trailing.end(), static_cast<std::size_t>(count), i32);
+        auto operands = tailOperands(arm64::pseudoRows::TailDispatchedLayout, { 0, pending, 0 }, trailing);
+        operands[0] = allocated(arm64::physical(GeneralRegister::X9));
+        texts.emplace_back(std::format("tail dispatched {} {} {}",
+                                       nameOf(shape),
+                                       pending,
+                                       callees == TailEntries::Bound ? "entries" : "none"),
+                           harness.tailTextOf(Pseudo::TailCallDispatched, operands, callees));
+    };
+    auto const both = [&](Shape const& shape) {
+        direct(shape, None, 5, TailEntries::Bound);
+        dispatched(shape, None, TailEntries::Bound);
+    };
+    // The frame's end: every layout, nothing moved, under each hardening.
+    for (auto const& layout: layouts)
+        for (auto const& hardening: hardenings)
+            both({ .layout = layout, .hardening = hardening });
+    // The stack arguments moved: fewer, as many and more than came in, over the saves and the record too.
+    auto const area = LayoutCase { .name = "area",
+                                   .frame = { .totalBytes = 16 + 32 + 256 + 32,
+                                              .calleeSaved = savedSet({ 19, 20, 21 }, { 8 }) } };
+    auto const wide = LayoutCase { .name = "wide area", .frame = { .totalBytes = 16 + 0x3000 } };
+    for (auto const* layout: { &area, &wide })
+        for (auto const& hardening: hardenings)
+            for (auto const incoming: { int64_t { 0 }, int64_t { 16 }, int64_t { 64 }, int64_t { 0x3010 } })
+                for (auto const outgoing: { int64_t { 0 }, int64_t { 16 }, int64_t { 64 }, int64_t { 256 } })
+                    both({ .layout = *layout,
+                           .hardening = hardening,
+                           .incoming = incoming,
+                           .outgoing = outgoing });
+    // More than one immediate adds: the source's offset, the destination's and the stack pointer's.
+    both({ .layout = wide, .hardening = hardenings.back(), .incoming = 0x123'4560, .outgoing = 0x2010 });
+    both({ .layout = wide, .hardening = hardenings.back(), .incoming = 0x123'4560 });
+    // The release: each relation of the costs, by one constant and by several.
+    auto const plain = Shape { .layout = area, .hardening = hardenings.back() };
+    for (auto const callees: { TailEntries::None, TailEntries::Bound })
+    {
+        for (auto const& [pending, callee]: { std::pair<int64_t, int64_t> { 5, 5 },
+                                              std::pair<int64_t, int64_t> { 7, 5 },
+                                              std::pair<int64_t, int64_t> { 5, 7 },
+                                              std::pair<int64_t, int64_t> { 0x1'2345'6789, 5 },
+                                              std::pair<int64_t, int64_t> { 5, 0x1'2345'6789 },
+                                              std::pair<int64_t, int64_t> { 0, 0 } })
+            direct(plain, pending, callee, callees);
+        for (auto const pending: { int64_t { 0 }, int64_t { 5 }, int64_t { 0x1'2345'6789 } })
+            dispatched(plain, pending, callees);
+    }
+    // Its branches relaxed, and the row's context always loaded.
+    for (auto const pending: { None, int64_t { 5 } })
+        for (auto const form: { arm64::BranchForm::Short, arm64::BranchForm::Relaxed })
+            for (auto const context: { RowContextEntry::SameInstanceKept, RowContextEntry::AlwaysLoaded })
+                dispatched({ .layout = area,
+                             .hardening = hardenings.back(),
+                             .outgoing = 16,
+                             .form = form,
+                             .context = context },
+                           pending,
+                           TailEntries::Bound);
     return texts;
 }
 
@@ -551,6 +724,13 @@ constexpr auto Abis = std::to_array({ machine::OperatingSystemAbi::SystemV,
 
 } // namespace
 
+TEST_CASE("Arm64Frames.captureOldTailCallBytes", "[.capture]")
+{
+    // Run on the tree before the tail calls became steps (#541's L5): testing/OldTailCallUnitBytes.inc.
+    for (auto const& [name, hex]: tailCallTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
 TEST_CASE("Arm64Frames.captureOldFrameBytes", "[.capture]")
 {
     for (auto const& texts:
@@ -628,4 +808,15 @@ TEST_CASE("Arm64Frames.hardeningRowsStandWhereTheirFactsHold")
         CHECK(facts.contains(ExpansionFact::ArmBti) == (hardening.row.pads == arm64::LandingPads::Bti));
         CHECK(facts.contains(ExpansionFact::ArmPac) == (hardening.row.signing != ReturnAddressSigning::None));
     }
+}
+
+TEST_CASE("Arm64Frames.tailCallsEmitTheOldBytes")
+{
+    // A tail call ends its function's frame: by layout, hardening, branch form, the stack arguments that came
+    // in and go out, and what its release leaves to the callee's tail entry, with the frame records of the
+    // callee's entry and of the function past it.
+    constexpr auto OldTails = std::to_array<OldBytes>({
+#include "testing/OldTailCallUnitBytes.inc"
+    });
+    checkAgainst(OldTails, "tail ", tailCallTexts());
 }
