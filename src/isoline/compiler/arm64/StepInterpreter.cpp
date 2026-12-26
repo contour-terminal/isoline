@@ -17,8 +17,10 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/CompiledSteps.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::arm64
@@ -73,7 +75,7 @@ namespace
         }
 
         /// Emits @p step.
-        void emit(Step const& step)
+        ISOLINE_ALWAYS_INLINE void emit(Step const& step)
         {
             switch (step.kind)
             {
@@ -143,6 +145,27 @@ namespace
             Require(false);
         }
 
+        /// emit() of @p step, a step the interpreter reads at run time: one copy of what emit() inlines,
+        /// which the interpreter's walk and its loops call, apart from the compiled rows' copies of their
+        /// steps.
+        void interpret(Step const& step);
+
+        /// emit() of the Instruction or Pseudo step @p Source's step @p Position, no spread among its
+        /// operands, compiled: its operands a fold of constants, the operand array as long as they are
+        /// (#541's stage 7).
+        template <machine::StepSource Source, std::size_t Position>
+        ISOLINE_ALWAYS_INLINE void emitCompiled()
+        {
+            constexpr auto const& step = Source::steps()[Position];
+            auto const operands =
+                compiledOperands<Source, Position>(std::make_index_sequence<std::size_t { step.count }> {});
+            if constexpr (step.kind == StepKind::Pseudo)
+                _writer.emit(static_cast<Pseudo>(step.form), std::span<MachineOperand const> { operands });
+            else
+                _writer.emit(machine::resolveRowForm(step.form, _inputs.form, _inputs.alternate),
+                             std::span<MachineOperand const> { operands });
+        }
+
         /// Runs the ForEach @p step over @p body, its steps up to its EndForEach, once per element of its
         /// spread
         /// (#541's E15): the steps that apply under @p facts and the element's.
@@ -159,7 +182,7 @@ namespace
                 {
                     // A temporary of the body is the iteration's own.
                     if (machine::appliesUnder(inner, held))
-                        emit(inner);
+                        interpret(inner);
                 }
                 for (auto const slot: { Slot::General0, Slot::General1, Slot::General2, Slot::General3 })
                     _bindings.registers.unbind(slot);
@@ -168,6 +191,16 @@ namespace
         }
 
       private:
+        /// @return The machine operands of the operands @p Index of @p Source's step @p Position, in order,
+        ///         each a constant (operandOf()).
+        template <machine::StepSource Source, std::size_t Position, std::size_t... Index>
+        ISOLINE_ALWAYS_INLINE std::array<MachineOperand, sizeof...(Index)> compiledOperands(
+            std::index_sequence<Index...> /*operands*/)
+        {
+            // A braced list: its elements made in order, as operandsOf() makes them.
+            return { operandOf(Source::steps()[Position].operands[Index])... };
+        }
+
         /// @return Whether one of @p step's operands spreads (machine::isSpread()).
         [[nodiscard]] static bool spreads(Step const& step) noexcept
         {
@@ -338,7 +371,7 @@ namespace
                 if (machine::isSpread(operand))
                     appendSpread(operand, machineOperands);
                 else
-                    machineOperands.push_back(operandOf(operand));
+                    machineOperands.push_back(interpretedOperandOf(operand));
             Require(machineOperands.size() == count);
             _writer.emit(form, machineOperands);
         }
@@ -408,7 +441,7 @@ namespace
             return _inputs.immediates;
         }
 
-        [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
+        ISOLINE_ALWAYS_INLINE [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
         {
             switch (operand.slot)
             {
@@ -570,8 +603,12 @@ namespace
             return std::to_underlying(*condition);
         }
 
+        /// operandOf() of @p operand, read at run time: one copy, for the spread operands' lists.
+        [[nodiscard]] MachineOperand interpretedOperandOf(StepOperand const& operand);
+
         /// The machine operands of @p step's operands from @p first on.
-        [[nodiscard]] std::span<MachineOperand const> operandsOf(Step const& step, std::size_t first)
+        ISOLINE_ALWAYS_INLINE [[nodiscard]] std::span<MachineOperand const> operandsOf(Step const& step,
+                                                                                       std::size_t first)
         {
             for (auto const position: std::views::iota(first, std::size_t { step.count }))
                 _operands[position - first] = operandOf(step.operands[position]);
@@ -805,6 +842,106 @@ namespace
         uint64_t _bits =
             32; ///< The width of its operands (else its result), which an immediate's transform reads.
     };
+
+    void StepEmission::interpret(Step const& step)
+    {
+        emit(step);
+    }
+
+    MachineOperand StepEmission::interpretedOperandOf(StepOperand const& operand)
+    {
+        return operandOf(operand);
+    }
+
+    /// Emits the step at @p Position of @p Source where it applies under @p facts, as emitSteps() does: a
+    /// constant of the instantiation, so that its kind, its facts and its operands fold (#541's stage 7).
+    template <machine::StepSource Source, std::size_t Position>
+    ISOLINE_ALWAYS_INLINE void emitCompiledStep(StepEmission& emission, machine::Facts facts)
+    {
+        constexpr auto const& step = Source::steps()[Position];
+        if constexpr (step.kind == StepKind::ForEach)
+            emission.loop(step, machine::forEachBodyOf(Source::steps(), Position), facts);
+        else
+        {
+            if constexpr (!step.when.empty() || !step.unless.empty())
+            {
+                if (!machine::appliesUnder(step, facts))
+                    return;
+            }
+            constexpr auto Emits =
+                (step.kind == StepKind::Instruction || step.kind == StepKind::Pseudo)
+                && std::ranges::none_of(std::span { step.operands }.first(step.count), machine::isSpread);
+            if constexpr (Emits)
+                emission.template emitCompiled<Source, Position>();
+            else
+                emission.emit(step);
+        }
+    }
+
+    /// Emits the steps of @p Source at machine::WalkedStepsOf's positions @p Index.
+    template <machine::StepSource Source, std::size_t... Index>
+    ISOLINE_ALWAYS_INLINE void emitCompiledSteps(StepEmission& emission,
+                                                 machine::Facts facts,
+                                                 std::index_sequence<Index...> /*positions*/)
+    {
+        (emitCompiledStep<Source, machine::WalkedStepsOf<Source>[Index]>(emission, facts), ...);
+    }
+
+    /// The steps of @p Source emitted as emitSteps() emits them, compiled: each step a constant of the
+    /// instantiation. Its emission is set up by emitStepRow(), once for every row.
+    template <machine::StepSource Source>
+    void compiledSteps(StepEmission& emission, machine::Facts facts)
+    {
+        emitCompiledSteps<Source>(
+            emission, facts, std::make_index_sequence<machine::WalkedStepsOf<Source>.size()> {});
+    }
+
+    /// The steps of StepRowTable's row @p Row, a source of a compiled row: the table's, which the selector
+    /// reads too, so that a step a compiled row passes on by reference is the table's, not a copy's.
+    template <std::size_t Row>
+    struct TableRowSource
+    {
+        /// @return The row's steps.
+        [[nodiscard]] static constexpr std::span<Step const> steps() noexcept
+        {
+            return StepRowTable[Row].used();
+        }
+    };
+
+    /// The steps of the comparison row StepRowTable[@p Row] that set its flags, all but its cset
+    /// (comparisonFlagSteps()), a source of a compiled row.
+    template <std::size_t Row>
+    struct FlagStepSource
+    {
+        /// @return The row's steps but its last.
+        [[nodiscard]] static constexpr std::span<Step const> steps() noexcept
+        {
+            return comparisonFlagSteps(static_cast<StepRowId>(Row));
+        }
+    };
+
+    /// A row's compiled steps (compiledSteps()).
+    using CompiledStepRow = void (*)(StepEmission&, machine::Facts);
+
+    /// The compiled steps of the row @p Row, all of them (StepRowPart::Whole) and, where it is a comparison
+    /// (comparisonConditionOf()), its flag steps (ComparisonFlags); none for another row's flags.
+    template <std::size_t Row>
+    [[nodiscard]] consteval std::array<CompiledStepRow, 2> compiledRowOf() noexcept
+    {
+        if constexpr (comparisonConditionOf(static_cast<StepRowId>(Row)).has_value())
+            return { &compiledSteps<TableRowSource<Row>>, &compiledSteps<FlagStepSource<Row>> };
+        else
+            return { &compiledSteps<TableRowSource<Row>>, nullptr };
+    }
+
+    /// Every row's compiled steps, at the index of its StepRowId, by StepRowPart.
+    constexpr auto CompiledStepRows = std::to_array<std::array<CompiledStepRow, 2>>({
+#define ISOLINE_ARM64_STEP_ROW(name, ...) compiledRowOf<std::to_underlying(StepRowId::name)>(),
+#include <isoline/compiler/arm64/StepRows.def>
+#undef ISOLINE_ARM64_STEP_ROW
+    });
+
+    static_assert(CompiledStepRows.size() == StepRowTable.size(), "every row has its compiled steps");
 } // namespace
 
 TableForms tableFormsOf(FormTable table,
@@ -928,6 +1065,17 @@ bool transformsItsOperand(binary::AtomicOperation operation) noexcept
     return atomicOperationForms(operation).lseTransform.has_value();
 }
 
+StepBindings emitStepRow(
+    Writer const& writer, StepRowId row, StepRowPart part, machine::Facts facts, StepInputs const& inputs)
+{
+    auto const compiled = CompiledStepRows[std::to_underlying(row)][std::to_underlying(part)];
+    ISOLINE_PRECONDITION(compiled != nullptr); // ComparisonFlags of a comparison row only
+    auto bindings = StepBindings {};
+    auto emission = StepEmission { writer, inputs, bindings };
+    compiled(emission, facts);
+    return bindings;
+}
+
 StepBindings emitSteps(Writer const& writer,
                        std::span<machine::Step const> steps,
                        machine::Facts facts,
@@ -938,7 +1086,7 @@ StepBindings emitSteps(Writer const& writer,
     // A Single row (machine::StepRowShape): its one plain instruction, without the loop's fact tests.
     if (machine::shapeOf(steps) == machine::StepRowShape::Single)
     {
-        emission.emit(steps.front());
+        emission.interpret(steps.front());
         return bindings;
     }
     auto rest = steps;
@@ -956,7 +1104,7 @@ StepBindings emitSteps(Writer const& writer,
             continue;
         }
         if (machine::appliesUnder(step, facts))
-            emission.emit(step);
+            emission.interpret(step);
     }
     return bindings;
 }

@@ -223,7 +223,27 @@ struct StepBindings
     uint8_t resultCount = 0; ///< How many results a Bind step bound to registers.
 };
 
-/// Emits @p steps through @p writer: each step that applies under @p facts, in order.
+/// Which steps of a row emitStepRow() emits.
+enum class StepRowPart : uint8_t
+{
+    Whole,           ///< Every step.
+    ComparisonFlags, ///< A comparison row's steps that set its flags: all but its cset
+                     ///< (comparisonFlagSteps()).
+};
+
+/// emitSteps() of the row @p row's steps, or its comparison flags', compiled at build time (#541's stage 7):
+/// the same emissions, each step a constant of its row's own function, none decoded at run time.
+/// @param writer Where the steps are emitted.
+/// @param row The row.
+/// @param part Its steps to emit: ComparisonFlags of a comparison row only (comparisonConditionOf()).
+/// @param facts What holds of the instruction, computed once before the first step.
+/// @param inputs The instruction's operands, immediates and result type.
+/// @return The registers the steps defined, and the result's guarded address if a Bind step made one.
+[[nodiscard]] StepBindings emitStepRow(
+    Writer const& writer, StepRowId row, StepRowPart part, machine::Facts facts, StepInputs const& inputs);
+
+/// Emits @p steps through @p writer: each step that applies under @p facts, in order. The reference
+/// emitStepRow() is held to.
 /// @param writer Where the steps are emitted.
 /// @param steps A row's steps, well formed (machine::isWellFormed()).
 /// @param facts What holds of the instruction, computed once before the first step.

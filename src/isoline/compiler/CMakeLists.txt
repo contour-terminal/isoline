@@ -112,6 +112,7 @@ target_sources(isoline_core
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
+            machine/CompiledSteps.hpp
             machine/ContextReload.hpp
             machine/Contracts.hpp
             machine/ConstantDivision.hpp

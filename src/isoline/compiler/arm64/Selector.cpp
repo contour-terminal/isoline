@@ -2282,7 +2282,7 @@ namespace
                     auto const row = static_cast<StepRowId>(emitter.parameter);
                     auto const condition = comparisonConditionOf(row);
                     Require(condition.has_value()); // compareMatch() folds comparisons only
-                    std::ignore = emitStepsOf(emitter, row, comparisonFlagSteps(row), compare);
+                    std::ignore = emitStepsOf(emitter, row, StepRowPart::ComparisonFlags, compare);
                     return *condition;
                 }
                 // uncovered-begin(flags-of-a-non-comparison)
@@ -3275,13 +3275,12 @@ namespace
             uint32_t _index; ///< The instruction's.
         };
 
-        /// @p steps, a Single row's (machine::StepRowShape), for the instruction at @p index of the selection
-        /// row of @p emitter: its operands' registers and the row's forms only, which is all its one plain
-        /// instruction reads; no facts, constants or providers.
+        /// The step of @p named, a Single row (machine::StepRowShape), for the instruction at @p index of the
+        /// selection row of @p emitter: its operands' registers and the row's forms only, which is all its
+        /// one plain instruction reads; no facts, constants or providers.
         /// @return What the step defined.
         [[nodiscard]] StepBindings emitSingleStepOf(StepRow const& named,
                                                     Emission const& emitter,
-                                                    std::span<machine::Step const> steps,
                                                     uint32_t index)
         {
             auto const operands = operandsOf(index);
@@ -3290,24 +3289,26 @@ namespace
             for (auto const [position, operand]: core::views::enumerate(operands))
                 if ((named.operandRegisters & (1U << static_cast<std::size_t>(position))) != 0)
                     registers[static_cast<std::size_t>(position)] = registerOf(operand);
-            return emitSteps(_writer,
-                             steps,
-                             machine::Facts {},
-                             StepInputs { .operands = std::span { registers }.first(operands.size()),
-                                          .immediates = {},
-                                          .constants = {},
-                                          .folded = {},
-                                          .foldedOperation = std::nullopt,
-                                          .foldedCondition = std::nullopt,
-                                          .guarded = {},
-                                          .resultType = _function.instruction(index).type,
-                                          .operandType = operands.empty() ? std::nullopt
-                                                                          : std::optional { _function.typeOf(
-                                                                                operands[0]) },
-                                          .providers = nullptr,
-                                          .form = emitter.form,
-                                          .alternate = emitter.alternate,
-                                          .laneBits = emitter.lanes });
+            return arm64::emitStepRow(
+                _writer,
+                named.row,
+                StepRowPart::Whole,
+                machine::Facts {},
+                StepInputs { .operands = std::span { registers }.first(operands.size()),
+                             .immediates = {},
+                             .constants = {},
+                             .folded = {},
+                             .foldedOperation = std::nullopt,
+                             .foldedCondition = std::nullopt,
+                             .guarded = {},
+                             .resultType = _function.instruction(index).type,
+                             .operandType = operands.empty()
+                                                ? std::nullopt
+                                                : std::optional { _function.typeOf(operands[0]) },
+                             .providers = nullptr,
+                             .form = emitter.form,
+                             .alternate = emitter.alternate,
+                             .laneBits = emitter.lanes });
         }
 
         /// The step row the instruction at @p index takes from the one @p emitter names (StepChoiceTable):
@@ -3332,21 +3333,21 @@ namespace
             return static_cast<StepRowId>(std::to_underlying(row) + offset);
         }
 
-        /// @p steps, of the Steps row @p row of @p emitter, for the instruction at @p index
+        /// The steps @p part of the Steps row @p row of @p emitter, for the instruction at @p index
         /// (StepInterpreter.hpp): its operands' registers, in operand order, before the first step, and the
         /// selection row's forms; @p moreRegisters the operands whose registers it makes beside its own (bit
         /// k for operand k: a row before another, StepRowPreludes, makes that row's).
         /// @return What the steps defined.
         [[nodiscard]] StepBindings emitStepsOf(Emission const& emitter,
                                                StepRowId row,
-                                               std::span<machine::Step const> steps,
+                                               StepRowPart part,
                                                uint32_t index,
                                                uint8_t moreRegisters = 0)
         {
             auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
             if (named.shape == machine::StepRowShape::Single)
-                return emitSingleStepOf(named, emitter, steps, index);
+                return emitSingleStepOf(named, emitter, index);
             // A row reading the condition of a comparison it folds: that comparison's flags first.
             auto foldedCondition = std::optional<ConditionCode> {};
             if (named.conditions == ConditionSource::Folded)
@@ -3478,33 +3479,35 @@ namespace
             // facts, as the C++ the rows replaced made them (#541's E14).
             auto const edges =
                 named.namesEdges ? edgesOf(index) : std::pmr::vector<machine::BlockId> { &_memory };
-            return emitSteps(_writer,
-                             steps,
-                             facts,
-                             StepInputs { .operands = std::span { registers }.first(slotted.size()),
-                                          .immediates = immediatesOf(index),
-                                          .constants = constants,
-                                          .folded = folded,
-                                          .foldedOperation = foldedOperation,
-                                          .foldedCondition = foldedCondition,
-                                          .guarded = std::span { guarded }.first(slotted.size()),
-                                          .resultType = _function.instruction(index).type,
-                                          .operandType = operands.empty() ? std::nullopt
-                                                                          : std::optional { _function.typeOf(
-                                                                                operands[0]) },
-                                          .providers = &providers,
-                                          .form = forms.form,
-                                          .alternate = forms.alternate,
-                                          .laneBits = emitter.lanes,
-                                          .selected = selected,
-                                          .heap = heap,
-                                          .checked = checked,
-                                          .sourceChecked = sourceChecked,
-                                          .limit = limit,
-                                          .widened = widened,
-                                          .tested = tested,
-                                          .call = _call ? &*_call : nullptr,
-                                          .edges = edges });
+            return arm64::emitStepRow(
+                _writer,
+                row,
+                part,
+                facts,
+                StepInputs { .operands = std::span { registers }.first(slotted.size()),
+                             .immediates = immediatesOf(index),
+                             .constants = constants,
+                             .folded = folded,
+                             .foldedOperation = foldedOperation,
+                             .foldedCondition = foldedCondition,
+                             .guarded = std::span { guarded }.first(slotted.size()),
+                             .resultType = _function.instruction(index).type,
+                             .operandType = operands.empty()
+                                                ? std::nullopt
+                                                : std::optional { _function.typeOf(operands[0]) },
+                             .providers = &providers,
+                             .form = forms.form,
+                             .alternate = forms.alternate,
+                             .laneBits = emitter.lanes,
+                             .selected = selected,
+                             .heap = heap,
+                             .checked = checked,
+                             .sourceChecked = sourceChecked,
+                             .limit = limit,
+                             .widened = widened,
+                             .tested = tested,
+                             .call = _call ? &*_call : nullptr,
+                             .edges = edges });
         }
 
         /// What the selector keeps of the registers @p bindings the row @p row's steps for the instruction at
@@ -3645,16 +3648,16 @@ namespace
                              index,
                              emitStepsOf(emitter,
                                          prelude,
-                                         stepRow(prelude).used(),
+                                         StepRowPart::Whole,
                                          index,
                                          static_cast<uint8_t>(stepRow(row).operandRegisters
                                                               & ((1U << FoldedConstantBase) - 1U))));
             }
             makeSpreads(row);
-            auto const bindings = emitStepsOf(emitter, row, stepRow(row).used(), index);
+            auto const bindings = emitStepsOf(emitter, row, StepRowPart::Whole, index);
             keepBindings(row, index, bindings);
             for (auto const postlude: postludesOf(row))
-                std::ignore = emitStepsOf(emitter, postlude, stepRow(postlude).used(), index);
+                std::ignore = emitStepsOf(emitter, postlude, StepRowPart::Whole, index);
             if (isCall)
             {
                 auto const call = std::exchange(_call, std::nullopt);
@@ -3723,22 +3726,24 @@ namespace
                 if ((steps.operandRegisters & (1U << (2 + operand))) != 0)
                     registers[2 + operand] = registerOf(operands[operand]);
             auto const immediates = shuffleImmediatesOf(match, lanes);
-            auto const bindings = emitSteps(_writer,
-                                            steps.used(),
-                                            machine::Facts {},
-                                            StepInputs { .operands = registers,
-                                                         .immediates = immediates,
-                                                         .constants = {},
-                                                         .folded = {},
-                                                         .foldedOperation = std::nullopt,
-                                                         .foldedCondition = std::nullopt,
-                                                         .guarded = {},
-                                                         .resultType = _function.instruction(index).type,
-                                                         .operandType = std::nullopt,
-                                                         .providers = nullptr,
-                                                         .form = pattern.form,
-                                                         .alternate = Mnemonic::Brk,
-                                                         .laneBits = 0 });
+            auto const bindings =
+                arm64::emitStepRow(_writer,
+                                   steps.row,
+                                   StepRowPart::Whole,
+                                   machine::Facts {},
+                                   StepInputs { .operands = registers,
+                                                .immediates = immediates,
+                                                .constants = {},
+                                                .folded = {},
+                                                .foldedOperation = std::nullopt,
+                                                .foldedCondition = std::nullopt,
+                                                .guarded = {},
+                                                .resultType = _function.instruction(index).type,
+                                                .operandType = std::nullopt,
+                                                .providers = nullptr,
+                                                .form = pattern.form,
+                                                .alternate = Mnemonic::Brk,
+                                                .laneBits = 0 });
             auto const& result = bindings.registers[std::to_underlying(machine::Slot::Result)];
             Require(result.has_value()); // every shape's steps define the result
             define(index, *result);

@@ -857,6 +857,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
 - `compiler/x86_64/StepInterpreter.cpp`: `CompiledStepRows`, function pointers to the file's compiled rows, which instantiate its anonymous StepRun: emitStepRow() alone reads it
+- `compiler/arm64/StepInterpreter.cpp`: `CompiledStepRows`, function pointers to the file's compiled rows and comparison flags, which instantiate its anonymous StepEmission: emitStepRow() alone reads it
 - `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
 - `compiler/optimization/LoopConstants.cpp`: `LoopConstantTable`, keyed by Operation, a subset in its order: what the loop-constant pass moves and in which round; read by the file's loopConstantRoundOf() alone
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows

@@ -21035,3 +21035,217 @@ TEST_CASE("Arm64Steps.exceptionFamiliesEmitTheOldCode")
               == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }
+
+namespace
+{
+
+/// The providers of a compiled row's equivalence test: each call logged, each register one of its own.
+class LoggingProviders final: public isoline::compiler::arm64::StepProviders
+{
+  public:
+    LoggingProviders(isoline::compiler::arm64::Writer const& writer, std::vector<std::string>& log):
+        _writer { writer }, _log { log }
+    {
+    }
+
+    [[nodiscard]] machine::VirtualRegister operandRegisterOf(std::size_t position) override
+    {
+        _log.push_back(std::format("operand {}", position));
+        return _writer.create(machine::RegisterClass::General);
+    }
+    [[nodiscard]] machine::VirtualRegister callStub(isoline::compiler::RuntimeStub stub,
+                                                    std::span<machine::VirtualRegister const> words) override
+    {
+        _log.push_back(std::format("stub {} of {}", std::to_underlying(stub), words.size()));
+        return _writer.create(machine::RegisterClass::General);
+    }
+    void setEntryOperand(std::size_t position, machine::MachineOperand const& operand) override
+    {
+        _log.push_back(std::format("entry {} {}", position, operandText(operand)));
+    }
+    void trapsStore(machine::VirtualRegister countdown) override
+    {
+        _log.push_back(std::format("traps store {}", std::to_underlying(countdown)));
+    }
+    void addPollCallSite() override { _log.emplace_back("poll call site"); }
+    void addCallSite(uint32_t outgoingBytes) override
+    {
+        _log.push_back(std::format("call site {}", outgoingBytes));
+    }
+    void addDiscardedSite() override { _log.emplace_back("discarded site"); }
+    void setExceptionEdges() override { _log.emplace_back("exception edges"); }
+
+  private:
+    isoline::compiler::arm64::Writer const& _writer;
+    std::vector<std::string>& _log;
+};
+
+/// @return Whether a step of @p steps is a Derive step of @p derivation.
+[[nodiscard]] bool derives(std::span<machine::Step const> steps,
+                           isoline::compiler::arm64::Derivation derivation)
+{
+    return std::ranges::any_of(steps, [&](machine::Step const& step) {
+        return step.kind == machine::StepKind::Derive && step.derive == std::to_underlying(derivation);
+    });
+}
+
+/// @return What the steps @p part of @p row emit under @p facts, through the compiled row (emitStepRow())
+///         where @p compiled, else through the interpreter (emitSteps()): the function's text, what the steps
+///         bound and the providers' calls, of every input a row may read (a call of two arguments and a
+///         result, or the stub words and results its steps name; the heap, a checked object, a folded
+///         comparison and shift, a limit, a widened index, a tested bit, two edges).
+[[nodiscard]] std::string arm64EmissionOf(isoline::compiler::arm64::StepRowId row,
+                                          isoline::compiler::arm64::StepRowPart part,
+                                          machine::Facts facts,
+                                          bool compiled)
+{
+    namespace arm64 = isoline::compiler::arm64;
+    using isoline::compiler::intermediate::Type;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = machine::MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const edges = std::array { function.createBlock(isoline::compiler::intermediate::Hotness::Normal),
+                                    function.createBlock(isoline::compiler::intermediate::Hotness::Normal) };
+    auto const writer = arm64::Writer { function, block };
+    auto const general = [&] {
+        return writer.create(machine::RegisterClass::General);
+    };
+    auto const operands =
+        std::array<std::optional<machine::VirtualRegister>, 4> { general(), general(), general(), general() };
+    auto const folded = std::array<std::optional<machine::VirtualRegister>, 2> { general(), general() };
+    auto const immediates = std::array<uint64_t, 6> { 1, 2, 0, 4, 1, 2 };
+    auto constants = std::array<uint64_t, arm64::FoldedConstantBase + 2> { 3, 5, 7, 9, 2, 6 };
+    auto selected = std::array<uint64_t, arm64::SelectedValueCount> {};
+    for (auto const position: std::views::iota(std::size_t { 0 }, selected.size()))
+        selected[position] = position + 1;
+    auto const guarded = std::array<std::optional<arm64::IndexedAddress>, 4> {
+        arm64::IndexedAddress { .base = general(), .index = general(), .offset = 16 },
+        arm64::IndexedAddress { .base = general(), .index = general(), .offset = 24 },
+        arm64::IndexedAddress { .base = general(), .index = general(), .offset = 32 },
+        arm64::IndexedAddress { .base = general(), .index = general(), .offset = 40 },
+    };
+    auto const heap =
+        arm64::HeapRegisters { .view = general(), .base = general(), .start = general(), .bound = general() };
+    auto const checked = arm64::CheckedObject {
+        .offset = general(), .relative = general(), .reach = 8, .pointer = general(), .length = general()
+    };
+    auto const steps = arm64::stepRow(row).used();
+    auto call = arm64::CallSpreads { .arguments = std::pmr::vector<arm64::SpreadElement> { &memory },
+                                     .results = std::pmr::vector<arm64::SpreadElement> { &memory },
+                                     .payload = std::pmr::vector<arm64::SpreadElement> { &memory } };
+    if (derives(steps, arm64::Derivation::StubWord))
+        call.arguments.push_back({ .reg = std::nullopt, .type = Type::I64, .position = 0 });
+    else
+    {
+        call.arguments.push_back({ .reg = general(), .type = Type::I64, .position = 0 });
+        call.arguments.push_back(
+            { .reg = general(), .type = Type::I32, .position = std::nullopt, .stackOffset = 8 });
+    }
+    call.results.push_back({ .reg = std::nullopt, .type = Type::I64, .position = 0 });
+    if (derives(steps, arm64::Derivation::StubResult))
+        call.results.push_back({ .reg = std::nullopt, .type = Type::I64, .position = 1 });
+    call.payload.push_back(
+        { .reg = general(), .type = Type::I64, .position = std::nullopt, .stackOffset = 16 });
+    call.argumentPositions = 1;
+    call.hasPointerPosition = true;
+    call.resultPositions = call.results.size();
+    call.stackBytes = 16;
+    call.outgoingBytes = 32;
+    call.resultAreaOffset = 48;
+    call.row = general();
+    call.context = general();
+    call.resultArea = general();
+    call.returnArea = general();
+    call.pendingRelease = 64;
+    call.calleeCost = 32;
+    call.countdown = general();
+    auto log = std::vector<std::string> {};
+    auto providers = LoggingProviders { writer, log };
+    auto const inputs = arm64::StepInputs { .operands = operands,
+                                            .immediates = immediates,
+                                            .constants = constants,
+                                            .folded = folded,
+                                            .foldedOperation = Operation::I64Shl,
+                                            .foldedCondition = ConditionCode::CarrySet,
+                                            .guarded = guarded,
+                                            .resultType = Type::I64,
+                                            .operandType = Type::I64,
+                                            .providers = &providers,
+                                            .form = Mnemonic::AddX,
+                                            .alternate = Mnemonic::SubX,
+                                            .laneBits = 8,
+                                            .selected = selected,
+                                            .heap = &heap,
+                                            .checked = &checked,
+                                            .sourceChecked = &checked,
+                                            .limit = general(),
+                                            .widened = general(),
+                                            .tested = general(),
+                                            .call = &call,
+                                            .edges = edges };
+    auto const interpreted = part == arm64::StepRowPart::Whole ? steps : arm64::comparisonFlagSteps(row);
+    auto const bindings = compiled ? arm64::emitStepRow(writer, row, part, facts, inputs)
+                                   : arm64::emitSteps(writer, interpreted, facts, inputs);
+    auto text = textOf(function);
+    for (auto const slot: std::views::iota(std::size_t { 0 }, machine::SlotCount))
+        if (auto const& reg = bindings.registers[slot])
+            text += std::format("slot {} = v{}\n", slot, std::to_underlying(*reg));
+    for (auto const& result: std::span { bindings.results }.first(bindings.resultCount))
+        text += std::format("result v{}\n", std::to_underlying(result));
+    if (bindings.address)
+        text += std::format("address v{} v{} {}\n",
+                            std::to_underlying(bindings.address->base),
+                            std::to_underlying(bindings.address->index),
+                            bindings.address->offset);
+    for (auto const& line: log)
+        text += line + '\n';
+    for (auto const& element: call.results)
+        text += std::format("call result {}\n", element.reg ? std::to_underlying(*element.reg) : 0U);
+    text += std::format("edges {}\n", function.edges(block).size());
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Steps.compiledRowsEmitWhatTheInterpreterDoes")
+{
+    // Each row is compiled at build time (#541's stage 7), and each comparison's flag steps. Every row emits
+    // through its compiled function what the interpreter emits of its steps, binds what it binds and asks the
+    // providers what it asks, under every combination of the facts its steps name that can hold (a spread
+    // past 2^10 of them; the iteration's facts are each element's), of inputs that give whatever a row reads.
+    namespace arm64 = isoline::compiler::arm64;
+    using machine::Fact;
+    auto rows = std::size_t { 0 };
+    for (auto const& stepRow: arm64::StepRowTable)
+    {
+        INFO(std::to_underlying(stepRow.row));
+        auto named = std::vector<Fact> {};
+        for (auto const value:
+             std::views::iota(std::size_t { 0 }, std::size_t { std::to_underlying(machine::LastFact) } + 1))
+            if (stepRow.named.contains(static_cast<Fact>(value))
+                && !machine::IterationFacts.contains(static_cast<Fact>(value)))
+                named.push_back(static_cast<Fact>(value));
+        auto parts = std::vector { arm64::StepRowPart::Whole };
+        if (arm64::comparisonConditionOf(stepRow.row))
+            parts.push_back(arm64::StepRowPart::ComparisonFlags);
+        ++rows;
+        auto const combinations =
+            std::min<std::size_t>(std::size_t { 1 } << std::min<std::size_t>(named.size(), 20), 1024);
+        for (auto const part: parts)
+            for (auto const sample: std::views::iota(std::size_t { 0 }, combinations))
+            {
+                // Every combination below 2^10, else a fixed spread of them.
+                auto const bits = named.size() <= 10 ? sample : (sample * 2654435761U) >> 3;
+                auto facts = machine::Facts {};
+                for (auto const position: std::views::iota(std::size_t { 0 }, named.size()))
+                    if (((bits >> position) & 1U) != 0)
+                        facts = facts.with(named[position]);
+                // Only what some instruction can have (machine::isPossible()), as the selector computes it.
+                if (!machine::isPossible(facts, stepRow.named))
+                    continue;
+                CHECK(arm64EmissionOf(stepRow.row, part, facts, true)
+                      == arm64EmissionOf(stepRow.row, part, facts, false));
+            }
+    }
+    CHECK(rows == arm64::StepRowTable.size());
+}
