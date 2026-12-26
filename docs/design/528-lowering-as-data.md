@@ -1,6 +1,10 @@
 # Lowering as data (#528)
 
-Status: design for stage 1 (#535), written 2026-12-25 against `7ce85274e`. Stages 2 to 7 convert rows into it.
+Status: implemented by stages 1 to 7 (#535–#541). Every lowering is data: the five lists of
+`scripts/lowering-data-lists.txt` are empty, the rows are compiled at build time with the interpreter as their
+reference, and compiling stays at or below master's cost (measured 2026-12-26 at `aa593bef2` against master
+`b6e879da1`, instructions retired without process startup: 16 MiB module −2.18 %, SimdSmith module −1.64 %).
+First written 2026-12-25 against `7ce85274e` as the design for stage 1.
 
 ## Intent
 

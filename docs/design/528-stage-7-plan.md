@@ -148,11 +148,11 @@ other's stage 6 gave a meaning lost their `[meaning]` line (`LoadVector`, `LoadL
 **Files:** none changed but `scripts/lowering-data-lists.txt` if the merge left a stale line; this plan's inventory
 (amend if it differs).
 
-- [ ] Run `python3 scripts/check-lowering-data.py` on the integration branch; compare with the inventory above; move
+- [x] Run `python3 scripts/check-lowering-data.py` on the integration branch; compare with the inventory above; move
   any stage 6 row still listed into the residue of L-tasks below (arm64's go to the arm64 lane's L0).
-- [ ] Reconcile the facts the two 5+6 branches both added (`ReferenceValue`, `ObjectChecked`, `ReachGrows`,
+- [x] Reconcile the facts the two 5+6 branches both added (`ReferenceValue`, `ObjectChecked`, `ReachGrows`,
   `ElementAccess`) to one enumerator each.
-- [ ] Record the baseline: compile time (interleaved, 10 runs) and arena peak of both pinned modules, in the PR body.
+- [x] Record the baseline: compile time (interleaved, 10 runs) and arena peak of both pinned modules, in the PR body.
 
 ### Task F1: Facts of 128 bits, slot sets of 128 (E12, E13)
 
@@ -162,12 +162,12 @@ other's stage 6 gave a meaning lost their `[meaning]` line (`LoadVector`, `LoadL
 `containsAll`, `intersects`, `unitedWith`, `bits()` → `std::array<uint64_t, 2>`, `fromBits`);
 `inline constexpr auto FactCapacity = 128U;` `class SlotSet` (`with`, `contains`, `intersects`, `minus`).
 
-- [ ] Record: both pinned modules' compile time and arena peak before (F0).
-- [ ] Tests: `Steps.factsHoldOneHundredTwentyEightBits` (a fact at 64 and one at 127 round-trip),
+- [x] Record: both pinned modules' compile time and arena peak before (F0).
+- [x] Tests: `Steps.factsHoldOneHundredTwentyEightBits` (a fact at 64 and one at 127 round-trip),
   `Steps.slotSetsHoldOneHundredTwentyEightSlots`, `Steps.wellFormednessUnchangedAtTheWordBoundary` (a row naming
   facts 63 and 64). Run: FAIL.
-- [ ] Implement; check neither interpreter clears its slot array per instruction; run unit tests, `ctest -L goldens`.
-- [ ] Gate: compile time within 0.5 % (E12's share of the 2 %), arena peak equal; else the row-local fallback.
+- [x] Implement; check neither interpreter clears its slot array per instruction; run unit tests, `ctest -L goldens`.
+- [x] Gate: compile time within 0.5 % (E12's share of the 2 %), arena peak equal; else the row-local fallback.
   Commit `feat(compiler): facts and slot sets of 128 (#541)`.
 
 ### Task F2: The lint's `[expansion]` and `[routine]` lists (E23) — parallel with F1
@@ -176,9 +176,9 @@ other's stage 6 gave a meaning lost their `[meaning]` line (`LoadVector`, `LoadL
 `ExpansionRows.def` (new on x86-64; arm64's `ExpansionRows.hpp` becomes the table's first rows), a `RoutineKind`
 enum per target (`Target.hpp`).
 
-- [ ] Tests (selftest): `test_expansionListsEveryPseudoWithoutRows`, `test_routineListsEveryRoutineKind`,
+- [x] Tests (selftest): `test_expansionListsEveryPseudoWithoutRows`, `test_routineListsEveryRoutineKind`,
   `test_newSectionIsNotHeldToItsBase`. Run: FAIL; implement; PASS.
-- [ ] Fill the two sections from the tables (x86-64: every `Pseudo` but `AtomicLoop` after F5; arm64: every one but
+- [x] Fill the two sections from the tables (x86-64: every `Pseudo` but `AtomicLoop` after F5; arm64: every one but
   the two exclusive loops). Commit `feat(lint): list the pseudo expansions and routines still in C++ (#541)`.
 
 ### Task F3: Selection dialect: edges, spreads, stub calls, entry operands (E14–E17)
@@ -191,15 +191,15 @@ enum per target (`Target.hpp`).
 Slot carry = None, Slot next = None)`; `stubCallStep(RuntimeStub, std::initializer_list<StepOperand> words, Slot
 result)`; `entryOperand(uint8_t position, StepOperand value)`.
 
-- [ ] Record old output: `testing/OldControlEmissions.inc` (Jump, Switch, `PollStoredAtEntry` on both targets) and
+- [x] Record old output: `testing/OldControlEmissions.inc` (Jump, Switch, `PollStoredAtEntry` on both targets) and
   `testing/OldArrayCopyEmissions.inc` (x86-64 `CopyArrayInline`, both arrays checked before / not, and arm64's if
   still listed).
-- [ ] Tests: `Steps.spreadExpandsInOperandOrder`, `Steps.dynamicForEachIsCheckedOnce`, `Steps.edgeListIsTheSuccessors`,
+- [x] Tests: `Steps.spreadExpandsInOperandOrder`, `Steps.dynamicForEachIsCheckedOnce`, `Steps.edgeListIsTheSuccessors`,
   `Steps.stubCallDefinesOnlyItsResult` (`static_assert` on a sample row), `X86_64Steps.copyArrayInlineEmitsTheOldCode`,
   `X86_64Steps.jumpEmitsTheOldCode`, `X86_64Steps.switchEmitsTheOldCode`, `Arm64Steps.switchEmitsTheOldCode`,
   `<Target>Steps.entryPollEmitsTheOldCode`. Run: FAIL.
-- [ ] Implement the kinds in both interpreters; convert the pilots; delete their C++; shrink `[emitter]`.
-- [ ] Gate: goldens; compile time. Commits `feat(compiler): edges, spread operands, stub-call and entry-operand steps
+- [x] Implement the kinds in both interpreters; convert the pilots; delete their C++; shrink `[emitter]`.
+- [x] Gate: goldens; compile time. Commits `feat(compiler): edges, spread operands, stub-call and entry-operand steps
   (#541)`, `refactor(x86-64): array.copy's inline path as steps (#540, #541)`.
 
 ### Task F4: Contracts and contract meanings (E18, E19)
@@ -213,14 +213,14 @@ result)`; `entryOperand(uint8_t position, StepOperand value)`.
 PseudoContract const&, ConventionRow const&) -> std::span<OperandConstraint const>` (build-time tables per row);
 `ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)`.
 
-- [ ] Tests first: `X86_64Contracts.constraintsDerivedFromContractsEqualTheOld` and the arm64 twin (every pseudo,
+- [x] Tests first: `X86_64Contracts.constraintsDerivedFromContractsEqualTheOld` and the arm64 twin (every pseudo,
   every `ConventionRow` and OS ABI, against the old tables kept in `testing/` for the test only);
   `Contracts.everyPseudoHasAContract` (`static_assert`); `Contracts.recordsMatchTheEmitter` (each record kind a
   contract names is one the pseudo's expansion makes, from the recorded old bytes' record lists);
   `OperationMeanings.stubCallsStateTheirContracts`; `test_contractMeaningMacroCounts`. Run: FAIL.
-- [ ] Implement; switch verifier and allocator to the contract; delete the old constraint tables.
-- [ ] Pilot meanings: `AllocateStruct`, `AllocateArray`, `BulkArray` (both targets), `CopyArrayInline` (x86-64).
-- [ ] Gate: verifier and allocator tests unchanged, goldens. Commits `feat(compiler): a contract per
+- [x] Implement; switch verifier and allocator to the contract; delete the old constraint tables.
+- [x] Pilot meanings: `AllocateStruct`, `AllocateArray`, `BulkArray` (both targets), `CopyArrayInline` (x86-64).
+- [x] Gate: verifier and allocator tests unchanged, goldens. Commits `feat(compiler): a contract per
   pseudo-instruction (#541)`, `feat(compiler): the meanings of the stub-call rows (#540, #541)`.
 
 ### Task F5: The post-allocation dialect, core (E20); x86-64 expands steps
@@ -234,12 +234,12 @@ ExpansionFact : uint8_t` and `ExpansionFacts`; `enum class FrameQuantity : uint8
 `template <typename Trait> void expandSteps(Assembler&, std::span<ExpansionStep const>, Trait const&)` per target
 (the trait replaces arm64's two `std::function`s, so the interpreter inlines it).
 
-- [ ] Record: `testing/OldAtomicLoopBytes.inc` (x86-64 and/or/xor at 1, 2, 4, 8 bytes).
-- [ ] Tests: `ExpansionSteps.factsSelectSteps`, `ExpansionSteps.forEachOverSavedRegistersIsCheckedOnce`,
+- [x] Record: `testing/OldAtomicLoopBytes.inc` (x86-64 and/or/xor at 1, 2, 4, 8 bytes).
+- [x] Tests: `ExpansionSteps.factsSelectSteps`, `ExpansionSteps.forEachOverSavedRegistersIsCheckedOnce`,
   `ExpansionSteps.sixteenLabels`, `X86_64Expansion.atomicLoopBodyEmitsTheOldBytes`,
   `Arm64Expansion.exclusiveLoopBodyEmitsTheOldBytes` (unchanged, through the trait). Run: FAIL.
-- [ ] Implement; convert `atomicLoop`; shrink `[expansion]`.
-- [ ] Gate: atomics tests, litmus campaign, goldens. Commits `feat(compiler): the post-allocation dialect's role
+- [x] Implement; convert `atomicLoop`; shrink `[expansion]`.
+- [x] Gate: atomics tests, litmus campaign, goldens. Commits `feat(compiler): the post-allocation dialect's role
   registers, frame quantities, facts and loops (#541)`, `refactor(x86-64): the atomic loop as post-allocation steps
   (#539, #541)`.
 
@@ -255,10 +255,10 @@ std::span<ExpansionStep const> prologue, bodyEntry, epilogue, tailLeave; }`; `st
 site; ExpansionFacts when; std::span<ExpansionStep const> steps; }`; `struct RoutineRow { RoutineKind kind;
 std::span<ExpansionStep const> steps; }`.
 
-- [ ] Record: `testing/OldTrapSiteBytes.inc` (`TrapIfSubject`, `TrapIfZeroSubject` on both targets, every ABI).
-- [ ] Tests: `ExpansionSteps.deferredSectionsKeepTheirOrder`, `ExpansionSteps.recordsAreMadeWhereTheStepIs`,
+- [x] Record: `testing/OldTrapSiteBytes.inc` (`TrapIfSubject`, `TrapIfZeroSubject` on both targets, every ABI).
+- [x] Tests: `ExpansionSteps.deferredSectionsKeepTheirOrder`, `ExpansionSteps.recordsAreMadeWhereTheStepIs`,
   `ExpansionSteps.emitCodeIsTheTableRow`, `<Target>Expansion.trapSubjectEmitsTheOldBytes`. Run: FAIL.
-- [ ] Implement; convert the pilot. Commit `feat(compiler): out-of-line sections, records, frame and routine rows
+- [x] Implement; convert the pilot. Commit `feat(compiler): out-of-line sections, records, frame and routine rows
   (#541)`.
 
 ---
@@ -285,10 +285,10 @@ arm64: `TestCast` as steps; `CopyArrayInline` as steps with E16 where a stub is 
 `FloatCompareBranch`, `Switch`, `Trap`, `TrapIf`, `TrapIfSubject`, `TrapIfPending` (+ arm64 `TrapIfZero`,
 `TrapIfZeroSubject`); `trapSite()` as a `TrapSite` label's section.
 
-- [ ] Tests: `<Target>Steps.controlFamiliesEmitTheOldCode`, `<Target>Expansion.branchesAndTrapsEmitTheOldBytes`
+- [x] Tests: `<Target>Steps.controlFamiliesEmitTheOldCode`, `<Target>Expansion.branchesAndTrapsEmitTheOldBytes`
   (with arm64's far-branch form, `BranchLayout.expansionsAreTheirRows` unchanged), `OperationMeanings.branchConditionIsOneBit`,
   `OperationMeanings.trapIfTrapsWhenItsOperandIsNonZero`.
-- [ ] Gate: goldens of every ABI; `BranchLayout_test`.
+- [x] Gate: goldens of every ABI; `BranchLayout_test`.
 
 ### Task L2: Context, countdown, polls
 
@@ -297,9 +297,9 @@ arm64: `TestCast` as steps; `CopyArrayInline` as steps with E16 where a stub is 
 poll; slow paths (`pollSlowPath`, `pollSlowAtZero`, `callPollSlowKeeping`, `entrySlowPath`) as `Defer` sections with
 `ForEach KeptRegisters` and a post-allocation `StubCall`.
 
-- [ ] Tests: `<Target>Steps.pollFamiliesEmitTheOldCode`, `<Target>Expansion.pollsEmitTheOldBytes` (each poll kind,
+- [x] Tests: `<Target>Steps.pollFamiliesEmitTheOldCode`, `<Target>Expansion.pollsEmitTheOldBytes` (each poll kind,
   observer polls on/off, with and without a stored countdown), `OperationMeanings.pollDecrementsTheCountdown`.
-- [ ] Gate: `x64-polls`, `arm64-polls`, every ABI.
+- [x] Gate: `x64-polls`, `arm64-polls`, every ABI.
 
 ### Task L3: Frames and hardening
 
@@ -312,9 +312,9 @@ poll; slow paths (`pollSlowPath`, `pollSlowAtZero`, `callPollSlowKeeping`, `entr
 **Hardening rows:** CET (`endbr64`, shadow-stack save/pop), BTI pads, PAC sign/authenticate, GCS
 (`ShadowStack.hpp`'s code rows via `EmitCode`).
 
-- [ ] Tests: `<Target>Frames.prologueRowsEmitTheOldBytes` and `epilogueRowsEmitTheOldBytes` per ABI × each hardening
+- [x] Tests: `<Target>Frames.prologueRowsEmitTheOldBytes` and `epilogueRowsEmitTheOldBytes` per ABI × each hardening
   on and off; `FrameDescription_test`, `Hardening_test`, `Frame_test` unchanged; `<Target>Contracts.entryContract`.
-- [ ] Gate: every ABI's goldens, `arm64-apple-*`, `arm64-windows-*`, x86-64 CET rows; compile time.
+- [x] Gate: every ABI's goldens, `arm64-apple-*`, `arm64-windows-*`, x86-64 CET rows; compile time.
 
 ### Task L4: Calls
 
@@ -323,9 +323,9 @@ stores by `ForEach Arguments` over `OnStack`, result copies, `afterWasmCall`, th
 `DispatchRows`). **Pseudos:** `CallDirect`, `CallDispatched` (row check, `HostCall` deferred section, typed leaf
 site), `CallStub` (`callStubNow`). Contract meanings for every call.
 
-- [ ] Tests: `<Target>Steps.callFamiliesEmitTheOldCode` (0, 1, 7, 9 and 20 arguments of each class; multi-value
+- [x] Tests: `<Target>Steps.callFamiliesEmitTheOldCode` (0, 1, 7, 9 and 20 arguments of each class; multi-value
   results; Windows shadow space), `<Target>Expansion.callsEmitTheOldBytes`, `OperationMeanings.callsStateTheirContracts`.
-- [ ] Gate: every ABI; typed host call and host function tests (#385, #416); compile time.
+- [x] Gate: every ABI; typed host call and host function tests (#385, #416); compile time.
 
 ### Task L5: Tail calls
 
@@ -334,9 +334,9 @@ site), `CallStub` (`callStubNow`). Contract meanings for every call.
 AfterExits`, `ForEach TailWords`), `HostTailCall`/`tailHostCallPath`, `UntailedRow`, `tailEntry`, `tailEntryOf`,
 `moveTailEnteredCounts`, `releasePendingFrame`, `authenticateAwayFromEntry`, `dispatchedTailTarget`.
 
-- [ ] Tests: `<Target>Expansion.tailCallsEmitTheOldBytes` (equal, growing and shrinking stack arguments; host rows;
+- [x] Tests: `<Target>Expansion.tailCallsEmitTheOldBytes` (equal, growing and shrinking stack arguments; host rows;
   untailed rows; PAC on/off); `TailCall_test` unchanged.
-- [ ] Gate: every ABI; the tail-call spec suites.
+- [x] Gate: every ABI; the tail-call spec suites.
 
 ### Task L6: Exceptions and unwinding
 
@@ -344,9 +344,9 @@ AfterExits`, `ForEach TailWords`), `HostTailCall`/`tailHostCallPath`, `UntailedR
 `ThrowExit`; landing pads at block entry (`enterBlock`), `unwoundExit`, `pendingExit`, `callUnwindingStub`,
 `resumeSequence`, shadow-stack unwind and pop (`emitShadowStackUnwind`, `emitShadowStackPop`) as frame/hardening rows.
 
-- [ ] Tests: `<Target>Steps.exceptionFamiliesEmitTheOldCode`, `<Target>Expansion.landingPadsEmitTheOldBytes`,
+- [x] Tests: `<Target>Steps.exceptionFamiliesEmitTheOldCode`, `<Target>Expansion.landingPadsEmitTheOldBytes`,
   `Exceptions_test` unchanged, exception-site records equal.
-- [ ] Gate: every ABI; the exception-handling spec suite.
+- [x] Gate: every ABI; the exception-handling spec suite.
 
 ### Task L7: Bulk memory (x86-64 lane only)
 
@@ -355,9 +355,9 @@ AfterExits`, `ForEach TailWords`), `HostTailCall`/`tailHostCallPath`, `UntailedR
 slow paths as `Defer` sections and post-allocation `StubCall`s; `CopyMemoryRow`/`FillMemoryRow` stay the tables the
 facts come from.
 
-- [ ] Tests: `X86_64Expansion.bulkMemoryEmitsTheOldBytes` (each transfer, shared and not, past-span and within one),
+- [x] Tests: `X86_64Expansion.bulkMemoryEmitsTheOldBytes` (each transfer, shared and not, past-span and within one),
   `OperationMeanings.memoryCopyAndFillAgreeWithTheInterpreter`.
-- [ ] Gate: `x64-zen5-guard-*`, the bulk-memory spec suites.
+- [x] Gate: `x64-zen5-guard-*`, the bulk-memory spec suites.
 
 ### Task L8: Routines (its own lane; both targets; after F6)
 
@@ -366,9 +366,9 @@ facts come from.
 `passArgumentsThroughArea`, `storeResultCells` by `ForEach Parameters/ResultCells`), host adapter (`emitHostAdapter`,
 `moveThunkArguments`, `deliverThunkResult`, keeping vectors as a fact), unwinding stubs.
 
-- [ ] Tests: `<Target>Routines.everyRoutineEmitsTheOldBytes` over a signature corpus (every `HostCellForm`, 0–20
+- [x] Tests: `<Target>Routines.everyRoutineEmitsTheOldBytes` over a signature corpus (every `HostCellForm`, 0–20
   parameters, multi-value, v128, refs) × every ABI × CET/BTI/PAC/GCS; `HostBoundary_test` unchanged.
-- [ ] Gate: `[routine]` empty; every ABI; the host-call and embedding tests.
+- [x] Gate: `[routine]` empty; every ABI; the host-call and embedding tests.
 
 ### Task L9: Code-emitting providers (in scope: the owner's #541 ruling, no C++ islands)
 
@@ -381,7 +381,7 @@ emission becomes the row's steps under a `MemoHit` fact), as stage 6 did for `Ch
 **Files:** `docs/compiler.md` "Lowering as data" (the two dialects, contracts, frame and routine rows, the four lists,
 how to add a row, a pseudo and a routine), `docs/design/528-lowering-as-data.md` status line.
 
-- [ ] Lint: `[emitter]`, `[meaning]`, `[expansion]`, `[routine]` empty (and `[provider]` if L9 ran).
+- [x] Lint: `[emitter]`, `[meaning]`, `[expansion]`, `[routine]` empty (and `[provider]` if L9 ran).
 - [ ] All goldens of both targets and every OS ABI; full unit and spec suites; interleaved compile time and arena
   peak of both pinned modules against F0's baseline, in the PR body; an x86-64 run (Rosetta on the Mac) for every
   arch-dependent change; a whole-branch review. The PR `Closes #541`; close #528 when its Done-when holds.

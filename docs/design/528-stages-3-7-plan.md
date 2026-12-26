@@ -85,10 +85,10 @@ per-stage includes), `scripts/check-lowering-data.py` and its selftest (E6's `st
 **Interfaces:** `NumericKernel` (beside `numerics/Float.hpp`, `SimdKernels.hpp`);
 `BitVector evaluateWithKernels(nodes, root, variables)`; `meaning::perLane`; `StepRowShape { Single, Steps }`.
 
-- [ ] Tests: `Steps.factsHoldSixtyFourBits`, `Steps.singleStepRowTakesTheFastPath` (same Writer calls as the loop),
+- [x] Tests: `Steps.factsHoldSixtyFourBits`, `Steps.singleStepRowTakesTheFastPath` (same Writer calls as the loop),
   `Meaning.applyIsUninterpretedInSmtLib`, `Meaning.applyIsRefusedByConstexprEvaluate`, `Meaning.perLaneOfI16x8Add`,
   `ExecuteOne.vectorRoundTrip`, `test_relaxedMeaningMacroCounts`, `test_stubCallIsData`.
-- [ ] Run (FAIL), implement, run (PASS), goldens unchanged; commit
+- [x] Run (FAIL), implement, run (PASS), goldens unchanged; commit
   `feat(compiler): facts of 64 bits, shared row forms, kernel applications and lane builders for stages 3 to 7 (#537, #538)`.
 
 ### Stage 3 (#537) inventory
@@ -116,21 +116,21 @@ per-stage includes), `scripts/check-lowering-data.py` and its selftest (E6's `st
 as constant/pool steps under facts `VectorZero`/`VectorOnes`), `x86_64/StubRows.def` (swizzle), `x86_64/Selector.cpp`
 (shuffle by a `ShufflePatternTable`-driven provider, its C++ deleted), `x86_64/LoweringVector.cpp`.
 
-- [ ] Tests: `X86_64Steps.vectorConstantEmitsTheOldCode`, `shuffleEmitsTheOldCode`, `swizzleStubEmitsTheOldCode`;
+- [x] Tests: `X86_64Steps.vectorConstantEmitsTheOldCode`, `shuffleEmitsTheOldCode`, `swizzleStubEmitsTheOldCode`;
   `X86_64Meanings.vectorAgreeWithTheCpu` (legacy/VEX where the host runs them; EVEX on the AVX-512 desktop, else SKIP);
   `X86_64Sequences.everyIntegerSequenceHasItsOperationsMeaning` (composed per encoding, 32 vectors, as stage 1's
   `I8x16Ne`); `X86_64Selector.shufflePatternGuaranteesHold`, `fusionGuaranteesHold`.
-- [ ] Commits per family: `refactor(x86-64): <family> as steps (#537)`, `feat(x86-64): the meanings of <group> (#537)`.
+- [x] Commits per family: `refactor(x86-64): <family> as steps (#537)`, `feat(x86-64): the meanings of <group> (#537)`.
 
 ### Task A3a: arm64 stage 3 (one agent)
 
 **Files:** `arm64/StepRows.def` (E2 shared rows; the folded vector sequences), `arm64/VectorSequences.{hpp,def}` deleted
 once every row moved, `arm64/Selector.cpp` (lanes, constants, vector load), `arm64/Meanings.def`.
 
-- [ ] Tests: `Arm64Steps.<family>EmitsTheOldCode` for `of(Binary/Unary)`, `swapped`, `vectorShiftImmediate`, lanes,
+- [x] Tests: `Arm64Steps.<family>EmitsTheOldCode` for `of(Binary/Unary)`, `swapped`, `vectorShiftImmediate`, lanes,
   constants, shuffles, folded sequences; `Arm64Meanings.vectorAgreeWithTheCpu` (native);
   `Arm64Selector.shufflePatternGuaranteesHold`.
-- [ ] Gate: goldens; `[emitter]` lost these rows.
+- [x] Gate: goldens; `[emitter]` lost these rows.
 
 ### Stage 4 (#538) inventory
 
@@ -158,11 +158,11 @@ once every row moved, `arm64/Selector.cpp` (lanes, constants, vector load), `arm
 **Files:** `OperationMeaningsFloat.def`, both `Meanings.def`, both `StepRows.def`, both `StubRows.def` (rounding, FMA),
 both `Lowering.cpp` (each converted function deleted), both `Selector.cpp`.
 
-- [ ] Tests: `OperationMeanings.everyFloatOperationAgreesWithNumerics` (scalar edge set: ±0, ±inf, quiet and signalling
+- [x] Tests: `OperationMeanings.everyFloatOperationAgreesWithNumerics` (scalar edge set: ±0, ±inf, quiet and signalling
   NaNs, subnormals, the truncation bounds ±1 ulp, under each `NanRule`); `OperationMeanings.truncationTrapIsTheBounds`;
   `X86_64Steps.<family>EmitsTheOldCode` (min/max, sign, truncations, `convertU*`, constants, rounding with and without
   SSE4.1, the FMA stub); arm64's families; `X86_64Meanings.scalarFloatUpperLanesAgreeWithTheCpu`.
-- [ ] Commits per family. Gate: goldens, in particular `x64-sse4.1`, `x64-ssse3`, the baselines, `x64-avx2`; compile time
+- [x] Commits per family. Gate: goldens, in particular `x64-sse4.1`, `x64-ssse3`, the baselines, `x64-avx2`; compile time
   of `SimdSmith`.
 
 ### Task A9: PR A's gate
@@ -194,10 +194,10 @@ pre-expanded variants for the hot rows); a whole-branch review; one PR `Closes #
 first agent adds it, the other rebases), both `LoweringAtomics.cpp`. Retry loops become one pseudo each whose body is
 `ExpansionStep`s; the allocator still sees one instruction with unchanged constraints.
 
-- [ ] Tests: `X86_64Steps.atomicFamiliesEmitTheOldCode`, `X86_64Expansion.atomicLoopBodyEmitsTheOldBytes`,
+- [x] Tests: `X86_64Steps.atomicFamiliesEmitTheOldCode`, `X86_64Expansion.atomicLoopBodyEmitsTheOldBytes`,
   `Arm64Expansion.exclusiveLoopBodyEmitsTheOldBytes`, `ExpansionSteps.memoryBetweenExclusivePairIsRefused`
   (`static_assert`), `OperationMeanings.atomicsAgreeWithNumerics`.
-- [ ] Gate: `arm64-linux`, `arm64-lse`, `arm64-lse-cssc`, `arm64-apple-lse*`, `arm64-windows-lse`, the atomics and threads
+- [x] Gate: `arm64-linux`, `arm64-lse`, `arm64-lse-cssc`, `arm64-apple-lse*`, `arm64-windows-lse`, the atomics and threads
   tests, the litmus campaign.
 
 ### Stage 6 (#540) inventory
@@ -222,10 +222,10 @@ first agent adds it, the other rebases), both `LoweringAtomics.cpp`. Retry loops
 
 ### Tasks B6x and B6a: one agent per target, commits grouped: memory/tables/globals, references, GC
 
-- [ ] Tests: `<Target>Steps.<family>EmitsTheOldCode`; `X86_64Steps.secondFieldAccessReusesTheCheck` and the arm64 twin;
+- [x] Tests: `<Target>Steps.<family>EmitsTheOldCode`; `X86_64Steps.secondFieldAccessReusesTheCheck` and the arm64 twin;
   `OperationMeanings.memoryEffectsAgreeWithTheInterpreter` (a small heap image against `numerics::` and the
   interpreter's loads).
-- [ ] Gate: `x64-zen5-guard-*`, `arm64-apple-lse-guard-*`, the GC guests, the GC tests, the GC benchmarks' instruction
+- [x] Gate: `x64-zen5-guard-*`, `arm64-apple-lse-guard-*`, the GC guests, the GC tests, the GC benchmarks' instruction
   counts unchanged.
 
 ### Task B9: PR B's gate
@@ -261,10 +261,10 @@ As A9; `Closes #539`, `Closes #540`.
 `StepRows.def` (poll and countdown fast paths; `Jump`, `Branch`, `CompareBranch`, bit- and zero-test branches, `TrapIf`,
 `CompareTrapIf`, `Trap`, `Switch` as steps over their pseudos).
 
-- [ ] Tests: `<Target>Contracts.constraintsDerivedFromContractsEqualTheOld` (every pseudo, every `ConventionRow`);
+- [x] Tests: `<Target>Contracts.constraintsDerivedFromContractsEqualTheOld` (every pseudo, every `ConventionRow`);
   `Contracts.everyPseudoHasAContract` (`static_assert`); `<Target>Steps.controlFamiliesEmitTheOldCode`; the verifier and
   allocator tests unchanged.
-- [ ] PR C1; gate `x64-polls`, `arm64-polls`, every ABI.
+- [x] PR C1; gate `x64-polls`, `arm64-polls`, every ABI.
 
 ### Task C2: calls, frames, exceptions, bulk memory (one agent per target)
 
@@ -273,9 +273,9 @@ its `ConventionRow`, the hardening (CET, BTI, PAC, GCS) as rows adding `Expansio
 steps, stubs as `stubCall`; `Throw`, `ThrowReference`, `CaughtValue` as steps plus a contract;
 `ISOLINE_CONTRACT_OPERATION_MEANING` rows.
 
-- [ ] Tests: `<Target>Steps.callFamiliesEmitTheOldCode`; `<Target>Frames.prologueRowsEmitTheOldBytes` per ABI, with and
+- [x] Tests: `<Target>Steps.callFamiliesEmitTheOldCode`; `<Target>Frames.prologueRowsEmitTheOldBytes` per ABI, with and
   without each hardening; tail-call, exception, hardening and frame-description tests unchanged.
-- [ ] Gate: every ABI's goldens; both lint lists empty; `docs/compiler.md` updated (adding a row, contracts). PR C2
+- [x] Gate: every ABI's goldens; both lint lists empty; `docs/compiler.md` updated (adding a row, contracts). PR C2
   `Closes #541`; close #528 when its Done-when holds.
 
 ---
