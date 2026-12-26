@@ -415,8 +415,9 @@ for example `clang-asan-x64` or `gcc-debug`.
   (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
 - **An ASan build that does not finish** on master saves its store too, under the same two-hour rule, so that the
   next build starts from what it compiled:
-  - The Build step has a limit of its own, 100 of the job's 120 minutes. A build that reaches it fails, and the job
-    goes on to the save.
+  - The Build step has a limit of its own, 240 of the job's 270 minutes. A build that reaches it fails, and the job
+    goes on to the save. With few cache hits, a hosted runner's four CPUs made 1645 of 3100 steps in 100 minutes
+    (2026-12-26), so the whole build takes some three hours there.
   - The save runs in a cancelled job as well (`if: always()`), as when a newer push replaces the run. GitHub gives
     such steps five minutes.
   - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing. So the ASan build, like

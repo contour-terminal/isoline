@@ -182,7 +182,9 @@ jobs:
   linux-clang-asan-build:
     name: Linux Clang (ASan + UBSan, build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # Four and a half of the six hours GitHub gives a hosted job: a build without cache hits is some three hours on its
+    # four CPUs (the Build step, below). Nothing but the shards and the verdict waits for it, and a newer push cancels it.
+    timeout-minutes: 270
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -231,9 +233,11 @@ jobs:
       - name: Build
         # Its own limit, below the job's: a build that reaches it fails, and the job still has the time to save the
         # compile cache, so the next build starts from what this one compiled. At the job's limit the job is cancelled
-        # instead: from 2026-12-23 to 26 no build of master saved its store, and three ended at 120 minutes. The
-        # 20 minutes left cover what comes before (about 2) and after (the tree's upload about 8, the store's 1).
-        timeout-minutes: 100
+        # instead: from 2026-12-23 to 26 no build of master saved its store, and three ended at 120 minutes. At
+        # 100 minutes, run 51979381469 had made 1645 of its 3100 steps, 6 % of its compiles hits: 190 for them all at
+        # that speed, and a quarter more for a slower runner. The 30 minutes left cover what comes before (about 2)
+        # and after (the tree's upload about 8, the store's 1).
+        timeout-minutes: 240
         run: cmake --build --preset clang-asan
       # The stack constants' measurements (F7: EntryOverheadBytes, the stub budget, NestedInvocationBytes),
       # printed: ctest shows a passing case's output to no one, and the reports read them per architecture.

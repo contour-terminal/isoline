@@ -1374,6 +1374,8 @@ class WorkflowsTest(unittest.TestCase):
         build = re.search(r"\n        timeout-minutes: (\d+)\n", steps["Build"])
         self.assertIsNotNone(build, "the Build step has no limit of its own")
         self.assertLessEqual(int(build[1]), limit - 20)
+        # GitHub ends a hosted job at six hours.
+        self.assertLess(limit, 360)
         save = steps["Report and save the compile cache"]
         self.assertIn("\n        if: always()\n", save)
         # Whether it writes a store at all stays the plan's choice: master's runs alone (test_onlyMasterSavesACache).
