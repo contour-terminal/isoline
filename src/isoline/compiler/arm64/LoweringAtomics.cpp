@@ -259,9 +259,10 @@ void expandExclusiveLoop(IAssembler& assembler, Pseudo pseudo, std::span<Machine
                                ? std::optional { static_cast<binary::AtomicOperation>(
                                      std::get<machine::Immediate>(operands[3]).value) }
                                : std::nullopt;
-    expandSteps(assembler,
-                exclusiveLoop(exclusiveLoopOf(pseudo, width, operation)).used(),
-                ExclusiveLoopTrait { operands, width, operation });
+    auto const trait = ExclusiveLoopTrait { operands, width, operation };
+    machine::visitIndexed<ExclusiveLoopTable.size()>(
+        std::to_underlying(exclusiveLoopOf(pseudo, width, operation)),
+        [&]<std::size_t Row>() { expandCompiled<ExclusiveLoopSteps<Row>>(assembler, trait); });
 }
 
 std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code)

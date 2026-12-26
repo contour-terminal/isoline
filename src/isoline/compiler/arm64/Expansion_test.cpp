@@ -1116,4 +1116,33 @@ TEST_CASE("Arm64Expansion.compiledBodiesEmitWhatTheInterpreterDoes")
     CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::TrapSiteBody>>() == 0);
     CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::PrologueSequence>>() == 0);
     CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::BodyEntrySequence>>() == 0);
+    // The rest the lowering compiles (#541's stage 7): the bodies of calls' out-of-line paths, the frame's
+    // other sequences, every tail entry in every shape, the exclusive loops and the hardening.
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::HostCallBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::HostTailBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::UntailedRowBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::LandingPadSequence>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::ResumeSequence>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::BuiltFrameSteps>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::PendingExitSteps>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::AllocationSteps>>() == 0);
+    auto failingTables = std::vector<std::size_t> {};
+    [&]<std::size_t... Entry>(std::index_sequence<Entry...>) {
+        ((compiledWalkDifferences<arm64::TailEntryStepsOf<Entry>>() == 0 ? void()
+                                                                         : failingTables.push_back(Entry)),
+         ...);
+    }(std::make_index_sequence<arm64::TailEntryTable.size() * arm64::TailEntryShapeCount> {});
+    [&]<std::size_t... Loop>(std::index_sequence<Loop...>) {
+        ((compiledWalkDifferences<arm64::ExclusiveLoopSteps<Loop>>() == 0
+              ? void()
+              : failingTables.push_back(100 + Loop)),
+         ...);
+    }(std::make_index_sequence<arm64::ExclusiveLoopTable.size()> {});
+    [&]<std::size_t... Row>(std::index_sequence<Row...>) {
+        ((compiledWalkDifferences<machine::TableRowSteps<arm64::HardeningTable, Row>>() == 0
+              ? void()
+              : failingTables.push_back(200 + Row)),
+         ...);
+    }(std::make_index_sequence<arm64::HardeningTable.size()> {});
+    CHECK(failingTables.empty());
 }

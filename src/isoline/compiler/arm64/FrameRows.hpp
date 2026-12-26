@@ -323,6 +323,18 @@ inline constexpr auto TailEntryTable = [] {
     });
 }();
 
+/// The steps of TailEntryTable's entry @p Entry / TailEntryShapeCount in the shape @p Entry %
+/// TailEntryShapeCount, a source of a compiled walk (machine::compiledExpansion()).
+template <std::size_t Entry>
+struct TailEntryStepsOf
+{
+    /// @return The entry's steps in the shape.
+    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    {
+        return TailEntryTable[Entry / TailEntryShapeCount].steps[Entry % TailEntryShapeCount].used();
+    }
+};
+
 static_assert(TailEntryTable.size() == machine::TailEntryKinds
                   && std::ranges::all_of(std::views::iota(std::size_t { 0 }, TailEntryTable.size()),
                                          [](std::size_t index) {

@@ -275,7 +275,8 @@ namespace
         {
             case Pseudo::MoveConstant:
                 Require(operands.size() == 3);
-                expandSteps(assembler, expansionRowOf(pseudo).used(), ConstantTrait { operands, memory });
+                expandCompiled<ExpansionRowSteps<Pseudo::MoveConstant>>(assembler,
+                                                                        ConstantTrait { operands, memory });
                 return;
             case Pseudo::AllocateStack:
                 Require(operands.size() == 1);
@@ -875,10 +876,11 @@ void allocateStack(IAssembler& assembler,
                    UnwindRecording recording)
 {
     auto const allocation = StackAllocation { bytes, memory };
-    auto const steps = recording == UnwindRecording::Recorded
-                           ? std::span<machine::ExpansionStep const> { frameRows::AllocationSteps }
-                           : expansionRowOf(Pseudo::AllocateStack).used();
-    expandSteps(assembler, steps, AllocationTrait { allocation });
+    if (recording == UnwindRecording::Recorded)
+        expandCompiled<machine::ExpansionArraySteps<frameRows::AllocationSteps>>(
+            assembler, AllocationTrait { allocation });
+    else
+        expandCompiled<ExpansionRowSteps<Pseudo::AllocateStack>>(assembler, AllocationTrait { allocation });
 }
 
 namespace

@@ -1056,4 +1056,19 @@ TEST_CASE("X86_64Expansion.compiledBodiesEmitWhatTheInterpreterDoes")
     CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::TrapSiteBody>>() == 0);
     CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::PrologueSequence>>() == 0);
     CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::BodyEntrySteps>>() == 0);
+    // The rest the lowering compiles (#541's stage 7): the host call's and the host tail call's paths, the
+    // landing pad, resume and tail leave sequences and the hardening.
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::HostCallBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::HostTailBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::LandingPadSequence>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::ResumeSequence>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::TailLeaveSteps>>() == 0);
+    auto failingTables = std::vector<std::size_t> {};
+    [&]<std::size_t... Row>(std::index_sequence<Row...>) {
+        ((compiledWalkDifferences<machine::TableRowSteps<x64::HardeningTable, Row>>() == 0
+              ? void()
+              : failingTables.push_back(Row)),
+         ...);
+    }(std::make_index_sequence<x64::HardeningTable.size()> {});
+    CHECK(failingTables.empty());
 }

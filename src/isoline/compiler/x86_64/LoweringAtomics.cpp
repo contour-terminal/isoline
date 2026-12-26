@@ -105,7 +105,7 @@ std::optional<int64_t> inMemoryImmediateOf(uint64_t value, uint64_t size) noexce
 
 void expandAtomicLoop(Assembler& assembler, std::span<MachineOperand const> operands)
 {
-    expandSteps(assembler, expansionRowOf(Pseudo::AtomicLoop).used(), AtomicLoopTrait { operands });
+    expandCompiled<ExpansionRowSteps<Pseudo::AtomicLoop>>(assembler, AtomicLoopTrait { operands });
 }
 
 } // namespace isoline::compiler::x86_64

@@ -1193,6 +1193,17 @@ static_assert(
     return ExclusiveLoopTable[std::to_underlying(loop)];
 }
 
+/// The steps of ExclusiveLoopTable's row @p Row, a source of a compiled walk (machine::compiledExpansion()).
+template <std::size_t Row>
+struct ExclusiveLoopSteps
+{
+    /// @return The row's steps.
+    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    {
+        return ExclusiveLoopTable[Row].used();
+    }
+};
+
 static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, ExclusiveLoopTable.size()),
                                   [](std::size_t index) {
                                       return std::to_underlying(ExclusiveLoopTable[index].loop) == index;

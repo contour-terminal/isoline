@@ -157,7 +157,8 @@ class RecordingTrait
     std::size_t _count;
     ExpansionFacts _elementFacts;
     WalkEvents* _events;
-    std::array<MachineOperand, MaxExpansionOperands + 2> _operands {};
+    /// Its operands: as many as the longest list a body names (a dispatched call's host path).
+    std::array<MachineOperand, 64> _operands {};
 };
 
 /// A sink that records each emission, its labels numbered as it makes them.

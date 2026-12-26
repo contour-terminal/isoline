@@ -612,6 +612,19 @@ struct ExpansionArraySteps
     [[nodiscard]] static constexpr std::span<ExpansionStep const> steps() noexcept { return Steps; }
 };
 
+/// The steps of row @p Row of the constexpr table @p Table, whose rows hold them as `steps` (a hardening's,
+/// a routine's), a source of a compiled walk: the table a complete object, not a row of it, so that every
+/// compiler takes it as a template argument.
+template <auto const& Table, std::size_t Row>
+struct TableRowSteps
+{
+    /// @return The row's steps.
+    [[nodiscard]] static constexpr std::span<ExpansionStep const> steps() noexcept
+    {
+        return Table[Row].steps;
+    }
+};
+
 namespace detail
 {
     /// @return The positions of @p steps from @p begin to @p end that a walk of that range reaches itself:
@@ -713,6 +726,19 @@ void compiledExpansion(Trait const& trait, Sink& sink)
     auto walk = ExpansionWalk<Label, Trait, Sink> { Steps, trait, sink, section };
     detail::compiledRun<Source, 0, Steps.size()>(walk, walk.facts());
     walk.bindResumes();
+}
+
+/// Calls @p visit's `operator()<Index>()` for the one Index below @p Count that is @p index: the row of a
+/// table at build time chosen at run time, each row walked by a compiled walk of its own (#541's stage 7).
+/// @param index The row's index (below @p Count).
+/// @param visit What to do with the row: its index a template argument.
+template <std::size_t Count, typename Visit>
+void visitIndexed(std::size_t index, Visit const& visit)
+{
+    auto const visited = [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+        return ((index == Index && (visit.template operator()<Index>(), true)) || ...);
+    }(std::make_index_sequence<Count> {});
+    Require(visited); // the index is a row's
 }
 
 /// interpretExpansion() of the out-of-line section @p section of the body @p Source gives, compiled as

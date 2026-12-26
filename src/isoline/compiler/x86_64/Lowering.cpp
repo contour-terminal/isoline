@@ -1265,26 +1265,29 @@ void FunctionEmitter::enterBlock(machine::BlockId block)
         return;
     // The resume sequence's jmp lands here (P5b Decision D15): FrameRows.def's landing pad sequence.
     Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
-    expandSteps(*_assembler, frameRows::LandingPadSequence, FrameTrait { *this, frameRows::IntelCetCode });
+    expandCompiled<ExpansionArraySteps<frameRows::LandingPadSequence>>(
+        *_assembler, FrameTrait { *this, frameRows::IntelCetCode });
 }
 
 void FunctionEmitter::resumeSequence()
 {
     // A stub's status in rax other than StubSucceeded (P5b Decision D15): FrameRows.def's resume sequence.
     _assembler->bind(*_unwoundExit);
-    expandSteps(*_assembler, frameRows::ResumeSequence, FrameTrait { *this, frameRows::IntelCetCode });
+    expandCompiled<ExpansionArraySteps<frameRows::ResumeSequence>>(
+        *_assembler, FrameTrait { *this, frameRows::IntelCetCode });
 }
 
-// Every OS ABI's frame is the one sequence of each part, which enterFrame(), leaveFrame() and
-// emitFrameSection() name at build time, compiled (#541's stage 7).
+// Every OS ABI's frame is the one sequence of each part, which enterFrame(), leaveFrame(),
+// emitFrameSection() and a tail call's leave name at build time, compiled (#541's stage 7).
 static_assert(std::ranges::all_of(FrameRowTable,
                                   [](machine::FrameRow const& row) {
                                       return row.prologue.data() == frameRows::PrologueSequence.data()
                                              && row.bodyEntry.data() == frameRows::BodyEntrySteps.data()
                                              && row.epilogue.data()
-                                                    == expansionRowOf(Pseudo::Return).used().data();
+                                                    == expansionRowOf(Pseudo::Return).used().data()
+                                             && row.tailLeave.data() == frameRows::TailLeaveSteps.data();
                                   }),
-              "every x86-64 OS ABI's frame row is the one prologue, body entry and epilogue");
+              "every x86-64 OS ABI's frame row is the one prologue, body entry, epilogue and tail leave");
 
 void enterFrame(FunctionEmitter& emitter)
 {
@@ -1950,8 +1953,8 @@ namespace
         void leave() const
         {
             auto const callee = _callee ? _emitter->labels().functions[*_callee] : CodeLabel {};
-            expandSteps(
-                _emitter->assembler(), _emitter->frameRow().tailLeave, TailLeaveTrait { _facts, callee });
+            expandCompiled<ExpansionArraySteps<frameRows::TailLeaveSteps>>(_emitter->assembler(),
+                                                                           TailLeaveTrait { _facts, callee });
         }
 
         /// @return A dispatched one's host path, out of line past the body (tailHostCallPath()).
@@ -2136,23 +2139,22 @@ namespace
 
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
-    expandSection(emitter.assembler(),
-                  HostCallBody,
-                  machine::DeferredSection<CodeLabel> { .order = machine::DeferredOrder::Body,
-                                                        .entry = expansionRows::HostEntry,
-                                                        .label = path.label,
-                                                        .resume = path.resume },
-                  HostCallTrait { emitter, path });
+    expandCompiledSection<ExpansionArraySteps<HostCallBody>>(
+        emitter.assembler(),
+        machine::DeferredSection<CodeLabel> { .order = machine::DeferredOrder::Body,
+                                              .entry = expansionRows::HostEntry,
+                                              .label = path.label,
+                                              .resume = path.resume },
+        HostCallTrait { emitter, path });
 }
 
 void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
-    expandSection(emitter.assembler(),
-                  HostTailBody,
-                  machine::DeferredSection<CodeLabel> { .order = machine::DeferredOrder::Body,
-                                                        .entry = expansionRows::HostEntry,
-                                                        .label = path.label },
-                  HostTailTrait { emitter, path });
+    expandCompiledSection<ExpansionArraySteps<HostTailBody>>(
+        emitter.assembler(),
+        machine::DeferredSection<CodeLabel> {
+            .order = machine::DeferredOrder::Body, .entry = expansionRows::HostEntry, .label = path.label },
+        HostTailTrait { emitter, path });
 }
 
 namespace
@@ -3113,7 +3115,11 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
         case Pseudo::SharedCopyMemory:
         case Pseudo::FillMemory:
         case Pseudo::SharedFillMemory:
-            expandSection(*_assembler, steps, section, BulkMemoryTrait { *this, path.instruction });
+            expandRowSection<Pseudo::CopyMemory,
+                             Pseudo::SharedCopyMemory,
+                             Pseudo::FillMemory,
+                             Pseudo::SharedFillMemory>(
+                *_assembler, *pseudo, section, BulkMemoryTrait { *this, path.instruction });
             return;
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched: {
@@ -3122,7 +3128,8 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
                                    ? machine::ExpansionFacts { machine::ExpansionFact::OpensLinkRange }
                                    : machine::ExpansionFacts {};
             auto const trait = TailCallTrait { *this, path.instruction, *pseudo, opens };
-            expandSection(*_assembler, steps, section, trait);
+            expandRowSection<Pseudo::TailCallDirect, Pseudo::TailCallDispatched>(
+                *_assembler, *pseudo, section, trait);
             trait.leave();
             _linkRange = LinkRange::Opened;
         }
@@ -3159,7 +3166,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched: {
             auto const trait = TailCallTrait { *this, instruction, *pseudo };
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), trait);
+            expandRow<Pseudo::TailCallDirect, Pseudo::TailCallDispatched>(assembler, *pseudo, trait);
             // Where the link moves, its section leaves (emitSection()).
             if (!trait.facts().contains(machine::ExpansionFact::CoversFrame))
                 trait.leave();
@@ -3179,8 +3186,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat:
         case Pseudo::LoadIncomingVector:
-            expandSteps(
-                assembler, expansionRowOf(*pseudo).used(), IncomingTrait { *_frame, *pseudo, operands });
+            expandRow<Pseudo::LoadIncomingGeneral, Pseudo::LoadIncomingFloat, Pseudo::LoadIncomingVector>(
+                assembler, *pseudo, IncomingTrait { *_frame, *pseudo, operands });
             return;
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
@@ -3190,30 +3197,35 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             return;
         case Pseudo::CallDirect:
         case Pseudo::CallStub:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), CallTrait { *this, instruction, *pseudo });
+            expandRow<Pseudo::CallDirect, Pseudo::CallStub>(
+                assembler, *pseudo, CallTrait { *this, instruction, *pseudo });
             return;
         case Pseudo::CallDispatched: {
             auto const trait = CallTrait { *this, instruction, *pseudo };
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), trait);
+            expandRow<Pseudo::CallDispatched>(assembler, *pseudo, trait);
             defer(trait.hostPath());
         }
             return;
         case Pseudo::ThrowExit:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), ThrowExitTrait { *this });
+            expandRow<Pseudo::ThrowExit>(assembler, *pseudo, ThrowExitTrait { *this });
             return;
         case Pseudo::Entry: return; // its row is empty: the prologue read its operands (enterFrame())
         case Pseudo::RestoreInstanceContext:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), OperandTrait { operands });
+            expandRow<Pseudo::RestoreInstanceContext>(assembler, *pseudo, OperandTrait { operands });
             return;
         case Pseudo::CopyMemory:
         case Pseudo::SharedCopyMemory:
         case Pseudo::FillMemory:
         case Pseudo::SharedFillMemory:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), BulkMemoryTrait { *this, instruction });
+            expandRow<Pseudo::CopyMemory,
+                      Pseudo::SharedCopyMemory,
+                      Pseudo::FillMemory,
+                      Pseudo::SharedFillMemory>(assembler, *pseudo, BulkMemoryTrait { *this, instruction });
             return;
         case Pseudo::AtomicLoop: expandAtomicLoop(assembler, operands); return;
         case Pseudo::LoadVectorConstant:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), VectorConstantTrait { *this, operands });
+            expandRow<Pseudo::LoadVectorConstant>(
+                assembler, *pseudo, VectorConstantTrait { *this, operands });
             return;
     }
 }

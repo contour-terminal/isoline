@@ -611,9 +611,12 @@ namespace
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site)
 {
     auto const trait = HardeningTrait { row };
-    for (auto const& hardening: HardeningTable)
-        if (hardening.site == site && trait.facts().containsAll(hardening.when))
-            expandSteps(assembler, hardening.steps, trait);
+    [&]<std::size_t... Row>(std::index_sequence<Row...>) {
+        ((HardeningTable[Row].site == site && trait.facts().containsAll(HardeningTable[Row].when)
+              ? expandCompiled<machine::TableRowSteps<HardeningTable, Row>>(assembler, trait)
+              : void()),
+         ...);
+    }(std::make_index_sequence<HardeningTable.size()> {});
 }
 
 bool FunctionLowering::entersWithCode(machine::BlockId block) const
@@ -993,7 +996,8 @@ void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
         case BlockEntry::LandingPad:
             // The resume sequence's br x17 lands here (P5b Decision D15).
             Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
-            expandSteps(assembler, frameRows::LandingPadSequence, FrameTrait { *this, assembler });
+            expandCompiled<ExpansionArraySteps<frameRows::LandingPadSequence>>(
+                assembler, FrameTrait { *this, assembler });
             return;
     }
 }
@@ -2172,13 +2176,13 @@ class FunctionLowering::HostCallTrait
 
 void FunctionLowering::emitHostCall(IAssembler& assembler, OutOfLinePath const& path)
 {
-    expandSection(assembler,
-                  HostCallBody,
-                  machine::DeferredSection<LocalLabel> { .order = machine::DeferredOrder::Body,
-                                                         .entry = expansionRows::HostEntry,
-                                                         .label = path.label,
-                                                         .resume = path.resume },
-                  HostCallTrait { *this, assembler, path, pseudoRows::DispatchedLayout.size() });
+    expandCompiledSection<ExpansionArraySteps<HostCallBody>>(
+        assembler,
+        machine::DeferredSection<LocalLabel> { .order = machine::DeferredOrder::Body,
+                                               .entry = expansionRows::HostEntry,
+                                               .label = path.label,
+                                               .resume = path.resume },
+        HostCallTrait { *this, assembler, path, pseudoRows::DispatchedLayout.size() });
 }
 
 OffsetAddress::OffsetAddress(GeneralRegister target, GeneralRegister base, uint64_t bytes):
@@ -2662,9 +2666,11 @@ void FunctionLowering::emitTailPath(IAssembler& assembler, OutOfLinePath const& 
         .resume = isHost ? std::nullopt : std::optional { path.resume },
     };
     if (isHost)
-        expandSection(assembler, HostTailBody, section, HostTailTrait { *this, assembler, path });
+        expandCompiledSection<ExpansionArraySteps<HostTailBody>>(
+            assembler, section, HostTailTrait { *this, assembler, path });
     else
-        expandSection(assembler, UntailedRowBody, section, UntailedRowTrait { *this, path });
+        expandCompiledSection<ExpansionArraySteps<UntailedRowBody>>(
+            assembler, section, UntailedRowTrait { *this, path });
 }
 
 bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std::span<Type const> results)
@@ -2678,7 +2684,8 @@ bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std:
 void FunctionLowering::describeBuiltFrame(IAssembler& assembler)
 {
     // The range is entered with the frame built.
-    expandSteps(assembler, frameRows::BuiltFrameSteps, FrameTrait { *this, assembler });
+    expandCompiled<ExpansionArraySteps<frameRows::BuiltFrameSteps>>(assembler,
+                                                                    FrameTrait { *this, assembler });
 }
 
 void FunctionLowering::expand(IAssembler& assembler,
@@ -2700,12 +2707,11 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat:
         case Pseudo::LoadIncomingVector:
-            expandSteps(assembler,
-                        expansionRowOf(pseudo).used(),
-                        IncomingTrait { _frame->totalBytes, pseudo, operands });
+            expandRow<Pseudo::LoadIncomingGeneral, Pseudo::LoadIncomingFloat, Pseudo::LoadIncomingVector>(
+                assembler, pseudo, IncomingTrait { _frame->totalBytes, pseudo, operands });
             return;
         case Pseudo::LoadVectorConstant:
-            expandSteps(assembler, expansionRowOf(pseudo).used(), VectorConstantTrait { *this, operands });
+            expandRow<Pseudo::LoadVectorConstant>(assembler, pseudo, VectorConstantTrait { *this, operands });
             return;
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
@@ -2718,8 +2724,11 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::TrapIfZero:
         case Pseudo::TrapIfPending:
         case Pseudo::ThrowExit:
-            expandRow<Pseudo::Trap, Pseudo::TrapIf, Pseudo::TrapIfZero, Pseudo::TrapIfPending, Pseudo::ThrowExit>(
-                assembler, pseudo, TrapTrait { *this, assembler, pseudo, operands });
+            expandRow<Pseudo::Trap,
+                      Pseudo::TrapIf,
+                      Pseudo::TrapIfZero,
+                      Pseudo::TrapIfPending,
+                      Pseudo::ThrowExit>(assembler, pseudo, TrapTrait { *this, assembler, pseudo, operands });
             return;
         case Pseudo::TrapIfSubject:
         case Pseudo::TrapIfZeroSubject:
@@ -2745,20 +2754,18 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::CallDirect:
         case Pseudo::CallDispatched:
         case Pseudo::CallStub:
-            expandSteps(assembler,
-                        expansionRowOf(pseudo).used(),
-                        CallTrait { *this, assembler, instruction, pseudo, operands });
+            expandRow<Pseudo::CallDirect, Pseudo::CallDispatched, Pseudo::CallStub>(
+                assembler, pseudo, CallTrait { *this, assembler, instruction, pseudo, operands });
             return;
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched:
-            expandSteps(assembler,
-                        expansionRowOf(pseudo).used(),
-                        TailCallTrait { *this, assembler, instruction, pseudo, operands });
+            expandRow<Pseudo::TailCallDirect, Pseudo::TailCallDispatched>(
+                assembler, pseudo, TailCallTrait { *this, assembler, instruction, pseudo, operands });
             // What follows is the function's again, entered with its frame built.
             describeBuiltFrame(assembler);
             return;
         case Pseudo::RestoreInstanceContext:
-            expandSteps(assembler, expansionRowOf(pseudo).used(), OperandTrait { operands });
+            expandRow<Pseudo::RestoreInstanceContext>(assembler, pseudo, OperandTrait { operands });
             return;
     }
 }
@@ -2792,7 +2799,8 @@ void FunctionLowering::finish(IAssembler& assembler)
     {
         // It names the pending exit, emitted after it.
         assembler.bind(*_unwoundExit);
-        expandSteps(assembler, frameRows::ResumeSequence, FrameTrait { *this, assembler });
+        expandCompiled<ExpansionArraySteps<frameRows::ResumeSequence>>(assembler,
+                                                                       FrameTrait { *this, assembler });
     }
     if (std::ranges::contains(_deferred, OutOfLinePath::Kind::FrameSection, &OutOfLinePath::kind))
         std::ignore =
@@ -2800,7 +2808,8 @@ void FunctionLowering::finish(IAssembler& assembler)
     if (_pendingExit)
     {
         assembler.bind(*_pendingExit);
-        expandSteps(assembler, frameRows::PendingExitSteps, FrameTrait { *this, assembler });
+        expandCompiled<ExpansionArraySteps<frameRows::PendingExitSteps>>(assembler,
+                                                                         FrameTrait { *this, assembler });
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
         if (_deferred[index].kind == OutOfLinePath::Kind::Section
@@ -2902,7 +2911,9 @@ void FunctionLowering::tailEntry(IAssembler& assembler)
     for (auto const [index, label]: core::views::enumerate(_labels->ownTailEntries))
     {
         assembler.bind(localOf(label));
-        expandSteps(assembler, TailEntryTable[static_cast<std::size_t>(index)].steps[shape].used(), trait);
+        machine::visitIndexed<TailEntryTable.size() * TailEntryShapeCount>(
+            (static_cast<std::size_t>(index) * TailEntryShapeCount) + shape,
+            [&]<std::size_t Entry>() { expandCompiled<TailEntryStepsOf<Entry>>(assembler, trait); });
     }
 }
 
