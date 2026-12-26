@@ -399,6 +399,7 @@ class FunctionLowering final: public IPseudoExpander
     class TailCallTrait;
     class UntailedRowTrait;
     class HostTailTrait;
+    class TailEntryTrait;
 
     /// What a poll's slow path keeps around PollSlow (#541's L2), the same for every poll of the function:
     /// the General registers by pairs, the Float ones by pairs, or one q each in a function of vectors, each
@@ -477,11 +478,9 @@ class FunctionLowering final: public IPseudoExpander
     void leaveFrame(IAssembler& assembler);
     /// Emits the prologue's out-of-line section @p path (OutOfLinePath::Kind::FrameSection).
     void emitFrameSection(IAssembler& assembler, OutOfLinePath const& path);
+    /// Emits the function's tail entries (ModuleLabels::ownTailEntries), one per machine::TailEntryKind:
+    /// TailEntryTable's.
     void tailEntry(IAssembler& assembler);
-    void tailEntryOf(IAssembler& assembler, machine::TailEntryKind kind, machine::CodeLabel entry);
-    void moveTailEnteredCounts(IAssembler& assembler, machine::TailEntryKind kind, LocalLabel slow) const;
-    /// Gives back the frame a tail caller left to this function's tail entry of @p kind.
-    void releaseCallersFrame(IAssembler& assembler, machine::TailEntryKind kind);
     /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
     /// row, where its order placed it.
     void emitSection(IAssembler& assembler, OutOfLinePath const& path);

@@ -121,7 +121,7 @@ ISOLINE_ARM64_FRAME_SEQUENCE(Prologue,
     when(FrameCharged, unless(CostIsWide, instruction(form(Mnemonic::StpX), { AddressScratch, CountScratch, stateAddress(StateField::StackValuesLeft) },
                                                       ExpansionAccess::Memory))))
 
-// The native stack check, where a fused tail entry enters (tailEntryOf()): sp must stay at or above the floor, the limit
+// The native stack check, where a fused tail entry enters (TailEntryTaken): sp must stay at or above the floor, the limit
 // with StubReserveBytes folded in, plus the frame's bytes: x16 the floor, the bytes added to it by one or two immediates
 // within 24 bits, else through x17, then cmp sp, x16. The sum cannot wrap: the floor is an address of the stack below sp,
 // and the frame's bytes are a frame's. A frame only checked, and small, needs no check of its own
@@ -198,6 +198,127 @@ ISOLINE_ARM64_FRAME_SEQUENCE(BuiltFrame,
     endForEach(),
     record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) }),
     when(AllocatesBody, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::AllocateStack), imm(0), AllocatedBytes })))
+
+// Where a tail call enters whose frame's release was left to it (P5b Decision D7; #541's L5): one entry per
+// machine::TailEntryKind, which the caller chose by the two frames' costs (TailEntryTable), its caller's frame still
+// charged, x30 its caller's caller's, x15 the difference of the costs (Dispatched: the caller's cost itself; Equal: not
+// set) and x14 the live step countdown, which the execution state holds too (TailCountdown). Each signs x30 again
+// against this same sp, under a frame description of its own.
+//
+// What a direct b enters opens with a load, never a landing pad (bti c, nor paciasp, which BTI takes for one): under BTI
+// an indirect branch there faults rather than entering with x15 no caller's difference nor x14 its countdown. What the br
+// through a row's tailCode enters (Dispatched) is a call target like the function's entry (CallTargetSequence).
+ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryOpen,
+    record(ExpansionRecord::FrameRecord, { FrameSigning }),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    when(ArmPacCode, instruction(form(Mnemonic::Paciasp), {})),
+    when(ArmPacCode, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SignReturnAddress), imm(0), imm(0) })))
+ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryFlag,
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory))
+
+// Where no poll would stop and the frame fits, the release and this function's charge are one (Fused: its entry polls and
+// accounts for a frame whose cost is within 24 bits): the stack values given the difference back, or charged it, a borrow
+// taking the slow path, or left be (Equal, whose counts are neither loaded nor stored), the depth as it is, stored once by
+// one stp on the counts' path. A frame only checked is given the caller's whole cost back (this function's and the
+// difference) and the call back to the depth, and tests in x16 that its own fits, as its entry's check does. Then the
+// countdown taken as the poll takes it, from x14 rather than loaded back from the state the caller stored it to, into x15
+// as the body expects, and stored; and on to the native check.
+#define ISOLINE_ARM64_FUSED(...) when(factsOf(Charged, AccountsFrame), unless(CostIsWide, __VA_ARGS__))
+#define ISOLINE_ARM64_FUSED_CHARGE(...) when(factsOf(Charged, ChargesFrame), unless(CostIsWide, __VA_ARGS__))
+#define ISOLINE_ARM64_FUSED_CHECK(...) when(factsOf(Charged, ChecksFrame), unless(CostIsWide, __VA_ARGS__))
+#define ISOLINE_ARM64_TO_SLOW(Condition) \
+    branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Condition), label() }, EntryAlone)
+ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryTests,
+    ISOLINE_ARM64_FUSED(instruction(form(Mnemonic::LdrB), { AddressScratch, AtScratch }, ExpansionAccess::Memory)),
+    ISOLINE_ARM64_FUSED(branchTo(form(Mnemonic::CbnzW), { AddressScratch, label() }, EntryAlone)),
+    ISOLINE_ARM64_FUSED(branchTo(form(Mnemonic::CbzX), { TailStepsLeft, label() }, EntryAlone)))
+ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryTaken,
+    ISOLINE_ARM64_FUSED(instruction(form(Mnemonic::SubImmediateX), { EntryCountdownRegister, TailStepsLeft, imm(1), imm(0) })),
+    ISOLINE_ARM64_FUSED(instruction(form(Mnemonic::StrX), { EntryCountdownRegister, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory)),
+    ISOLINE_ARM64_FUSED(branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::NativeCheck) })))
+
+// The counts of each kind: x12 the stack values, x13 the call depth.
+#define ISOLINE_ARM64_COUNTS(If, Form) \
+    If(instruction(form(Mnemonic::Form), { TailValues, TailDepth, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory))
+#define ISOLINE_ARM64_MOVE_VALUES(If, Form) If(instruction(form(Mnemonic::Form), { TailValues, TailValues, EntryCountdownRegister }))
+// A checked frame's, once x12 has the difference: this function's cost given back too (OwnCost: not a Dispatched entry's,
+// whose x15 was the whole), the call back to the depth, and the cost tested against the result in x16.
+#define ISOLINE_ARM64_CHECK_COUNTS(OwnCost)                                                                           \
+    forEach(machine::ExpansionIteration::CostParts),                                                                  \
+        OwnCost(instruction(form(Mnemonic::AddImmediateX), { TailValues, TailValues, PartImmediate, PartShift })),    \
+    endForEach(),                                                                                                     \
+    ISOLINE_ARM64_FUSED_CHECK(instruction(form(Mnemonic::AddImmediateW), { TailDepth, TailDepth, imm(1), imm(0) })),  \
+    ISOLINE_ARM64_FUSED_CHECK(instruction(form(Mnemonic::OrrX), { AddressScratch, Zero, TailValues })),               \
+    forEach(machine::ExpansionIteration::CostParts),                                                                  \
+        ISOLINE_ARM64_FUSED_CHECK(instruction(form(Mnemonic::SubsImmediateX), { AddressScratch, AddressScratch, PartImmediate, PartShift })), \
+        ISOLINE_ARM64_FUSED_CHECK(ISOLINE_ARM64_TO_SLOW(CarryClear)),                                                 \
+    endForEach()
+ISOLINE_ARM64_FRAME_SEQUENCE(ReleasingCounts,
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED, LdpX),
+    ISOLINE_ARM64_MOVE_VALUES(ISOLINE_ARM64_FUSED, AddX),
+    ISOLINE_ARM64_CHECK_COUNTS(ISOLINE_ARM64_FUSED_CHECK),
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED, StpX))
+ISOLINE_ARM64_FRAME_SEQUENCE(ChargingCounts,
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED, LdpX),
+    ISOLINE_ARM64_MOVE_VALUES(ISOLINE_ARM64_FUSED_CHARGE, SubsX),
+    ISOLINE_ARM64_FUSED_CHARGE(ISOLINE_ARM64_TO_SLOW(CarryClear)),
+    ISOLINE_ARM64_MOVE_VALUES(ISOLINE_ARM64_FUSED_CHECK, SubX),
+    ISOLINE_ARM64_CHECK_COUNTS(ISOLINE_ARM64_FUSED_CHECK),
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED, StpX))
+ISOLINE_ARM64_FRAME_SEQUENCE(EqualCounts,
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED_CHECK, LdpX),
+    ISOLINE_ARM64_CHECK_COUNTS(ISOLINE_ARM64_FUSED_CHECK),
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED_CHECK, StpX))
+ISOLINE_ARM64_FRAME_SEQUENCE(DispatchedCounts,
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED, LdpX),
+    ISOLINE_ARM64_MOVE_VALUES(ISOLINE_ARM64_FUSED, AddX),
+    forEach(machine::ExpansionIteration::CostParts),
+        ISOLINE_ARM64_FUSED_CHARGE(instruction(form(Mnemonic::SubsImmediateX), { TailValues, TailValues, PartImmediate, PartShift })),
+        ISOLINE_ARM64_FUSED_CHARGE(ISOLINE_ARM64_TO_SLOW(CarryClear)),
+    endForEach(),
+    ISOLINE_ARM64_FUSED_CHECK(instruction(form(Mnemonic::AddImmediateW), { TailDepth, TailDepth, imm(1), imm(0) })),
+    ISOLINE_ARM64_FUSED_CHECK(instruction(form(Mnemonic::OrrX), { AddressScratch, Zero, TailValues })),
+    forEach(machine::ExpansionIteration::CostParts),
+        ISOLINE_ARM64_FUSED_CHECK(instruction(form(Mnemonic::SubsImmediateX), { AddressScratch, AddressScratch, PartImmediate, PartShift })),
+        ISOLINE_ARM64_FUSED_CHECK(ISOLINE_ARM64_TO_SLOW(CarryClear)),
+    endForEach(),
+    ISOLINE_ARM64_COUNTS(ISOLINE_ARM64_FUSED, StpX))
+#undef ISOLINE_ARM64_CHECK_COUNTS
+#undef ISOLINE_ARM64_MOVE_VALUES
+#undef ISOLINE_ARM64_COUNTS
+#undef ISOLINE_ARM64_TO_SLOW
+#undef ISOLINE_ARM64_FUSED_CHECK
+#undef ISOLINE_ARM64_FUSED_CHARGE
+#undef ISOLINE_ARM64_FUSED
+
+// Every other case (an interrupt pending, the countdown at 0, a borrow), and a function whose entry is not of that shape:
+// the caller's frame given back first, its cost in x14 (this function's, with the difference, or, of a Dispatched entry,
+// x15 itself), then the entry at its poll: D7's exact sequence, so that every trap and every poll's slow path sees what
+// the reference's tail call leaves.
+#define ISOLINE_ARM64_OWN_COST                                                                                        \
+    bind(EntryAlone),                                                                           \
+    instruction(table(TailForm::CostFirst), { TailReleased, TailCostValue, TailCostShift }),                          \
+    forEach(machine::ExpansionIteration::ConstantParts),                                                              \
+        instruction(form(Mnemonic::MovkX), { TailReleased, PartImmediate, PartShift }),                               \
+    endForEach()
+ISOLINE_ARM64_FRAME_SEQUENCE(ReleasingCost,
+    ISOLINE_ARM64_OWN_COST,
+    instruction(form(Mnemonic::AddX), { TailReleased, TailReleased, EntryCountdownRegister }))
+ISOLINE_ARM64_FRAME_SEQUENCE(ChargingCost,
+    ISOLINE_ARM64_OWN_COST,
+    instruction(form(Mnemonic::SubX), { TailReleased, TailReleased, EntryCountdownRegister }))
+ISOLINE_ARM64_FRAME_SEQUENCE(EqualCost, ISOLINE_ARM64_OWN_COST)
+#undef ISOLINE_ARM64_OWN_COST
+ISOLINE_ARM64_FRAME_SEQUENCE(DispatchedCost, bind(EntryAlone))
+#define ISOLINE_ARM64_GIVE_BACK(Cost)                                                                                 \
+    instruction(form(Mnemonic::LdpX), { TailValues, TailDepth, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::AddX), { TailValues, TailValues, Cost }),                                              \
+    instruction(form(Mnemonic::AddImmediateW), { TailDepth, TailDepth, imm(1), imm(0) }),                             \
+    instruction(form(Mnemonic::StpX), { TailValues, TailDepth, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory), \
+    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::PastSigning) })
+ISOLINE_ARM64_FRAME_SEQUENCE(TailEntrySlow, ISOLINE_ARM64_GIVE_BACK(TailReleased))
+ISOLINE_ARM64_FRAME_SEQUENCE(DispatchedSlow, ISOLINE_ARM64_GIVE_BACK(EntryCountdownRegister))
+#undef ISOLINE_ARM64_GIVE_BACK
 
 // Every OS ABI's frame: the prologue (PrologueRecord, the CallTarget hardening, Prologue), what a tail entry repeats of
 // it (NativeCheckAndSaves, Allocation, ContextStore) and the epilogue Pseudo::Return expands to; a tail call's leave is

@@ -74,6 +74,33 @@ namespace frameRows
     /// What follows the entry's charge: the native stack check, the saves, the body, the context slot.
     inline constexpr auto BodyEntrySequence =
         joined(NativeCheckAndSavesSteps, AllocationSteps, ContextStoreSteps);
+
+    // The tail entries: how each kind opens, moves the counts, and gives its caller's frame back.
+    inline constexpr auto ReleasingEntry = joined(TailEntryOpenSteps,
+                                                  TailEntryTestsSteps,
+                                                  ReleasingCountsSteps,
+                                                  TailEntryTakenSteps,
+                                                  ReleasingCostSteps,
+                                                  TailEntrySlowSteps);
+    inline constexpr auto ChargingEntry = joined(TailEntryOpenSteps,
+                                                 TailEntryTestsSteps,
+                                                 ChargingCountsSteps,
+                                                 TailEntryTakenSteps,
+                                                 ChargingCostSteps,
+                                                 TailEntrySlowSteps);
+    inline constexpr auto EqualEntry = joined(TailEntryOpenSteps,
+                                              TailEntryTestsSteps,
+                                              EqualCountsSteps,
+                                              TailEntryTakenSteps,
+                                              EqualCostSteps,
+                                              TailEntrySlowSteps);
+    inline constexpr auto DispatchedEntry = joined(CallTargetSequence,
+                                                   TailEntryFlagSteps,
+                                                   TailEntryTestsSteps,
+                                                   DispatchedCountsSteps,
+                                                   TailEntryTakenSteps,
+                                                   DispatchedCostSteps,
+                                                   DispatchedSlowSteps);
 } // namespace frameRows
 
 /// Every hardening row (FrameRows.def), each site's steps where its facts hold, in HardeningSite order.
@@ -171,6 +198,137 @@ inline constexpr auto FrameRowTable = std::to_array<machine::FrameRow>({
 
 static_assert(machine::isWellFormedFrameTable(FrameRowTable),
               "arm64's frame rows must be one per OS ABI, at its index, each sequence well formed");
+
+/// What a function's entry makes of its tail entries (#541's L5): whether they take the caller's release and
+/// the function's own charge as one, and how that accounts for the frame. The one thing their steps ask of
+/// the function besides its hardening, so that TailEntryTable answers it at build time: four entries are
+/// emitted for every function.
+enum class TailEntryShape : uint8_t
+{
+    Alone, ///< They give the caller's frame back and enter at the poll: no poll, no frame accounted for, a
+           ///< wide cost.
+    FusedCharge, ///< They move the counts by the two costs' difference.
+    FusedCheck,  ///< They give the caller's whole frame back and test that the function's own fits.
+};
+
+/// How many TailEntryShapes there are.
+inline constexpr auto TailEntryShapeCount =
+    std::size_t { std::to_underlying(TailEntryShape::FusedCheck) + 1U };
+
+/// The shape of the tail entries of a function of @p facts.
+[[nodiscard]] constexpr TailEntryShape tailEntryShapeOf(machine::ExpansionFacts facts) noexcept
+{
+    using enum machine::ExpansionFact;
+    if (!facts.containsAll(machine::ExpansionFacts { Charged, AccountsFrame })
+        || facts.contains(LargeFrameCost))
+        return TailEntryShape::Alone;
+    return facts.contains(ChargesFrame) ? TailEntryShape::FusedCharge : TailEntryShape::FusedCheck;
+}
+
+/// One tail entry's steps for one shape: those of its kind (FrameRows.def) that a function of the shape
+/// emits, asking nothing of it but its hardening.
+class TailEntrySteps
+{
+  public:
+    TailEntrySteps() = default;
+
+    /// Those of @p steps that hold in a function of @p shape.
+    constexpr TailEntrySteps(std::span<machine::ExpansionStep const> steps, TailEntryShape shape)
+    {
+        auto const held = heldIn(shape);
+        for (auto const& step: steps)
+        {
+            if (!step.when.intersectedWith(Settled).empty()
+                && !held.containsAll(step.when.intersectedWith(Settled)))
+                continue;
+            if (held.intersects(step.unless))
+                continue;
+            // A loop left without a body goes with it.
+            if (step.kind == machine::ExpansionStepKind::EndForEach
+                && _steps[_count - 1].kind == machine::ExpansionStepKind::ForEach)
+            {
+                --_count;
+                continue;
+            }
+            auto& kept = _steps[_count++];
+            kept = step;
+            kept.when = step.when.without(Settled);
+            kept.unless = step.unless.without(Settled);
+        }
+        machine::measure(std::span { _steps }.first(_count));
+    }
+
+    /// @return The steps.
+    [[nodiscard]] constexpr std::span<machine::ExpansionStep const> used() const noexcept
+    {
+        return std::span { _steps }.first(_count);
+    }
+
+  private:
+    /// The facts a shape settles.
+    static constexpr auto Settled = machine::ExpansionFacts { machine::ExpansionFact::Charged,
+                                                              machine::ExpansionFact::AccountsFrame,
+                                                              machine::ExpansionFact::ChargesFrame,
+                                                              machine::ExpansionFact::ChecksFrame,
+                                                              machine::ExpansionFact::LargeFrameCost };
+
+    /// @return Which of them hold in a function of @p shape; none in one of Alone, whose steps ask for two at
+    /// once.
+    [[nodiscard]] static constexpr machine::ExpansionFacts heldIn(TailEntryShape shape) noexcept
+    {
+        using enum machine::ExpansionFact;
+        switch (shape)
+        {
+            case TailEntryShape::Alone: break;
+            case TailEntryShape::FusedCharge:
+                return machine::ExpansionFacts { Charged, AccountsFrame, ChargesFrame };
+            case TailEntryShape::FusedCheck:
+                return machine::ExpansionFacts { Charged, AccountsFrame, ChecksFrame };
+        }
+        return {};
+    }
+
+    std::array<machine::ExpansionStep, machine::MaxExpansionSteps> _steps {};
+    std::size_t _count = 0;
+};
+
+/// One tail entry of a function: its kind and its steps by the function's shape.
+struct TailEntryRow
+{
+    machine::TailEntryKind kind;                           ///< The kind; equal to its index.
+    std::array<TailEntrySteps, TailEntryShapeCount> steps; ///< Per TailEntryShape.
+};
+
+/// Every tail entry a function has, at its TailEntryKind's index (#541's L5).
+inline constexpr auto TailEntryTable = [] {
+    using enum TailEntryShape;
+    auto const rowOf = [](machine::TailEntryKind kind, std::span<machine::ExpansionStep const> steps) {
+        return TailEntryRow { .kind = kind,
+                              .steps = { TailEntrySteps { steps, Alone },
+                                         TailEntrySteps { steps, FusedCharge },
+                                         TailEntrySteps { steps, FusedCheck } } };
+    };
+    return std::to_array<TailEntryRow>({
+        rowOf(machine::TailEntryKind::Releasing, frameRows::ReleasingEntry),
+        rowOf(machine::TailEntryKind::Charging, frameRows::ChargingEntry),
+        rowOf(machine::TailEntryKind::Equal, frameRows::EqualEntry),
+        rowOf(machine::TailEntryKind::Dispatched, frameRows::DispatchedEntry),
+    });
+}();
+
+static_assert(TailEntryTable.size() == machine::TailEntryKinds
+                  && std::ranges::all_of(std::views::iota(std::size_t { 0 }, TailEntryTable.size()),
+                                         [](std::size_t index) {
+                                             auto const& row = TailEntryTable[index];
+                                             return std::to_underlying(row.kind) == index
+                                                    && std::ranges::all_of(
+                                                        row.steps, [](TailEntrySteps const& steps) {
+                                                            return machine::isWellFormedExpansion(
+                                                                       steps.used())
+                                                                   == machine::ExpansionWellFormedness::Ok;
+                                                        });
+                                         }),
+              "there must be one tail entry per kind, at its index, well formed in every shape");
 
 static_assert(
     machine::isWellFormedExpansion(frameRows::CallTargetSequence) == machine::ExpansionWellFormedness::Ok

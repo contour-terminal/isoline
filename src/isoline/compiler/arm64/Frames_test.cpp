@@ -828,3 +828,30 @@ TEST_CASE("Arm64Frames.tailCallsEmitTheOldBytes")
     }
     checkAgainst(OldTails, "tail ", tailCallTexts());
 }
+
+TEST_CASE("Arm64Frames.tailEntriesAreSteps")
+{
+    // A function's tail entries are a table of steps, one per kind (#541's L5): what a direct b enters opens
+    // with a load, which no indirect branch may enter under BTI, and what a row's br enters with a call
+    // target's hardening. Their bytes are the prologue record's (prologueRowsEmitTheOldBytes's "tails" cases)
+    // and the module records'.
+    STATIC_CHECK(arm64::TailEntryTable.size() == machine::TailEntryKinds);
+    auto const signedAndPadded = arm64::hardeningFactsOf(hardeningCases().back().row);
+    for (auto const& row: arm64::TailEntryTable)
+        for (auto const& steps: row.steps)
+        {
+            INFO(std::to_underlying(row.kind));
+            auto const first = std::ranges::find_if(steps.used(), [&](machine::ExpansionStep const& step) {
+                return step.kind == machine::ExpansionStepKind::Instruction
+                       && step.holdsUnder(signedAndPadded);
+            });
+            REQUIRE(first != steps.used().end());
+            auto const isDispatched = row.kind == machine::TailEntryKind::Dispatched;
+            CHECK(static_cast<arm64::Mnemonic>(first->form)
+                  == (isDispatched ? arm64::Mnemonic::Paciasp : arm64::Mnemonic::LdrX));
+            // Its steps ask nothing of the function but its hardening: the shape settled the rest.
+            for (auto const& step: steps.used())
+                CHECK(arm64::hardeningFactsOf(hardeningCases().back().row)
+                          .containsAll(step.when.unitedWith(step.unless)));
+        }
+}
