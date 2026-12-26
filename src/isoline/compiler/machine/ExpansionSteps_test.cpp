@@ -888,10 +888,10 @@ TEST_CASE("ExpansionSteps.addressesComposeStateFieldsAndFrameValues")
     auto const* stateMemory = std::get_if<machine::MemoryOperand>(&state);
     REQUIRE(stateMemory != nullptr);
     CHECK(stateMemory->base.number == 15U);
-    CHECK(stateMemory->displacement
-          == static_cast<int64_t>(
-              isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
-              + isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::SubjectBits).offset));
+    CHECK(std::cmp_equal(
+        stateMemory->displacement,
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
+            + isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::SubjectBits).offset));
     STATIC_CHECK(machine::stateFieldDisplacement(machine::StateField::StepsLeft)
                  == static_cast<int64_t>(
                      isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StepsLeft).offset));
