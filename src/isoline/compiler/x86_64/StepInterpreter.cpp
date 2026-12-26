@@ -17,6 +17,7 @@
 #include <isoline/Inline.hpp>
 #include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/machine/CompiledSteps.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
@@ -1155,46 +1156,6 @@ namespace
         return operandOf(operand);
     }
 
-    /// @return The body of the ForEach at @p position of @p steps: its steps up to its EndForEach.
-    [[nodiscard]] constexpr std::span<Step const> forEachBodyOf(std::span<Step const> steps,
-                                                                std::size_t position) noexcept
-    {
-        auto const rest = steps.subspan(position + 1);
-        auto const end = std::ranges::find(rest, StepKind::EndForEach, &Step::kind);
-        return rest.first(static_cast<std::size_t>(end - rest.begin()));
-    }
-
-    /// The positions of @p steps that a run reaches itself: each step but those of a ForEach's body and its
-    /// EndForEach, which the ForEach's loop runs. Only the first walkedStepCount() are used.
-    template <std::size_t Count>
-    [[nodiscard]] consteval std::array<std::size_t, Count> walkedSteps(std::span<Step const> steps) noexcept
-    {
-        auto positions = std::array<std::size_t, Count> {};
-        auto count = std::size_t { 0 };
-        auto position = std::size_t { 0 };
-        while (position < steps.size())
-        {
-            positions[count++] = position;
-            position +=
-                steps[position].kind == StepKind::ForEach ? forEachBodyOf(steps, position).size() + 2 : 1;
-        }
-        return positions;
-    }
-
-    /// @return How many positions walkedSteps() finds in @p steps.
-    [[nodiscard]] consteval std::size_t walkedStepCount(std::span<Step const> steps) noexcept
-    {
-        auto count = std::size_t { 0 };
-        auto position = std::size_t { 0 };
-        while (position < steps.size())
-        {
-            ++count;
-            position +=
-                steps[position].kind == StepKind::ForEach ? forEachBodyOf(steps, position).size() + 2 : 1;
-        }
-        return count;
-    }
-
     /// Runs the step at @p Position of @p Steps where it applies under @p facts: a constant of the
     /// instantiation, so that its kind, its facts and its operands fold (#541's stage 7).
     template <auto const& Steps, std::size_t Position>
@@ -1205,7 +1166,7 @@ namespace
             (Current.kind == StepKind::Instruction || Current.kind == StepKind::Pseudo)
             && std::ranges::none_of(std::span(Current.operands).first(Current.count), machine::isSpread);
         if constexpr (Current.kind == StepKind::ForEach)
-            run.loop(Current, forEachBodyOf(std::span<Step const> { Steps }, Position));
+            run.loop(Current, machine::forEachBodyOf(std::span<Step const> { Steps }, Position));
         else if constexpr (!Current.when.empty() || !Current.unless.empty())
         {
             if (!machine::appliesUnder(Current, facts))
@@ -1219,9 +1180,9 @@ namespace
             run.run(Current);
     }
 
-    /// The positions of @p Steps a run reaches itself (walkedSteps()).
+    /// The positions of @p Steps a run reaches itself (machine::walkedSteps()).
     template <auto const& Steps>
-    constexpr auto WalkedStepsOf = walkedSteps<walkedStepCount(Steps)>(Steps);
+    constexpr auto const& WalkedStepsOf = machine::WalkedStepsOf<machine::ArraySteps<Steps>>;
 
     /// Runs the steps of @p Steps at WalkedStepsOf's positions @p Index.
     template <auto const& Steps, std::size_t... Index>

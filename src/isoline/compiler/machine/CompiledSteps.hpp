@@ -21,6 +21,15 @@ concept StepSource = requires {
     { Source::steps() } -> std::convertible_to<std::span<Step const>>;
 };
 
+/// The array @p Steps, of static storage, as a StepSource: a whole variable as the template argument, which
+/// every compiler takes (a target's rowSteps arrays).
+template <auto const& Steps>
+struct ArraySteps
+{
+    /// @return Its steps.
+    [[nodiscard]] static constexpr std::span<Step const> steps() noexcept { return Steps; }
+};
+
 /// @return The body of the ForEach at @p position of @p steps: its steps up to its EndForEach.
 [[nodiscard]] constexpr std::span<Step const> forEachBodyOf(std::span<Step const> steps,
                                                             std::size_t position) noexcept
