@@ -157,6 +157,11 @@ enum class StateField : uint8_t
     /// The exit frame's return address, the word past ExitFramePointer
     /// (ExecutionStateField::ExitReturnAddress: x86-64 stores it alone, #541's L4).
     ExitReturnAddress,
+    // What the unwinder leaves for the frame that catches (ExecutionStateField::Resume, #541's L6).
+    ResumePhysicalFrames, ///< How many native frames it leaves (ResumeTargetField::PhysicalFrames).
+    ResumeStackPointer,   ///< The catching frame's stack pointer (StackPointer).
+    ResumeFramePointer,   ///< Its frame pointer (FramePointer).
+    ResumeLandingPad,     ///< The landing pad it enters (LandingPad).
 };
 
 /// A value an ExpansionStep's operand names.

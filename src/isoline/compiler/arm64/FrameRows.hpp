@@ -75,6 +75,13 @@ namespace frameRows
     inline constexpr auto BodyEntrySequence =
         joined(NativeCheckAndSavesSteps, AllocationSteps, ContextStoreSteps);
 
+    /// What a landing pad opens with: the JumpTarget site's hardening, then the frame's context.
+    inline constexpr auto LandingPadSequence =
+        joined(under(ArmBtiCode, PaddedJumpTargetHardening), ContextReloadSteps);
+    /// The unwound exit, which goes on at a landing pad: its hardening the ResumePop site's.
+    inline constexpr auto ResumeSequence =
+        joined(ResumeTestSteps, under(ArmGcsCode, ShadowStackResumeHardening), ResumeEntrySteps);
+
     // The tail entries: how each kind opens, moves the counts, and gives its caller's frame back.
     inline constexpr auto ReleasingEntry = joined(TailEntryOpenSteps,
                                                   TailEntryTestsSteps,
@@ -333,8 +340,15 @@ static_assert(TailEntryTable.size() == machine::TailEntryKinds
 static_assert(
     machine::isWellFormedExpansion(frameRows::CallTargetSequence) == machine::ExpansionWellFormedness::Ok
         && machine::isWellFormedExpansion(frameRows::AllocationSteps) == machine::ExpansionWellFormedness::Ok
-        && machine::isWellFormedExpansion(frameRows::BuiltFrameSteps) == machine::ExpansionWellFormedness::Ok,
-    "a call target's opening, a stack allocation and a built frame's description must be well formed");
+        && machine::isWellFormedExpansion(frameRows::BuiltFrameSteps) == machine::ExpansionWellFormedness::Ok
+        && machine::isWellFormedExpansion(frameRows::LandingPadSequence)
+               == machine::ExpansionWellFormedness::Ok
+        && machine::isWellFormedExpansion(frameRows::ResumeSequence) == machine::ExpansionWellFormedness::Ok
+        && machine::isWellFormedExpansion(frameRows::PendingExitSteps)
+               == machine::ExpansionWellFormedness::Ok,
+    "a call target's opening, a stack allocation, a built frame's description and an exception's way back "
+    "must be "
+    "well formed");
 
 static_assert(
     [] {

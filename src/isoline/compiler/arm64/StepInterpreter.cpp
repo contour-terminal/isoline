@@ -149,18 +149,19 @@ namespace
         void loop(Step const& step, std::span<Step const> body, machine::Facts facts)
         {
             Require(machine::iteratesOverSpread(step) && step.count == 1); // no arm64 row carries a register
-            auto& elements = elementsOf(machine::spreadRuleOf(step.operands[0]));
+            auto const rule = machine::spreadRuleOf(step.operands[0]);
+            auto& elements = elementsOf(rule);
             for (auto& element: std::span { elements }.subspan(step.operands[0].a))
             {
                 _element = &element;
-                auto const held = facts.unitedWith(factsOf(element));
+                auto const held = facts.unitedWith(factsOf(element, rule));
                 for (auto const& inner: body)
                 {
                     // A temporary of the body is the iteration's own.
                     if (machine::appliesUnder(inner, held))
                         emit(inner);
                 }
-                for (auto const slot: { Slot::General0, Slot::General1, Slot::General2 })
+                for (auto const slot: { Slot::General0, Slot::General1, Slot::General2, Slot::General3 })
                     _bindings.registers.unbind(slot);
             }
             _element = nullptr;
@@ -179,13 +180,16 @@ namespace
             Require(_inputs.call != nullptr); // the selector makes the lists of a row that names them
             if (rule == machine::SpreadRule::Results)
                 return _inputs.call->results;
+            if (rule == machine::SpreadRule::Payload)
+                return _inputs.call->payload;
             Require(rule == machine::SpreadRule::WasmArguments || rule == machine::SpreadRule::StubArguments);
             return _inputs.call->arguments;
         }
 
         /// The iteration facts of @p element: in a register or on the stack, a scalar float's or a v128's,
         /// and how far its slot lies.
-        [[nodiscard]] static machine::Facts factsOf(SpreadElement const& element) noexcept
+        [[nodiscard]] static machine::Facts factsOf(SpreadElement const& element,
+                                                    machine::SpreadRule rule) noexcept
         {
             // An access scales its 12-bit offset by a word's bytes; two adds' immediates reach 24 bits.
             constexpr auto AccessReach = uint32_t { 4095 } * 8;
@@ -197,6 +201,15 @@ namespace
                 facts = facts.with(machine::Fact::IsFloat);
             if (element.type == intermediate::Type::Ref)
                 facts = facts.with(machine::Fact::IsReference);
+            if (rule == machine::SpreadRule::Payload)
+            {
+                // Both words of a cell within 4 KiB of the cells' base, or its address made of a constant.
+                constexpr auto CellReach = uint32_t { 4096 } - static_cast<uint32_t>(CellBytes);
+                if (element.type == intermediate::Type::I32 || element.type == intermediate::Type::F32)
+                    facts = facts.with(machine::Fact::IsNarrow);
+                facts = facts.with(machine::Fact::OnStack);
+                return element.stackOffset > CellReach ? facts.with(machine::Fact::LocationPastReach) : facts;
+            }
             if (element.position)
                 return facts.with(machine::Fact::InRegister);
             facts = facts.with(machine::Fact::OnStack);
@@ -498,7 +511,8 @@ namespace
             {
                 // The iteration's element's slot, from the stack pointer or a base of its own (#541's L4).
                 Require(_element != nullptr);
-                auto const at = static_cast<int64_t>(_element->stackOffset);
+                auto const at =
+                    static_cast<int64_t>(_element->stackOffset) + static_cast<int64_t>(operand.value);
                 if (static_cast<Slot>(operand.a) != Slot::None)
                     return _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use), at);
                 return machine::MemoryOperand { .base = machine::RegisterName::of(
@@ -610,6 +624,18 @@ namespace
             {
                 Require(step.count == 0 && _inputs.providers != nullptr);
                 _inputs.providers->addDiscardedSite();
+                return;
+            }
+            if (derivation == Derivation::StubWord)
+            {
+                Require(step.count == 1 && _inputs.call != nullptr && _inputs.call->arguments.size() == 1);
+                _inputs.call->arguments[0].reg = registerOf(step.operands[0].slot, Role::Use);
+                return;
+            }
+            if (derivation == Derivation::ExceptionEdges)
+            {
+                Require(step.count == 0 && _inputs.providers != nullptr);
+                _inputs.providers->setExceptionEdges();
                 return;
             }
             if (derivation == Derivation::ElementReserved)
@@ -740,6 +766,8 @@ namespace
                 case Derivation::StubResult:
                 case Derivation::CallSite:
                 case Derivation::DiscardedSite:
+                case Derivation::StubWord:
+                case Derivation::ExceptionEdges:
                 case Derivation::PollCallSite: break;
             }
             return std::nullopt;

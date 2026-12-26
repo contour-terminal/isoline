@@ -452,4 +452,8 @@ ISOLINE_ARM64_EXPANSION_ROW(TailCallDispatched, Only,
 #undef ISOLINE_ARM64_TAIL_COST
 #undef ISOLINE_ARM64_IF_GIVES_BACK
 
+// A throw's end (its stub's status, in x0; #541's L6): never StubSucceeded, so on to the unwound exit (ResumeSequence).
+ISOLINE_ARM64_EXPANSION_ROW(ThrowExit, Only,
+    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::UnwoundExit) }))
+
 // clang-format on

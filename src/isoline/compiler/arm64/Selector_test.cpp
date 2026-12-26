@@ -513,9 +513,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return names;
         }
         case EmitterKind::Shuffle: return {};
-        case EmitterKind::CaughtValue: return { { "LdrX" } };
-        case EmitterKind::Throw:
-        case EmitterKind::ThrowReference: return { { "CallStub" }, { "ThrowExit" } };
         default: return { { form } };
     }
 }
@@ -527,9 +524,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::CaughtValue:
-        case EmitterKind::Throw:
-        case EmitterKind::ThrowReference:
         case EmitterKind::Shuffle: return emitters::special(emitter.kind);
         case EmitterKind::Steps:
             if (emitter.forms != isoline::compiler::arm64::FormTable::None)

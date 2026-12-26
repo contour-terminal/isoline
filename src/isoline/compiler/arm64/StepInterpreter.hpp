@@ -65,6 +65,10 @@ class StepProviders
     /// Records the instruction just emitted, a dispatched tail call, as a Discarded safepoint where the
     /// module's calls are sites (Derivation::DiscardedSite, #541's L5).
     virtual void addDiscardedSite() = 0;
+
+    /// Makes the block's successors the landing pads of the instruction, a throw (Derivation::ExceptionEdges,
+    /// #541's L6).
+    virtual void setExceptionEdges() = 0;
 };
 
 /// One argument or result of a call or a return (#541's L4): its register and where its convention passes it.
@@ -87,7 +91,11 @@ struct CallSpreads
 {
     std::pmr::vector<SpreadElement> arguments; ///< Its arguments, in order.
     std::pmr::vector<SpreadElement> results;   ///< Its results, in order.
-    std::size_t argumentPositions = 0;         ///< How many argument registers its layout has positions of.
+    /// The values an exception carries (SpreadRule::Payload, #541's L6), each `stackOffset` its cell's offset
+    /// in the host scratch: what a throw stores, or the one its landing pad reads, whose register a step
+    /// defines.
+    std::pmr::vector<SpreadElement> payload {};
+    std::size_t argumentPositions = 0; ///< How many argument registers its layout has positions of.
     /// Whether the result area's pointer has a position after them: `resultArea`, or an immediate 0 without
     /// one.
     bool hasPointerPosition = false;

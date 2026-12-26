@@ -2116,6 +2116,76 @@ ISOLINE_ARM64_STEP_ROW(CallStub,
     bind({ def(Result), use(General3) }).when(HasResult),
     resultInNoRegister().unless(HasResult))
 
+// An exception's payload goes through the host scratch's cells (P5b Decision D15; #541's L6), 16 bytes each: a cell
+// within an access's reach from their base (General4), else, General1, from its own address. A throw of no value loads no
+// base (HasPayload).
+#define ISOLINE_ARM64_CELL_ADDRESS                                                                                    \
+    pseudo(Pseudo::MoveConstant, { def(General0), locationOf(), imm(X64) }).when(LocationPastReach),                  \
+    instruction(AddX, { def(General1), use(General4), use(General0) }).when(HasPayload, LocationPastReach)
+// The form @p Form of @p Operand at the cell, under each of its two addresses.
+#define ISOLINE_ARM64_AT_CELL(Form, Operand, Past, ...)                                                               \
+    instruction(Form, { Operand, memoryAtLocation(General4, Past) }).__VA_ARGS__.when(HasPayload).unless(LocationPastReach),           \
+    instruction(Form, { Operand, memoryAtOffset(General1, Past) }).__VA_ARGS__.when(HasPayload, LocationPastReach)
+// A throw's end: its stub called with the execution state, the instance context and its one word, its exception edges
+// the block's successors, and its status, never StubSucceeded, to the unwound exit (Pseudo::ThrowExit).
+#define ISOLINE_ARM64_THROW(Stub, Word)                                                                               \
+    derive(Derivation::StubWord, { use(Word) }),                                                                      \
+    pseudo(Pseudo::CallStub, { imm(static_cast<int64_t>(std::to_underlying(Stub))), use(General5), use(General6),     \
+                               machine::spread(machine::SpreadRule::StubArguments),                                   \
+                               clobber(machine::Convention::Aapcs64), machine::spread(machine::SpreadRule::Results) }), \
+    derive(Derivation::CallSite, {}),                                                                                \
+    derive(Derivation::StubResult, { def(General7), def(General8) }),                                                 \
+    derive(Derivation::ExceptionEdges, {}),                                                                          \
+    pseudo(Pseudo::ThrowExit, { use(General7) })
+
+// throw [tag]: each value to its cell, a Ref's kinds and address its two words, any other's bits over a cell of zeros,
+// then the Throw stub of its tag.
+ISOLINE_ARM64_STEP_ROW(Throw,
+    instruction(OrrX, { def(General5), use(Zero), physicalUse(ExecutionStateRegister) }),
+    instruction(OrrX, { def(General6), use(Zero), physicalUse(InstanceContextRegister) }),
+    instruction(LdrX, { def(General4), stateAt(ExecutionStateField::HostScratch) }).when(HasPayload),
+    forEachOf(machine::SpreadRule::Payload),
+    ISOLINE_ARM64_CELL_ADDRESS,
+    instruction(UbfmX, { def(General2), machine::iterationOperand(), imm(0), imm(15) }).when(IsReference),
+    ISOLINE_ARM64_AT_CELL(StrX, use(General2), 0, when(IsReference)),
+    instruction(UbfmX, { def(General3), machine::iterationOperand(), imm(intermediate::RefWordAddressShift), imm(63) }).when(IsReference),
+    ISOLINE_ARM64_AT_CELL(StrX, use(General3), 8, when(IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrX, use(Zero), 0, unless(IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrX, use(Zero), 8, unless(IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrW, machine::iterationOperand(), 0, when(IsNarrow).unless(IsFloat, IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrX, machine::iterationOperand(), 0, unless(IsNarrow, IsFloat, IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrS, machine::iterationOperand(), 0, when(IsNarrow, IsFloat).unless(IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrD, machine::iterationOperand(), 0, when(IsFloat).unless(IsNarrow, IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(StrQ, machine::iterationOperand(), 0, when(IsVector).unless(IsReference)),
+    endForEach(),
+    pseudo(Pseudo::MoveConstant, { def(General0), immediateOf(0), imm(X64) }),
+    ISOLINE_ARM64_THROW(RuntimeStub::Throw, General0))
+
+// throw_ref of an exnref (operand 0), whose null the stub refuses.
+ISOLINE_ARM64_STEP_ROW(ThrowReference,
+    instruction(OrrX, { def(General5), use(Zero), physicalUse(ExecutionStateRegister) }),
+    instruction(OrrX, { def(General6), use(Zero), physicalUse(InstanceContextRegister) }),
+    ISOLINE_ARM64_THROW(RuntimeStub::ThrowReference, Operand0))
+#undef ISOLINE_ARM64_THROW
+
+// caught_value [cell, type]: a value of the exception a landing pad caught, from its cell.
+ISOLINE_ARM64_STEP_ROW(CaughtValue,
+    instruction(LdrX, { def(General4), stateAt(ExecutionStateField::HostScratch) }),
+    forEachOf(machine::SpreadRule::Payload),
+    ISOLINE_ARM64_CELL_ADDRESS,
+    derive(Derivation::ElementReserved, {}).when(IsReference),
+    ISOLINE_ARM64_AT_CELL(LdrH, def(General2), 0, when(IsReference)),
+    ISOLINE_ARM64_AT_CELL(LdrW, def(General3), 8, when(IsReference)),
+    instruction(OrrShiftedX, { machine::iterationOperand(machine::Role::Def), use(General2), use(General3), imm(0), imm(intermediate::RefWordAddressShift) }).when(HasPayload, IsReference),
+    ISOLINE_ARM64_AT_CELL(LdrW, machine::iterationOperand(machine::Role::Def), 0, when(IsNarrow).unless(IsFloat, IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(LdrX, machine::iterationOperand(machine::Role::Def), 0, unless(IsNarrow, IsFloat, IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(LdrS, machine::iterationOperand(machine::Role::Def), 0, when(IsNarrow, IsFloat).unless(IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(LdrD, machine::iterationOperand(machine::Role::Def), 0, when(IsFloat).unless(IsNarrow, IsVector, IsReference)),
+    ISOLINE_ARM64_AT_CELL(LdrQ, machine::iterationOperand(machine::Role::Def), 0, when(IsVector).unless(IsReference)),
+    endForEach())
+#undef ISOLINE_ARM64_AT_CELL
+#undef ISOLINE_ARM64_CELL_ADDRESS
+
 // return: each result to its register's position of Pseudo::Return, or, in memory, to the caller's area at its offset,
 // and the block without a successor.
 ISOLINE_ARM64_STEP_ROW(Return,

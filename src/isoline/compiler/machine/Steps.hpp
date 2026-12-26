@@ -256,10 +256,12 @@ enum class Fact : uint8_t
     /// The live step countdown a tail call hands its callee's tail entry, with the release it leaves to it,
     /// is in the execution state alone: it is loaded first (#541's L5).
     CountdownStored,
+    // An exception's payload (#541's L6).
+    HasPayload, ///< The instruction throws values: they go through the host scratch's cells.
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::CountdownStored;
+inline constexpr auto LastFact = Fact::HasPayload;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -759,10 +761,13 @@ enum class SpreadRule : uint8_t
     /// or that it leaves none, the callee's cost where the call names its callee, and the live step
     /// countdown, 0 where it leaves none.
     TailRelease,
+    /// The values an exception carries, each at its cell of the host scratch (#541's L6): what a throw stores
+    /// there, or the one a handler reads.
+    Payload,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::TailRelease;
+inline constexpr auto LastSpreadRule = SpreadRule::Payload;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };

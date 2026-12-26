@@ -139,6 +139,8 @@ class GivenProviders final: public arm64::StepProviders
 
     void addDiscardedSite() override { FAIL("no memory row calls"); }
 
+    void setExceptionEdges() override { FAIL("no memory row throws"); }
+
     /// The heap the given base and bound are of.
     arm64::HeapRegisters heap {};
     /// The block's check of an array the given length and relative offset are of.

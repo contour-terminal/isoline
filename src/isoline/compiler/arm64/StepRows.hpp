@@ -709,7 +709,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::PassesResultArea,
                                                        machine::Fact::ResultAreaPastReach,
                                                        machine::Fact::ResultAreaPastAddress,
-                                                       machine::Fact::CountdownStored };
+                                                       machine::Fact::CountdownStored,
+                                                       machine::Fact::HasPayload };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -1092,13 +1093,15 @@ namespace stepRows
     }
 
     /// The memory operand at the iteration's element's stack offset from @p base, or from the stack pointer
-    /// for Slot::None (#541's L4).
-    constexpr machine::StepOperand memoryAtLocation(machine::Slot base = machine::Slot::None) noexcept
+    /// for Slot::None (#541's L4), @p past bytes on.
+    constexpr machine::StepOperand memoryAtLocation(machine::Slot base = machine::Slot::None,
+                                                    int32_t past = 0) noexcept
     {
         return { .slot = machine::Slot::Memory,
                  .role = machine::Role::Value,
                  .a = std::to_underlying(base),
-                 .b = std::to_underlying(machine::Slot::IterationLocation) };
+                 .b = std::to_underlying(machine::Slot::IterationLocation),
+                 .value = past };
     }
 
     /// A ForEach over the elements of @p rule, up to the next endForEach() (machine::forEachOperand()).
@@ -1501,6 +1504,9 @@ inline constexpr auto ResultlessStepRows = std::to_array<StepRowId>({
     StepRowId::TailCall,
     StepRowId::TailCallImport,
     StepRowId::TailCallThroughRow,
+    StepRowId::Throw,
+    StepRowId::ThrowReference,
+    StepRowId::CaughtValue,
 });
 
 /// The most steps one arm64 row has: machine::MaxSteps, which a cast's (TestCast) and array.copy's inline
@@ -1587,9 +1593,10 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
             row.inputs =
                 std::max(row.inputs, namesSource ? SelectorInputs::HeapAndSource : SelectorInputs::Heap);
         }
-        // A Derive step reads its operand's value through its provider, not its register; SameAs and
-        // TrapsStore read its register.
+        // A Derive step reads its operand's value through its provider, not its register; SameAs, StubWord
+        // and TrapsStore read its register.
         if (step.kind == machine::StepKind::Derive && step.derive != std::to_underlying(Derivation::SameAs)
+            && step.derive != std::to_underlying(Derivation::StubWord)
             && step.derive != std::to_underlying(Derivation::TrapsStore))
             continue;
         for (auto const& operand: std::span { step.operands }.first(step.count))

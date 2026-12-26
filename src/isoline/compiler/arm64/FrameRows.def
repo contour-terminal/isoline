@@ -199,6 +199,31 @@ ISOLINE_ARM64_FRAME_SEQUENCE(BuiltFrame,
     record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) }),
     when(AllocatesBody, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::AllocateStack), imm(0), AllocatedBytes })))
 
+// An exception's way back into a frame that catches it (P5b Decision D15; #541's L6).
+//
+// ContextReload is what a landing pad does after its hardening (LandingPad), before the edge's moves and anything that
+// reads the context: this frame's own InstanceContext from its slot, which a function with handlers keeps. The frame and
+// stack pointers are this frame's; no other register is.
+ISOLINE_ARM64_FRAME_SEQUENCE(ContextReload,
+    instruction(form(Mnemonic::LdrX), { ContextRegister, ContextSlotAddress }, ExpansionAccess::Memory))
+// The unwound exit, a stub's status in w0 other than StubSucceeded: Resume to the landing pad the unwinder chose, anything
+// else to the pending exit. The shadow stack pops exactly the native frames left (x17 their count, ResumePop's hardening,
+// between the two sequences), then sp and x29 are the catching frame's and br x17 enters its pad (BTYPE 01, which bti j
+// accepts). x28 is the store's in every frame.
+ISOLINE_ARM64_FRAME_SEQUENCE(ResumeTest,
+    instruction(form(Mnemonic::SubsImmediateW), { Zero, general(GeneralRegister::X0), imm(static_cast<int32_t>(StubResumed)), imm(0) }),
+    branchToFunction(form(Mnemonic::BCond), { conditionOf(ConditionCode::NotEqual), functionLabel(FunctionLabel::PendingExit) }),
+    instruction(form(Mnemonic::LdrW), { CountScratch, stateAddress(StateField::ResumePhysicalFrames) }, ExpansionAccess::Memory))
+ISOLINE_ARM64_FRAME_SEQUENCE(ResumeEntry,
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::ResumeStackPointer) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::AddImmediateX), { StackRegister, AddressScratch, imm(0), imm(0) }),
+    instruction(form(Mnemonic::LdrX), { FrameRegister, stateAddress(StateField::ResumeFramePointer) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrX), { CountScratch, stateAddress(StateField::ResumeLandingPad) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Br), { CountScratch }))
+// The pending exit: what a failed stub's status and an exception no frame here catches leave the module by.
+ISOLINE_ARM64_FRAME_SEQUENCE(PendingExit,
+    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrapExit) }))
+
 // Where a tail call enters whose frame's release was left to it (P5b Decision D7; #541's L5): one entry per
 // machine::TailEntryKind, which the caller chose by the two frames' costs (TailEntryTable), its caller's frame still
 // charged, x30 its caller's caller's, x15 the difference of the costs (Dispatched: the caller's cost itself; Equal: not
