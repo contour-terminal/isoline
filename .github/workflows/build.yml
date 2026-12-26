@@ -218,7 +218,22 @@ jobs:
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
+      - name: Swap for the heaviest units
+        # As the GCC build's (linux-gcc-build): on a hosted runner this build too was ended by the runner's shutdown
+        # signal (exit 143), some 35 minutes in (runs 51827086327 and 51854246430 of master). Our runners need none.
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          sudo fallocate -l 8G /mnt/isoline.swap
+          sudo chmod 600 /mnt/isoline.swap
+          sudo mkswap /mnt/isoline.swap
+          sudo swapon /mnt/isoline.swap
+          free -h
       - name: Build
+        # Its own limit, below the job's: a build that reaches it fails, and the job still has the time to save the
+        # compile cache, so the next build starts from what this one compiled. At the job's limit the job is cancelled
+        # instead: from 2026-12-23 to 26 no build of master saved its store, and three ended at 120 minutes. The
+        # 20 minutes left cover what comes before (about 2) and after (the tree's upload about 8, the store's 1).
+        timeout-minutes: 100
         run: cmake --build --preset clang-asan
       # The stack constants' measurements (F7: EntryOverheadBytes, the stub budget, NestedInvocationBytes),
       # printed: ctest shows a passing case's output to no one, and the reports read them per architecture.
@@ -251,7 +266,9 @@ jobs:
           name: build-tree-${{ matrix.build }}
           path: out/clang-asan
       - name: Report and save the compile cache
-        if: ${{ !cancelled() }}
+        # Cancelled too, by a newer push most often: GitHub gives the steps of a cancelled job that still run five
+        # minutes, and the save takes one at most.
+        if: always()
         uses: ./.github/actions/pace
         with:
           step: finish
