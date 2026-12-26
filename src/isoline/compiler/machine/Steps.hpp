@@ -526,6 +526,7 @@ enum class Slot : uint8_t
     General35, ///< A general-purpose temporary.
     General36, ///< A general-purpose temporary.
     General37, ///< A general-purpose temporary.
+    General38, ///< A general-purpose temporary (#541's L0: arm64's array.copy).
     None,      ///< No value: an unused operand, or a Memory operand without an index.
 };
 
@@ -630,6 +631,7 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::General35, .kind = SlotKind::General },
     { .slot = Slot::General36, .kind = SlotKind::General },
     { .slot = Slot::General37, .kind = SlotKind::General },
+    { .slot = Slot::General38, .kind = SlotKind::General },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 

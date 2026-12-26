@@ -29,6 +29,7 @@
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/machine/StubCalls.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/RawValue.hpp>
@@ -360,11 +361,43 @@ enum class SelectedValue : uint8_t
     PointerBias,   ///< The bias its pointer's check added: at least the access's width; 0 for an
                    ///< InBoundsAddress.
     GuardedOffset, ///< The offset of the guard-page address its operand 0 is (OperandGuarded).
+    // Of the type section (#541's L0), each where its row reads it (StepRow::selected).
+    /// The kinds a cast to the abstract heap of immediate 0 passes (kindsAcceptedBy(), immediate 2 its
+    /// nullability): bit k for runtime::RefKind k.
+    KindsAccepted,
+    SupertypeDepth, ///< The supertype depth of the type immediate 1 names (supertypeDepthOf()).
+    ElementShift,   ///< log2 of the bytes of an element of the array type immediate 0 names.
+    ScaledRotation, ///< (64 − ElementShift) mod 64: ubfm's rotation of a count shifted to its bytes.
+    ScaledTopBit,   ///< 63 − ElementShift: that ubfm's top bit.
+    /// The elements of one granule of the bulk poll (runtime::BulkPollBytes) less 1: the most a count less 1
+    /// may be for an inline copy.
+    GranuleElementsLessOne,
 };
 
 /// How many SelectedValues there are.
 inline constexpr auto SelectedValueCount =
-    std::size_t { std::to_underlying(SelectedValue::GuardedOffset) + 1U };
+    std::size_t { std::to_underlying(SelectedValue::GranuleElementsLessOne) + 1U };
+
+static_assert(SelectedValueCount <= 16, "StepRow::selected holds one bit per SelectedValue");
+
+/// The SelectedValues the selector computes of the type section where a row reads them (StepRow::selected):
+/// those after GuardedOffset, which an access's address facts give (AddressFacts).
+inline constexpr auto TypeSectionSelectedValues = std::to_array<SelectedValue>({
+    SelectedValue::KindsAccepted,
+    SelectedValue::SupertypeDepth,
+    SelectedValue::ElementShift,
+    SelectedValue::ScaledRotation,
+    SelectedValue::ScaledTopBit,
+    SelectedValue::GranuleElementsLessOne,
+});
+
+/// The bits of TypeSectionSelectedValues in StepRow::selected: a row that reads none skips them.
+inline constexpr auto TypeSectionSelectedMask = [] {
+    auto mask = uint16_t { 0 };
+    for (auto const value: TypeSectionSelectedValues)
+        mask |= static_cast<uint16_t>(1U << std::to_underlying(value));
+    return mask;
+}();
 
 /// A Memory operand that is a fault site (stepRows::faultSiteAt()): set in its `value`, the access may fault
 /// in the guard pages, and names the memory of the instruction's immediate 0 (its ImmediateField::Memory) and
@@ -647,7 +680,10 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::WideningKnown,
                                                        machine::Fact::ArrayChecked,
                                                        machine::Fact::ArrayLengthRead,
-                                                       machine::Fact::ArrayReachGrows };
+                                                       machine::Fact::ArrayReachGrows,
+                                                       machine::Fact::CastToConcreteType,
+                                                       machine::Fact::CastToFunction,
+                                                       machine::Fact::CastAcceptsNull };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -910,6 +946,55 @@ namespace stepRows
         uint64_t { std::to_underlying(runtime::RefKind::Func) }
         | (uint64_t { std::to_underlying(binary::AbstractHeapType::Func) } << runtime::RefWordHeapKindShift));
 
+    // A cast's and array.copy's (#541's L0).
+    /// Where the GC heap's view holds its zero word, which a cast reads for a referent of no TypeId: an add
+    /// immediate.
+    inline constexpr auto GcHeapViewZero = static_cast<int32_t>(layoutOf(GcHeapViewField::Zero).offset);
+    /// Where it holds the supertype displays (runtime::DisplayEntry, one per TypeId).
+    inline constexpr auto GcHeapViewDisplays =
+        static_cast<int32_t>(layoutOf(GcHeapViewField::Displays).offset);
+    /// Where a display entry holds its depth.
+    inline constexpr auto DisplayDepth = static_cast<int32_t>(layoutOf(DisplayEntryField::Depth).offset);
+    /// Where it holds its ancestors' TypeIds.
+    inline constexpr auto DisplayAncestors =
+        static_cast<int32_t>(layoutOf(DisplayEntryField::Ancestors).offset);
+    /// A TypeId shifted to its display entry's offset: log2 of sizeof(runtime::DisplayEntry).
+    inline constexpr auto DisplayEntryShift =
+        static_cast<int64_t>(std::countr_zero(sizeof(runtime::DisplayEntry)));
+    /// A TypeId's bytes: the scale of an ancestor's index.
+    inline constexpr auto TypeIdBytes = static_cast<uint8_t>(sizeof(runtime::TypeId));
+    /// A struct Ref's kind byte (runtime::RefKind::Struct), an array's the next.
+    inline constexpr auto StructKind = static_cast<int64_t>(std::to_underlying(runtime::RefKind::Struct));
+    /// An object's header end past its offset: the reach a cast checks.
+    inline constexpr auto ObjectHeaderEnd = static_cast<int64_t>(garbagecollection::ObjectHeaderBytes);
+    /// An array's header end past its offset: where its element 0 lies.
+    inline constexpr auto ArrayHeaderEnd = static_cast<int64_t>(garbagecollection::ArrayHeaderBytes);
+    static_assert(GcHeapViewZero < 4096 && ObjectHeaderEnd < 4096 && ArrayHeaderEnd < 4096
+                      && DispatchTypeIdOffset < 4096,
+                  "a cast's and array.copy's constant offsets are add immediates");
+    static_assert(std::to_underlying(runtime::RefKind::Array)
+                      == std::to_underlying(runtime::RefKind::Struct) + 1,
+                  "an object's kinds are adjacent: one unsigned compare tells them");
+    inline constexpr auto General20 = machine::Slot::General20; ///< A General temporary.
+    inline constexpr auto General21 = machine::Slot::General21; ///< A General temporary.
+    inline constexpr auto General22 = machine::Slot::General22; ///< A General temporary.
+    inline constexpr auto General23 = machine::Slot::General23; ///< A General temporary.
+    inline constexpr auto General24 = machine::Slot::General24; ///< A General temporary.
+    inline constexpr auto General25 = machine::Slot::General25; ///< A General temporary.
+    inline constexpr auto General26 = machine::Slot::General26; ///< A General temporary.
+    inline constexpr auto General27 = machine::Slot::General27; ///< A General temporary.
+    inline constexpr auto General28 = machine::Slot::General28; ///< A General temporary.
+    inline constexpr auto General29 = machine::Slot::General29; ///< A General temporary.
+    inline constexpr auto General30 = machine::Slot::General30; ///< A General temporary.
+    inline constexpr auto General31 = machine::Slot::General31; ///< A General temporary.
+    inline constexpr auto General32 = machine::Slot::General32; ///< A General temporary.
+    inline constexpr auto General33 = machine::Slot::General33; ///< A General temporary.
+    inline constexpr auto General34 = machine::Slot::General34; ///< A General temporary.
+    inline constexpr auto General35 = machine::Slot::General35; ///< A General temporary.
+    inline constexpr auto General36 = machine::Slot::General36; ///< A General temporary.
+    inline constexpr auto General37 = machine::Slot::General37; ///< A General temporary.
+    inline constexpr auto General38 = machine::Slot::General38; ///< A General temporary.
+
     // The widths a pseudo-instruction's width operand names.
     inline constexpr auto W32 = static_cast<int64_t>(std::to_underlying(OperandWidth::W32)); ///< 32 bits.
     inline constexpr auto X64 = static_cast<int64_t>(std::to_underlying(OperandWidth::X64)); ///< 64 bits.
@@ -1074,6 +1159,17 @@ namespace stepRows
                  .b = std::to_underlying(index) };
     }
 
+    /// The memory operand [@p base, @p index, lsl #log2(@p scale)]: an index of @p scale bytes an element
+    /// (IndexScale, #541's L0), the bits of `value` an index's operand has no displacement in.
+    constexpr machine::StepOperand indexedAt(machine::Slot base, machine::Slot index, uint8_t scale) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(index),
+                 .value = scale };
+    }
+
     /// The instance context's @p field: [x27, #offset] (PinnedContextMemory).
     constexpr machine::StepOperand contextAt(InstanceContextField field) noexcept
     {
@@ -1235,6 +1331,23 @@ namespace stepRows
         return derive(Derivation::Reserved, { imm(std::to_underlying(slot)) });
     }
 
+    /// The register of the instruction's operand @p position into @p slot, made where the selector has not
+    /// made it yet (Derivation::OperandRegister): an operand past the four operand slots, read where the C++
+    /// a row replaced read it (#541's L0).
+    constexpr RowStep operandRegister(machine::Slot slot, uint8_t position) noexcept
+    {
+        return derive(Derivation::OperandRegister, { def(slot), imm(position) });
+    }
+
+    /// A call of runtime stub @p stub with @p words, each a register it reads, its value into @p result
+    /// unless that is Slot::None (machine::stubCallStep(), #541's E16).
+    constexpr RowStep stubCall(RuntimeStub stub,
+                               std::initializer_list<machine::StepOperand> words,
+                               machine::Slot result = machine::Slot::None) noexcept
+    {
+        return RowStep { machine::stubCallStep(stub, words, result) };
+    }
+
     /// A constant into a register the register allocator may materialize again: def(slot), its value, its
     /// width (W32 or X64), as Pseudo::MoveConstant.
     constexpr RowStep constant(std::initializer_list<machine::StepOperand> operands) noexcept
@@ -1254,15 +1367,22 @@ enum class StepRowId : uint16_t
 static_assert(MnemonicCount < machine::RowFormFirstValue && PseudoCount < machine::RowFormFirstValue,
               "a Mnemonic or Pseudo must not take the values that name a selection row's forms");
 
-/// The most steps one arm64 row has: checkMemory's, by its forms.
-inline constexpr auto MaxRowSteps = std::size_t { 32 };
+/// The most steps one arm64 row has: machine::MaxSteps, which a cast's (TestCast) and array.copy's inline
+/// path reach (#541's L0).
+inline constexpr auto MaxRowSteps = machine::MaxSteps;
 
 /// What the selector passes a row besides the instruction's operands, immediates and constants.
 enum class SelectorInputs : uint8_t
 {
     None, ///< Nothing.
     Heap, ///< The GC heap of the heapBase its operand 0 is, and the block's check of its object.
+    /// Those, and the block's check of the array of its operand 3 (array.copy's source, #541's L0).
+    HeapAndSource,
 };
+
+/// The operand whose array a Derive step of Derivation::CheckedObject or ArrayLength names by an Immediate
+/// last (array.copy's source, StepInputs::sourceChecked), and the SourceArrayCheck row checks (#541's L0).
+inline constexpr auto SourceArrayOperand = uint8_t { 3 };
 
 /// One row of StepRows.def.
 struct StepRow
@@ -1280,9 +1400,13 @@ struct StepRow
     /// Single where it is one plain instruction, which the selector emits without the step loop's inputs.
     machine::StepRowShape shape = machine::StepRowShape::Steps;
     /// Heap where a step derives the GC heap's registers or the block's check of an object
-    /// (Derivation::HeapOf, CheckedObject), which the selector passes (StepInputs::heap, checked); else None.
+    /// (Derivation::HeapOf, CheckedObject), which the selector passes (StepInputs::heap, checked);
+    /// HeapAndSource where one names operand 3's array too (StepInputs::sourceChecked); else None.
     SelectorInputs inputs = SelectorInputs::None;
     bool namesEdges = false; ///< machine::namesEdges() of its steps: the selector makes the edges (#541).
+    /// Bit k for each SelectedValue k a step reads (an InstructionImmediate of ImmediateSource::Selected):
+    /// the selector computes those of TypeSectionSelectedValues only for a row that reads them (#541's L0).
+    uint16_t selected = 0;
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -1311,13 +1435,22 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     {
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
         if (step.kind == machine::StepKind::Derive && std::ranges::contains(HeapDerivations, step.derive))
-            row.inputs = SelectorInputs::Heap;
+        {
+            auto const& last = step.operands[step.count - 1U];
+            auto const namesSource =
+                last.slot == machine::Slot::Immediate && last.value == SourceArrayOperand;
+            row.inputs =
+                std::max(row.inputs, namesSource ? SelectorInputs::HeapAndSource : SelectorInputs::Heap);
+        }
         // A Derive step reads its operand's value through its provider, not its register; SameAs reads its
         // register.
         if (step.kind == machine::StepKind::Derive && step.derive != std::to_underlying(Derivation::SameAs))
             continue;
         for (auto const& operand: std::span { step.operands }.first(step.count))
         {
+            if (operand.slot == machine::Slot::InstructionImmediate
+                && operand.value == std::to_underlying(ImmediateSource::Selected))
+                row.selected |= static_cast<uint16_t>(1U << operand.a);
             if (operand.slot == machine::Slot::Condition
                 && operand.a != std::to_underlying(ConditionSource::AsWritten))
                 row.conditions = ConditionSource::Folded;
@@ -1467,8 +1600,8 @@ inline constexpr auto StepRowTable = [] {
                                });
 }
 
-/// About the work stepRowsAreWellFormed() takes on @p row, in units of a step checked under one combination of
-/// facts: its steps under each combination of the facts it names (2^k of k facts), its steps' operands and
+/// About the work stepRowsAreWellFormed() takes on @p row, in units of a step checked under one combination
+/// of facts: its steps under each combination of the facts it names (2^k of k facts), its steps' operands and
 /// loops checked once (about 40 units a step), and the row's own (about 100).
 [[nodiscard]] constexpr std::size_t checkWorkOf(StepRow const& row) noexcept
 {

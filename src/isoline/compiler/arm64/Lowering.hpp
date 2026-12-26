@@ -1158,7 +1158,7 @@ struct CheckedObject
     uint64_t reach = 0;                   ///< The bytes past the object's start checked so far.
     /// The object's first byte off heapBase (objectPointer()), once a struct access formed it.
     std::optional<machine::VirtualRegister> pointer;
-    /// An array's length, once an access loaded it (checkedArrayLength()): an array's length never changes.
+    /// An array's length, once an access loaded it (the ArrayCheck rows): an array's length never changes.
     std::optional<machine::VirtualRegister> length;
 };
 
@@ -1195,87 +1195,6 @@ void extendObjectReach(Writer const& writer,
 [[nodiscard]] machine::VirtualRegister objectPointer(Writer const& writer,
                                                      machine::VirtualRegister base,
                                                      machine::VirtualRegister offset);
-
-/// An array's length (arrayLength): its header checked against the heap's bound (extendObjectReach() of
-/// @p array to the header), then its u32 length, loaded once per checked array (CheckedObject::length).
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers.
-/// @param array The array, as checkObject() checked it for any reach; its reach covers the header after.
-/// @return The length, an I32.
-[[nodiscard]] machine::VirtualRegister checkedArrayLength(Writer const& writer,
-                                                          HeapRegisters const& heap,
-                                                          CheckedObject& array);
-
-/// copyArrayInline's operands (P20b).
-struct ArrayCopyCheck
-{
-    HeapRegisters heap {};                         ///< The heap's registers.
-    CheckedObject const* destination {};           ///< The destination array, its length loaded.
-    CheckedObject const* source {};                ///< The source array, its length loaded.
-    machine::VirtualRegister destinationOffset {}; ///< The destination's first element, an I32.
-    machine::VirtualRegister sourceOffset {};      ///< The source's first element, an I32.
-    machine::VirtualRegister count {};             ///< The elements copied, an I32.
-    uint64_t elementBytes = 0;                     ///< An element's size: 1, 2, 4, 8 or 16.
-};
-
-/// What copyArrayInline's checks leave for its copy.
-struct ArrayCopyPlan
-{
-    machine::VirtualRegister copied {};      ///< 1 where the checks passed and the step was charged, else 0.
-    machine::VirtualRegister destination {}; ///< The heap offset of the destination's first byte copied.
-    machine::VirtualRegister source {};      ///< The heap offset of the source's first byte copied.
-    machine::VirtualRegister bytes {};       ///< The bytes copied: 0 where the checks failed.
-};
-
-/// copyArrayInline's checks, without a branch: each array whole against the heap's bound (D12, a trap), then
-/// both ranges within their lengths, 1 to one granule of elements, a step in the stored countdown and no
-/// interrupt flagged; where all hold, the step is charged to the stored countdown. The bytes are 0 where they
-/// do not, so that the copy the caller then calls copies nothing.
-/// @param writer Where the instructions go.
-/// @param check The copy.
-/// @return Its outcome and its copy's operands.
-[[nodiscard]] ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check);
-
-/// What a defined-type cast reads its referent's TypeId from (D11).
-enum class CastReferent : uint8_t
-{
-    Object,   ///< A struct or an array: its header's TypeId.
-    Function, ///< A function: its dispatch row's TypeId.
-};
-
-/// A cast to a defined type: testCast of a concrete heap.
-struct DefinedCast
-{
-    HeapRegisters heap {};                            ///< The heap's registers.
-    machine::VirtualRegister reference {};            ///< The Ref's word.
-    machine::VirtualRegister target {};               ///< The target type's TypeId.
-    uint32_t depth = 0;                               ///< The target type's depth: its declared supertypes.
-    CastReferent referent = CastReferent::Object;     ///< What the referent's TypeId lies in.
-    binary::Nullable nullable = binary::Nullable::No; ///< Whether a null passes.
-    machine::VirtualRegister rows {};     ///< The store's dispatch rows, for CastReferent::Function.
-    machine::VirtualRegister capacity {}; ///< Their capacity, read under SpectreGuard::Enabled alone.
-    SpectreGuard spectre {};              ///< Whether a function's row is clamped.
-    SpeculationBarrier barrier {};        ///< Whether that clamp is followed by csdb.
-};
-
-/// testCast of an abstract heap: 1 where the reference's kind is one of @p kinds (bit k for RefKind k, bit 0
-/// a null's), else 0: the mask shifted right by the kind (lsrv), and #1.
-/// @param writer Where the instructions go.
-/// @param reference The Ref's word.
-/// @param kinds The kinds that pass.
-/// @return 1 or 0, an I32.
-[[nodiscard]] machine::VirtualRegister testKinds(Writer const& writer,
-                                                 machine::VirtualRegister reference,
-                                                 uint32_t kinds);
-
-/// testCast of a defined type, without a branch: the referent's TypeId is read where its kind keeps it (a
-/// header, or a dispatch row), from the view's zero word for any other kind (csel), and passes where the
-/// target is in its supertype display at the target's depth (D11), the display's index 0 where the display
-/// is shallower, so that it is never read past its end; a null passes where @p cast.nullable says.
-/// @param writer Where the instructions go.
-/// @param cast The cast.
-/// @return 1 or 0, an I32.
-[[nodiscard]] machine::VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast);
 
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------

@@ -22,8 +22,8 @@
 namespace isoline::compiler::arm64
 {
 
-/// What a row's steps ask of the selector beyond the values it passes (StepInputs): a stub call and the
-/// function's Entry pseudo-instruction (#541's E16, E17).
+/// What a row's steps ask of the selector beyond the values it passes (StepInputs): a stub call, the
+/// function's Entry pseudo-instruction (#541's E16, E17) and an operand's register made late (#541's L0).
 class StepProviders
 {
   public:
@@ -33,6 +33,10 @@ class StepProviders
     StepProviders(StepProviders&&) = delete;
     StepProviders& operator=(StepProviders&&) = delete;
     virtual ~StepProviders() = default;
+
+    /// The register of the instruction's operand @p position, made where the selector has not made it yet
+    /// (Derivation::OperandRegister, #541's L0).
+    [[nodiscard]] virtual machine::VirtualRegister operandRegisterOf(std::size_t position) = 0;
 
     /// Calls runtime stub @p stub with @p words under the host convention, as the selector's callStubOf()
     /// does (a StubCall step, #541's E16).
@@ -88,6 +92,10 @@ struct StepInputs
     /// The block's check of its object (the CheckedObject memo), which Derivation::CheckedObject, ArrayLength
     /// and ArrayRelative read: none where the block has none (Fact::ObjectChecked, ArrayChecked).
     CheckedObject const* checked = nullptr;
+    /// The block's check of the array of its operand 3, array.copy's source, which the SourceArrayCheck row
+    /// before made (#541's L0) and Derivation::CheckedObject and ArrayLength of an Immediate 3 read: none for
+    /// any other row (SelectorInputs::HeapAndSource).
+    CheckedObject const* sourceChecked = nullptr;
     /// An index-clamped memory check's limit, bound - size, which Derivation::BoundLess reads: its bound's
     /// definition's or the block's (#541's L9); none for any other row.
     std::optional<machine::VirtualRegister> limit = std::nullopt;

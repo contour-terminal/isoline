@@ -318,9 +318,6 @@ compiler/arm64/LoweringFrame.cpp | transferKept | 1 | allocates (std::bad_alloc 
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::loadVectorConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may throw
-compiler/arm64/LoweringAggregates.cpp | compareWord | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAggregates.cpp | flagOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAggregates.cpp | checkArrayCopy | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::bind | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | argumentIndexOf | 1 | a throwing interface
@@ -334,7 +331,7 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 8 | allocates (std::b
 compiler/arm64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::elementCheckOf | 1 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::keepBindings | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::emitAggregate | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::typeSectionValueOf | 2 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::matches | 2 | calls a function that may throw
 compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -354,7 +351,7 @@ compiler/arm64/StepInterpreter.cpp | StepEmission::memoryOf | 1 | allocates (std
 compiler/arm64/StepInterpreter.cpp | StepEmission::displacementOf | 1 | a throwing interface
 compiler/arm64/StepInterpreter.cpp | StepEmission::conditionOf | 2 | a throwing interface
 compiler/arm64/StepInterpreter.cpp | StepEmission::bind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 9 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 10 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::passedRegisterOf | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::spreadSizeOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/StepInterpreter.cpp | StepEmission::labelOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)

@@ -13100,6 +13100,7 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
         {
             FAIL("no provider writes the Entry pseudo-instruction");
         }
+        [[nodiscard]] machine::VirtualRegister operandRegisterOf(std::size_t) override { return _reg; }
 
       private:
         machine::VirtualRegister _reg;
@@ -13139,6 +13140,7 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                 case arm64::Derivation::GuardedBase:
                 case arm64::Derivation::SameAs:
                     return derive(provider.derivation, { def(General0), use(Operand0) }).step;
+                case arm64::Derivation::OperandRegister: return operandRegister(General0, 4).step;
                 default: return derive(provider.derivation, { def(General0) }).step;
             }
         }();

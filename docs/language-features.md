@@ -914,6 +914,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
 - `compiler/arm64/Selector.cpp`: `SplatOperandTable`, keyed by Operation, the products a splat folds into as fmul by lane 0; read by the selector's SplatOperand match alone
 - `compiler/arm64/Selector.cpp`: `StepRowPreludes`, keyed by StepRowId, the step rows the selector emits another row before (#541's L9: a memory check's shares, an array's check), which only its preludesOf() reads
+- `compiler/arm64/Selector.cpp`: `ContextEntryImmediates`, keyed by Operation, the operations whose context entry (Fact::ContextEntryInScaledReach) an immediate other than 0 indexes; read by the selector's entryFactsOf() alone
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take

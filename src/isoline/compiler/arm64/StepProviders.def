@@ -40,7 +40,8 @@ ISOLINE_ARM64_STEP_PROVIDER(HeapBound, EmitsNothing,
     "The GC heap's bound (StepInputs::heap), which heapBase's row loaded.")
 ISOLINE_ARM64_STEP_PROVIDER(ArrayLength, EmitsNothing,
     "A checked array's length (StepInputs::checked, the CheckedObject memo), which the ArrayCheck row before it "
-    "read where the block had not.")
+    "read where the block had not; with an Immediate 3 last, operand 3's (StepInputs::sourceChecked: array.copy's "
+    "source, which the SourceArrayCheck row before it read).")
 ISOLINE_ARM64_STEP_PROVIDER(ArrayRelative, EmitsNothing,
     "A checked array's offset less the active half's start (StepInputs::checked), which the ArrayCheck row "
     "before it made where the block had not.")
@@ -54,4 +55,9 @@ ISOLINE_ARM64_STEP_PROVIDER(HeapOf, EmitsNothing,
 ISOLINE_ARM64_STEP_PROVIDER(CheckedObject, EmitsNothing,
     "The registers of the block's check of the instruction's object (StepInputs::checked, the CheckedObject memo), "
     "where Fact::ObjectChecked holds: its Def operands, in order, the object's offset, its half-relative offset and, "
-    "where a third is named, its pointer, which an earlier row of the block made.")
+    "where a third is named, its pointer, which an earlier row of the block made; with an Immediate 3 last, the "
+    "offsets of operand 3's array (StepInputs::sourceChecked: array.copy's source).")
+ISOLINE_ARM64_STEP_PROVIDER(OperandRegister, EmitsNothing,
+    "The register of the instruction's operand its Immediate operand names (StepProviders::operandRegisterOf()), "
+    "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "
+    "it replaces read it (#541's L0).")

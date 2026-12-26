@@ -1541,7 +1541,8 @@ target or instruction form is a matter of rows.
   convention, as `callStub()` does, its words registers and its last operand, if it defines one, the stub's
   value: the only register it defines. An `EntryOperand` step writes an immediate into an operand of the function's
   `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
-  both targets, and x86-64's inline `array.copy` (`CopyArrayInline`) one of a stub call.
+  both targets, and the inline `array.copy` (`CopyArrayInline`) one of a stub call on both. An arm64 row holds up
+  to `machine::MaxSteps` (64) steps, as a cast's (`TestCast`, 60) and that copy's (51) need.
 - **Contracts** (#541's E18). Every pseudo-instruction has a row of its target's `PseudoContracts.def`
   (`machine/Contracts.hpp`): its operands by position (single operands, or runs a convention spells: its argument
   registers, its result area's pointer, its result registers; and a call's clobber position), the registers it

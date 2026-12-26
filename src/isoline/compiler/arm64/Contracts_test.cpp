@@ -76,8 +76,7 @@ TEST_CASE("Arm64Contracts.callsNameTheirConventions")
 TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
 {
     // Every selection row of an operation whose meaning is a contract's (#541's E19) calls that contract's
-    // callee: a stub row's stub, or a StubCall step of its step row. CopyArrayInline's row is still C++ (its
-    // lane's, [emitter]): its emitter calls CopyElements, its contract's callee.
+    // callee: a stub row's stub, or a StubCall step of its step row (CopyArrayInline's, #541's L0).
     auto checked = std::size_t { 0 };
     for (auto const& row: arm64::SelectionTable)
     {
@@ -99,10 +98,7 @@ TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
                 }));
         }
         else
-        {
-            CHECK(row.emitter.kind == arm64::EmitterKind::CopyArrayInline);
-            CHECK(meaning->contract->callee == isoline::compiler::RuntimeStub::CopyElements);
-        }
+            FAIL_CHECK("a contract meaning's row is a stub row or steps");
         ++checked;
     }
     CHECK(checked == 4);

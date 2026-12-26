@@ -86,24 +86,44 @@ namespace
     /// (keepBindings()).
     struct StepRowPrelude
     {
-        StepRowId row;     ///< The row.
-        StepRowId prelude; ///< The row before it.
+        StepRowId row;                     ///< The row.
+        std::array<StepRowId, 2> preludes; ///< The rows before it, in order; the first `count`.
+        std::size_t count = 0;             ///< How many.
     };
 
-    /// Every step row that has a row before it: what a memory check shares with its block's others
-    /// (MemoryCheckShares), an array's check (ArrayCheck).
+    /// Every step row that has rows before it: what a memory check shares with its block's others
+    /// (MemoryCheckShares), an array's check (ArrayCheck), array.copy's source's (SourceArrayCheck, #541's
+    /// L0).
     inline constexpr auto StepRowPreludes = std::to_array<StepRowPrelude>({
-        { .row = StepRowId::CheckMemory, .prelude = StepRowId::MemoryCheckShares },
-        { .row = StepRowId::CheckArrayIndex, .prelude = StepRowId::ArrayCheck },
-        { .row = StepRowId::ArrayLength, .prelude = StepRowId::ArrayCheck },
+        { .row = StepRowId::CheckMemory,
+          .preludes = { StepRowId::MemoryCheckShares, StepRowId::MemoryCheckShares },
+          .count = 1 },
+        { .row = StepRowId::CheckArrayIndex,
+          .preludes = { StepRowId::ArrayCheck, StepRowId::ArrayCheck },
+          .count = 1 },
+        { .row = StepRowId::ArrayLength,
+          .preludes = { StepRowId::ArrayCheck, StepRowId::ArrayCheck },
+          .count = 1 },
+        { .row = StepRowId::CopyArrayInline,
+          .preludes = { StepRowId::ArrayCheck, StepRowId::SourceArrayCheck },
+          .count = 2 },
     });
 
     /// The rows the selector emits before @p row (StepRowPreludes); none for most.
     [[nodiscard]] constexpr std::span<StepRowId const> preludesOf(StepRowId row) noexcept
     {
         auto const found = std::ranges::find(StepRowPreludes, row, &StepRowPrelude::row);
-        return found == StepRowPreludes.end() ? std::span<StepRowId const> {}
-                                              : std::span<StepRowId const> { &found->prelude, 1 };
+        return found == StepRowPreludes.end()
+                   ? std::span<StepRowId const> {}
+                   : std::span<StepRowId const>(found->preludes).first(found->count);
+    }
+
+    /// The operand whose array or object a step row checks, whose check StepInputs::checked is
+    /// (keepBindings(), arrayCheckFactsOf()): array.copy's source for SourceArrayCheck (#541's L0), else the
+    /// instruction's operand 1.
+    [[nodiscard]] constexpr std::size_t checkedArrayOperandOf(StepRowId row) noexcept
+    {
+        return row == StepRowId::SourceArrayCheck ? std::size_t { SourceArrayOperand } : std::size_t { 1 };
     }
 
     /// How the instruction chooses its stub row among the rows from the one its selection row names: by an
@@ -230,6 +250,19 @@ namespace
     /// How many of its units ldr's scaled unsigned offset reaches: the last entry of an array the instance
     /// context points at that one load reaches (Fact::ContextEntryInScaledReach).
     constexpr auto ScaledEntryReach = uint64_t { 4095 };
+
+    /// An operation whose context entry (Fact::ContextEntryInScaledReach) its immediate other than 0 indexes.
+    struct ContextEntryImmediate
+    {
+        Operation operation; ///< The operation.
+        std::size_t which;   ///< Its immediate that indexes the entry.
+    };
+
+    /// The operations whose context entry is not their immediate 0's: a cast's TypeId, its type index's
+    /// (#541's L0).
+    constexpr auto ContextEntryImmediates = std::to_array<ContextEntryImmediate>({
+        { .operation = Operation::TestCast, .which = 1 },
+    });
 
     /// The largest value an int64_t holds, as an unsigned count.
     constexpr auto Int64Maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
@@ -2067,8 +2100,6 @@ namespace
                 case EmitterKind::CaughtValue:
                 case EmitterKind::Throw:
                 case EmitterKind::ThrowReference:
-                case EmitterKind::TestCast:
-                case EmitterKind::CopyArrayInline:
                 case EmitterKind::Unlowered:
                 case EmitterKind::StubCall:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
@@ -2501,28 +2532,8 @@ namespace
             return rows;
         }
 
-        /// The capacity of the store's dispatch rows, through the execution state, where
-        /// SpectreGuard::Enabled compares against it; no register (and no load) under SpectreGuard::Disabled.
-        [[nodiscard]] VirtualRegister dispatchCapacity()
-        {
-            if (_context.config.spectre == SpectreGuard::Disabled)
-                return VirtualRegister {};
-            auto const capacity = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrW,
-                         { _writer.def(capacity), stateAt(ExecutionStateField::DispatchCapacity) });
-            return capacity;
-        }
-
         // --- Memories, tables, references and globals (P6 Task 11)
         // ---------------------------------------------------------------------------------------------
-
-        /// The instance context's @p field, a pointer: [x27, #offset].
-        [[nodiscard]] VirtualRegister contextPointer(InstanceContextField field)
-        {
-            auto const pointer = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(pointer), contextAt(field) });
-            return pointer;
-        }
 
         /// The bias of memory pointer @p pointer: the size of the checkMemory at the root of its guardAddress
         /// chain, 0 for an inBoundsAddress (Lowering.hpp: an access reaches its address by −bias).
@@ -2814,12 +2825,13 @@ namespace
                        : machine::Facts {};
         }
 
-        /// The block's check of the array of the instruction's operand 1, under the heapBase of its operand 0
-        /// (the CheckedObject memo): whether it made one, read the array's length with it, and reached past
-        /// the array's header.
-        [[nodiscard]] machine::Facts arrayCheckFactsOf(uint32_t index) const
+        /// The block's check of the array the row @p row checks (checkedArrayOperandOf(): the instruction's
+        /// operand 1, or array.copy's source), under the heapBase of its operand 0 (the CheckedObject memo):
+        /// whether it made one, read the array's length with it, and reached past the array's header.
+        [[nodiscard]] machine::Facts arrayCheckFactsOf(StepRowId row, uint32_t index) const
         {
-            auto const* const checked = checkedObjectOf(operandsOf(index)[0], operandsOf(index)[1]);
+            auto const* const checked =
+                checkedObjectOf(operandsOf(index)[0], operandsOf(index)[checkedArrayOperandOf(row)]);
             if (checked == nullptr)
                 return machine::Facts { machine::Fact::ArrayReachGrows };
             auto facts = machine::Facts { machine::Fact::ArrayChecked };
@@ -2834,9 +2846,61 @@ namespace
         /// within ldr's scaled offset: at most 4095 entries (an entry's width is the form's unit).
         [[nodiscard]] machine::Facts entryFactsOf(uint32_t index) const
         {
-            return immediatesOf(index)[0] <= ScaledEntryReach
+            auto const found = std::ranges::find(ContextEntryImmediates,
+                                                 _function.instruction(index).operation,
+                                                 &ContextEntryImmediate::operation);
+            auto const which = found == ContextEntryImmediates.end() ? std::size_t { 0 } : found->which;
+            return immediatesOf(index)[which] <= ScaledEntryReach
                        ? machine::Facts { machine::Fact::ContextEntryInScaledReach }
                        : machine::Facts {};
+        }
+
+        /// A cast to a defined type (immediate 0 binary::AbstractHeapType::Concrete): to a function type, and
+        /// nullable (immediate 2) (#541's L0).
+        [[nodiscard]] machine::Facts castFactsOf(uint32_t index) const
+        {
+            auto const immediates = immediatesOf(index);
+            if (static_cast<binary::AbstractHeapType>(immediates[0]) != binary::AbstractHeapType::Concrete)
+                return {};
+            auto facts = machine::Facts { machine::Fact::CastToConcreteType };
+            if (std::holds_alternative<binary::FuncType>(
+                    _context.module.module().types.at(static_cast<uint32_t>(immediates[1])).composite))
+                facts = facts.unitedWith(machine::Facts { machine::Fact::CastToFunction });
+            if (static_cast<binary::Nullable>(immediates[2]) == binary::Nullable::Yes)
+                facts = facts.unitedWith(machine::Facts { machine::Fact::CastAcceptsNull });
+            return facts;
+        }
+
+        /// The SelectedValue @p value of the type section for the instruction at @p index (#541's L0): a
+        /// cast's kinds or its target's supertype depth, an array element's shift and what a copy computes
+        /// of it.
+        [[nodiscard]] uint64_t typeSectionValueOf(SelectedValue value, uint32_t index) const
+        {
+            auto const immediates = immediatesOf(index);
+            auto const& module = _context.module.module();
+            auto const elementShift = [&] {
+                auto const bytes =
+                    garbagecollection::layoutOf(module.types.at(immediates[0]).composite).elementBytes;
+                Require(std::has_single_bit(bytes) && bytes <= 16);
+                return static_cast<uint64_t>(std::countr_zero(bytes));
+            };
+            switch (value)
+            {
+                case SelectedValue::KindsAccepted:
+                    return kindsAcceptedBy(static_cast<binary::AbstractHeapType>(immediates[0]),
+                                           static_cast<binary::Nullable>(immediates[2]));
+                case SelectedValue::SupertypeDepth:
+                    return supertypeDepthOf(module, static_cast<uint32_t>(immediates[1]));
+                case SelectedValue::ElementShift: return elementShift();
+                case SelectedValue::ScaledRotation: return (64 - elementShift()) % 64;
+                case SelectedValue::ScaledTopBit: return 63 - elementShift();
+                case SelectedValue::GranuleElementsLessOne:
+                    return (runtime::BulkPollBytes >> elementShift()) - 1;
+                case SelectedValue::PointerBias:
+                case SelectedValue::GuardedOffset: break;
+            }
+            Require(false); // an access's address facts give the others (AddressFacts)
+            return 0;
         }
 
         /// An atomic read-modify-write's operation (immediate 2) transforms its operand for its FEAT_LSE
@@ -3028,11 +3092,14 @@ namespace
         {
             machine::Facts facts;                                       ///< What it computes.
             machine::Facts (FunctionSelection::*holds)(uint32_t) const; ///< Of the instruction at an index.
+            /// Of the instruction at an index and the row its steps are of, for a predicate that reads the
+            /// row (an array check's operand, checkedArrayOperandOf()), in place of `holds`.
+            machine::Facts (FunctionSelection::*holdsOfRow)(StepRowId, uint32_t) const = nullptr;
         };
 
         /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
         /// once, before the row's first step, by the predicates of FactPredicates whose facts the row names.
-        [[nodiscard]] machine::Facts factsOf(machine::Facts named, uint32_t index) const
+        [[nodiscard]] machine::Facts factsOf(StepRowId row, machine::Facts named, uint32_t index) const
         {
             /// Every fact arm64's rows test, by the predicate that computes it (ComputedFacts, which
             /// StepRows.hpp holds every row's facts to): factsOf() runs a predicate only for a row that names
@@ -3111,7 +3178,12 @@ namespace
                 { .facts = machine::Facts { machine::Fact::ArrayChecked,
                                             machine::Fact::ArrayLengthRead,
                                             machine::Fact::ArrayReachGrows },
-                  .holds = &FunctionSelection::arrayCheckFactsOf },
+                  .holds = nullptr,
+                  .holdsOfRow = &FunctionSelection::arrayCheckFactsOf },
+                { .facts = machine::Facts { machine::Fact::CastToConcreteType,
+                                            machine::Fact::CastToFunction,
+                                            machine::Fact::CastAcceptsNull },
+                  .holds = &FunctionSelection::castFactsOf },
             });
 
             static_assert(
@@ -3127,21 +3199,31 @@ namespace
                 return facts;
             for (auto const& predicate: FactPredicates)
                 if (named.intersects(predicate.facts))
-                    facts = facts.unitedWith((this->*predicate.holds)(index));
+                    facts = facts.unitedWith(predicate.holdsOfRow != nullptr
+                                                 ? (this->*predicate.holdsOfRow)(row, index)
+                                                 : (this->*predicate.holds)(index));
             return facts;
         }
 
-        /// What the row of the instruction at an index asks of the selector: its stub calls and the Entry
-        /// pseudo-instruction.
+        /// What the row of the instruction at an index asks of the selector: its stub calls, the Entry
+        /// pseudo-instruction and an operand's register made late.
         class InstructionProviders final: public StepProviders
         {
           public:
-            explicit InstructionProviders(FunctionSelection& selection) noexcept: _selection { selection } {}
+            InstructionProviders(FunctionSelection& selection, uint32_t index) noexcept:
+                _selection { selection }, _index { index }
+            {
+            }
 
             [[nodiscard]] VirtualRegister callStub(RuntimeStub stub,
                                                    std::span<VirtualRegister const> words) override
             {
                 return _selection.callStubOf(stub, words);
+            }
+
+            [[nodiscard]] VirtualRegister operandRegisterOf(std::size_t position) override
+            {
+                return _selection.registerOf(_selection.operandsOf(_index)[position]);
             }
 
             void setEntryOperand(std::size_t position, MachineOperand const& operand) override
@@ -3151,6 +3233,7 @@ namespace
 
           private:
             FunctionSelection& _selection;
+            uint32_t _index; ///< The instruction's.
         };
 
         /// @p steps, a Single row's (machine::StepRowShape), for the instruction at @p index of the selection
@@ -3232,7 +3315,7 @@ namespace
                 Require(compare != operands.end()); // the row's pattern folded a comparison
                 foldedCondition = emitFlags(*definitionOf(*compare));
             }
-            auto const facts = factsOf(named.named, index);
+            auto const facts = factsOf(row, named.named, index);
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, FoldedConstantBase + 2> {};
             auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
@@ -3289,6 +3372,10 @@ namespace
                 else
                     selected[std::to_underlying(SelectedValue::PointerBias)] = pointerBiasOf(operands[0]);
             }
+            if ((named.selected & TypeSectionSelectedMask) != 0)
+                for (auto const value: TypeSectionSelectedValues)
+                    if ((named.selected & (1U << std::to_underlying(value))) != 0)
+                        selected[std::to_underlying(value)] = typeSectionValueOf(value, index);
             auto const forms =
                 emitter.forms == FormTable::None
                     ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
@@ -3296,16 +3383,19 @@ namespace
             // The GC heap and the block's check of the object, where a step derives them.
             auto const* heap = static_cast<HeapRegisters const*>(nullptr);
             auto const* checked = static_cast<CheckedObject const*>(nullptr);
-            if (named.inputs == SelectorInputs::Heap)
+            auto const* sourceChecked = static_cast<CheckedObject const*>(nullptr);
+            if (named.inputs != SelectorInputs::None)
             {
                 heap = heapIfAny(operands[0]);
-                checked = checkedObjectOf(checkedBaseOf(index), operands[1]);
+                checked = checkedObjectOf(checkedBaseOf(index), operands[checkedArrayOperandOf(row)]);
             }
+            if (named.inputs == SelectorInputs::HeapAndSource)
+                sourceChecked = checkedObjectOf(operands[0], operands[SourceArrayOperand]);
             // A memory check's limit and its index widened, of a check whose row names them (#541's L9).
             auto const limit = facts.contains(machine::Fact::IndexClamp) ? knownLimitOf(index) : std::nullopt;
             auto const widened =
                 facts.contains(machine::Fact::IndexWidened) ? widenedOf(index) : std::nullopt;
-            auto providers = InstructionProviders { *this };
+            auto providers = InstructionProviders { *this, index };
             // A terminator's edges, where its row names them: made after its operands' registers and its
             // facts, as the C++ the rows replaced made them (#541's E14).
             auto const edges =
@@ -3331,6 +3421,7 @@ namespace
                                           .selected = selected,
                                           .heap = heap,
                                           .checked = checked,
+                                          .sourceChecked = sourceChecked,
                                           .limit = limit,
                                           .widened = widened,
                                           .edges = edges });
@@ -3397,13 +3488,15 @@ namespace
                             std::pair { _blockOf[index], *widened };
                     return;
                 }
-                case StepRowId::ArrayCheck: {
+                case StepRowId::ArrayCheck:
+                case StepRowId::SourceArrayCheck: {
                     // The array's check the row made, its length read, where the block had read none: a check
                     // of its first bytes extended to its header, or the block's first.
                     auto const operands = operandsOf(index);
+                    auto const array = operands[checkedArrayOperandOf(row)];
                     auto const found =
                         std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
-                            return access.base == operands[0] && access.object == operands[1];
+                            return access.base == operands[0] && access.object == array;
                         });
                     if (found != _checkedAccesses.end())
                     {
@@ -3416,7 +3509,7 @@ namespace
                     }
                     _checkedAccesses.push_back(CheckedAccess {
                         .base = operands[0],
-                        .object = operands[1],
+                        .object = array,
                         .checked = CheckedObject { .offset = registerAt(machine::Slot::General4),
                                                    .relative = registerAt(machine::Slot::General5),
                                                    .reach = garbagecollection::ArrayHeaderBytes,
@@ -3646,7 +3739,6 @@ namespace
         // --- Garbage collection (P20b Task 24; LoweringAggregates.cpp)
         // ---------------------------------------------------------------------------------------------
 
-        void emitAggregate(Emission const& emitter, uint32_t index);
         /// A call of stub @p stub on the execution state, the instance context and @p words, each one 64-bit
         /// word, as CallStub's; a failed status to the trap exit.
         /// @return The stub's value.
@@ -3662,9 +3754,6 @@ namespace
         /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
         /// least: found, its reach extended where needed, or checked here (D12).
         [[nodiscard]] CheckedObject& checkedObject(ValueId base, ValueId object, uint64_t reach);
-        /// The array @p array checked under the heapBase @p base, its length loaded: once per array and
-        /// heapBase in a block (checkedObject()).
-        [[nodiscard]] CheckedObject& checkedArray(ValueId base, ValueId array);
 
         /// i8x16.shuffle at @p index (shufflePattern()): ShufflePatternTable's cheapest pattern
         /// (selectShuffle()), emitted by the steps of its shape's ShuffleShapeTable row in the pattern's
@@ -4193,8 +4282,6 @@ namespace
                 emitStubCall(chosenStubRow(static_cast<StubRowId>(emitter.parameter), index), index);
                 return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::TestCast:
-            case EmitterKind::CopyArrayInline: emitAggregate(emitter, index); return;
             // uncovered-begin(unlowered-refused-before-emission)
             case EmitterKind::Unlowered:
                 // Refused before emitRow(): no row of this kind emits anything.
@@ -4219,13 +4306,6 @@ namespace
         }
         extendObjectReach(_writer, heap, found->checked, reach);
         return found->checked;
-    }
-
-    CheckedObject& FunctionSelection::checkedArray(ValueId base, ValueId array)
-    {
-        auto& checked = checkedObject(base, array, garbagecollection::ArrayHeaderBytes);
-        std::ignore = checkedArrayLength(_writer, heapOf(base), checked);
-        return checked;
     }
 
     HeapRegisters const& FunctionSelection::heapOf(ValueId base)
@@ -4313,72 +4393,6 @@ namespace
         // The status is a uint32_t: its whole W register is tested (P5 amendment I8).
         _writer.emit(Pseudo::TrapIfPending, { _writer.use(results[0]) });
         return results[1];
-    }
-
-    void FunctionSelection::emitAggregate(Emission const& emitter, uint32_t index)
-    {
-        auto const operands = operandsOf(index);
-        auto const immediates = immediatesOf(index);
-        auto const spectre = _context.config.spectre;
-        switch (emitter.kind)
-        {
-            case EmitterKind::TestCast: {
-                auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);
-                auto const nullable = static_cast<binary::Nullable>(immediates[2]);
-                auto const reference = registerOf(operands[1]);
-                if (heapType != binary::AbstractHeapType::Concrete)
-                {
-                    define(index, testKinds(_writer, reference, kindsAcceptedBy(heapType, nullable)));
-                    return;
-                }
-                auto const typeIndex = static_cast<uint32_t>(immediates[1]);
-                auto const& module = _context.module.module();
-                auto const isFunction =
-                    std::holds_alternative<binary::FuncType>(module.types.at(typeIndex).composite);
-                auto const target = loadField(_writer,
-                                              contextPointer(InstanceContextField::TypeIds),
-                                              uint64_t { typeIndex } * sizeof(runtime::TypeId),
-                                              sizeof(runtime::TypeId));
-                define(
-                    index,
-                    testDefinedCast(
-                        _writer,
-                        DefinedCast { .heap = heapOf(operands[0]),
-                                      .reference = reference,
-                                      .target = target,
-                                      .depth = supertypeDepthOf(module, typeIndex),
-                                      .referent = isFunction ? CastReferent::Function : CastReferent::Object,
-                                      .nullable = nullable,
-                                      .rows = isFunction ? dispatchRows() : VirtualRegister {},
-                                      .capacity = isFunction ? dispatchCapacity() : VirtualRegister {},
-                                      .spectre = spectre,
-                                      .barrier = _context.config.speculationBarrier }));
-                return;
-            }
-            case EmitterKind::CopyArrayInline: {
-                // Each array checked once per block under this heapBase (checkedArray()), copied out of the
-                // block's list, which the second check may grow.
-                auto const elementBytes =
-                    garbagecollection::layoutOf(_context.module.module().types.at(immediates[0]).composite)
-                        .elementBytes;
-                auto const destination = checkedArray(operands[0], operands[1]);
-                auto const source = checkedArray(operands[0], operands[3]);
-                auto const plan =
-                    checkArrayCopy(_writer,
-                                   ArrayCopyCheck { .heap = heapOf(operands[0]),
-                                                    .destination = &destination,
-                                                    .source = &source,
-                                                    .destinationOffset = registerOf(operands[2]),
-                                                    .sourceOffset = registerOf(operands[4]),
-                                                    .count = registerOf(operands[5]),
-                                                    .elementBytes = elementBytes });
-                std::ignore = callStubOf(RuntimeStub::CopyElements,
-                                         std::array { plan.destination, plan.source, plan.bytes });
-                define(index, plan.copied);
-            }
-                return;
-            default: Require(false); // uncovered(kind-of-another-group)
-        }
     }
 } // namespace
 

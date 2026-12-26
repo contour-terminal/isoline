@@ -556,8 +556,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CaughtValue:
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
-        case EmitterKind::Shuffle:
-        case EmitterKind::TestCast: return emitters::special(emitter.kind);
+        case EmitterKind::Shuffle: return emitters::special(emitter.kind);
         case EmitterKind::Steps:
             if (emitter.forms != isoline::compiler::arm64::FormTable::None)
                 return emitters::steps(static_cast<StepRowId>(emitter.parameter), emitter.forms);
@@ -2269,8 +2268,8 @@ TEST_CASE("Arm64Selector.argumentsPastEightArriveOnTheStack")
 
 TEST_CASE("Arm64Instructions.callRowsAtRunTime")
 {
-    // The layouts PseudoTable's call rows are laid out by, and the rows its contracts derive, derived again at run
-    // time: they agree with the constants.
+    // The layouts PseudoTable's call rows are laid out by, and the rows its contracts derive, derived again
+    // at run time: they agree with the constants.
     namespace arm64 = isoline::compiler::arm64;
     namespace rows = arm64::pseudoRows;
     using isoline::compiler::machine::OperandRole;
@@ -2289,7 +2288,8 @@ TEST_CASE("Arm64Instructions.callRowsAtRunTime")
     for (auto const index: std::views::iota(std::size_t { 0 }, arm64::PseudoCount))
     {
         INFO(arm64::PseudoTable[index].name);
-        auto const derived = isoline::compiler::machine::constraintsOf(arm64::PseudoContractTable[index], rows::Host);
+        auto const derived =
+            isoline::compiler::machine::constraintsOf(arm64::PseudoContractTable[index], rows::Host);
         CHECK(std::ranges::equal(derived.view(), arm64::PseudoTable[index].constraints));
     }
     // A layout without argument positions passes none of its row's argument registers: a poll's rows are its
@@ -2299,8 +2299,10 @@ TEST_CASE("Arm64Instructions.callRowsAtRunTime")
     CHECK(poll[rows::PollLayout.clobber()].role == OperandRole::Clobber);
     namespace contract = isoline::compiler::machine::contract;
     CHECK(contract::general(OperandRole::Use).constraint.registerClass == RegisterClass::General);
-    CHECK(contract::ofClass(OperandRole::Def, RegisterClass::Float).constraint.registerClass == RegisterClass::Float);
-    CHECK(contract::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).constraint.fixed == 8);
+    CHECK(contract::ofClass(OperandRole::Def, RegisterClass::Float).constraint.registerClass
+          == RegisterClass::Float);
+    CHECK(contract::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).constraint.fixed
+          == 8);
     // A tail call's layout is a Wasm call's without its results, which are the caller's.
     auto const tail = rows::wasmTailCall(4);
     CHECK(tail.lead == rows::TailDirectLayout.lead);

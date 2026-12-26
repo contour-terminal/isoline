@@ -302,10 +302,6 @@ enum class EmitterKind : uint8_t
     /// (StepInterpreter.hpp).
     Steps,
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
-    // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from TestCast to CopyArrayInline one group.
-    TestCast, ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
-    /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
-    CopyArrayInline,
     // The control group, which starts here, branches; every kind before it computes a value.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
     BitTestBranch,  ///< tbnz or tbz of the folded bit, b to the second target.

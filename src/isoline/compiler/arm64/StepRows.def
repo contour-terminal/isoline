@@ -1704,21 +1704,164 @@ ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)), noResult())
 //   offset (lsr #32, ubfm), the half-relative offset (less the active half's start) and, after the reach, the
 //   pointer base + uxtw(offset); its header's reach against the heap's bound where no check reaches past it
 //   (ArrayReachGrows: HeapCorrupted past it, D12); then its length, ldr w of the pointer; the selector keeps it as
-//   the block's check (keepBindings()).
+//   the block's check (keepBindings()). SourceArrayCheck, before array.copy's inline path with ArrayCheck, checks
+//   its operand 3's array (array.copy's source, #541's L0) alike.
 ISOLINE_ARM64_STEP_ROW(MemoryCheckShares,
     instruction(SubImmediateX, { def(General0), use(Operand2), immediateOf(2, ImmediateTransform::ArithmeticImmediate12), immediateOf(2, ImmediateTransform::ArithmeticImmediateShift) }).when(IndexClamp).unless(LimitKnown),
     instruction(OrrW, { def(General1), use(Zero), use(Operand0) }).when(IndexWidened).unless(WideningKnown),
     noResult())
-ISOLINE_ARM64_STEP_ROW(ArrayCheck,
-    derive(Derivation::HeapOf, { def(General0), def(General1), def(General2), def(General3) }).unless(ArrayLengthRead),
-    derive(Derivation::CheckedObject, { def(General4), def(General5), def(General7) }).when(ArrayChecked).unless(ArrayLengthRead),
-    instruction(UbfmX, { def(General4), use(Operand1), imm(RefAddressShift), imm(63) }).unless(ArrayChecked),
-    instruction(SubW, { def(General5), use(General4), use(General2) }).unless(ArrayChecked),
-    instruction(AddImmediateX, { def(General6), use(General5), imm(garbagecollection::ArrayHeaderBytes), imm(0) }).when(ArrayReachGrows).unless(ArrayLengthRead),
-    instruction(SubsX, { def(Zero), use(General6), use(General3) }).when(ArrayReachGrows).unless(ArrayLengthRead),
-    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }).when(ArrayReachGrows).unless(ArrayLengthRead),
-    instruction(AddExtendedX, { def(General7), use(General1), use(General4), imm(UnsignedExtendWord) }).unless(ArrayChecked),
-    instruction(LdrW, { def(General8), memoryAtOffset(General7, static_cast<int32_t>(garbagecollection::ArrayLengthOffset)) }).unless(ArrayLengthRead),
-    noResult())
+#define ISOLINE_ARM64_CHECKED_ARRAY(Position) \
+    derive(Derivation::HeapOf, { def(General0), def(General1), def(General2), def(General3) }).unless(ArrayLengthRead), \
+    derive(Derivation::CheckedObject, { def(General4), def(General5), def(General7) }).when(ArrayChecked).unless(ArrayLengthRead), \
+    instruction(UbfmX, { def(General4), use(Operand##Position), imm(RefAddressShift), imm(63) }).unless(ArrayChecked), \
+    instruction(SubW, { def(General5), use(General4), use(General2) }).unless(ArrayChecked), \
+    instruction(AddImmediateX, { def(General6), use(General5), imm(garbagecollection::ArrayHeaderBytes), imm(0) }).when(ArrayReachGrows).unless(ArrayLengthRead), \
+    instruction(SubsX, { def(Zero), use(General6), use(General3) }).when(ArrayReachGrows).unless(ArrayLengthRead), \
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }).when(ArrayReachGrows).unless(ArrayLengthRead), \
+    instruction(AddExtendedX, { def(General7), use(General1), use(General4), imm(UnsignedExtendWord) }).unless(ArrayChecked), \
+    instruction(LdrW, { def(General8), memoryAtOffset(General7, static_cast<int32_t>(garbagecollection::ArrayLengthOffset)) }).unless(ArrayLengthRead), \
+    noResult()
+ISOLINE_ARM64_STEP_ROW(ArrayCheck, ISOLINE_ARM64_CHECKED_ARRAY(1))
+ISOLINE_ARM64_STEP_ROW(SourceArrayCheck, ISOLINE_ARM64_CHECKED_ARRAY(3))
+#undef ISOLINE_ARM64_CHECKED_ARRAY
+
+// ref.test, and ref.cast's test [heap type, type index, nullable], without a branch (D11). To an abstract heap: the
+// reference's kind byte (uxtb) selects its bit of the kinds the heap passes (SelectedValue::KindsAccepted, a null's
+// bit where the cast is nullable; lsrv, and #1). To a defined type (CastToConcreteType): the target's TypeId from
+// the instance context's TypeIds (ldr w of its scaled offset where it reaches, ContextEntryInScaledReach, else of
+// the offset made in a register after the TypeId's); the store's dispatch rows and their capacity for a function
+// type (CastToFunction); then where the referent keeps its TypeId, an object's header (its kind less a struct's at
+// most 1, its reach past the header checked against the heap's bound: HeapCorrupted, D12, any other kind reaching
+// nothing) or a function's dispatch row (the slot's row as StoreTableElement makes it, csel and csdb as the guard
+// and the barrier say), else the heap view's zero word; the referent's display entry passes where it is as deep as
+// the target (SelectedValue::SupertypeDepth) and its ancestor there is the target, the ancestors' index the depth
+// where the display is that deep and 0 otherwise, never past its end, and the kind keeps a TypeId; or, where the
+// cast is nullable (CastAcceptsNull), the reference is a null.
+ISOLINE_ARM64_STEP_ROW(TestCast,
+    instruction(UbfmX, { def(General0), use(Operand1), imm(0), imm(7) }).unless(CastToConcreteType),
+    reserve(General2).unless(CastToConcreteType),
+    pseudo(Pseudo::MoveConstant, { def(General1), selectedOf(SelectedValue::KindsAccepted), imm(X64) }).unless(CastToConcreteType),
+    instruction(LsrvW, { def(General2), use(General1), use(General0) }).unless(CastToConcreteType),
+    instruction(AndImmediateW, { def(Result), use(General2), imm(1) }).unless(CastToConcreteType),
+    instruction(LdrX, { def(General3), contextAt(InstanceContextField::TypeIds) }).when(CastToConcreteType),
+    instruction(LdrW, { def(General4), memoryAt(General3, 1, ImmediateTransform::TimesTypeId) }).when(CastToConcreteType, ContextEntryInScaledReach),
+    reserve(General4).when(CastToConcreteType).unless(ContextEntryInScaledReach),
+    pseudo(Pseudo::MoveConstant, { def(General5), immediateOf(1, ImmediateTransform::TimesTypeId), imm(X64) }).when(CastToConcreteType).unless(ContextEntryInScaledReach),
+    instruction(LdrWRegister, { def(General4), indexedAt(General3, General5) }).when(CastToConcreteType).unless(ContextEntryInScaledReach),
+    instruction(LdrX, { def(General6), stateAt(ExecutionStateField::DispatchRows) }).when(CastToConcreteType, CastToFunction),
+    instruction(LdrW, { def(General7), stateAt(ExecutionStateField::DispatchCapacity) }).when(CastToConcreteType, CastToFunction, SpectreGuard),
+    derive(Derivation::HeapOf, { def(General10), def(General11), def(General12), def(General13) }).when(CastToConcreteType),
+    instruction(UbfmX, { def(General8), use(Operand1), imm(0), imm(7) }).when(CastToConcreteType),
+    instruction(AddImmediateX, { def(General9), use(General10), imm(GcHeapViewZero), imm(0) }).when(CastToConcreteType),
+    // An object's header.
+    instruction(SubImmediateW, { def(General14), use(General8), imm(StructKind), imm(0) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(UbfmX, { def(General15), use(Operand1), imm(RefAddressShift), imm(63) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(SubW, { def(General16), use(General15), use(General12) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(AddImmediateX, { def(General17), use(General16), imm(ObjectHeaderEnd), imm(0) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(AddExtendedX, { def(General18), use(General11), use(General15), imm(UnsignedExtendWord) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(SubsImmediateW, { def(Zero), use(General14), imm(1), imm(0) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(CselX, { def(General19), use(General18), use(General9), cond(LowerOrSame) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(CselX, { def(General20), use(General17), use(Zero), cond(LowerOrSame) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(SubsX, { def(Zero), use(General20), use(General13) }).when(CastToConcreteType).unless(CastToFunction),
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(SubsImmediateW, { def(Zero), use(General14), imm(1), imm(0) }).when(CastToConcreteType).unless(CastToFunction),
+    instruction(CsincW, { def(General21), use(Zero), use(Zero), cond(Higher) }).when(CastToConcreteType).unless(CastToFunction),
+    // A function's dispatch row.
+    instruction(UbfmX, { def(General22), use(Operand1), imm(RefAddressShift), imm(63) }).when(CastToConcreteType, CastToFunction),
+    instruction(AddShiftedX, { def(General23), use(General6), use(General22), imm(0), imm(DispatchRowShift) }).when(CastToConcreteType, CastToFunction),
+    instruction(SubsX, { def(Zero), use(General22), use(General7) }).when(CastToConcreteType, CastToFunction, SpectreGuard),
+    instruction(CselX, { def(General24), use(General23), use(Zero), cond(CarryClear) }).when(CastToConcreteType, CastToFunction, SpectreGuard),
+    instruction(Csdb, {}).when(CastToConcreteType, CastToFunction, SpectreGuard, SpeculationBarrier),
+    derive(Derivation::SameAs, { def(General24), valueOf(General23) }).when(CastToConcreteType, CastToFunction).unless(SpectreGuard),
+    instruction(UbfmX, { def(General25), use(Operand1), imm(0), imm(7) }).when(CastToConcreteType, CastToFunction),
+    instruction(SubsImmediateX, { def(Zero), use(General25), imm(FunctionKind), imm(0) }).when(CastToConcreteType, CastToFunction),
+    instruction(CselX, { def(General26), use(General24), use(Zero), cond(Equal) }).when(CastToConcreteType, CastToFunction),
+    instruction(Csdb, {}).when(CastToConcreteType, CastToFunction, SpectreGuard, SpeculationBarrier),
+    instruction(AddImmediateX, { def(General27), use(General26), imm(DispatchTypeIdOffset), imm(0) }).when(CastToConcreteType, CastToFunction),
+    instruction(SubsImmediateX, { def(Zero), use(General26), imm(0), imm(0) }).when(CastToConcreteType, CastToFunction),
+    instruction(CselX, { def(General19), use(General27), use(General9), cond(NotEqual) }).when(CastToConcreteType, CastToFunction),
+    instruction(SubsImmediateW, { def(Zero), use(General8), imm(FunctionKind), imm(0) }).when(CastToConcreteType, CastToFunction),
+    instruction(CsincW, { def(General21), use(Zero), use(Zero), cond(NotEqual) }).when(CastToConcreteType, CastToFunction),
+    // The referent's display entry, and its ancestor at the target's depth.
+    instruction(LdrW, { def(General28), memoryAtOffset(General19, 0) }).when(CastToConcreteType),
+    instruction(LdrX, { def(General29), memoryAtOffset(General10, GcHeapViewDisplays) }).when(CastToConcreteType),
+    instruction(AddShiftedX, { def(General30), use(General29), use(General28), imm(0), imm(DisplayEntryShift) }).when(CastToConcreteType),
+    instruction(LdrW, { def(General31), memoryAtOffset(General30, DisplayDepth) }).when(CastToConcreteType),
+    instruction(LdrX, { def(General32), memoryAtOffset(General30, DisplayAncestors) }).when(CastToConcreteType),
+    instruction(SubsImmediateW, { def(Zero), use(General31), selectedOf(SelectedValue::SupertypeDepth), imm(0) }).when(CastToConcreteType),
+    instruction(CsincW, { def(General33), use(Zero), use(Zero), cond(CarryClear) }).when(CastToConcreteType),
+    pseudo(Pseudo::MoveConstant, { def(General34), selectedOf(SelectedValue::SupertypeDepth), imm(X64) }).when(CastToConcreteType),
+    instruction(CselX, { def(General35), use(General34), use(Zero), cond(CarrySet) }).when(CastToConcreteType),
+    instruction(LdrWRegister, { def(General36), indexedAt(General32, General35, TypeIdBytes) }).when(CastToConcreteType),
+    instruction(SubsW, { def(Zero), use(General36), use(General4) }).when(CastToConcreteType),
+    instruction(CsincW, { def(General37), use(Zero), use(Zero), cond(NotEqual) }).when(CastToConcreteType),
+    instruction(AndW, { def(General0), use(General33), use(General37) }).when(CastToConcreteType),
+    instruction(AndW, { def(Result), use(General0), use(General21) }).when(CastToConcreteType).unless(CastAcceptsNull),
+    instruction(AndW, { def(General1), use(General0), use(General21) }).when(CastToConcreteType, CastAcceptsNull),
+    instruction(AndsImmediateX, { def(Zero), use(Operand1), imm(RefKindMask) }).when(CastToConcreteType, CastAcceptsNull),
+    instruction(CsincW, { def(General2), use(Zero), use(Zero), cond(NotEqual) }).when(CastToConcreteType, CastAcceptsNull),
+    instruction(OrrW, { def(Result), use(General1), use(General2) }).when(CastToConcreteType, CastAcceptsNull))
+
+// array.copy's inline path (#540, #541's E16), without a branch: each array checked once per block under its
+// heapBase by the rows before it, ArrayCheck of operand 1's and SourceArrayCheck of operand 3's (the selector's
+// StepRowPreludes), whose offsets (Derivation::CheckedObject) and lengths (ArrayLength) it reads, operand 3's by an
+// Immediate SourceArrayOperand; each array's extent, its length × its element's bytes past its header
+// (SelectedValue::ElementShift), against the heap's bound (HeapCorrupted, D12); the offsets and the count
+// zero-extended (orr w), operands 2, 4 and 5 read where the C++ read them (OperandRegister); both ranges within their
+// lengths, the count within one granule of the bulk poll (count - 1 at most GranuleElementsLessOne, a count of 0
+// wrapping past), the step in the stored countdown and no interrupt flagged, each a cset, and'd into the result; the
+// step charged where the copy runs; the bytes (count << shift, ubfm; none where the result is 0, csel) and both
+// elements' heap offsets, then the CopyElements stub of the two offsets and the bytes (#541's E16).
+ISOLINE_ARM64_STEP_ROW(CopyArrayInline,
+    derive(Derivation::CheckedObject, { def(General0), def(General2) }),
+    derive(Derivation::ArrayLength, { def(General1) }),
+    derive(Derivation::CheckedObject, { def(General3), def(General5), imm(SourceArrayOperand) }),
+    derive(Derivation::ArrayLength, { def(General4), imm(SourceArrayOperand) }),
+    derive(Derivation::HeapBound, { def(General6) }),
+    operandRegister(General7, 2),
+    operandRegister(General8, 4),
+    operandRegister(General9, 5),
+    instruction(AddShiftedX, { def(General10), use(General2), use(General1), imm(0), selectedOf(SelectedValue::ElementShift) }),
+    instruction(AddImmediateX, { def(General11), use(General10), imm(ArrayHeaderEnd), imm(0) }),
+    instruction(SubsX, { def(Zero), use(General11), use(General6) }),
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }),
+    instruction(AddShiftedX, { def(General12), use(General5), use(General4), imm(0), selectedOf(SelectedValue::ElementShift) }),
+    instruction(AddImmediateX, { def(General13), use(General12), imm(ArrayHeaderEnd), imm(0) }),
+    instruction(SubsX, { def(Zero), use(General13), use(General6) }),
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }),
+    instruction(OrrW, { def(General14), use(Zero), use(General7) }),
+    instruction(OrrW, { def(General15), use(Zero), use(General8) }),
+    instruction(OrrW, { def(General16), use(Zero), use(General9) }),
+    instruction(AddX, { def(General17), use(General14), use(General16) }),
+    instruction(SubsX, { def(Zero), use(General17), use(General1) }),
+    instruction(CsincW, { def(General18), use(Zero), use(Zero), cond(Higher) }),
+    instruction(AddX, { def(General19), use(General15), use(General16) }),
+    instruction(SubsX, { def(Zero), use(General19), use(General4) }),
+    instruction(CsincW, { def(General20), use(Zero), use(Zero), cond(Higher) }),
+    instruction(SubImmediateX, { def(General21), use(General16), imm(1), imm(0) }),
+    pseudo(Pseudo::MoveConstant, { def(General22), selectedOf(SelectedValue::GranuleElementsLessOne), imm(X64) }),
+    instruction(SubsX, { def(Zero), use(General21), use(General22) }),
+    instruction(CsincW, { def(General23), use(Zero), use(Zero), cond(Higher) }),
+    instruction(LdrX, { def(General24), stateAt(ExecutionStateField::StepsLeft) }),
+    instruction(SubsImmediateX, { def(Zero), use(General24), imm(0), imm(0) }),
+    instruction(CsincW, { def(General25), use(Zero), use(Zero), cond(Equal) }),
+    instruction(LdrX, { def(General26), stateAt(ExecutionStateField::InterruptFlag) }),
+    instruction(LdrB, { def(General27), memoryAtOffset(General26, 0) }),
+    instruction(SubsImmediateW, { def(Zero), use(General27), imm(0), imm(0) }),
+    instruction(CsincW, { def(General28), use(Zero), use(Zero), cond(NotEqual) }),
+    instruction(AndW, { def(General29), use(General18), use(General20) }),
+    instruction(AndW, { def(General30), use(General29), use(General23) }),
+    instruction(AndW, { def(General31), use(General30), use(General25) }),
+    instruction(AndW, { def(Result), use(General31), use(General28) }),
+    instruction(SubX, { def(General32), use(General24), use(Result) }),
+    instruction(StrX, { use(General32), stateAt(ExecutionStateField::StepsLeft) }),
+    instruction(UbfmX, { def(General33), use(General16), selectedOf(SelectedValue::ScaledRotation), selectedOf(SelectedValue::ScaledTopBit) }),
+    instruction(SubsImmediateW, { def(Zero), use(Result), imm(0), imm(0) }),
+    instruction(CselX, { def(General34), use(General33), use(Zero), cond(NotEqual) }),
+    instruction(AddShiftedX, { def(General35), use(General0), use(General14), imm(0), selectedOf(SelectedValue::ElementShift) }),
+    instruction(AddImmediateX, { def(General36), use(General35), imm(ArrayHeaderEnd), imm(0) }),
+    instruction(AddShiftedX, { def(General37), use(General3), use(General15), imm(0), selectedOf(SelectedValue::ElementShift) }),
+    instruction(AddImmediateX, { def(General38), use(General37), imm(ArrayHeaderEnd), imm(0) }),
+    stubCall(RuntimeStub::CopyElements, { use(General36), use(General38), use(General34) }))
 
 #undef ISOLINE_ARM64_TABLE_VIEW

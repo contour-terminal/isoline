@@ -136,6 +136,12 @@ class GivenProviders final: public arm64::StepProviders
     /// The block's check of an array the given length and relative offset are of.
     arm64::CheckedObject checked {};
 
+    [[nodiscard]] VirtualRegister operandRegisterOf(std::size_t) override
+    {
+        FAIL("no memory row reads an operand past the four slots");
+        return {};
+    }
+
   private:
     std::map<arm64::Derivation, VirtualRegister> _registers;
 };

@@ -321,8 +321,10 @@ namespace
             auto memory = machine::MemoryOperand {};
             if (static_cast<Slot>(operand.b) != Slot::None)
             {
-                memory = std::get<machine::MemoryOperand>(
-                    _writer.indexed(base, registerOf(static_cast<Slot>(operand.b), Role::Use), 1));
+                // An index's scale, where stepRows::indexedAt() gave one (#541's L0), else 1.
+                auto const scale = static_cast<uint8_t>(operand.value & ~MemoryFlags);
+                memory = std::get<machine::MemoryOperand>(_writer.indexed(
+                    base, registerOf(static_cast<Slot>(operand.b), Role::Use), scale == 0 ? 1 : scale));
                 if ((operand.value & IndexZeroExtended) != 0)
                     memory.extension = machine::IndexExtension::ZeroExtend32;
             }
@@ -382,9 +384,9 @@ namespace
             auto const derivation = static_cast<Derivation>(step.derive);
             // Every provider is the interpreter's: each names a register the selector passes (#541's L9).
             Require(effectOf(derivation) == machine::ProviderEffect::EmitsNothing);
-            if (auto const reg = passedRegisterOf(derivation))
+            if (auto const reg = passedRegisterOf(step, derivation))
             {
-                Require(step.count == 1 && step.operands[0].role == Role::Def);
+                Require(step.count == 1 + namesSourceArray(step) && step.operands[0].role == Role::Def);
                 _bindings.registers[std::to_underlying(step.operands[0].slot)] = *reg;
                 return;
             }
@@ -403,6 +405,15 @@ namespace
                 _bindings.registers[std::to_underlying(slot)] = created(slot);
                 return;
             }
+            if (derivation == Derivation::OperandRegister)
+            {
+                // An operand past the four slots, its register made here where the selector has not.
+                Require(step.count == 2 && step.operands[0].role == Role::Def
+                        && step.operands[1].slot == Slot::Immediate && _inputs.providers != nullptr);
+                _bindings.registers[std::to_underlying(step.operands[0].slot)] =
+                    _inputs.providers->operandRegisterOf(static_cast<std::size_t>(step.operands[1].value));
+                return;
+            }
             if (derivation == Derivation::HeapOf)
             {
                 // The heap's view, base, active half's start and bound, which heapBase's row loaded.
@@ -419,14 +430,15 @@ namespace
             {
                 // The block's check: the object's offset and half-relative offset, and its pointer where
                 // named.
-                Require((step.count == 2 || step.count == 3) && _inputs.checked != nullptr);
-                _bindings.registers[std::to_underlying(step.operands[0].slot)] = _inputs.checked->offset;
-                _bindings.registers[std::to_underlying(step.operands[1].slot)] = _inputs.checked->relative;
-                if (step.count == 3)
+                auto const* const checked = checkedOf(step);
+                auto const named = step.count - namesSourceArray(step);
+                Require((named == 2 || named == 3) && checked != nullptr);
+                _bindings.registers[std::to_underlying(step.operands[0].slot)] = checked->offset;
+                _bindings.registers[std::to_underlying(step.operands[1].slot)] = checked->relative;
+                if (named == 3)
                 {
-                    Require(_inputs.checked->pointer.has_value()); // made with the check
-                    _bindings.registers[std::to_underlying(step.operands[2].slot)] =
-                        *_inputs.checked->pointer;
+                    Require(checked->pointer.has_value()); // made with the check
+                    _bindings.registers[std::to_underlying(step.operands[2].slot)] = *checked->pointer;
                 }
                 return;
             }
@@ -440,10 +452,28 @@ namespace
                                                       : _inputs.guarded[operand]->index;
         }
 
+        /// @return 1 where a Derive step's last operand is the Immediate 3 that names operand 3's array,
+        /// array.copy's source (StepInputs::sourceChecked, #541's L0), else 0.
+        [[nodiscard]] static uint8_t namesSourceArray(Step const& step) noexcept
+        {
+            return step.count > 1 && step.operands[step.count - 1U].slot == Slot::Immediate
+                           && step.operands[step.count - 1U].value == SourceArrayOperand
+                       ? uint8_t { 1 }
+                       : uint8_t { 0 };
+        }
+
+        /// The block's check of the array a Derive step names: operand 3's where its last operand names it
+        /// (namesSourceArray()), else the instruction's object's.
+        [[nodiscard]] CheckedObject const* checkedOf(Step const& step) const noexcept
+        {
+            return namesSourceArray(step) != 0 ? _inputs.sourceChecked : _inputs.checked;
+        }
+
         /// The register a derivation of one Def names among those the selector passes (StepInputs): the
         /// heap's base and bound, a checked array's length and half-relative offset, a memory check's limit
         /// and its widened index; none for the derivations of other operands.
-        [[nodiscard]] std::optional<machine::VirtualRegister> passedRegisterOf(Derivation derivation) const
+        [[nodiscard]] std::optional<machine::VirtualRegister> passedRegisterOf(Step const& step,
+                                                                               Derivation derivation) const
         {
             switch (derivation)
             {
@@ -452,11 +482,11 @@ namespace
                     Require(_inputs.heap != nullptr);
                     return derivation == Derivation::HeapBase ? _inputs.heap->base : _inputs.heap->bound;
                 case Derivation::ArrayLength:
-                    Require(_inputs.checked != nullptr && _inputs.checked->length.has_value());
-                    return _inputs.checked->length;
+                    Require(checkedOf(step) != nullptr && checkedOf(step)->length.has_value());
+                    return checkedOf(step)->length;
                 case Derivation::ArrayRelative:
-                    Require(_inputs.checked != nullptr);
-                    return _inputs.checked->relative;
+                    Require(checkedOf(step) != nullptr);
+                    return checkedOf(step)->relative;
                 case Derivation::BoundLess: Require(_inputs.limit.has_value()); return _inputs.limit;
                 case Derivation::WidenedIndex: Require(_inputs.widened.has_value()); return _inputs.widened;
                 case Derivation::GuardedIndex:
@@ -464,7 +494,8 @@ namespace
                 case Derivation::SameAs:
                 case Derivation::GuardedBase:
                 case Derivation::HeapOf:
-                case Derivation::CheckedObject: break;
+                case Derivation::CheckedObject:
+                case Derivation::OperandRegister: break;
             }
             return std::nullopt;
         }

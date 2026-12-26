@@ -16,7 +16,6 @@ arm64:CallIndirect
 arm64:CallReference
 arm64:CallStub
 arm64:CaughtValue
-arm64:CopyArrayInline
 arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
@@ -31,7 +30,6 @@ arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:StoreContext
-arm64:TestCast
 arm64:Throw
 arm64:ThrowReference
 arm64:Trap
