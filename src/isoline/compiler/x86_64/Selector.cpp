@@ -3906,7 +3906,7 @@ namespace
                              .result = resultClassOf(_function.instruction(index).type),
                              .selection = &folded,
                              .call = _call ? &*_call : nullptr };
-            auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
+            auto const bindings = x86_64::emitStepRow(_writer, row, inputs);
             if (StepRowTable[std::to_underlying(row)].result == machine::RowResult::None)
                 return bindings;
             auto const& second = bindings.registers[std::to_underlying(machine::Slot::Result1)];

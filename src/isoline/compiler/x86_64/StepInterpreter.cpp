@@ -14,6 +14,7 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/Inline.hpp>
 #include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
@@ -73,7 +74,7 @@ namespace
         }
 
         /// Emits @p step.
-        void run(Step const& step)
+        ISOLINE_ALWAYS_INLINE void run(Step const& step)
         {
             auto const operands = std::span(step.operands).first(step.count);
             switch (step.kind)
@@ -114,6 +115,10 @@ namespace
             }
         }
 
+        /// run() of @p step, a step the interpreter reads at run time: one copy of what run() inlines, which
+        /// the interpreter's walks and its loops call, apart from the compiled rows' copies of their steps.
+        void interpret(Step const& step);
+
         /// Runs the ForEach @p step over @p body, its steps up to its EndForEach: each iteration of its
         /// source the body's steps that apply under the instruction's facts and the iteration's, the carry
         /// then the register its next one holds where the iteration defined it.
@@ -139,7 +144,7 @@ namespace
                     _bindings.registers.unbind(next);
                 for (auto const& inner: body)
                     if (machine::appliesUnder(inner, facts))
-                        run(inner);
+                        interpret(inner);
                 if (carries && _bindings.registers.contains(next))
                     _bindings.registers.bind(carry, _bindings.registers[std::to_underlying(next)]);
             }
@@ -171,7 +176,7 @@ namespace
                     _bindings.registers.unbind(next);
                 for (auto const& inner: body)
                     if (machine::appliesUnder(inner, facts))
-                        run(inner);
+                        interpret(inner);
                 if (carries && _bindings.registers.contains(next))
                     _bindings.registers.bind(carry, _bindings.registers[std::to_underlying(next)]);
             }
@@ -582,7 +587,7 @@ namespace
         }
 
         /// The machine operand of @p operand, creating the register of a definition.
-        [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
+        ISOLINE_ALWAYS_INLINE [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
         {
             if (operand.slot == Slot::Physical)
                 return machine::RegisterOperand { .name = machine::RegisterName::of(
@@ -701,7 +706,7 @@ namespace
         /// Emits the instruction or pseudo-instruction @p form of @p operands as an instruction
         /// (Writer::emit()), its registers created at their definitions in operand order.
         template <typename Form>
-        void emitForm(Form form, std::span<StepOperand const> operands)
+        ISOLINE_ALWAYS_INLINE void emitForm(Form form, std::span<StepOperand const> operands)
         {
             if (std::ranges::any_of(operands, machine::isSpread))
             {
@@ -711,42 +716,105 @@ namespace
             auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
             auto count = std::size_t { 0 };
             for (auto const& operand: operands)
+                appendOperand(machineOperands, count, operand);
+            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(count));
+        }
+
+      public:
+        /// emitForm() of the Instruction or Pseudo step @p Steps[@p Position], no spread among its operands,
+        /// compiled: its operands a fold of constants, the operand array as long as they make (#541's stage
+        /// 7).
+        template <auto const& Steps, std::size_t Position>
+        ISOLINE_ALWAYS_INLINE void emitCompiled()
+        {
+            constexpr auto const& step = Steps[Position];
+            constexpr auto Capacity = machineOperandCountOf(step);
+            auto machineOperands = std::array<MachineOperand, Capacity> {};
+            auto count = std::size_t { 0 };
+            appendCompiled<Steps, Position>(machineOperands, count, std::make_index_sequence<step.count> {});
+            auto const operands = std::span<MachineOperand const>(machineOperands).first(count);
+            if constexpr (step.kind == StepKind::Pseudo)
+                _writer.emit(static_cast<Pseudo>(step.form), operands);
+            else
+                _writer.emit(formOf(step.form), operands);
+        }
+
+      private:
+        /// Appends the machine operands of the operands @p Index of the step @p Steps[@p Position]
+        /// (appendOperand()), each a constant.
+        template <auto const& Steps, std::size_t Position, std::size_t... Index>
+        ISOLINE_ALWAYS_INLINE void appendCompiled(std::span<MachineOperand> machineOperands,
+                                                  std::size_t& count,
+                                                  std::index_sequence<Index...> /*operands*/)
+        {
+            (appendOperand(machineOperands, count, Steps[Position].operands[Index]), ...);
+        }
+
+        /// @return The most machine operands the operands of @p step make: one each, an immediate pair's two,
+        ///         a bulk memory operation's head its memories, zero and span, the host's clobbers their
+        ///         Defs.
+        [[nodiscard]] static constexpr std::size_t machineOperandCountOf(Step const& step) noexcept
+        {
+            auto count = std::size_t { 0 };
+            for (auto const& operand: std::span(step.operands).first(step.count))
             {
                 if (operand.slot == Slot::InstructionImmediate
                     && static_cast<ImmediateTransform>(operand.b) == ImmediateTransform::Pair)
-                {
-                    // At most one pair per step: a step's operands and the pair's second fit the array.
-                    Require(count + 2 <= MaxInstructionOperands);
-                    machineOperands[count++] = immediate(static_cast<int64_t>(sourceOf(operand.a)));
-                    machineOperands[count++] =
-                        immediate(static_cast<int64_t>(sourceOf(static_cast<uint8_t>(operand.value))));
-                    continue;
-                }
-                if (operand.slot == Slot::Immediate && operand.a == BulkHeadImmediate)
-                {
-                    // A bulk memory operation's memories, zero and span (#541's L7).
-                    Require(_inputs.selection != nullptr && _inputs.constant.has_value());
-                    auto const memories = static_cast<std::size_t>(operand.value & 0xFF);
-                    Require(count + memories + 2 <= MaxInstructionOperands);
-                    for (auto const position: std::views::iota(std::size_t { 0 }, memories))
-                        machineOperands[count++] = immediate(_inputs.selection->operandConstantOf(position));
-                    machineOperands[count++] = (operand.value & BulkClampedZero) != 0
-                                                   ? MachineOperand { _writer.clampZero() }
-                                                   : immediate(0);
-                    machineOperands[count++] = immediate(*_inputs.constant);
-                    continue;
-                }
-                machineOperands[count++] = operandOf(operand);
-                if (operand.slot == Slot::Clobber && operand.a == HostClobber)
-                {
-                    // The fresh Defs past the host's clobbers (#541's L7).
-                    Require(count + operand.b <= MaxInstructionOperands);
-                    for ([[maybe_unused]] auto const extra: std::views::iota(uint8_t { 0 }, operand.b))
-                        machineOperands[count++] = _writer.def(_writer.general());
-                }
+                    count += 2;
+                else if (operand.slot == Slot::Immediate && operand.a == BulkHeadImmediate)
+                    count += static_cast<std::size_t>(operand.value & 0xFF) + 2;
+                else if (operand.slot == Slot::Clobber && operand.a == HostClobber)
+                    count += 1U + operand.b;
+                else
+                    ++count;
             }
-            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(count));
+            return count;
         }
+
+        /// Appends the machine operands of @p operand to @p machineOperands, past their first @p count, and
+        /// counts them: its own, an immediate pair's two, a bulk memory operation's memories, zero and span,
+        /// the host's clobbers and the fresh Defs past them.
+        ISOLINE_ALWAYS_INLINE void appendOperand(std::span<MachineOperand> machineOperands,
+                                                 std::size_t& count,
+                                                 StepOperand const& operand)
+        {
+            if (operand.slot == Slot::InstructionImmediate
+                && static_cast<ImmediateTransform>(operand.b) == ImmediateTransform::Pair)
+            {
+                // At most one pair per step: a step's operands and the pair's second fit the array.
+                Require(count + 2 <= machineOperands.size());
+                machineOperands[count++] = immediate(static_cast<int64_t>(sourceOf(operand.a)));
+                machineOperands[count++] =
+                    immediate(static_cast<int64_t>(sourceOf(static_cast<uint8_t>(operand.value))));
+                return;
+            }
+            if (operand.slot == Slot::Immediate && operand.a == BulkHeadImmediate)
+            {
+                // A bulk memory operation's memories, zero and span (#541's L7).
+                Require(_inputs.selection != nullptr && _inputs.constant.has_value());
+                auto const memories = static_cast<std::size_t>(operand.value & 0xFF);
+                Require(count + memories + 2 <= machineOperands.size());
+                for (auto const position: std::views::iota(std::size_t { 0 }, memories))
+                    machineOperands[count++] = immediate(_inputs.selection->operandConstantOf(position));
+                machineOperands[count++] = (operand.value & BulkClampedZero) != 0
+                                               ? MachineOperand { _writer.clampZero() }
+                                               : immediate(0);
+                machineOperands[count++] = immediate(*_inputs.constant);
+                return;
+            }
+            Require(count < machineOperands.size());
+            machineOperands[count++] = operandOf(operand);
+            if (operand.slot == Slot::Clobber && operand.a == HostClobber)
+            {
+                // The fresh Defs past the host's clobbers (#541's L7).
+                Require(count + operand.b <= machineOperands.size());
+                for ([[maybe_unused]] auto const extra: std::views::iota(uint8_t { 0 }, operand.b))
+                    machineOperands[count++] = _writer.def(_writer.general());
+            }
+        }
+
+        /// operandOf() of @p operand, read at run time: one copy, for the spread operands' lists.
+        [[nodiscard]] MachineOperand interpretedOperandOf(StepOperand const& operand);
 
         /// Emits the instruction or pseudo-instruction @p form of @p operands, a spread among them, each
         /// spread as its elements in order (machine::forEachExpandedOperand()), into a list of exactly their
@@ -764,7 +832,7 @@ namespace
                 if (machine::isSpread(operand))
                     appendSpread(operand, machineOperands);
                 else
-                    machineOperands.push_back(operandOf(operand));
+                    machineOperands.push_back(interpretedOperandOf(operand));
             Require(machineOperands.size() == count);
             _writer.emit(form, machineOperands);
         }
@@ -785,7 +853,7 @@ namespace
 
         /// Emits the trap site of @p step: TrapIf on its condition, of its code, or of the instruction's
         /// immediate its second operand names.
-        void emitTrap(Step const& step) const
+        ISOLINE_ALWAYS_INLINE void emitTrap(Step const& step) const
         {
             // A trap of no condition (rowSteps::trapAlways()): Pseudo::Trap of its code.
             if (step.count == 1 && step.operands[0].slot != Slot::Condition)
@@ -803,7 +871,7 @@ namespace
         }
 
         /// Defines @p operands' first by @p provider from the rest.
-        void derive(StepProvider provider, std::span<StepOperand const> operands)
+        ISOLINE_ALWAYS_INLINE void derive(StepProvider provider, std::span<StepOperand const> operands)
         {
             switch (provider)
             {
@@ -1074,7 +1142,133 @@ namespace
         /// The register StepProvider::ElementReserved made for the element a later step defines (#541's L6).
         std::optional<VirtualRegister> _reservedElement {};
     };
+
+    void StepRun::interpret(Step const& step)
+    {
+        run(step);
+    }
+
+    MachineOperand StepRun::interpretedOperandOf(StepOperand const& operand)
+    {
+        return operandOf(operand);
+    }
+
+    /// @return The body of the ForEach at @p position of @p steps: its steps up to its EndForEach.
+    [[nodiscard]] constexpr std::span<Step const> forEachBodyOf(std::span<Step const> steps,
+                                                                std::size_t position) noexcept
+    {
+        auto const rest = steps.subspan(position + 1);
+        auto const end = std::ranges::find(rest, StepKind::EndForEach, &Step::kind);
+        return rest.first(static_cast<std::size_t>(end - rest.begin()));
+    }
+
+    /// The positions of @p steps that a run reaches itself: each step but those of a ForEach's body and its
+    /// EndForEach, which the ForEach's loop runs. Only the first walkedStepCount() are used.
+    template <std::size_t Count>
+    [[nodiscard]] consteval std::array<std::size_t, Count> walkedSteps(std::span<Step const> steps) noexcept
+    {
+        auto positions = std::array<std::size_t, Count> {};
+        auto count = std::size_t { 0 };
+        auto position = std::size_t { 0 };
+        while (position < steps.size())
+        {
+            positions[count++] = position;
+            position +=
+                steps[position].kind == StepKind::ForEach ? forEachBodyOf(steps, position).size() + 2 : 1;
+        }
+        return positions;
+    }
+
+    /// @return How many positions walkedSteps() finds in @p steps.
+    [[nodiscard]] consteval std::size_t walkedStepCount(std::span<Step const> steps) noexcept
+    {
+        auto count = std::size_t { 0 };
+        auto position = std::size_t { 0 };
+        while (position < steps.size())
+        {
+            ++count;
+            position +=
+                steps[position].kind == StepKind::ForEach ? forEachBodyOf(steps, position).size() + 2 : 1;
+        }
+        return count;
+    }
+
+    /// Runs the step at @p Position of @p Steps where it applies under @p facts: a constant of the
+    /// instantiation, so that its kind, its facts and its operands fold (#541's stage 7).
+    template <auto const& Steps, std::size_t Position>
+    ISOLINE_ALWAYS_INLINE void runCompiled(StepRun& run, machine::Facts facts)
+    {
+        constexpr auto const& step = Steps[Position];
+        constexpr auto Emits =
+            (step.kind == StepKind::Instruction || step.kind == StepKind::Pseudo)
+            && std::ranges::none_of(std::span(step.operands).first(step.count), machine::isSpread);
+        if constexpr (step.kind == StepKind::ForEach)
+            run.loop(step, forEachBodyOf(std::span<Step const> { Steps }, Position));
+        else if constexpr (!step.when.empty() || !step.unless.empty())
+        {
+            if (!machine::appliesUnder(step, facts))
+                return;
+        }
+        if constexpr (step.kind == StepKind::ForEach)
+            return;
+        else if constexpr (Emits)
+            run.template emitCompiled<Steps, Position>();
+        else
+            run.run(step);
+    }
+
+    /// The positions of @p Steps a run reaches itself (walkedSteps()).
+    template <auto const& Steps>
+    constexpr auto WalkedStepsOf = walkedSteps<walkedStepCount(Steps)>(Steps);
+
+    /// Runs the steps of @p Steps at WalkedStepsOf's positions @p Index.
+    template <auto const& Steps, std::size_t... Index>
+    ISOLINE_ALWAYS_INLINE void runCompiledSteps(StepRun& run,
+                                                machine::Facts facts,
+                                                std::index_sequence<Index...>)
+    {
+        (runCompiled<Steps, WalkedStepsOf<Steps>[Index]>(run, facts), ...);
+    }
+
+    /// The steps of the row @p Steps run as emitSteps() runs them, compiled: each step a constant of the
+    /// instantiation. Its run is set up by emitStepRow(), once for every row.
+    template <auto const& Steps>
+    void compiledSteps(StepRun& run, machine::Facts facts)
+    {
+        runCompiledSteps<Steps>(run, facts, std::make_index_sequence<WalkedStepsOf<Steps>.size()> {});
+    }
+
+    /// A row's compiled steps (compiledSteps()).
+    using CompiledStepRow = void (*)(StepRun&, machine::Facts);
+
+    /// The compiled steps of @p Row, of @p Steps, where it is one of CompiledStepRowIds; none otherwise.
+    template <StepRowId Row, auto const& Steps>
+    [[nodiscard]] consteval CompiledStepRow compiledRowOf() noexcept
+    {
+        if constexpr (isCompiledStepRow(Row))
+            return &compiledSteps<Steps>;
+        else
+            return nullptr;
+    }
+
+    /// Every row's compiled steps, at the index of its StepRowId; none for a row the interpreter runs.
+    constexpr auto CompiledStepRows = std::to_array<CompiledStepRow>({
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) compiledRowOf<StepRowId::Name, rowSteps::Name##Steps>(),
+#include <isoline/compiler/x86_64/StepRows.def>
+#undef ISOLINE_X86_64_STEP_ROW
+    });
 } // namespace
+
+StepBindings emitStepRow(Writer const& writer, StepRowId row, StepInputs const& inputs)
+{
+    auto const compiled = CompiledStepRows[std::to_underlying(row)];
+    if (compiled == nullptr)
+        return emitSteps(writer, stepsOf(row), inputs);
+    auto bindings = StepBindings {};
+    auto run = StepRun { writer, inputs, bindings };
+    compiled(run, inputs.facts);
+    return bindings;
+}
 
 bool operandHighHalfIsZero(Writer const& writer,
                            uint8_t operandsRead,
@@ -1106,7 +1300,7 @@ StepBindings emitSteps(Writer const& writer, std::span<Step const> steps, StepIn
             continue;
         }
         if (machine::appliesUnder(step, inputs.facts))
-            run.run(step);
+            run.interpret(step);
     }
     return bindings;
 }

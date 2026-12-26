@@ -5292,3 +5292,113 @@ TEST_CASE("X86_64Steps.guardsClampExactlyWhereTheirMeaningsTrap")
         check->check();
     }
 }
+
+namespace
+{
+
+/// One instruction a row emitted: its opcode, options and operands.
+struct EmittedInstruction
+{
+    uint16_t opcode = 0;
+    uint8_t options = 0;
+    std::vector<isoline::compiler::machine::MachineOperand> operands;
+
+    [[nodiscard]] bool operator==(EmittedInstruction const&) const = default;
+};
+
+/// What a row emitted into its block, what it bound, and the block's edges.
+struct RowEmission
+{
+    std::vector<EmittedInstruction> instructions;
+    std::vector<std::optional<isoline::compiler::machine::VirtualRegister>> bound;
+    std::size_t edges = 0;
+
+    [[nodiscard]] bool operator==(RowEmission const&) const = default;
+};
+
+/// @return What @p row emits under @p facts, through the compiled path (emitStepRow()) where @p compiled,
+/// else
+///         through the interpreter (emitSteps()), on a function of its own: four operands, immediates 1 to 4,
+///         two successor blocks, the given selection's registers.
+[[nodiscard]] RowEmission emissionOf(isoline::compiler::x86_64::StepRowId row,
+                                     isoline::compiler::machine::Facts facts,
+                                     bool compiled)
+{
+    namespace x64 = isoline::compiler::x86_64;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const edges = std::array { function.createBlock(isoline::compiler::intermediate::Hotness::Normal),
+                                    function.createBlock(isoline::compiler::intermediate::Hotness::Normal) };
+    auto const writer = x64::Writer { function, block };
+    auto const operands =
+        std::array { writer.general(), writer.general(), writer.general(), writer.general() };
+    auto const immediates = std::array { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 4 } };
+    auto selection = x64::testing::GivenSelection {
+        writer.general(),
+        x64::CheckedArrayRegisters {
+            .offset = writer.general(), .relative = writer.general(), .length = writer.general() },
+        x64::HeapRegisters { .view = writer.general(),
+                             .base = writer.general(),
+                             .start = writer.general(),
+                             .bound = writer.general() },
+        x64::CheckedObject {
+            .offset = writer.general(), .relative = writer.general(), .reach = 8, .length = std::nullopt }
+    };
+    auto const inputs = x64::StepInputs { .facts = facts,
+                                          .operands = operands,
+                                          .immediates = immediates,
+                                          .form = x64::Mnemonic::Add64RR,
+                                          .alternate = x64::Mnemonic::Sub64RR,
+                                          .condition = x64::ConditionCode::Below,
+                                          .edges = edges,
+                                          .selection = &selection };
+    auto const bindings =
+        compiled ? x64::emitStepRow(writer, row, inputs) : x64::emitSteps(writer, x64::stepsOf(row), inputs);
+    auto emission = RowEmission {};
+    for (auto const index: function.instructions(block))
+    {
+        auto const& instruction = function.instruction(index);
+        auto const instructionOperands = function.operands(index);
+        emission.instructions.push_back(
+            EmittedInstruction { .opcode = instruction.opcode,
+                                 .options = instruction.options,
+                                 .operands = { instructionOperands.begin(), instructionOperands.end() } });
+    }
+    for (auto const slot: std::views::iota(std::size_t { 0 }, isoline::compiler::machine::SlotCount))
+        emission.bound.push_back(bindings.registers[slot]);
+    emission.edges = function.edges(block).size();
+    return emission;
+}
+
+} // namespace
+
+TEST_CASE("X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes")
+{
+    // Each row compiled at build time (CompiledStepRowIds, #541's stage 7) emits what the interpreter emits
+    // of its steps, binds what it binds, under every combination of the facts its steps name.
+    namespace x64 = isoline::compiler::x86_64;
+    for (auto const row: x64::CompiledStepRowIds)
+    {
+        auto const& stepRow = x64::StepRowTable[std::to_underlying(row)];
+        INFO(stepRow.name);
+        using isoline::compiler::machine::Fact;
+        auto named = std::vector<Fact> {};
+        for (auto const value:
+             std::views::iota(std::size_t { 0 },
+                              std::size_t { std::to_underlying(isoline::compiler::machine::LastFact) } + 1))
+            if (stepRow.named.contains(static_cast<Fact>(value)))
+                named.push_back(static_cast<Fact>(value));
+        REQUIRE(named.size() <= 12);
+        for (auto const bits: std::views::iota(uint32_t { 0 }, uint32_t { 1 } << named.size()))
+        {
+            auto facts = isoline::compiler::machine::Facts {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, named.size()))
+                if (((bits >> position) & 1U) != 0)
+                    facts = facts.with(named[position]);
+            auto const interpreted = emissionOf(row, facts, false);
+            CHECK(!interpreted.instructions.empty());
+            CHECK(emissionOf(row, facts, true) == interpreted);
+        }
+    }
+}

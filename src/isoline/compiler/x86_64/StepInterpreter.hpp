@@ -1721,4 +1721,29 @@ struct StepBindings
                                      std::span<machine::Step const> steps,
                                      StepInputs const& inputs);
 
+/// The rows compiled at build time (#541's stage 7): emitStepRow() runs each as its own function, its steps
+/// constants of it, rather than through the interpreter (emitSteps()), which stays the reference.
+inline constexpr auto CompiledStepRowIds = std::to_array<StepRowId>({
+    StepRowId::Branch,
+    StepRowId::Jump,
+    StepRowId::TrapIf,
+    StepRowId::Poll,
+    StepRowId::PollCountdown,
+    StepRowId::LoadContext,
+});
+
+/// @return Whether @p row is compiled at build time (CompiledStepRowIds).
+[[nodiscard]] constexpr bool isCompiledStepRow(StepRowId row) noexcept
+{
+    return std::ranges::contains(CompiledStepRowIds, row);
+}
+
+/// Emits the steps of @p row as emitSteps() does: by its compiled function where it has one
+/// (CompiledStepRowIds), else through the interpreter. The same emissions either way.
+/// @param writer Where the instructions go.
+/// @param row The row.
+/// @param inputs The instruction's facts, operands and immediates.
+/// @return What the steps bound.
+[[nodiscard]] StepBindings emitStepRow(Writer const& writer, StepRowId row, StepInputs const& inputs);
+
 } // namespace isoline::compiler::x86_64
