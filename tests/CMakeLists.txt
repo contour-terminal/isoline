@@ -1770,7 +1770,8 @@ set(isolineContractRows
     # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
-    "Contract.Store.bindOnlyTheInstancesRun|functions\\[first\\]\\.codeIndex == 0"
+    # GCC 16 prints this one elaborated too: "...FunctionInstance::codeIndex) == 0".
+    "Contract.Store.bindOnlyTheInstancesRun|.*functions.*codeIndex\\)? == 0"
     "Contract.Store.bindOnlyAnUnbrokenRun|.*function.*moduleInstance.*codeIndex.* == .*index"
     "Contract.DispatchRowPool.idleTablesBounded|_limits\\.maxIdleTables <= MaxIdleDispatchRowTables"
     "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"

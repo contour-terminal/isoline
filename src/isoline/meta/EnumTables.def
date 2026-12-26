@@ -66,6 +66,7 @@ ISOLINE_KEYED_TABLE(binary::DataForms, "indexed by the data segment's flag byte;
 ISOLINE_LAST_ENUMERATOR(binary::LastSectionAnchor, "SectionEncodings' anchors start past BeforeFirst, not at 0")
 ISOLINE_LAST_ENUMERATOR(binary::LastImmediateKind, "its table is source-local: text/InstructionReader.cpp's ImmediateReaders")
 ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: ShapeCodecs and MultipleNameErrors")
+ISOLINE_LAST_ENUMERATOR(binary::LastMutability, "its table is the C API's: c/EnumTables.def's MutabilityRows row checks it there")
 
 // isoline::cache
 ISOLINE_ENUM_TABLE(cache::KeyErrorTable, cache::LastKeyError, cache::KeyErrorRow::error)
@@ -233,18 +234,9 @@ ISOLINE_LAST_ENUMERATOR(api::LastGlobalAccessError, "sizes the C API's EnumError
 ISOLINE_LAST_ENUMERATOR(api::LastTableAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastExportAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastPrepareError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
+ISOLINE_LAST_ENUMERATOR(api::LastCallFailure, "its table is the C API's: c/EnumTables.def's CallFailureRows row checks it there")
 ISOLINE_LAST_ENUMERATOR(runtime::LastDebugCode, "no table is indexed by it: it bounds the identity encoding's value and the interpreter's CodeKind bit")
 ISOLINE_LAST_ENUMERATOR(runtime::LastMismatchKind, "no table is indexed by it: the C API reports each enumerator as an error detail")
-
-// isoline::c: the C boundary's conversions between its constants and the C++ API's.
-ISOLINE_ENUM_TABLE(c::detail::ExternKindRows, binary::LastExternKind, c::detail::ExternKindRow::kind)
-ISOLINE_ENUM_TABLE(c::detail::MutabilityRows, binary::LastMutability, c::detail::MutabilityRow::mutability)
-ISOLINE_ENUM_TABLE(c::detail::AddressTypeRows, binary::LastAddressType, c::detail::AddressTypeRow::addressType)
-ISOLINE_ENUM_TABLE(c::detail::ReentrancyRows, c::detail::LastReentry, c::detail::ReentrancyRow::entry)
-ISOLINE_ENUM_TABLE(c::detail::CallFailureRows, api::LastCallFailure, c::detail::CallFailureRow::failure)
-ISOLINE_ENUM_TABLE(c::detail::TrapCodeRows, runtime::LastTrapCode, c::detail::TrapCodeRow::code)
-ISOLINE_ENUM_TABLE(c::detail::RefusalRows, runtime::LastRefusal, c::detail::RefusalRow::refusal)
-ISOLINE_KEYED_TABLE(c::detail::HeapRows, "one row per heap a module may declare: every AbstractHeapType but Bot and, until the C API has them, GC's")
 
 // isoline::cli: cli::LastRefusal is the tool's exit refusals, not runtime::LastRefusal.
 ISOLINE_ENUM_TABLE(cli::FeatureChoices, cli::LastFeatureChoice, cli::FeatureChoiceRow::choice)
