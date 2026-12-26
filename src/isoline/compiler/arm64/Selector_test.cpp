@@ -448,7 +448,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
 {
     auto const& emitter = row.emitter;
     auto const form = encodingRow(emitter.form).name;
-    auto const alternate = encodingRow(emitter.alternate).name;
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return {};
@@ -481,6 +480,21 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                     names.push_back({ "CsincW", "BCond", "TrapIf", "CselW", "CselX", "FcselS", "FcselD" });
                     continue;
                 }
+                // A branch test's form is the selector's, by the test it folds (#541's L1).
+                if (step.kind == isoline::compiler::machine::StepKind::Instruction
+                    && isoline::compiler::machine::isRowForm(step.form))
+                {
+                    if (emitter.forms == isoline::compiler::arm64::FormTable::BitTestBranch)
+                    {
+                        names.push_back({ "Tbz", "Tbnz" });
+                        continue;
+                    }
+                    if (emitter.forms == isoline::compiler::arm64::FormTable::ZeroTestBranch)
+                    {
+                        names.push_back({ "CbzW", "CbzX", "CbnzW", "CbnzX" });
+                        continue;
+                    }
+                }
                 names.push_back(
                     { step.kind == isoline::compiler::machine::StepKind::Instruction
                           ? encodingRow(isoline::compiler::arm64::formOf(step, emitter)).name
@@ -489,10 +503,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return names;
         }
         case EmitterKind::Shuffle: return {};
-        case EmitterKind::Branch: return { { form }, { alternate } };
-        case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
-        case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
-        case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
         // The countdown right after the entry poll is the copy out of EntryCountdown, in the entry block.
         case EmitterKind::LoadContext: return { { "LdrX", "OrrX" } };
         case EmitterKind::StoreContext: return { { "StrX" } };
@@ -510,10 +520,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Call: return { { "CallDirect" } };
         case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
-        case EmitterKind::TrapIf: return { { "TrapIf" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::Return: return { { "Return" } };
-        case EmitterKind::Trap: return { { "Trap" } };
         case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
         case EmitterKind::TailCallIndirect: return { { "TailCallDispatched" } };
         case EmitterKind::CaughtValue: return { { "LdrX" } };
@@ -530,9 +538,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::BitTestBranch:
-        case EmitterKind::ZeroTestBranch:
-        case EmitterKind::CompareBranch:
         case EmitterKind::LoadContext:
         case EmitterKind::StoreContext:
         case EmitterKind::TrapCountdown:
@@ -547,10 +552,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Call:
         case EmitterKind::CallImport:
         case EmitterKind::CallStub:
-        case EmitterKind::TrapIf:
         case EmitterKind::CallIndirect:
         case EmitterKind::Return:
-        case EmitterKind::Trap:
         case EmitterKind::TailCall:
         case EmitterKind::TailCallIndirect:
         case EmitterKind::CaughtValue:
@@ -569,7 +572,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
         case EmitterKind::StubCall:
             return emitters::stubCall(static_cast<isoline::compiler::arm64::StubRowId>(emitter.parameter));
-        case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         default: return emitters::of(emitter.kind, emitter.form);
     }
 }

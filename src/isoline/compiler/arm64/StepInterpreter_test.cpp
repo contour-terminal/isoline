@@ -606,6 +606,19 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
             }
             continue;
         }
+        else if (forms == isoline::compiler::arm64::FormTable::BitTestBranch
+                 || forms == isoline::compiler::arm64::FormTable::ZeroTestBranch)
+        {
+            // A branch test's every form the selector gives it (#541's L1): tbz and tbnz; cbz and cbnz at
+            // either width.
+            emitters.clear();
+            auto const branchForms =
+                forms == isoline::compiler::arm64::FormTable::BitTestBranch
+                    ? std::vector { Mnemonic::Tbz, Mnemonic::Tbnz }
+                    : std::vector { Mnemonic::CbzW, Mnemonic::CbzX, Mnemonic::CbnzW, Mnemonic::CbnzX };
+            for (auto const form: branchForms)
+                emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
+        }
         else if (forms != isoline::compiler::arm64::FormTable::None)
         {
             emitters.clear();
@@ -13158,7 +13171,8 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                                                            .heap = &heap,
                                                            .checked = &checked,
                                                            .limit = operand,
-                                                           .widened = operand });
+                                                           .widened = operand,
+                                                           .tested = operand });
         CHECK(function.instructions(block).empty());
     }
 }

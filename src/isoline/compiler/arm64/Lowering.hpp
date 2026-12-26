@@ -402,6 +402,9 @@ class FunctionLowering final: public IPseudoExpander
 
     /// What a subject trap's slots are (TrapIfSubject's and TrapIfZeroSubject's rows): LoweringFrame.cpp's.
     class TrapSubjectTrait;
+    class TrapTrait;
+    class TrapSiteTrait;
+    class SwitchTrait;
 
     /// How a block is entered.
     enum class BlockEntry : uint8_t
@@ -466,13 +469,9 @@ class FunctionLowering final: public IPseudoExpander
     void releasePendingFrame(IAssembler& assembler,
                              std::optional<uint64_t> cost,
                              machine::TailEntryKind kind);
-    void trapSite(IAssembler& assembler,
-                  runtime::TrapCode code,
-                  std::optional<machine::PhysicalRegister> countdown);
     /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
     /// row, where its order placed it.
     void emitSection(IAssembler& assembler, OutOfLinePath const& path);
-    void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
     /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and

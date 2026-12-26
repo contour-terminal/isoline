@@ -150,6 +150,10 @@ enum class ExpansionSlot : uint8_t
     /// The memory operand at the register of role `index` (ExpansionRole) and the displacement of the frame
     /// quantity `value` (FrameQuantity).
     FrameAddress,
+    /// An operand of the target's table, `value` which, computed by the trait from the pseudo's operands: a
+    /// memory operand of its registers (a jump table's entry), a constant's (the jump table's address), no
+    /// number of the row's (#541's L1).
+    TableOperand,
     None, ///< No value: an unused operand.
 };
 
@@ -199,10 +203,15 @@ enum class ExpansionFact : uint8_t
     WindowsAbi,    ///< Its OS ABI is Windows x64's or Arm64's.
     /// The pseudo names the step countdown's register as its last operand: its trap site stores it first.
     CountdownOperand,
+    /// A switch's clamp is followed by its speculation barrier (arm64's SpeculationBarrier::AfterClamp: csdb;
+    /// #541's L1).
+    SwitchBarrier,
+    /// A switch's count of targets takes a second instruction to make (arm64: a movk past its low halfword).
+    SwitchCountWide,
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::CountdownOperand;
+inline constexpr auto LastExpansionFact = ExpansionFact::SwitchCountWide;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -719,6 +728,12 @@ namespace expansion
     constexpr ExpansionOperand tableImmediate(int32_t which) noexcept
     {
         return { .slot = ExpansionSlot::TableImmediate, .value = which };
+    }
+
+    /// The target's table operand @p which (ExpansionSlot::TableOperand).
+    constexpr ExpansionOperand tableOperand(int32_t which) noexcept
+    {
+        return { .slot = ExpansionSlot::TableOperand, .value = which };
     }
 
     /// The branch's label.

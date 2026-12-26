@@ -103,6 +103,9 @@ struct StepInputs
     /// (Fact::IndexWidened): a W write's register or the block's widening of it, which the MemoryCheckShares
     /// row before makes where none is; none for another row.
     std::optional<machine::VirtualRegister> widened = std::nullopt;
+    /// The register a branch on a single bit tests, which Derivation::BitTested reads (bitTestOf(), #541's
+    /// L1): none for another row.
+    std::optional<machine::VirtualRegister> tested = std::nullopt;
     /// The labels of its successors, in order, where its row names them (StepRow::namesEdges): what an edge,
     /// a list of them and their count read (#541's E14).
     std::span<machine::BlockId const> edges = {};

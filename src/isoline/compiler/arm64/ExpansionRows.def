@@ -94,4 +94,43 @@ ISOLINE_ARM64_EXPANSION_ROW(TrapIfZeroSubject, Only,
     endDefer(),
     branchTo(form(Mnemonic::CbzX), { TrapTested, label() }, Site))
 
+// A trap (its code and, where its site stores one, the countdown; #541's L1): b to the shared trap site of its
+// code (TrapSiteBody).
+ISOLINE_ARM64_EXPANSION_ROW(Trap, Only,
+    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrapSite, 0) }))
+
+// A trap on a condition of the flags (its condition, code and countdown): b.cond to the shared trap site, a far
+// branch where it relaxes.
+ISOLINE_ARM64_EXPANSION_ROW(TrapIf, Only,
+    branchToFunction(form(Mnemonic::BCond), { TrapTested, functionLabel(FunctionLabel::TrapSite, 1) }))
+
+// A trap on a zero register (the register, code, width and countdown): cbz at the register's own width (an I32's
+// upper word is zero, but its cbz is cbz w all the same) to the shared trap site.
+ISOLINE_ARM64_EXPANSION_ROW(TrapIfZero, Only,
+    branchToFunction(table(TrapForm::ZeroTest), { TrapTested, functionLabel(FunctionLabel::TrapSite, 1) }))
+
+// A stub's failed status: cbnz of its whole W register (a uint32_t, never a narrower view) to the body's pending
+// exit, straight on to the trap exit.
+ISOLINE_ARM64_EXPANSION_ROW(TrapIfPending, Only,
+    branchToFunction(form(Mnemonic::CbnzW), { TrapTested, functionLabel(FunctionLabel::PendingExit) }))
+
+// A switch (index, count, barrier, fallback, targets...): the index clamped to the fallback's entry, the last of
+// count + 1, before the table is read, so that no bounds branch is left to mispredict (P6 Decision "br_table"):
+// the count into x17, subs of it from the index and csel of the index where it is lower (cc), else the count,
+// into x16; csdb where its barrier is SpeculationBarrier::AfterClamp (the selector's: none under
+// SpectreGuard::Disabled). Then adr of the table four words on, ldrsw of the entry, add and br. The table, count + 1
+// entries of the targets' offsets from it, then the fallback's (the clamp's), follows the br
+// (FunctionLowering::expand()).
+ISOLINE_ARM64_EXPANSION_ROW(Switch, Only,
+    instruction(table(SwitchForm::CountFirst), { SwitchTable, CountFirstValue, CountFirstShift }),
+    when(CountWide, instruction(table(SwitchForm::CountSecond), { SwitchTable, CountSecondValue, CountSecondShift })),
+    instruction(form(Mnemonic::SubsW), { Zero, SwitchIndex, SwitchTable }),
+    instruction(form(Mnemonic::CselW),
+                { SwitchClamped, SwitchIndex, SwitchTable, imm(std::to_underlying(ConditionCode::CarryClear)) }),
+    when(Barrier, instruction(form(Mnemonic::Csdb), {})),
+    instruction(form(Mnemonic::Adr), { SwitchTable, TableDisplacement }),
+    instruction(form(Mnemonic::LdrswRegister), { SwitchClamped, JumpTableEntry }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::AddX), { SwitchTable, SwitchTable, SwitchClamped }),
+    instruction(form(Mnemonic::Br), { SwitchTable }))
+
 // clang-format on

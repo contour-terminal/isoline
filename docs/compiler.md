@@ -1580,9 +1580,15 @@ target or instruction form is a matter of rows.
   the runtime layout's offset) or a frame quantity (`FrameAddress`). A section names of its body's labels only its
   own entry, and is checked with it. #541's E22 gives frames (`machine/Frames.hpp`: `FrameRow` per OS ABI, its
   prologue, body entry, epilogue and tail leave; `HardeningRow` at a target's sites under facts) and routines
-  (`machine/Routines.hpp`: `RoutineRow` per `RoutineKind`) the same form. Rows so far: arm64's exclusive loops and
-  subject traps (`TrapIfSubject`, `TrapIfZeroSubject`), x86-64's atomic loop (`AtomicLoop`) and subject trap
-  (`TrapIfSubject`).
+  (`machine/Routines.hpp`: `RoutineRow` per `RoutineKind`) the same form. A table operand (`TableOperand`) is a
+  memory or constant operand the trait makes of the pseudo's registers (a jump table's entry and address). Rows so
+  far: arm64's exclusive loops and subject traps (`TrapIfSubject`, `TrapIfZeroSubject`), switch (`Switch`, its
+  barrier and a count of two instructions as facts, the count's instructions table forms) and traps (`Trap`,
+  `TrapIf`, `TrapIfZero`, `TrapIfPending`); x86-64's atomic loop
+  (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
+  edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
+  `TrapIf`, `TrapIfPending`); each target's traps branch to its shared trap site, a body of its own
+  (`TrapSiteBody`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

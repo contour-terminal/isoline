@@ -1330,6 +1330,7 @@ class FunctionLowering::TrapSubjectTrait
         {
             case TrapSiteImmediate::PendingWordLow: return word & 0xFFFFU;
             case TrapSiteImmediate::PendingWordHigh: return word >> 16U;
+            case TrapSiteImmediate::PendingWordAbsent: break; // uncovered(exhaustive-switch): TrapSiteBody's
         }
         ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
         return 0;
@@ -1359,6 +1360,204 @@ class FunctionLowering::TrapSubjectTrait
     std::span<MachineOperand const> _operands;
 };
 
+/// What a trap's slots are (Trap's, TrapIf's, TrapIfZero's and TrapIfPending's rows, #541's L1): its
+/// operands, TrapIfZero's cbz at its register's width, the shared trap site of its code and the body's
+/// pending exit.
+class FunctionLowering::TrapTrait
+{
+  public:
+    /// The trait of a trap @p pseudo of @p operands, lowered by @p lowering into @p assembler.
+    TrapTrait(FunctionLowering& lowering,
+              IAssembler& assembler,
+              Pseudo pseudo,
+              std::span<MachineOperand const> operands) noexcept:
+        _lowering { &lowering },
+        _assembler { &assembler },
+        _operands { operands },
+        _countdownAt { PseudoContractTable[std::to_underlying(pseudo)].operands.count - 1 }
+    {
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    /// @return The Mnemonic of @p form: TrapIfZero's cbz w or cbz x by its width, its operand 2.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        if (!machine::isExpansionTableForm(form))
+            return static_cast<Mnemonic>(form);
+        ISOLINE_PRECONDITION(form == expansionRows::table(TrapForm::ZeroTest));
+        return static_cast<OperandWidth>(immediateOf(_operands[2])) == OperandWidth::W32 ? Mnemonic::CbzW
+                                                                                         : Mnemonic::CbzX;
+    }
+
+    /// @return The trap site of the code its operand @p index names, storing the countdown its contract's
+    /// last operand names, if any (TrapSite); or the body's pending exit (PendingExit).
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t index) const
+    {
+        if (label == machine::FunctionLabel::PendingExit)
+            return _lowering->pendingExit(*_assembler);
+        ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapSite);
+        return _lowering->trapSiteOf(*_assembler,
+                                     static_cast<TrapCode>(immediateOf(_operands[index])),
+                                     trapCountdownOf(_operands, _countdownAt));
+    }
+
+  private:
+    FunctionLowering* _lowering;
+    IAssembler* _assembler;
+    std::span<MachineOperand const> _operands;
+    std::size_t _countdownAt; ///< Where the countdown its site stores is named, if it is.
+};
+
+/// What a shared trap site's slots are (TrapSiteBody, #541's L1): the countdown it stores first, if any, as
+/// its operand 0, its code's pending word, the execution state's register, x16 and the module's trap exit.
+class FunctionLowering::TrapSiteTrait
+{
+  public:
+    /// The trait of the site of @p code storing @p countdown first, if any, lowered by @p lowering.
+    TrapSiteTrait(FunctionLowering const& lowering,
+                  TrapCode code,
+                  std::optional<PhysicalRegister> countdown) noexcept:
+        _lowering { &lowering },
+        _code { code },
+        _countdown { countdown ? std::array { operandOf(*countdown) } : std::array<MachineOperand, 1> {} },
+        _count { countdown ? std::size_t { 1 } : std::size_t { 0 } }
+    {
+    }
+
+    TrapSiteTrait(TrapSiteTrait const&) = delete;
+    TrapSiteTrait& operator=(TrapSiteTrait const&) = delete;
+    TrapSiteTrait(TrapSiteTrait&&) = delete;
+    TrapSiteTrait& operator=(TrapSiteTrait&&) = delete;
+    ~TrapSiteTrait() = default;
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept
+    {
+        return std::span { _countdown }.first(_count);
+    }
+
+    /// @return CountdownOperand where the site stores the countdown first.
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+    {
+        return _count != 0 ? machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand }
+                           : machine::ExpansionFacts {};
+    }
+
+    /// @return The Mnemonic of @p form: the body names no table form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+        return static_cast<Mnemonic>(form);
+    }
+
+    /// @return The execution state's register, or x16, the pending word's (Scratch 0).
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::ExecutionState
+                             || (role == machine::ExpansionRole::Scratch && index == 0));
+        return reg(role == machine::ExpansionRole::ExecutionState ? ExecutionStateRegister : Scratch);
+    }
+
+    /// @return The pending word of the site's code, no subject present.
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(TrapSiteImmediate::PendingWordAbsent)));
+        return machine::pendingTrapWord(_code, SubjectPresence::Absent);
+    }
+
+    /// @return The module's trap exit, the one function label the body names.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
+    {
+        ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapExit);
+        return localOf(_lowering->_labels->trapExit);
+    }
+
+  private:
+    FunctionLowering const* _lowering;
+    TrapCode _code;
+    std::array<MachineOperand, 1> _countdown;
+    std::size_t _count;
+};
+
+/// What a switch's slots are (Pseudo::Switch's row, #541's L1): its operands (index, count, barrier, labels),
+/// x16 and x17, the zero register, its barrier and the width of its count as facts, the instructions that
+/// make its count (synthesizeConstant()) and its jump table's entry.
+class FunctionLowering::SwitchTrait
+{
+  public:
+    /// The trait of a switch of @p operands, its count synthesized of @p memory.
+    SwitchTrait(std::span<MachineOperand const> operands, std::pmr::memory_resource& memory):
+        _operands { operands },
+        _count { synthesizeConstant(
+            static_cast<uint64_t>(immediateOf(operands[1])), OperandWidth::W32, memory) }
+    {
+        ISOLINE_INVARIANT(!_count.empty() && _count.size() <= 2); // a 32-bit constant takes one or two
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    /// @return SwitchBarrier where its barrier is SpeculationBarrier::AfterClamp (operand 2), SwitchCountWide
+    ///         where its count takes two instructions.
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+    {
+        auto facts = machine::ExpansionFacts {};
+        if (static_cast<SpeculationBarrier>(immediateOf(_operands[2])) == SpeculationBarrier::AfterClamp)
+            facts = facts.with(machine::ExpansionFact::SwitchBarrier);
+        if (_count.size() == 2)
+            facts = facts.with(machine::ExpansionFact::SwitchCountWide);
+        return facts;
+    }
+
+    /// @return The Mnemonic of @p form: a count's instruction its synthesized step's.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        if (!machine::isExpansionTableForm(form))
+            return static_cast<Mnemonic>(form);
+        return mnemonicOf(_count[stepOf(form)]);
+    }
+
+    /// @return x16 (Scratch 0) or x17 (Scratch 1).
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2);
+        return reg(index == 0 ? Scratch : SecondValue);
+    }
+
+    /// @return The zero register.
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+    /// @return An operand of a count's instruction, or the jump table's entry of the clamped index.
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        switch (static_cast<SwitchOperand>(which))
+        {
+            case SwitchOperand::CountFirstValue: return synthesisOperands(_count[0], SecondValue)[1];
+            case SwitchOperand::CountFirstShift: return synthesisOperands(_count[0], SecondValue)[2];
+            case SwitchOperand::CountSecondValue: return synthesisOperands(_count[1], SecondValue)[1];
+            case SwitchOperand::CountSecondShift: return synthesisOperands(_count[1], SecondValue)[2];
+            case SwitchOperand::Entry:
+                return MemoryOperand { .base = RegisterName::of(physical(SecondValue)),
+                                       .index = RegisterName::of(physical(Scratch)),
+                                       .scale = 4,
+                                       .extension = machine::IndexExtension::ZeroExtend32 };
+        }
+        ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+        return {};
+    }
+
+  private:
+    /// @return Which synthesized step the count's table form @p form names.
+    [[nodiscard]] static std::size_t stepOf(uint16_t form) noexcept
+    {
+        ISOLINE_PRECONDITION(form == expansionRows::table(SwitchForm::CountFirst)
+                             || form == expansionRows::table(SwitchForm::CountSecond));
+        return form == expansionRows::table(SwitchForm::CountFirst) ? 0 : 1;
+    }
+
+    std::span<MachineOperand const> _operands;
+    std::pmr::vector<SynthesisStep> _count;
+};
+
 void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& path)
 {
     auto const pseudo = pseudoOf(_function->instruction(path.instruction).opcode);
@@ -1377,69 +1576,6 @@ void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& p
                   steps,
                   section,
                   TrapSubjectTrait { *this, path.instruction, _function->operands(path.instruction) });
-}
-
-void FunctionLowering::trapSite(IAssembler& assembler,
-                                TrapCode code,
-                                std::optional<PhysicalRegister> countdown)
-{
-    // kind, code and subject presence (absent: a subject trap's site is its row's section) are one byte each
-    // within PendingAbrupt's first word: one store of w16. The step countdown is stored first when the site
-    // names it (the selection's TrapCountdown); otherwise the state holds it already: the IR stored it before
-    // the site, or a prologue's trap comes before the function changed it.
-    if (countdown)
-        emit(assembler, Mnemonic::StrX, { operandOf(*countdown), stateAt(ExecutionStateField::StepsLeft) });
-    expandConstant(assembler,
-                   Scratch,
-                   machine::pendingTrapWord(code, SubjectPresence::Absent),
-                   OperandWidth::W32,
-                   *_memory);
-    emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::Pending) });
-    branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
-}
-
-void FunctionLowering::switchTable(IAssembler& assembler, std::span<MachineOperand const> operands)
-{
-    // The index clamped to the fallback's entry, the last of count + 1, before the table is read, so that no
-    // bounds branch is left to mispredict (P6 Decision "br_table"); csdb where the switch's barrier is
-    // SpeculationBarrier::AfterClamp (the selector's: None under SpectreGuard::Disabled). x17 holds the
-    // count, then the table; x16 the clamped index, then the entry.
-    auto const index = operands[0];
-    auto const count = static_cast<uint64_t>(immediateOf(operands[1]));
-    auto const barrier = static_cast<SpeculationBarrier>(immediateOf(operands[2]));
-    auto const targets = operands.subspan(3);
-    auto const wide = [](GeneralRegister general) {
-        return reg(general);
-    };
-    expandConstant(assembler, SecondValue, count, OperandWidth::W32, *_memory);
-    emit(assembler, Mnemonic::SubsW, { reg(GeneralRegister::Zero), index, wide(SecondValue) });
-    emit(assembler,
-         Mnemonic::CselW,
-         { reg(Scratch), index, wide(SecondValue), condition(ConditionCode::CarryClear) });
-    if (barrier == SpeculationBarrier::AfterClamp)
-        emit(assembler, Mnemonic::Csdb, {});
-    // adr, ldrsw, add, br: the table starts four words past the adr.
-    constexpr auto TableDisplacement = int64_t { 16 };
-    auto const table = assembler.label();
-    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(TableDisplacement) });
-    emit(assembler,
-         Mnemonic::LdrswRegister,
-         { reg(Scratch),
-           MemoryOperand { .base = RegisterName::of(physical(SecondValue)),
-                           .index = RegisterName::of(physical(Scratch)),
-                           .scale = 4,
-                           .extension = machine::IndexExtension::ZeroExtend32 } });
-    emit(assembler, Mnemonic::AddX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
-    emit(assembler, Mnemonic::Br, { reg(SecondValue) });
-    assembler.bind(table);
-    // count + 1 entries: the targets, then the fallback (the clamp's entry), each its block's offset from the
-    // table.
-    auto const blockOf = [](MachineOperand const& target) {
-        return std::get<machine::LabelOperand>(target).block;
-    };
-    for (auto const& target: targets.subspan(1))
-        assembler.tableEntryTo(blockOf(target), table);
-    assembler.tableEntryTo(blockOf(targets[0]), table);
 }
 
 void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instruction) const
@@ -2389,43 +2525,33 @@ void FunctionLowering::expand(IAssembler& assembler,
         // uncovered-begin(stored-poll-only-at-entry)
         case Pseudo::PollStored: poll(assembler, instruction, std::nullopt); return;
         // uncovered-end(stored-poll-only-at-entry)
+        case Pseudo::Trap:
         case Pseudo::TrapIf:
-            branch(assembler,
-                   Mnemonic::BCond,
-                   { operands[0], label() },
-                   trapSiteOf(assembler,
-                              static_cast<TrapCode>(immediateOf(operands[1])),
-                              trapCountdownOf(operands, 2)));
+        case Pseudo::TrapIfZero:
+        case Pseudo::TrapIfPending:
+            expandSteps(
+                assembler, expansionRowOf(pseudo).used(), TrapTrait { *this, assembler, pseudo, operands });
             return;
         case Pseudo::TrapIfSubject:
         case Pseudo::TrapIfZeroSubject:
             expandSteps(
                 assembler, expansionRowOf(pseudo).used(), TrapSubjectTrait { *this, instruction, operands });
             return;
-        case Pseudo::TrapIfPending:
-            // The status is a uint32_t: its whole W register, never a narrower view.
-            branch(assembler, Mnemonic::CbnzW, { operands[0], label() }, pendingExit(assembler));
-            return;
-        case Pseudo::TrapIfZero: {
-            // The register's own width: an I32's upper word is zero, but its cbz is cbz w all the same.
-            auto const width = static_cast<OperandWidth>(immediateOf(operands[2]));
-            branch(assembler,
-                   width == OperandWidth::W32 ? Mnemonic::CbzW : Mnemonic::CbzX,
-                   { operands[0], label() },
-                   trapSiteOf(assembler,
-                              static_cast<TrapCode>(immediateOf(operands[1])),
-                              trapCountdownOf(operands, 3)));
+        case Pseudo::Switch: {
+            expandSteps(assembler, expansionRowOf(pseudo).used(), SwitchTrait { operands, *_memory });
+            // The table, right after the br: count + 1 entries, the targets', then the fallback's (the
+            // clamp's entry), each its block's offset from the table.
+            auto const table = assembler.label();
+            assembler.bind(table);
+            auto const blockOf = [](MachineOperand const& target) {
+                return std::get<machine::LabelOperand>(target).block;
+            };
+            auto const targets = operands.subspan(3);
+            for (auto const& target: targets.subspan(1))
+                assembler.tableEntryTo(blockOf(target), table);
+            assembler.tableEntryTo(blockOf(targets[0]), table);
         }
             return;
-        case Pseudo::Trap:
-            branch(assembler,
-                   Mnemonic::B,
-                   { label() },
-                   trapSiteOf(assembler,
-                              static_cast<TrapCode>(immediateOf(operands[0])),
-                              trapCountdownOf(operands, 1)));
-            return;
-        case Pseudo::Switch: switchTable(assembler, operands); return;
         case Pseudo::Return: leaveFrame(assembler); return;
         case Pseudo::CallDirect: {
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
@@ -2496,7 +2622,7 @@ void FunctionLowering::finish(IAssembler& assembler)
     {
         auto const site = _trapSites[index];
         assembler.bind(site.label);
-        trapSite(assembler, site.code, site.countdown);
+        expandSteps(assembler, TrapSiteBody, TrapSiteTrait { *this, site.code, site.countdown });
     }
     if (_unwoundExit)
         resumeSequence(assembler); // which names the pending exit, emitted after it

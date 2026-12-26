@@ -5,11 +5,6 @@
 # only shrink, and #528 is done when they are empty.
 
 [emitter]
-arm64:Branch
-arm64:BranchBitTest
-arm64:BranchCompare
-arm64:BranchFloatCompare
-arm64:BranchZeroTest
 arm64:Call
 arm64:CallImport
 arm64:CallIndirect
@@ -32,10 +27,7 @@ arm64:ReturnCallReference
 arm64:StoreContext
 arm64:Throw
 arm64:ThrowReference
-arm64:Trap
 arm64:TrapCountdown
-arm64:TrapIf
-arm64:TrapIfCompare
 x86_64:Branch
 x86_64:BranchCompare
 x86_64:Call
@@ -163,14 +155,9 @@ arm64:PollCountdown
 arm64:PollStored
 arm64:RestoreInstanceContext
 arm64:Return
-arm64:Switch
 arm64:TailCallDirect
 arm64:TailCallDispatched
 arm64:ThrowExit
-arm64:Trap
-arm64:TrapIf
-arm64:TrapIfPending
-arm64:TrapIfZero
 x86_64:Branch
 x86_64:CallDirect
 x86_64:CallDispatched

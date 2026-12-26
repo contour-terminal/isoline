@@ -16,6 +16,7 @@
 //                                                              FrameAddress's base
 //     MachineOperand zero() const;                             Zero
 //     int64_t tableImmediate(int32_t) const;                   TableImmediate
+//     MachineOperand tableOperand(int32_t) const;              TableOperand
 //     int64_t frameValue(FrameQuantity) const;                 FrameValue, FrameAddress's displacement
 //     MachineOperand physical(int32_t) const;                  Physical
 //     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's FunctionLabel (but Resume)
@@ -228,6 +229,10 @@ template <typename Trait>
         case ExpansionSlot::TableImmediate:
             if constexpr (requires { trait.tableImmediate(operand.value); })
                 return Immediate { .value = trait.tableImmediate(operand.value) };
+            break;
+        case ExpansionSlot::TableOperand:
+            if constexpr (requires { trait.tableOperand(operand.value); })
+                return trait.tableOperand(operand.value);
             break;
         case ExpansionSlot::FrameValue:
             if constexpr (requires { trait.frameValue(FrameQuantity {}); })

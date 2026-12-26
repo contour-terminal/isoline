@@ -292,7 +292,6 @@ enum class EmitterKind : uint8_t
     Call,          ///< A direct call (Pseudo::CallDirect).
     CallImport,    ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
     CallStub,      ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    TrapIf,        ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
     CallIndirect,  ///< A call through loadTableRow's or checkFunctionReference's row
                    ///< (Pseudo::CallDispatched).
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
@@ -303,12 +302,7 @@ enum class EmitterKind : uint8_t
     Steps,
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // The control group, which starts here, branches; every kind before it computes a value.
-    Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
-    BitTestBranch,  ///< tbnz or tbz of the folded bit, b to the second target.
-    ZeroTestBranch, ///< cbz or cbnz of the folded comparison's operand, b to the second target.
-    CompareBranch,  ///< The folded comparison's flags, b.cond to the first target, b to the second.
-    Return,         ///< The results to their registers or the result area, then Pseudo::Return.
-    Trap,           ///< Pseudo::Trap of its code.
+    Return, ///< The results to their registers or the result area, then Pseudo::Return.
     /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,
     /// Pseudo::TailCallDispatched through the import's dispatch row.
     TailCall,

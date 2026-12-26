@@ -3,8 +3,10 @@
 
 // arm64's pseudo-instruction bodies as post-allocation steps (#528's E8, machine/ExpansionSteps.hpp), rows of
 // ExpansionRows.def: the LL/SC retry loops of the exclusive read-modify-write and compare-exchange (P21 Task
-// 17), which the register allocator sees as one instruction each, and the traps that name their subject
-// (TrapIfSubject, TrapIfZeroSubject; #541's E21: their sites out-of-line sections). The loops' forms come of
+// 17), which the register allocator sees as one instruction each, the traps that name their subject
+// (TrapIfSubject, TrapIfZeroSubject; #541's E21: their sites out-of-line sections), and the traps and the
+// switch
+// (#541's L1) with the shared trap site they branch to (TrapSiteBody). The loops' forms come of
 // the pseudo's width and operation immediates through AtomicWidthTable and AtomicOperationTable
 // (ExclusiveForm), so no row names a width; expandSteps() interprets them, and verifyExclusivePairs() still
 // checks the code they make.
@@ -56,6 +58,35 @@ enum class TrapSiteImmediate : uint8_t
     PendingWordLow,  ///< PendingAbrupt's first word's low halfword (machine::pendingTrapWord()), its subject
                      ///< present.
     PendingWordHigh, ///< Its high halfword.
+    /// PendingAbrupt's first word of a shared trap site's code, no subject present (TrapSiteBody, #541's L1):
+    /// one halfword (Arm64Expansion.absentPendingWordsAreOneHalfword).
+    PendingWordAbsent,
+};
+
+/// A form of a trap's table (machine::expansionTableForm()), chosen by its pseudo's operands (#541's L1).
+enum class TrapForm : uint8_t
+{
+    ZeroTest, ///< TrapIfZero's cbz at its register's width (its immediate 2): cbz w or cbz x.
+};
+
+/// A form of a switch's table, chosen by its count of targets (its immediate 1, #541's L1): the instructions
+/// that make the count in x17, as expandConstant() synthesizes it (synthesizeConstant(), of 32 bits).
+enum class SwitchForm : uint8_t
+{
+    CountFirst,  ///< Its first instruction: movz, movn or orr.
+    CountSecond, ///< Its second, where it takes two (machine::ExpansionFact::SwitchCountWide): movk.
+};
+
+/// An operand of a switch's table (machine::ExpansionSlot::TableOperand), made of its count or its
+/// registers.
+enum class SwitchOperand : uint8_t
+{
+    CountFirstValue,  ///< The count's first instruction's second operand: a halfword, or the zero register.
+    CountFirstShift,  ///< Its third: a halfword's shift in halfwords, or the logical immediate.
+    CountSecondValue, ///< The second instruction's second operand.
+    CountSecondShift, ///< Its third.
+    /// The jump table's entry [x17, w16, uxtw #2]: the target's 32-bit displacement from the table.
+    Entry,
 };
 
 /// Which of a pseudo's bodies its operands choose (ExpansionRows.def's Variant): an exclusive loop's
@@ -115,6 +146,18 @@ namespace expansionRows
         return machine::expansionTableForm(std::to_underlying(form));
     }
 
+    /// The trap's table form @p form.
+    constexpr uint16_t table(TrapForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The switch's table form @p form.
+    constexpr uint16_t table(SwitchForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
     /// The form @p mnemonic.
     constexpr uint16_t form(Mnemonic mnemonic) noexcept
     {
@@ -144,6 +187,36 @@ namespace expansionRows
         tableImmediate(std::to_underlying(TrapSiteImmediate::PendingWordHigh));
     /// Where the pseudo names the step countdown (its operand 3).
     inline constexpr auto Counted = machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand };
+
+    // A trap's operands (#541's L1): Trap's code; TrapIf's condition, TrapIfZero's tested register (its width
+    // its immediate 2) and TrapIfPending's status, each first, then the code and, where the site stores one,
+    // the countdown.
+    inline constexpr auto TrapSiteCountdown = slot(ExpansionSlot::Operand0); ///< A shared site's countdown.
+    /// A shared trap site's pending word.
+    inline constexpr auto PendingWordAbsent =
+        tableImmediate(std::to_underlying(TrapSiteImmediate::PendingWordAbsent));
+
+    // A switch's operands (index, count, barrier, then the fallback's and each target's label); x17 its
+    // count, then its table, x16 its clamped index, then its entry.
+    inline constexpr auto SwitchIndex = slot(ExpansionSlot::Operand0); ///< The index, a W register.
+    inline constexpr auto SwitchClamped =
+        slot(ExpansionSlot::Scratch0);                                 ///< x16: the clamped index, the entry.
+    inline constexpr auto SwitchTable = slot(ExpansionSlot::Scratch1); ///< x17: the count, the table.
+    /// The count's instructions' operands.
+    inline constexpr auto CountFirstValue = tableOperand(std::to_underlying(SwitchOperand::CountFirstValue));
+    inline constexpr auto CountFirstShift = tableOperand(std::to_underlying(SwitchOperand::CountFirstShift));
+    inline constexpr auto CountSecondValue =
+        tableOperand(std::to_underlying(SwitchOperand::CountSecondValue));
+    inline constexpr auto CountSecondShift =
+        tableOperand(std::to_underlying(SwitchOperand::CountSecondShift));
+    /// The jump table's entry of the clamped index.
+    inline constexpr auto JumpTableEntry = tableOperand(std::to_underlying(SwitchOperand::Entry));
+    /// Where the switch's count takes a second instruction.
+    inline constexpr auto CountWide = machine::ExpansionFacts { machine::ExpansionFact::SwitchCountWide };
+    /// Where its clamp is followed by its barrier.
+    inline constexpr auto Barrier = machine::ExpansionFacts { machine::ExpansionFact::SwitchBarrier };
+    /// The adr's displacement: the table starts four words past it (adr, ldrsw, add, br).
+    inline constexpr auto TableDisplacement = imm(16);
 
     // A body's local labels.
     inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
@@ -195,6 +268,30 @@ inline constexpr auto ExclusiveLoopTable = [] {
                                                .count = row.count };
     return loops;
 }();
+
+/// The shared trap site of a code (#541's L1), which a Trap, TrapIf or TrapIfZero branches to
+/// (FunctionLabel::TrapSite) and FunctionLowering::finish() emits once per code and countdown, after the
+/// body's paths: the step countdown stored first where the site names it (its operand 0, CountdownOperand),
+/// PendingAbrupt's kind, code and no subject in one store of w16 (one movz), and on to the module's trap
+/// exit. Otherwise the state holds the countdown: the IR stored it before the site, or a prologue's trap
+/// comes before the function changed it.
+inline constexpr auto TrapSiteBody = [] {
+    using namespace expansionRows;
+    return std::to_array<machine::ExpansionStep>({
+        when(Counted,
+             instruction(form(Mnemonic::StrX),
+                         { TrapSiteCountdown, stateAddress(StateField::StepsLeft) },
+                         ExpansionAccess::Memory)),
+        instruction(form(Mnemonic::MovzW), { PendingScratch, PendingWordAbsent, imm(0) }),
+        instruction(form(Mnemonic::StrW),
+                    { PendingScratch, stateAddress(StateField::Pending) },
+                    ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrapExit) }),
+    });
+}();
+
+static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::ExpansionWellFormedness::Ok,
+              "the shared trap site's body must be well formed");
 
 /// @return Whether @p pseudo, of one body, has its row in ExpansionRowTable.
 [[nodiscard]] constexpr bool hasExpansionRow(Pseudo pseudo) noexcept

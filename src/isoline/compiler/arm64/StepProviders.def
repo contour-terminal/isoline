@@ -57,6 +57,9 @@ ISOLINE_ARM64_STEP_PROVIDER(CheckedObject, EmitsNothing,
     "where Fact::ObjectChecked holds: its Def operands, in order, the object's offset, its half-relative offset and, "
     "where a third is named, its pointer, which an earlier row of the block made; with an Immediate 3 last, the "
     "offsets of operand 3's array (StepInputs::sourceChecked: array.copy's source).")
+ISOLINE_ARM64_STEP_PROVIDER(BitTested, EmitsNothing,
+    "The register a branch on a single bit tests (StepInputs::tested): the operand of the and it folds, which "
+    "bitTestOf() finds under an i32.wrap_i64 or a zero test of it too (#541's L1).")
 ISOLINE_ARM64_STEP_PROVIDER(OperandRegister, EmitsNothing,
     "The register of the instruction's operand its Immediate operand names (StepProviders::operandRegisterOf()), "
     "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "

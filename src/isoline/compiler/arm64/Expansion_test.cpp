@@ -550,3 +550,22 @@ TEST_CASE("Arm64Expansion.pendingWordsAreTwoHalfwords")
         CHECK(steps[1].shift == 16);
     }
 }
+
+TEST_CASE("Arm64Expansion.absentPendingWordsAreOneHalfword")
+{
+    // A shared trap site's pending word (no subject present) is written by one movz of its low halfword, as
+    // expandConstant() synthesized it before TrapSiteBody did: for every code a trap may name (#541's L1).
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    for (auto const code:
+         std::views::iota(uint8_t { 1 }, uint8_t { std::to_underlying(isoline::runtime::LastTrapCode) + 1 }))
+    {
+        INFO("code " << int { code });
+        auto const word = machine::pendingTrapWord(static_cast<isoline::runtime::TrapCode>(code),
+                                                   isoline::compiler::SubjectPresence::Absent);
+        auto const steps = arm64::synthesizeConstant(word, arm64::OperandWidth::W32, memory);
+        REQUIRE(steps.size() == 1);
+        CHECK(steps[0].operation == arm64::SynthesisOperation::Movz);
+        CHECK(steps[0].halfword == word);
+        CHECK(steps[0].shift == 0);
+    }
+}

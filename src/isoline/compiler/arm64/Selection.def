@@ -295,8 +295,8 @@ ISOLINE_ARM64_SELECTION(CallIndirect,       CallIndirect,      Any,             
 ISOLINE_ARM64_SELECTION(CallReference,      CallReference,     Any,                    Baseline, 12, special(CallIndirect))
 ISOLINE_ARM64_SELECTION(CallImport,         CallImport,        Any,                    Baseline, 10, special(CallImport))
 ISOLINE_ARM64_SELECTION(CallStub,           CallStub,          Any,                    Baseline, 4,  special(CallStub))
-ISOLINE_ARM64_SELECTION(TrapIfCompare,      TrapIf,            CompareIntoBranch,      Baseline, 2,  special(TrapIf))
-ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,            Any,                    Baseline, 2,  special(TrapIf))
+ISOLINE_ARM64_SELECTION(TrapIfCompare,      TrapIf,            CompareIntoBranch,      Baseline, 2,  steps(arm64::StepRowId::TrapIfCompare))
+ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,            Any,                    Baseline, 2,  steps(arm64::StepRowId::TrapIf))
 ISOLINE_ARM64_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(CaughtValue))
 // Garbage collection (P20b Task 24; LoweringAggregates.cpp): the heap's accesses checked against its bound
 // (D12) and addressed as base + uxtw(offset), an element's index clamped by csel (and csdb under
@@ -320,11 +320,11 @@ ISOLINE_ARM64_SELECTION(RefI31,            RefI31,            Any,              
 ISOLINE_ARM64_SELECTION(I31Get,            I31Get,            Any,                    Baseline, 2,  steps(arm64::StepRowId::I31Get))
 ISOLINE_ARM64_SELECTION(ConvertView,       ConvertView,       Any,                    Baseline, 6,  steps(arm64::StepRowId::ConvertView))
 ISOLINE_ARM64_SELECTION(Jump,               Jump,              Any,                    Baseline, 1,  steps(arm64::StepRowId::Jump))
-ISOLINE_ARM64_SELECTION(BranchBitTest,      Branch,            BitTestIntoBranch,      Baseline, 2,  special(BitTestBranch))
-ISOLINE_ARM64_SELECTION(BranchZeroTest,     Branch,            ZeroTestIntoBranch,     Baseline, 2,  special(ZeroTestBranch))
-ISOLINE_ARM64_SELECTION(BranchCompare,      Branch,            CompareIntoBranch,      Baseline, 3,  special(CompareBranch))
-ISOLINE_ARM64_SELECTION(BranchFloatCompare, Branch,            FloatCompareIntoBranch, Baseline, 3,  special(CompareBranch))
-ISOLINE_ARM64_SELECTION(Branch,             Branch,            Any,                    Baseline, 2,  pair(Branch, CbnzW, B))
+ISOLINE_ARM64_SELECTION(BranchBitTest,      Branch,            BitTestIntoBranch,      Baseline, 2,  steps(arm64::StepRowId::BranchBitTest, arm64::FormTable::BitTestBranch))
+ISOLINE_ARM64_SELECTION(BranchZeroTest,     Branch,            ZeroTestIntoBranch,     Baseline, 2,  steps(arm64::StepRowId::BranchZeroTest, arm64::FormTable::ZeroTestBranch))
+ISOLINE_ARM64_SELECTION(BranchCompare,      Branch,            CompareIntoBranch,      Baseline, 3,  steps(arm64::StepRowId::CompareBranch))
+ISOLINE_ARM64_SELECTION(BranchFloatCompare, Branch,            FloatCompareIntoBranch, Baseline, 3,  steps(arm64::StepRowId::CompareBranch))
+ISOLINE_ARM64_SELECTION(Branch,             Branch,            Any,                    Baseline, 2,  steps(arm64::StepRowId::Branch))
 ISOLINE_ARM64_SELECTION(Switch,             Switch,            Any,                    Baseline, 8,  steps(arm64::StepRowId::Switch))
 ISOLINE_ARM64_SELECTION(Return,             Return,            Any,                    Baseline, 6,  special(Return))
 ISOLINE_ARM64_SELECTION(ReturnCall,         ReturnCall,        Any,                    Baseline, 8,  special(TailCall))
@@ -332,7 +332,7 @@ ISOLINE_ARM64_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,            
 ISOLINE_ARM64_SELECTION(ReturnCallReference, ReturnCallReference, Any,                 Baseline, 12, special(TailCallIndirect))
 ISOLINE_ARM64_SELECTION(Throw,              Throw,             Any,                    Baseline, 8,  special(Throw))
 ISOLINE_ARM64_SELECTION(ThrowReference,     ThrowReference,    Any,                    Baseline, 7,  special(ThrowReference))
-ISOLINE_ARM64_SELECTION(Trap,               Trap,              Any,                    Baseline, 1,  special(Trap))
+ISOLINE_ARM64_SELECTION(Trap,               Trap,              Any,                    Baseline, 1,  steps(arm64::StepRowId::Trap))
 
 // Vectors (P5b Tasks 25 and 26): constants (a modified immediate, else the module pool's: D11), shuffles
 // (ShufflePatternTable: D12, each shape steps by ShuffleShapeTable), lanes, memory, canonicalizeNanVector, relaxed

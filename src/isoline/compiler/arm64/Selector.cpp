@@ -2072,10 +2072,6 @@ namespace
                 }
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::Branch:
-                case EmitterKind::BitTestBranch:
-                case EmitterKind::ZeroTestBranch:
-                case EmitterKind::CompareBranch:
                 case EmitterKind::LoadContext:
                 case EmitterKind::StoreContext:
                 case EmitterKind::TrapCountdown:
@@ -2090,11 +2086,9 @@ namespace
                 case EmitterKind::Call:
                 case EmitterKind::CallImport:
                 case EmitterKind::CallStub:
-                case EmitterKind::TrapIf:
                 case EmitterKind::CallIndirect:
                 case EmitterKind::Shuffle:
                 case EmitterKind::Return:
-                case EmitterKind::Trap:
                 case EmitterKind::TailCall:
                 case EmitterKind::TailCallIndirect:
                 case EmitterKind::CaughtValue:
@@ -2108,13 +2102,6 @@ namespace
             }
             return ConditionCode::Always;
             // uncovered-end(flags-of-a-non-comparison)
-        }
-
-        /// The flags of @p value compared with zero: @p form (a subs immediate) into the zero register.
-        void emitCompareWithZero(Mnemonic form, ValueId value)
-        {
-            _writer.emit(form,
-                         { zeroRegister(machine::OperandRole::Def), use(value), immediate(0), immediate(0) });
         }
 
         /// @return Whether @p value's instruction is folded into the row of the instruction using it, which
@@ -2166,20 +2153,6 @@ namespace
             for (auto const [position, value]:
                  core::views::enumerate(_function.operands(_function.instruction(index).results)))
                 bind(value, registers[static_cast<std::size_t>(position)]);
-        }
-
-        /// The trap-if pseudo of the IR's trap at @p index, on the flags of its condition: the comparison it
-        /// folds (a TrapIfCompare row's), or the condition compared with #0.
-        void emitTrapIf(uint32_t index)
-        {
-            auto const operands = operandsOf(index);
-            auto condition = ConditionCode::NotEqual;
-            if (_table[_rows[index]].pattern == Pattern::CompareIntoBranch)
-                condition = emitFlags(foldedAt(index, 0));
-            else
-                emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
-            auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
-            _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
         }
 
         /// The poll at @p index, of @p kind (Poll, PollCountdown or PollStored): a register countdown's own
@@ -2897,9 +2870,10 @@ namespace
                 case SelectedValue::GranuleElementsLessOne:
                     return (runtime::BulkPollBytes >> elementShift()) - 1;
                 case SelectedValue::PointerBias:
-                case SelectedValue::GuardedOffset: break;
+                case SelectedValue::GuardedOffset:
+                case SelectedValue::TestedBit: break;
             }
-            Require(false); // an access's address facts give the others (AddressFacts)
+            Require(false); // an access's address facts give the others (AddressFacts), a bit test its bit
             return 0;
         }
 
@@ -3376,10 +3350,37 @@ namespace
                 for (auto const value: TypeSectionSelectedValues)
                     if ((named.selected & (1U << std::to_underlying(value))) != 0)
                         selected[std::to_underlying(value)] = typeSectionValueOf(value, index);
-            auto const forms =
-                emitter.forms == FormTable::None
-                    ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
-                    : tableFormsOf(emitter.forms, immediatesOf(index), movedTypeOf(index), facts);
+            // A branch on a bit or a zero test: its form by the test it folds, and a bit test's register and
+            // bit
+            // (#541's L1), made where the C++ the rows replaced made them, before the edges.
+            auto tested = std::optional<VirtualRegister> {};
+            auto const forms = [&] {
+                switch (emitter.forms)
+                {
+                    case FormTable::None:
+                        return TableForms { .form = emitter.form, .alternate = emitter.alternate };
+                    case FormTable::BitTestBranch: {
+                        auto const bitTest = bitTestOf(index, operands[0]);
+                        Require(bitTest.has_value()); // BitTestIntoBranch matched it
+                        tested = registerOf(bitTest->tested);
+                        selected[std::to_underlying(SelectedValue::TestedBit)] = bitTest->bit;
+                        return TableForms { .form = bitTest->test == ZeroTest::IsZero ? Mnemonic::Tbz
+                                                                                      : Mnemonic::Tbnz };
+                    }
+                    case FormTable::ZeroTestBranch: {
+                        auto const zeroTest = zeroTestOf(index, operands[0]);
+                        Require(zeroTest.has_value()); // ZeroTestIntoBranch matched it
+                        auto const zeroTested = operandsOf(*zeroTest->second.folded[0])[0];
+                        auto const& zeroForms =
+                            ZeroTestFormTable[std::to_underlying(widthOf(_function.typeOf(zeroTested)))];
+                        return TableForms { .form = zeroTest->first.test == ZeroTest::IsZero
+                                                        ? zeroForms.ifZero
+                                                        : zeroForms.ifNonZero };
+                    }
+                    default:
+                        return tableFormsOf(emitter.forms, immediatesOf(index), movedTypeOf(index), facts);
+                }
+            }();
             // The GC heap and the block's check of the object, where a step derives them.
             auto const* heap = static_cast<HeapRegisters const*>(nullptr);
             auto const* checked = static_cast<CheckedObject const*>(nullptr);
@@ -3424,6 +3425,7 @@ namespace
                                           .sourceChecked = sourceChecked,
                                           .limit = limit,
                                           .widened = widened,
+                                          .tested = tested,
                                           .edges = edges });
         }
 
@@ -4223,7 +4225,6 @@ namespace
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
-            case EmitterKind::TrapIf: emitTrapIf(index); return;
             case EmitterKind::CallIndirect: {
                 // Its first operand is loadTableRow's or checkFunctionReference's row (GuardedUseTable),
                 // whose host-call path reads the function address from the row.
@@ -4236,47 +4237,7 @@ namespace
                 defineAll(index, callThroughRow(registerOf(operands[0]), arguments, results));
             }
                 return;
-            case EmitterKind::Branch: {
-                auto const condition = use(operands[0]);
-                auto const labels = edgesOf(index);
-                _writer.emit(emitter.form, { condition, labelOf(labels[0]) });
-                _writer.emit(emitter.alternate, { labelOf(labels[1]) });
-            }
-                return;
-            case EmitterKind::BitTestBranch: {
-                auto const bitTest = bitTestOf(index, operands[0]);
-                Require(bitTest.has_value()); // BitTestIntoBranch matched it
-                auto const tested = use(bitTest->tested);
-                auto const labels = edgesOf(index);
-                _writer.emit(bitTest->test == ZeroTest::IsZero ? Mnemonic::Tbz : Mnemonic::Tbnz,
-                             { tested, immediate(bitTest->bit), labelOf(labels[0]) });
-                _writer.emit(Mnemonic::B, { labelOf(labels[1]) });
-            }
-                return;
-            case EmitterKind::ZeroTestBranch: {
-                auto const zeroTest = zeroTestOf(index, operands[0]);
-                Require(zeroTest.has_value()); // ZeroTestIntoBranch matched it
-                auto const tested = operandsOf(*zeroTest->second.folded[0])[0];
-                auto const& forms = ZeroTestFormTable[std::to_underlying(widthOf(_function.typeOf(tested)))];
-                auto const reg = use(tested);
-                auto const labels = edgesOf(index);
-                _writer.emit(zeroTest->first.test == ZeroTest::IsZero ? forms.ifZero : forms.ifNonZero,
-                             { reg, labelOf(labels[0]) });
-                _writer.emit(Mnemonic::B, { labelOf(labels[1]) });
-            }
-                return;
-            case EmitterKind::CompareBranch: {
-                auto const condition = emitFlags(foldedAt(index, 0));
-                auto const labels = edgesOf(index);
-                _writer.emit(Mnemonic::BCond, { conditionOperand(condition), labelOf(labels[0]) });
-                _writer.emit(Mnemonic::B, { labelOf(labels[1]) });
-            }
-                return;
             case EmitterKind::Return: emitReturn(index); return;
-            case EmitterKind::Trap:
-                _machine.setEdges(_writer.block(), {});
-                _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
-                return;
             case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:
                 emitStubCall(chosenStubRow(static_cast<StubRowId>(emitter.parameter), index), index);

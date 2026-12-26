@@ -1687,6 +1687,44 @@ ISOLINE_ARM64_STEP_ROW(Switch,
         .when(SpectreGuard).unless(SpeculationBarrier),
     noResult())
 
+// A branch on a register (#541's L1): cbnz w of the condition to its first edge, b to its second; the layout
+// relaxes each where its block is out of reach or next (BranchLayout).
+ISOLINE_ARM64_STEP_ROW(Branch, instruction(CbnzW, { use(Operand0), edge(0) }), instruction(B, { edge(1) }), noResult())
+
+// A branch on a single bit an and keeps (under an i32.wrap_i64 or a zero test of it, which fold too): tbnz of the
+// and's operand at the bit, or tbz where the test is of zero (the row's form, FormTable::BitTestBranch), to the
+// first edge, b to the second. The tested register and its bit are the selector's (bitTestOf()).
+ISOLINE_ARM64_STEP_ROW(BranchBitTest,
+    derive(Derivation::BitTested, { def(General0) }),
+    rowForm({ use(General0), selectedOf(SelectedValue::TestedBit), edge(0) }),
+    instruction(B, { edge(1) }),
+    noResult())
+
+// A branch on a zero test it folds (eqz, eq or ne of 0): cbz or cbnz at the tested register's width (the row's
+// form, FormTable::ZeroTestBranch) to the first edge, b to the second.
+ISOLINE_ARM64_STEP_ROW(BranchZeroTest, rowForm({ use(Folded0), edge(0) }), instruction(B, { edge(1) }), noResult())
+
+// A branch on a comparison or a float ordering it folds: the comparison's flags (set before the steps), b.cond on
+// its condition to the first edge, b to the second.
+ISOLINE_ARM64_STEP_ROW(CompareBranch,
+    instruction(BCond, { foldedCondition(), edge(0) }),
+    instruction(B, { edge(1) }),
+    noResult())
+
+// trap [trap]: the block has no successors, then Pseudo::Trap of its code, a trap site.
+ISOLINE_ARM64_STEP_ROW(Trap, setEdges(), trap(Pseudo::Trap, { trapCodeOf(0) }), noResult())
+
+// trap_if(condition) [trap] of a condition in a register: subs of it from #0, then a trap site of its code on
+// not-equal.
+ISOLINE_ARM64_STEP_ROW(TrapIf,
+    instruction(SubsImmediateW, { def(Zero), use(Operand0), imm(0), imm(0) }),
+    trap(Pseudo::TrapIf, { cond(NotEqual), trapCodeOf(0) }),
+    noResult())
+
+// trap_if of a comparison it folds: the comparison's flags (set before the steps), then a trap site of its code on
+// its condition.
+ISOLINE_ARM64_STEP_ROW(TrapIfCompare, trap(Pseudo::TrapIf, { foldedCondition(), trapCodeOf(0) }), noResult())
+
 // The FunctionEntry poll, which the prologue runs: its Entry pseudo-instruction's operand 0 set to 1 (E17).
 ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)), noResult())
 

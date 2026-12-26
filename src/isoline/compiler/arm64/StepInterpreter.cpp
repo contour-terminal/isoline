@@ -127,9 +127,9 @@ namespace
                     return;
                 case StepKind::SetEdges:
                     // A block of no successor (a trap's): the edges a terminator names, edgesOf() set.
-                    Require(step.count == 0);                         // uncovered(step-form-no-row-uses)
-                    _writer.function().setEdges(_writer.block(), {}); // uncovered(step-form-no-row-uses)
-                    return;                                           // uncovered(step-form-no-row-uses)
+                    Require(step.count == 0);
+                    _writer.function().setEdges(_writer.block(), {});
+                    return;
                 case StepKind::Copy:
                 case StepKind::ForEach:
                 case StepKind::EndForEach: break;
@@ -477,6 +477,7 @@ namespace
         {
             switch (derivation)
             {
+                case Derivation::BitTested: Require(_inputs.tested.has_value()); return _inputs.tested;
                 case Derivation::HeapBase:
                 case Derivation::HeapBound:
                     Require(_inputs.heap != nullptr);
@@ -537,6 +538,8 @@ TableForms tableFormsOf(FormTable table,
                         intermediate::Type value,
                         machine::Facts facts) noexcept
 {
+    // A branch test's forms are the selector's, of the instructions it folds (#541's L1).
+    ISOLINE_PRECONDITION(table != FormTable::BitTestBranch && table != FormTable::ZeroTestBranch);
     // A global's value at its own width in word 0 of its cell (a Ref's row takes neither form).
     if (table == FormTable::GlobalLoad)
         return { .form = valueFormOf(value).load };
@@ -636,6 +639,8 @@ TableForms tableFormsOf(FormTable table,
         case FormTable::LaneStore:
         case FormTable::FieldLoad:
         case FormTable::FieldStore:
+        case FormTable::BitTestBranch:
+        case FormTable::ZeroTestBranch:
         case FormTable::None: break;
     }
     ISOLINE_INVARIANT(false); // a row of its own forms reads no table

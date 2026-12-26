@@ -1143,11 +1143,12 @@ template <typename SizeOf>
 }
 
 /// @return Whether @p steps name the instruction's edges (an edge, a list of them, their count, or a
-///         SetEdges step): the selector makes the edges of those only (StepInputs::edges, #541's E14).
+///         SetEdges step of edges): the selector makes the edges of those only (StepInputs::edges, #541's
+///         E14). A SetEdges step of none (a trap's block) names none: the block has no successor to make.
 [[nodiscard]] constexpr bool namesEdges(std::span<Step const> steps) noexcept
 {
     return std::ranges::any_of(steps, [](Step const& step) {
-        return step.kind == StepKind::SetEdges
+        return (step.kind == StepKind::SetEdges && step.count != 0)
                || std::ranges::any_of(std::span(step.operands).first(step.count),
                                       [](StepOperand const& operand) {
                                           return operand.slot == Slot::Edge

@@ -372,11 +372,12 @@ enum class SelectedValue : uint8_t
     /// The elements of one granule of the bulk poll (runtime::BulkPollBytes) less 1: the most a count less 1
     /// may be for an inline copy.
     GranuleElementsLessOne,
+    /// The bit a branch on a single bit tests (bitTestOf(), #541's L1): tbz's and tbnz's immediate.
+    TestedBit,
 };
 
 /// How many SelectedValues there are.
-inline constexpr auto SelectedValueCount =
-    std::size_t { std::to_underlying(SelectedValue::GranuleElementsLessOne) + 1U };
+inline constexpr auto SelectedValueCount = std::size_t { std::to_underlying(SelectedValue::TestedBit) + 1U };
 
 static_assert(SelectedValueCount <= 16, "StepRow::selected holds one bit per SelectedValue");
 
@@ -464,6 +465,12 @@ enum class FormTable : uint8_t
     FieldLoad,
     FieldStore, ///< A storeField's StoreFormTable row (its value's type, a Ref's an I64's, and size), as
                 ///< FieldLoad's.
+    /// A branch on a single bit's tbz or tbnz, by whether it tests the bit for zero (bitTestOf(), #541's
+    /// L1): the selector's, of the folded and.
+    BitTestBranch,
+    /// A branch on a zero test's cbz or cbnz at the tested register's width (ZeroTestFormTable), by the
+    /// test: the selector's, of the folded comparison.
+    ZeroTestBranch,
 };
 
 /// The rows a loadVector takes by its VectorLoad, from StepRowId::LoadVector on (VectorLoadFormTable).
@@ -1251,6 +1258,12 @@ namespace stepRows
         return RowStep { machine::rowForm(operands) };
     }
 
+    /// The block's successors set to none, a trap's (machine::setEdges(), #541's E14).
+    constexpr RowStep setEdges() noexcept
+    {
+        return RowStep { machine::setEdges() };
+    }
+
     /// The selection row's alternate form of @p operands (machine::rowAlternate()).
     constexpr RowStep rowAlternate(std::initializer_list<machine::StepOperand> operands) noexcept
     {
@@ -1506,9 +1519,11 @@ inline constexpr auto StepRowTable = [] {
 /// carries (stepRows::trapCodeOf()), rather than from its `trap`.
 [[nodiscard]] constexpr bool carriesItsTrapCode(machine::Step const& step) noexcept
 {
-    return step.kind == machine::StepKind::Trap && step.count >= 2
-           && step.operands[1].slot == machine::Slot::InstructionImmediate
-           && step.operands[1].b == std::to_underlying(ImmediateTransform::TrapCode);
+    // A trap of no condition (Pseudo::Trap) carries its code alone, as its first operand.
+    auto const at = step.count == 1 ? 0 : 1;
+    return step.kind == machine::StepKind::Trap && step.count >= 1
+           && step.operands[at].slot == machine::Slot::InstructionImmediate
+           && step.operands[at].b == std::to_underlying(ImmediateTransform::TrapCode);
 }
 
 /// @return Whether the row @p row binds its result to a guarded address (a Bind step) rather than a register.
