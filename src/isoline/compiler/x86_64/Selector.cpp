@@ -273,6 +273,10 @@ namespace
         GlobalStore,           ///< The store of its value's type.
         FieldLoad,             ///< A field's: a Ref's mov r64, a V128's movdqu, else its LoadFormTable row.
         FieldStore, ///< The StoreFormTable row of its value's type (a Ref's word an I64's) and size.
+        /// A select's folded comparison's (#541's L9): its cmp, test or ucomis the chosen form 0, its
+        /// immediate the constant operand (Fact::FoldedImmediate), or its word in memory
+        /// (Fact::FoldedMemory).
+        FoldedComparison,
     };
 
     /// One step row whose forms a FormChoice makes.
@@ -298,6 +302,7 @@ namespace
         { StepRowId::StoreGlobal, FormChoice::GlobalStore },
         { StepRowId::LoadField, FormChoice::FieldLoad },
         { StepRowId::StoreField, FormChoice::FieldStore },
+        { StepRowId::CompareSelect, FormChoice::FoldedComparison },
     });
 
     /// The FormChoice of @p row, if the instruction chooses its forms.
@@ -305,6 +310,38 @@ namespace
     {
         auto const found = std::ranges::find(FormChoiceTable, row, &FormChoiceRow::row);
         return found == FormChoiceTable.end() ? std::nullopt : std::optional { found->choice };
+    }
+
+    /// The step rows the selector emits before a step row, for the same instruction, in order (#541's L9):
+    /// the checks of the arrays whose registers the row names through the block's check
+    /// (StepProvider::CheckedArray), made where the block has made none.
+    struct StepRowPrelude
+    {
+        StepRowId row;                     ///< The row.
+        std::array<StepRowId, 2> preludes; ///< The rows before it; the first `count`.
+        std::size_t count = 0;             ///< How many.
+    };
+
+    /// Every step row that has rows before it.
+    inline constexpr auto StepRowPreludes = std::to_array<StepRowPrelude>({
+        { .row = StepRowId::CheckArrayIndex,
+          .preludes = { StepRowId::ArrayCheck, StepRowId::ArrayCheck },
+          .count = 1 },
+        { .row = StepRowId::ArrayLength,
+          .preludes = { StepRowId::ArrayCheck, StepRowId::ArrayCheck },
+          .count = 1 },
+        { .row = StepRowId::CopyArrayInline,
+          .preludes = { StepRowId::ArrayCheck, StepRowId::SourceArrayCheck },
+          .count = 2 },
+    });
+
+    /// The rows the selector emits before @p row (StepRowPreludes); none for most.
+    [[nodiscard]] constexpr std::span<StepRowId const> preludesOf(StepRowId row) noexcept
+    {
+        auto const found = std::ranges::find(StepRowPreludes, row, &StepRowPrelude::row);
+        return found == StepRowPreludes.end()
+                   ? std::span<StepRowId const> {}
+                   : std::span<StepRowId const>(found->preludes).first(found->count);
     }
 
     /// How the instruction chooses its stub row among the rows from the one its selection row names: by an
@@ -2075,29 +2112,6 @@ namespace
             return folded.condition;
         }
 
-        /// The register views of table @p table of the instance: table 0's straight from the context
-        /// (InstanceContextField::Table0), any other's through the context's tables.
-        [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
-        {
-            if (table == 0)
-            {
-                auto const view = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(view), at(Gpr::R14, layoutOf(InstanceContextField::Table0).offset) });
-                return view;
-            }
-            auto const tables = _writer.general();
-            _writer.emit(
-                Mnemonic::Mov64RM,
-                { _writer.def(tables), at(Gpr::R14, layoutOf(InstanceContextField::Tables).offset) });
-            auto const view = _writer.general();
-            _writer.emit(
-                Mnemonic::Mov64RM,
-                { _writer.def(view), _writer.at(tables, static_cast<int64_t>(table * sizeof(void*))) });
-            return view;
-        }
-
         /// The I32 @p value is, or an I64 zero-extends (translation widens every stub operand to a word), or
         /// an I64 constant below 2^32 (the widening folded): what holds it below 2^32; none for a value that
         /// may reach past.
@@ -2190,16 +2204,6 @@ namespace
                 Mnemonic::Mov64RM,
                 { _writer.def(view), _writer.at(memories, static_cast<int64_t>(memory * sizeof(void*))) });
             return view;
-        }
-
-        /// The store's dispatch rows, through the execution state: fixed for the store's life.
-        [[nodiscard]] VirtualRegister dispatchRows()
-        {
-            auto const rows = _writer.general();
-            _writer.emit(
-                Mnemonic::Mov64RM,
-                { _writer.def(rows), at(Gpr::R15, layoutOf(ExecutionStateField::DispatchRows).offset) });
-            return rows;
         }
 
         /// The field @p field of a record @p record points at, at 64 or 32 bits.
@@ -2601,6 +2605,12 @@ namespace
                   [](std::span<uint64_t const> immediates) {
                       return shuffleStartOf(shuffleLanesOf(immediates)) == 1;
                   } },
+            { .operation = Operation::CheckTable,
+              .fact = machine::Fact::TableIsZero,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 0; } },
+            { .operation = Operation::TableSize,
+              .fact = machine::Fact::TableIsZero,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 0; } },
             { .operation = Operation::F32Const,
               .fact = machine::Fact::ImmediateIsZero,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 0; } },
@@ -2877,22 +2887,47 @@ namespace
             });
             auto const stepRow = static_cast<StepRowId>(row.emitter.parameter);
             auto chosen = std::array<Mnemonic, ChosenFormCount> { Mnemonic::Ud2, Mnemonic::Ud2 };
+            auto chosenFacts = machine::Facts {};
             if (auto const choice = formChoiceOf(stepRow))
-                chooseForms(*choice, index, emitter, constant, chosen);
-            auto const bindings =
-                emitStepRow(stepRow, index, emitter, constant, patternOperandsOf(row.pattern, index), chosen);
+                chooseForms(*choice, index, emitter, constant, chosen, chosenFacts);
+            for (auto const prelude: preludesOf(stepRow))
+                std::ignore = emitStepRow(prelude, index);
+            auto const bindings = emitStepRow(stepRow,
+                                              index,
+                                              emitter,
+                                              constant,
+                                              patternOperandsOf(row.pattern, index),
+                                              chosen,
+                                              chosenFacts);
             keepBindings(stepRow, index, bindings);
         }
 
         /// Sets @p emitter's forms, @p chosen's, and @p constant where the forms take one, as @p choice makes
-        /// them of the instruction at @p index.
+        /// them of the instruction at @p index, and @p facts to what the choice found of it.
         void chooseForms(FormChoice choice,
                          uint32_t index,
                          Emission& emitter,
                          std::optional<int64_t>& constant,
-                         std::array<Mnemonic, ChosenFormCount>& chosen)
+                         std::array<Mnemonic, ChosenFormCount>& chosen,
+                         machine::Facts& facts)
         {
             auto const operands = operandsOf(index);
+            if (choice == FormChoice::FoldedComparison)
+            {
+                // The comparison folded into operand 2: its form, and its immediate or word in memory.
+                auto const compare = definitionOf(operands[2]);
+                Require(compare.has_value()); // the row's pattern folded it
+                auto const folded = foldedComparisonOf(*compare);
+                chosen[0] = folded.form;
+                if (auto const* const value = std::get_if<machine::Immediate>(&folded.right))
+                {
+                    constant = value->value;
+                    facts = facts.with(machine::Fact::FoldedImmediate);
+                }
+                else if (std::holds_alternative<machine::MemoryOperand>(folded.right))
+                    facts = facts.with(machine::Fact::FoldedMemory);
+                return;
+            }
             auto const immediates = immediatesOf(index);
             auto const size = immediates[1];
             // A copy at the width the access's operation writes its register at: 64 bits for 8, else 32.
@@ -3009,6 +3044,8 @@ namespace
                 case FormChoice::GlobalStore:
                     emitter.form = valueFormOf(_function.typeOf(operands[0])).store;
                     return;
+                // A select's, which has no immediates: chosen before the switch.
+                case FormChoice::FoldedComparison: break; // uncovered(exhaustive-switch)
             }
             Require(false); // uncovered(exhaustive-switch)
         }
@@ -3073,19 +3110,24 @@ namespace
                 return _selection.foldedLoadAt(_index, position);
             }
 
-            [[nodiscard]] ConditionCode emitFoldedComparison(std::size_t position) override
+            [[nodiscard]] FoldedComparisonRegisters foldedComparisonAt(std::size_t position) override
             {
                 auto const compare = _selection.definitionOf(_selection.operandsOf(_index)[position]);
                 Require(compare.has_value()); // the row's pattern folded it
-                return _selection.compareFolded(*compare);
+                auto const folded = _selection.foldedComparisonOf(*compare);
+                auto const registerIn = [](MachineOperand const& operand) -> std::optional<VirtualRegister> {
+                    if (auto const* const reg = std::get_if<machine::RegisterOperand>(&operand))
+                        return reg->name.virtualRegister();
+                    if (auto const* const memory = std::get_if<machine::MemoryOperand>(&operand))
+                        return memory->base.virtualRegister();
+                    return std::nullopt;
+                };
+                auto const left = registerIn(folded.left);
+                Require(left.has_value());
+                return FoldedComparisonRegisters { .left = *left,
+                                                   .right = registerIn(folded.right),
+                                                   .condition = folded.condition };
             }
-
-            [[nodiscard]] VirtualRegister tableViewOf(uint64_t table) override
-            {
-                return _selection.tableViewOf(table);
-            }
-
-            [[nodiscard]] VirtualRegister dispatchRows() override { return _selection.dispatchRows(); }
 
             [[nodiscard]] MachineOperand floatConstantAt(std::size_t position) override
             {
@@ -3114,15 +3156,35 @@ namespace
 
             [[nodiscard]] CheckedArrayRegisters checkedArrayOf(std::size_t position) override
             {
+                auto const* const checked = _selection.checkedArrayAt(_index, position);
+                Require(checked != nullptr); // Fact::ArrayChecked, or an ArrayCheck row before
+                return CheckedArrayRegisters { .offset = checked->checked.offset,
+                                               .relative = checked->checked.relative,
+                                               .length = checked->checked.length };
+            }
+
+            void keepCheckedArray(std::size_t position, CheckedArrayRegisters const& array) override
+            {
                 auto const operands = _selection.operandsOf(_index);
-                auto const& heap = _selection.heapOf(operands[0]);
-                auto const& array = _selection.checkedArray(operands[0], operands[position]);
-                Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
-                return CheckedArrayRegisters { .offset = array.offset,
-                                               .relative = array.relative,
-                                               .length = *array.length,
-                                               .base = heap.base,
-                                               .bound = heap.bound };
+                auto const found =
+                    std::ranges::find_if(_selection._checkedAccesses, [&](CheckedAccess const& checked) {
+                        return checked.base == operands[0] && checked.object == operands[position];
+                    });
+                // A check the block made of the array's first bytes, extended to its header, its length read.
+                if (found != _selection._checkedAccesses.end())
+                {
+                    found->checked.reach =
+                        std::max(found->checked.reach, uint64_t { garbagecollection::ArrayHeaderBytes });
+                    found->checked.length = array.length;
+                    return;
+                }
+                _selection._checkedAccesses.push_back(
+                    CheckedAccess { .base = operands[0],
+                                    .object = operands[position],
+                                    .checked = CheckedObject { .offset = array.offset,
+                                                               .relative = array.relative,
+                                                               .reach = garbagecollection::ArrayHeaderBytes,
+                                                               .length = array.length } });
             }
 
             [[nodiscard]] VirtualRegister operandRegisterOf(std::size_t position) override
@@ -3156,16 +3218,68 @@ namespace
             return ResultClass::General;
         }
 
+        /// The facts of the block's memos that @p row's providers name registers of, for the instruction at
+        /// @p index (#541's L9), its operands in @p registers of which its row reads @p read, and @p
+        /// sharedLimit the bound - size its bound's definition made: computed only where the row names them,
+        /// before its first step.
+        [[nodiscard]] machine::Facts memoFactsOf(StepRowId row,
+                                                 uint32_t index,
+                                                 uint8_t read,
+                                                 std::span<VirtualRegister const> registers,
+                                                 std::optional<VirtualRegister> sharedLimit) const
+        {
+            using machine::Fact;
+            auto const named = StepRowTable[std::to_underlying(row)].named;
+            auto facts = machine::Facts {};
+            // Operand 0 zero-extended already: its high half known zero, or the block's copy of it.
+            if (named.contains(Fact::ZeroExtensionKnown)
+                && (operandHighHalfIsZero(_writer, read, registers)
+                    || ((read & 1U) != 0 && !registers.empty() && _writer.zeroExtensionOf(registers[0]))))
+                facts = facts.with(Fact::ZeroExtensionKnown);
+            // An index-clamped check's bound - size: its bound's definition's, or the block's.
+            if (named.contains(Fact::LimitKnown)
+                && (sharedLimit
+                    || ((read & 4U) != 0 && _writer.boundLessOf(registers[2], immediatesOf(index)[2]))))
+                facts = facts.with(Fact::LimitKnown);
+            // The array the row checks: operand 1's (ArrayCheck), or operand 3's (SourceArrayCheck).
+            if (named.contains(Fact::ArrayChecked))
+            {
+                auto const* const checked = checkedObjectAt(
+                    index, row == StepRowId::SourceArrayCheck ? std::size_t { 3 } : std::size_t { 1 });
+                if (checked == nullptr)
+                    facts = facts.with(Fact::ArrayReachGrows);
+                else
+                {
+                    facts = facts.with(Fact::ArrayChecked);
+                    if (checked->length)
+                        facts = facts.with(Fact::ArrayLengthRead);
+                    if (checked->reach < garbagecollection::ArrayHeaderBytes)
+                        facts = facts.with(Fact::ArrayReachGrows);
+                }
+            }
+            return facts;
+        }
+
+        /// The block's check of the array the instruction at @p index's operand @p position is, if it made
+        /// one.
+        [[nodiscard]] CheckedObject const* checkedObjectAt(uint32_t index, std::size_t position) const
+        {
+            auto const* const checked = checkedArrayAt(index, position);
+            return checked == nullptr ? nullptr : &checked->checked;
+        }
+
         /// Emits StepRows.def's @p row for the instruction at @p index, its selection row's forms and
         /// condition those of @p emitter and its constant operand @p constant, and defines its result: the
-        /// register the steps bound to it, or the guarded address a Bind step made it.
+        /// register the steps bound to it, or the guarded address a Bind step made it; @p chosenFacts what
+        /// its FormChoice found of it.
         StepBindings emitStepRow(StepRowId row,
                                  uint32_t index,
                                  Emission const& emitter = {},
                                  std::optional<int64_t> constant = std::nullopt,
                                  std::optional<PatternOperands> const& pattern = std::nullopt,
                                  std::array<Mnemonic, ChosenFormCount> const& chosen = { Mnemonic::Ud2,
-                                                                                         Mnemonic::Ud2 })
+                                                                                         Mnemonic::Ud2 },
+                                 machine::Facts chosenFacts = {})
         {
             auto const operands =
                 pattern ? std::span<ValueId const>(pattern->values).first(pattern->count) : operandsOf(index);
@@ -3198,6 +3312,9 @@ namespace
                 facts = facts.with(machine::Fact::ImmediateEncodes);
             if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))
                 facts = facts.unitedWith(divisionFactsOf(static_cast<uint32_t>(*constant)));
+            facts = facts.unitedWith(chosenFacts);
+            auto const sharedLimit = isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt;
+            facts = facts.unitedWith(memoFactsOf(row, index, static_cast<uint8_t>(read), used, sharedLimit));
             auto const isI32 = !operands.empty() && _function.typeOf(operands[0]) == Type::I32;
             auto folded = FoldedOperands { *this, index };
             // A terminator's edges, where its row names them: made after its operands' registers and its
@@ -3205,24 +3322,24 @@ namespace
             auto const edges = StepRowTable[std::to_underlying(row)].namesEdges
                                    ? edgesOf(index)
                                    : std::pmr::vector<machine::BlockId> { &_memory };
-            auto const inputs = StepInputs {
-                .facts = facts,
-                .operands = used,
-                .immediates = immediates,
-                .addresses = std::span<std::optional<GuardedAddress> const>(addresses).first(slotted),
-                .sharedLimit = isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt,
-                .form = emitter.form,
-                .alternate = emitter.alternate,
-                .condition = emitter.condition,
-                .chosen = chosen,
-                .constant = constant,
-                .typeValue = typeValueOf(index),
-                .edges = edges,
-                .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
-                .scale = pattern ? pattern->scale : uint8_t { 1 },
-                .result = resultClassOf(_function.instruction(index).type),
-                .selection = &folded
-            };
+            auto const inputs =
+                StepInputs { .facts = facts,
+                             .operands = used,
+                             .immediates = immediates,
+                             .addresses =
+                                 std::span<std::optional<GuardedAddress> const>(addresses).first(slotted),
+                             .sharedLimit = sharedLimit,
+                             .form = emitter.form,
+                             .alternate = emitter.alternate,
+                             .condition = emitter.condition,
+                             .chosen = chosen,
+                             .constant = constant,
+                             .typeValue = typeValueOf(index),
+                             .edges = edges,
+                             .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
+                             .scale = pattern ? pattern->scale : uint8_t { 1 },
+                             .result = resultClassOf(_function.instruction(index).type),
+                             .selection = &folded };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
             if (StepRowTable[std::to_underlying(row)].result == machine::RowResult::None)
                 return bindings;
@@ -3284,12 +3401,6 @@ namespace
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
-        /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
-        /// least: found, its reach extended where needed, or checked here (D12).
-        [[nodiscard]] CheckedObject& checkedObject(ValueId base, ValueId object, uint64_t reach);
-        /// The array @p array checked under the heapBase @p base, its length loaded: once per array and
-        /// heapBase in a block (checkedObject()).
-        [[nodiscard]] CheckedObject& checkedArray(ValueId base, ValueId array);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
                                 uint32_t index,
@@ -3553,6 +3664,9 @@ namespace
         [[nodiscard]] FieldAccess fieldAccessOf(uint32_t index) const;
         /// The block's check of @p access's object under its heapBase, if it made one.
         [[nodiscard]] CheckedAccess const* checkedAccessOf(FieldAccess const& access) const;
+        /// The block's check of the array the instruction at @p index's operand @p position is, under the
+        /// heapBase of its operand 0, if it made one (StepProvider::CheckedArray).
+        [[nodiscard]] CheckedAccess const* checkedArrayAt(uint32_t index, std::size_t position) const;
         /// Keeps what a row's steps made that later rows reach: heapBase's registers (HeapRegisters) and a
         /// struct field's check of its object (the block's CheckedObject memo).
         void keepBindings(StepRowId row, uint32_t index, StepBindings const& bindings);
@@ -3590,24 +3704,6 @@ namespace
             emitControl(row, index);
     }
 
-    CheckedObject& FunctionSelection::checkedObject(ValueId base, ValueId object, uint64_t reach)
-    {
-        auto const& heap = heapOf(base);
-        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
-            return access.base == base && access.object == object;
-        });
-        if (found == _checkedAccesses.end())
-        {
-            _checkedAccesses.push_back(
-                CheckedAccess { .base = base,
-                                .object = object,
-                                .checked = checkObject(_writer, heap, registerOf(object), reach) });
-            return _checkedAccesses.back().checked;
-        }
-        extendObjectReach(_writer, heap, found->checked, reach);
-        return found->checked;
-    }
-
     FunctionSelection::FieldAccess FunctionSelection::fieldAccessOf(uint32_t index) const
     {
         auto const operands = operandsOf(index);
@@ -3634,6 +3730,16 @@ namespace
             return checked.base == access.base && checked.object == access.object;
         });
         return found == _checkedAccesses.end() ? nullptr : &*found;
+    }
+
+    FunctionSelection::CheckedAccess const* FunctionSelection::checkedArrayAt(uint32_t index,
+                                                                              std::size_t position) const
+    {
+        auto const operands = operandsOf(index);
+        return checkedAccessOf(FieldAccess { .base = operands[0],
+                                             .object = operands[position],
+                                             .kind = FieldKind::ArrayElement,
+                                             .reach = garbagecollection::ArrayHeaderBytes });
     }
 
     void FunctionSelection::keepBindings(StepRowId row, uint32_t index, StepBindings const& bindings)
@@ -3678,13 +3784,6 @@ namespace
                 return;
             default: return;
         }
-    }
-
-    CheckedObject& FunctionSelection::checkedArray(ValueId base, ValueId array)
-    {
-        auto& checked = checkedObject(base, array, garbagecollection::ArrayHeaderBytes);
-        std::ignore = checkedArrayLength(_writer, heapOf(base), checked);
-        return checked;
     }
 
     HeapRegisters const& FunctionSelection::heapOf(ValueId base)

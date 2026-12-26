@@ -108,22 +108,6 @@ namespace
         return copy;
     }
 
-} // namespace
-
-VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
-{
-    if (writer.highHalfOf(a) == HighHalf::Zero)
-        return a;
-    if (auto const copy = writer.zeroExtensionOf(a))
-        return *copy;
-    auto const copy = copyInteger(writer, IntegerWidth::Bits32, a);
-    writer.zeroExtendedInto(a, copy);
-    return copy;
-}
-
-namespace
-{
-
     /// cmovcc @p into, 0 at 64 bits: @p into becomes 0 where @p condition holds, the 0 read from the
     /// function's constant (Writer::clampZero()). A Spectre clamp's select.
     void clampToZero(Writer const& writer, ConditionCode condition, VirtualRegister into)
@@ -351,20 +335,20 @@ void Writer::emit(Pseudo pseudo, std::initializer_list<MachineOperand> operands)
     emit(pseudo, std::span { operands.begin(), operands.size() });
 }
 
-VirtualRegister Writer::boundLess(VirtualRegister bound, uint64_t size) const
+std::optional<VirtualRegister> Writer::boundLessOf(VirtualRegister bound, uint64_t size) const noexcept
 {
     auto const found = std::ranges::find_if(_boundsLess, [&](std::optional<BoundLess> const& entry) {
         return entry && entry->bound == bound && entry->size == size;
     });
-    if (found != _boundsLess.end())
-        return (*found)->reg;
-    // An access is at most 8 bytes wide (16 with SIMD): its size is a displacement.
-    Require(size <= Int32Maximum);
-    auto const reg = general();
-    emit(Mnemonic::Lea64RM, { def(reg), at(bound, -static_cast<int64_t>(size)) });
+    if (found == _boundsLess.end())
+        return std::nullopt;
+    return (*found)->reg;
+}
+
+void Writer::keepBoundLess(VirtualRegister bound, uint64_t size, VirtualRegister reg) const noexcept
+{
     _boundsLess[_nextBoundLess] = BoundLess { .bound = bound, .size = size, .reg = reg };
     _nextBoundLess = (_nextBoundLess + 1) % BoundsLessCapacity;
-    return reg;
 }
 
 machine::ConstantOperand Writer::clampZero() const

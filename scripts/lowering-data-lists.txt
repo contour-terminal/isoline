@@ -157,12 +157,6 @@ arm64:HeapBase
 arm64:HeapBound
 arm64:TableView
 arm64:WidenedIndex
-x86_64:BoundLess
-x86_64:CheckedArray
-x86_64:DispatchRows
-x86_64:FoldedComparison
-x86_64:TableView
-x86_64:ZeroExtended
 
 [expansion]
 arm64:AllocateStack

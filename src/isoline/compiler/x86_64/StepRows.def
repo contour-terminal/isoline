@@ -34,7 +34,9 @@ ISOLINE_X86_64_STEP_ROW(AddRegisters64,
 // function's 0 after the compare: a misspeculated access reads base + offset, which the guard holds
 // (StrategyRule::BeyondTheGuard). The offset fits a signed 32-bit displacement (runtime::MaximumGuardBytes).
 ISOLINE_X86_64_STEP_ROW(CheckMemoryIndex,
-    derive(ZeroExtended, { def(General0), use(Operand0) }, {}, Facts { SpectreGuard }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { SpectreGuard }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { SpectreGuard, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { SpectreGuard, ZeroExtensionKnown }),
     instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }, Facts { SpectreGuard, HighHalfZero }),
     instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, Facts { SpectreGuard }, Facts { HighHalfZero }),
     instruction(Mnemonic::Cmp64RR, { use(General0), use(Operand2) }),
@@ -58,7 +60,9 @@ ISOLINE_X86_64_STEP_ROW(CheckMemoryIndex,
 // the index added to, and cmovb replaces a wrapped one by all ones, past every bound, so the one compare is
 // the trap's condition and the clamp's alike. The pointer comes before the end.
 ISOLINE_X86_64_STEP_ROW(CheckMemory,
-    derive(ZeroExtended, { def(General0), use(Operand0) }, {}, Facts { Index64 }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { Index64 }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
     instruction(Mnemonic::Mov64RR, { def(General1), use(General0) }, Facts { IndexClamp, OffsetIsZero }, Facts { Index64 }),
     instruction(Mnemonic::Lea64RM, { def(General1), memory(General0, None, 1, displacementOf(1)) },
                 Facts { IndexClamp, OffsetFitsDisplacement }, Facts { OffsetIsZero, Index64 }),
@@ -78,7 +82,10 @@ ISOLINE_X86_64_STEP_ROW(CheckMemory,
     instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(General1), use(General8) },
                 Facts { IndexClamp, Index64 }, Facts { OffsetIsZero }),
 
-    derive(BoundLess, { def(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp }),
+    derive(BoundLess, { def(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp, LimitKnown }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(Operand2, None, 1, displacementOf(2, Negated)) },
+                Facts { IndexClamp }, Facts { LimitKnown }),
+    derive(BoundLess, { use(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp }, Facts { LimitKnown }),
     instruction(Mnemonic::Cmp64RR, { use(General1), use(General3) }, Facts { IndexClamp }),
     trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, Facts { IndexClamp }),
     instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General1), clampZero() },
@@ -286,14 +293,16 @@ ISOLINE_X86_64_STEP_ROW(CtzBaseline64,
 
 // An unsigned 32-bit division by its constant operand, by machine::unsignedDivision32()'s plan, whose fields
 // enter as the immediate's transforms. A power of two (DivisionByShift): a whole copy of the dividend, shr
-// by the shift unless it is 0. Otherwise the dividend zero-extended (zeroExtended()) times the multiplier,
+// by the shift unless it is 0. Otherwise the dividend zero-extended (ZeroExtended) times the multiplier,
 // imul by an imm32 where it fits one, else by a register holding it; under DivisionAddsBack, shr 32 and the
 // dividend added back; then shr by the shift.
 ISOLINE_X86_64_STEP_ROW(DivUnsignedConst,
     instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { DivisionByShift }),
     instruction(Mnemonic::Shr32RI8, { useDef(Result), constantOperand(DivisionShift) },
                 Facts { DivisionByShift }, Facts { DivisorIsOne }),
-    derive(ZeroExtended, { def(General0), use(Operand0) }, {}, Facts { DivisionByShift }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { DivisionByShift, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { DivisionByShift, ZeroExtensionKnown }),
     instruction(Mnemonic::Imul64RRI, { def(Result), use(General0), constantOperand(DivisionMultiplier) },
                 Facts { MultiplierFitsImmediate }, Facts { DivisionByShift }),
     constantOfWidth(Bits32, General1, ConstantOperandIndex, DivisionMultiplierBits,
@@ -307,13 +316,15 @@ ISOLINE_X86_64_STEP_ROW(DivUnsignedConst,
 // An unsigned 32-bit remainder by its constant operand. A power of two: a whole copy of the dividend, and its
 // and with the divisor less one. Otherwise the quotient as DivUnsignedConst's, then the dividend less the
 // quotient times the divisor (imul r32, imm32; sub r32). The remainder is written over the zero-extending
-// copy of the dividend, or, where its high half is known zero (and zeroExtended() returned the dividend
-// itself), over a whole copy of it.
+// copy of the dividend, or, where its high half is known zero (and ZeroExtended named the dividend itself),
+// over a whole copy of it.
 ISOLINE_X86_64_STEP_ROW(RemUnsignedConst,
     instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { DivisionByShift }),
     instruction(Mnemonic::And32RI, { useDef(Result), constantOperand(DivisorLessOne) }, Facts { DivisionByShift }),
     derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { HighHalfZero }, Facts { DivisionByShift }),
-    derive(ZeroExtended, { def(Result), use(Operand0) }, {}, Facts { DivisionByShift, HighHalfZero }),
+    derive(ZeroExtended, { def(Result), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { DivisionByShift, HighHalfZero }),
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }, {}, Facts { DivisionByShift, HighHalfZero, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(Result), use(Operand0) }, {}, Facts { DivisionByShift, HighHalfZero, ZeroExtensionKnown }),
     instruction(Mnemonic::Imul64RRI, { def(General2), use(General0), constantOperand(DivisionMultiplier) },
                 Facts { MultiplierFitsImmediate, HighHalfZero }, Facts { DivisionByShift }),
     instruction(Mnemonic::Imul64RRI, { def(General2), use(Result), constantOperand(DivisionMultiplier) },
@@ -388,7 +399,12 @@ ISOLINE_X86_64_STEP_ROW(CompareSelect,
     instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, {}, Facts { ResultIsFloat, ResultIsVector }),
     instruction(Mnemonic::MovqRX, { def(General0), use(Operand1) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
     instruction(Mnemonic::MovqRX, { def(General1), use(Operand0) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
-    foldedComparison(2),
+    foldedComparison(2, General4, None, Facts { FoldedImmediate }),
+    foldedComparison(2, General4, General5, {}, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General4), constantOperand() }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General4), memory(General5, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) },
+               Facts { FoldedMemory }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General4), use(General5) }, {}, Facts { FoldedImmediate, FoldedMemory }),
     instruction(Mnemonic::Cmovcc64RR, { foldedCondition(), useDef(Result), use(General1) },
                 {}, Facts { ResultIsFloat, ResultIsVector }),
     instruction(Mnemonic::Cmovcc64RR, { foldedCondition(), useDef(General0), use(General1) },
@@ -498,7 +514,9 @@ ISOLINE_X86_64_STEP_ROW(InBoundsAddress,
 // index a dominating check proved below the bound (Spectre guard off): [base + index + offset], the index
 // zero-extended; the offset fits a displacement (runtime::MaximumGuardBytes).
 ISOLINE_X86_64_STEP_ROW(UnguardedAddress,
-    derive(ZeroExtended, { def(General0), use(Operand0) }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
     bind(memory(Operand1, General0, 1, displacementOf(1))))
 
 // guard_address(address) [offset]: address + offset, kept 0 where the address is 0 (test, cmove) under
@@ -529,8 +547,15 @@ ISOLINE_X86_64_STEP_ROW(ClampAddress,
 // code is UndefinedElement (TrapNamesSubject, an emitted TrapIfSubject, not a trap site); under SpectreGuard
 // `cmovae` replacing the address by 0.
 ISOLINE_X86_64_STEP_ROW(CheckTable,
-    derive(TableView, { def(General0), immediateOf(0) }),
-    derive(ZeroExtended, { def(General1), use(Operand0) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTable0)) },
+                Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General9), instanceContextAt(fixedDisplacement(FixedOffset::ContextTables)) },
+                {}, Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General0), memory(General9, None, 1, displacementOf(0, TimesPointer)) },
+                {}, Facts { TableIsZero }),
+    derive(ZeroExtended, { def(General1), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { Index64 }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General1), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
     instruction(Mnemonic::Mov64RM, { def(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableData)) }),
     instruction(Mnemonic::Mov64RR, { def(General3), use(General1) }, {}, Facts { Index64 }),
     instruction(Mnemonic::Mov64RR, { def(General3), use(Operand0) }, Facts { Index64 }),
@@ -567,7 +592,7 @@ ISOLINE_X86_64_STEP_ROW(LoadTableRow,
 // two leas; under SpectreGuard the address against the rows' capacity, `cmovae` replacing the row by 0 at or
 // past it. The address never traps: the store issued it.
 ISOLINE_X86_64_STEP_ROW(CheckFunctionReference,
-    derive(DispatchRows, { def(General0) }),
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) }),
     instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }, {}, Facts { ReferenceTypedNonNull }),
     trapIfCode(Equal, 0, {}, Facts { ReferenceTypedNonNull }),
     instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
@@ -577,6 +602,31 @@ ISOLINE_X86_64_STEP_ROW(CheckFunctionReference,
     instruction(Mnemonic::Cmp32RM, { use(General1), executionStateAt(fixedDisplacement(FixedOffset::DispatchCapacity)) },
                 Facts { SpectreGuard }),
     instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(Result), clampZero() }, Facts { SpectreGuard }))
+
+// An array's check against its heap under its heapBase, once per block (#541's L9): a row the selector emits before
+// the rows that name the block's check (StepRowPreludes: check_array_index, array.len and array.copy). Nothing where
+// the block read its length (ArrayLengthRead, the CheckedObject memo); else its offsets the block's where ArrayChecked
+// holds, otherwise the array's offset (its word shifted down) and its half-relative offset (less the active half's
+// start); its header's reach against the heap's bound where ArrayReachGrows (HeapCorrupted, D12); then its length read
+// from its header, kept as the block's check (CheckedArray of Uses). ArrayCheck checks operand 1's array,
+// SourceArrayCheck operand 3's (array.copy's source).
+#define ISOLINE_X86_64_CHECKED_ARRAY(Position) \
+    derive(HeapOf, { def(General4), def(General5), def(General6) }, {}, Facts { ArrayLengthRead }), \
+    derive(CheckedArray, { def(General0), def(General2), immediateValue(Position) }, Facts { ArrayChecked }, Facts { ArrayLengthRead }), \
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand##Position) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), immediateValue(RefAddressShift) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Mov32RR, { def(General0), use(General2) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Sub32RR, { useDef(General0), use(General4) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(General0, None, 1, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) }, \
+                Facts { ArrayReachGrows }, Facts { ArrayLengthRead }), \
+    instruction(Mnemonic::Cmp64RR, { use(General3), use(General5) }, Facts { ArrayReachGrows }, Facts { ArrayLengthRead }), \
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { ArrayReachGrows }, Facts { ArrayLengthRead }), \
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General6, General2, 1, fixedDisplacement(FixedOffset::ArrayLength)) }, \
+                {}, Facts { ArrayLengthRead }), \
+    derive(CheckedArray, { use(General0), use(General1), use(General2), immediateValue(Position) }, {}, Facts { ArrayLengthRead })
+ISOLINE_X86_64_STEP_ROW(ArrayCheck, ISOLINE_X86_64_CHECKED_ARRAY(1))
+ISOLINE_X86_64_STEP_ROW(SourceArrayCheck, ISOLINE_X86_64_CHECKED_ARRAY(3))
+#undef ISOLINE_X86_64_CHECKED_ARRAY
 
 // check_array_index(heapBase, array, index) [elementBytes, code] (P20b D12): the array checked against its
 // heap first (its header's reach, its length read, where the block has not); the index zero-extended, `cmp
@@ -830,7 +880,9 @@ ISOLINE_X86_64_STEP_ROW(CanonicalizeNan,
 // f32.convert_i32_u and f64.convert_i32_u (#538): the operand zero-extended (ZeroExtended: none where its high
 // half is known zero), then the row's 64-bit cvtsi2ss or cvtsi2sd, signed, of every u32.
 ISOLINE_X86_64_STEP_ROW(ConvertU32,
-    derive(ZeroExtended, { def(General0), use(Operand0) }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
     rowForm({ def(Result), use(General0) }))
 
 // f32.convert_i64_u: below 2^63 the signed cvtsi2ss of the operand; at or above it the conversion of half the
@@ -1268,7 +1320,7 @@ ISOLINE_X86_64_STEP_ROW(TypeId,
 ISOLINE_X86_64_STEP_ROW(LoadTableElement,
     instruction(Mnemonic::Mov64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) }))
 ISOLINE_X86_64_STEP_ROW(StoreTableElement,
-    derive(DispatchRows, { def(General0) }),
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) }),
     instruction(Mnemonic::Mov64MR, { memory(Operand0, None, 1, displacementOf(1)), use(Operand1) }),
     instruction(Mnemonic::Mov64RR, { def(General1), use(Operand1) }),
     instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(RefAddressShift) }),
@@ -1282,7 +1334,12 @@ ISOLINE_X86_64_STEP_ROW(StoreTableElement,
     instruction(Mnemonic::Cmovcc64RM, { condition(NotEqual), useDef(General3), clampZero() }),
     instruction(Mnemonic::Mov64MR, { memory(Operand0, None, 1, displacementOf(2)), use(General3) }))
 ISOLINE_X86_64_STEP_ROW(TableSize,
-    derive(TableView, { def(General0), immediateOf(0) }),
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTable0)) },
+                Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General9), instanceContextAt(fixedDisplacement(FixedOffset::ContextTables)) },
+                {}, Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General0), memory(General9, None, 1, displacementOf(0, TimesPointer)) },
+                {}, Facts { TableIsZero }),
     instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) }))
 
 // Globals (#540). global.get and global.set [global]: the global's RawValue cell, from the instance context's
@@ -1459,7 +1516,8 @@ ISOLINE_X86_64_STEP_ROW(TestCast,
                 Facts { CastToConcreteType }),
     instruction(Mnemonic::Mov32RM, { def(General1), memory(General0, None, 1, displacementOf(1, TimesTypeId)) },
                 Facts { CastToConcreteType }),
-    derive(DispatchRows, { def(General5) }, Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Mov64RM, { def(General5), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) },
+                Facts { CastToConcreteType, CastToFunction }),
     derive(HeapView, { def(General23), def(General24) }, Facts { CastToConcreteType }),
     instruction(Mnemonic::Movzx32R8, { def(General2), use(Operand1) }, Facts { CastToConcreteType }),
     instruction(Mnemonic::Lea64RM, { def(General3), memory(General23, None, 1, fixedDisplacement(FixedOffset::GcHeapZero)) },

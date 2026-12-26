@@ -915,6 +915,125 @@ std::vector<TextCase> arrayCopyTextCases()
     };
 }
 
+/// The text cases of the rows that derive a code-emitting provider (#541's L9), each family named after its
+/// provider: its memo missed and hit within a block, and each shape it emits.
+std::vector<TextCase> providerTextCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    auto const parity = GuardLayout::Parity;
+    auto const none = GuardLayout::None;
+    // clang-format off
+    constexpr auto LoadTwiceText = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (i32.add (i32.load (local.get 0)) (i32.load offset=4 (local.get 0))))))" };
+    constexpr auto LoadOfSumText = std::string_view { R"((module (memory 1)
+        (func (param i32 i32) (result i32) (i32.load (i32.add (local.get 0) (local.get 1))))))" };
+    constexpr auto LoadThriceText = std::string_view { R"((module (memory 1)
+        (func (param i32 i32) (result i32)
+            (i32.add (i32.add (i32.load (local.get 0)) (i32.load (local.get 1)))
+                (i32.load8_u (local.get 0))))))" };
+    constexpr auto LoadSizesText = std::string_view { R"((module (memory 1)
+        (func (param i32 i32) (result i64)
+            (i64.add (i64.load (local.get 0))
+                (i64.add (i64.extend_i32_u (i32.load (local.get 1))) (i64.load (local.get 1)))))))" };
+    constexpr auto LoadAcrossBlocksText = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32)
+            (if (local.get 0) (then (return (i32.load (local.get 0)))))
+            (i32.load offset=8 (local.get 0)))))" };
+    constexpr auto QuotientText = std::string_view { R"((module
+        (func (param i32) (result i32) (i32.add (i32.div_u (local.get 0) (i32.const 7)) (i32.div_u (local.get 0) (i32.const 9))))))" };
+    constexpr auto RemainderText = std::string_view { R"((module
+        (func (param i32) (result i32) (i32.add (i32.rem_u (local.get 0) (i32.const 7)) (i32.rem_u (local.get 0) (i32.const 9))))))" };
+    constexpr auto RemainderOfSumText = std::string_view { R"((module
+        (func (param i32 i32) (result i32) (i32.rem_u (i32.add (local.get 0) (local.get 1)) (i32.const 7)))))" };
+    constexpr auto ConversionsText = std::string_view { R"((module
+        (func (param i32) (result f64)
+            (f64.add (f64.convert_i32_u (local.get 0)) (f64.promote_f32 (f32.convert_i32_u (local.get 0)))))))" };
+    constexpr auto TableTwiceText = std::string_view { R"((module (table 2 funcref)
+        (func (param i32) (result i32)
+            (i32.add (ref.is_null (table.get 0 (local.get 0))) (ref.is_null (table.get 0 (local.get 0)))))))" };
+    constexpr auto TableOneText = std::string_view { R"((module (table 2 funcref) (table 3 funcref)
+        (func (param i32) (result i32) (ref.is_null (table.get 1 (local.get 0))))))" };
+    constexpr auto TableSizesText = std::string_view { R"((module (table 2 funcref) (table 3 funcref)
+        (func (result i32) (i32.add (table.size 0) (table.size 1)))))" };
+    constexpr auto ArrayTwiceText = std::string_view { R"((module (type $a (array (mut i32)))
+        (func (param (ref $a) i32 i32) (result i32)
+            (i32.add (array.get $a (local.get 0) (local.get 1)) (array.get $a (local.get 0) (local.get 2))))))" };
+    constexpr auto ArrayLengthAfterText = std::string_view { R"((module (type $a (array (mut i32)))
+        (func (param (ref $a) i32) (result i32)
+            (i32.add (array.get $a (local.get 0) (local.get 1)) (array.len (local.get 0))))))" };
+    constexpr auto ArrayLengthText = std::string_view { R"((module (type $a (array (mut i64)))
+        (func (param (ref $a)) (result i32) (array.len (local.get 0)))))" };
+    constexpr auto ArraysText = std::string_view { R"((module (type $a (array (mut i8)))
+        (func (param (ref $a) (ref $a) i32) (result i32)
+            (i32.add (array.get_u $a (local.get 0) (local.get 2)) (array.get_s $a (local.get 1) (local.get 2))))))" };
+    constexpr auto SelectLessText = std::string_view { R"((module
+        (func (param i32 i32 i32 i32) (result i32) (select (local.get 1) (local.get 2) (i32.lt_s (local.get 0) (local.get 3))))))" };
+    constexpr auto SelectByteText = std::string_view { R"((module
+        (func (param i32 i32 i32) (result i32) (select (local.get 1) (local.get 2) (i32.lt_u (local.get 0) (i32.const 5))))))" };
+    constexpr auto SelectWordText = std::string_view { R"((module
+        (func (param i64 i64 i64) (result i64) (select (local.get 1) (local.get 2) (i64.ge_s (local.get 0) (i64.const 1000))))))" };
+    constexpr auto SelectZeroText = std::string_view { R"((module
+        (func (param i64 i32 i32) (result i32) (select (local.get 1) (local.get 2) (i64.eqz (local.get 0))))))" };
+    constexpr auto SelectFloatText = std::string_view { R"((module
+        (func (param f64 f64 i32 i32) (result i32) (select (local.get 2) (local.get 3) (f64.lt (local.get 0) (local.get 1))))))" };
+    constexpr auto SelectFloatSwappedText = std::string_view { R"((module
+        (func (param f32 f32 f64 f64) (result f64) (select (local.get 2) (local.get 3) (f32.gt (local.get 0) (local.get 1))))))" };
+    constexpr auto SelectNullText = std::string_view { R"((module
+        (func (param funcref v128 v128) (result v128) (select (local.get 1) (local.get 2) (ref.is_null (local.get 0))))))" };
+    constexpr auto SelectTestedText = std::string_view { R"((module
+        (func (param i32 i32 i32) (result i32) (select (local.get 1) (local.get 2) (i32.and (local.get 0) (i32.const 8))))))" };
+    constexpr auto SelectUntestedText = std::string_view { R"((module
+        (func (param i64 i32 i32) (result i32)
+            (select (local.get 1) (local.get 2) (i64.eqz (i64.and (local.get 0) (i64.const 255)))))))" };
+    constexpr auto CallRefText = std::string_view { R"((module (type $t (func (param i32) (result i32)))
+        (elem declare func 0)
+        (func (type $t) (call_ref $t (local.get 0) (ref.func 0)))))" };
+    constexpr auto TableSetText = std::string_view { R"((module (table 2 funcref) (elem declare func 0)
+        (func (param i32) (table.set 0 (local.get 0) (ref.func 0)))))" };
+    constexpr auto TestFunctionText = std::string_view { R"((module (type $t (func))
+        (func (param funcref) (result i32) (ref.test (ref $t) (local.get 0)))))" };
+    // clang-format on
+    return {
+        { "zeroExtended", "zero-extended index twice", UnguardedAddress, off, LoadTwiceText, parity },
+        { "zeroExtended", "zero-extended index known", UnguardedAddress, off, LoadOfSumText, parity },
+        { "zeroExtended", "zero-extended index checked", CheckMemory, on, LoadTwiceText, none },
+        { "zeroExtended", "zero-extended index checked off", CheckMemory, off, LoadTwiceText, none },
+        { "zeroExtended", "zero-extended quotient", I32DivUConstant, on, QuotientText },
+        { "zeroExtended", "zero-extended remainder", I32RemUConstant, on, RemainderText },
+        { "zeroExtended", "zero-extended remainder known", I32RemUConstant, on, RemainderOfSumText },
+        { "zeroExtended", "zero-extended conversions", F32ConvertI32U, on, ConversionsText },
+        { "zeroExtended", "zero-extended table index", CheckTable, on, TableTwiceText },
+        { "zeroExtended", "zero-extended table index off", CheckTable, off, TableTwiceText },
+        { "boundLess", "bound less thrice", CheckMemory, on, LoadThriceText, none },
+        { "boundLess", "bound less thrice off", CheckMemory, off, LoadThriceText, none },
+        { "boundLess", "bound less of sizes", CheckMemory, on, LoadSizesText, none },
+        { "boundLess", "bound less across blocks", CheckMemory, on, LoadAcrossBlocksText, none },
+        { "checkedArray", "checked array twice", CheckArrayIndex, on, ArrayTwiceText },
+        { "checkedArray", "checked array length after", ArrayLength, on, ArrayLengthAfterText },
+        { "checkedArray", "checked array length", ArrayLength, on, ArrayLengthText },
+        { "checkedArray", "checked arrays", CheckArrayIndex, off, ArraysText },
+        { "foldedComparison", "folded less", SelectCompare, on, SelectLessText },
+        { "foldedComparison", "folded byte immediate", SelectCompare, on, SelectByteText },
+        { "foldedComparison", "folded word immediate", SelectCompare, on, SelectWordText },
+        { "foldedComparison", "folded zero test", SelectCompare, on, SelectZeroText },
+        { "foldedComparison", "folded float", SelectCompare, on, SelectFloatText },
+        { "foldedComparison", "folded float swapped", SelectCompare, on, SelectFloatSwappedText },
+        { "foldedComparison", "folded null test", SelectCompare, on, SelectNullText },
+        { "foldedComparison", "folded and", SelectCompare, on, SelectTestedText },
+        { "foldedComparison", "folded and's zero test", SelectCompare, on, SelectUntestedText },
+        { "foldedComparison", "folded vex", SelectCompare, on, SelectNullText, none, "AVX2" },
+        { "tableView", "table view of table 0", CheckTable, on, TableTwiceText },
+        { "tableView", "table view of table 1", CheckTable, on, TableOneText },
+        { "tableView", "table sizes", TableSize, on, TableSizesText },
+        { "dispatchRows", "dispatch rows of a call_ref", CheckFunctionReference, on, CallRefText },
+        { "dispatchRows", "dispatch rows of a call_ref off", CheckFunctionReference, off, CallRefText },
+        { "dispatchRows", "dispatch rows of table.set", StoreTableElement, on, TableSetText },
+        { "dispatchRows", "dispatch rows of a function cast", TestCast, on, TestFunctionText },
+    };
+}
+
 /// Every text case.
 std::vector<TextCase> textCases()
 {
@@ -1719,6 +1838,41 @@ constexpr auto OldArrayCopyEmissions = std::to_array<OldEmission>({
 #include "testing/OldArrayCopyEmissions.inc"
 });
 
+/// What the rows that derive a code-emitting provider selected for their text cases (providerTextCases()),
+/// captured from the tree before the providers were made steps (X86_64Steps.captureOldProviderEmissions).
+constexpr auto OldProviderEmissions = std::to_array<OldEmission>({
+#include "testing/OldProviderEmissions.inc"
+});
+
+/// Whether StepProviders.def's provider @p name emits code: none of that name does once it is steps.
+bool providerEmitsCode(std::string_view name)
+{
+    return std::ranges::any_of(isoline::compiler::x86_64::StepProviderTable, [&](auto const& row) {
+        return row.name == name && row.effect == isoline::compiler::machine::ProviderEffect::EmitsCode;
+    });
+}
+
+/// Checks every case of providerTextCases() of @p family against its record in OldProviderEmissions, and that
+/// the provider @p provider emits no code: its emission is the rows' steps (#541's L9).
+void checkProviderFamily(std::string_view family, std::string_view provider)
+{
+    auto checked = 0;
+    for (auto const& text: providerTextCases())
+    {
+        if (text.family != family)
+            continue;
+        INFO(text.name);
+        auto const row = std::ranges::find(OldProviderEmissions, text.name, &OldEmission::name);
+        REQUIRE(row != OldProviderEmissions.end());
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        CHECK(textOf(*selected->function) == row->text);
+        ++checked;
+    }
+    CHECK(checked > 0);
+    CHECK_FALSE(providerEmitsCode(provider));
+}
+
 /// Whether a stage 7 case's row is steps yet.
 enum class RowConversion : uint8_t
 {
@@ -1860,8 +2014,9 @@ bool conditionHolds(int32_t condition, MeaningState const& state)
 }
 
 /// Runs the steps of @p rowId that apply under @p facts, each instruction's meaning in order, on the
-/// instruction operands @p operands and immediates @p immediates (Itself, PlusNext and SaturatedEnd
-/// transforms; a BoundLess derive is bound - its immediate, a ZeroExtended one the low 32 bits).
+/// instruction operands @p operands and immediates @p immediates (Itself, PlusNext, SaturatedEnd and Negated
+/// transforms; a BoundLess derive is bound - its immediate, a ZeroExtended one the low 32 bits, of a Def or of
+/// the Use it keeps alike).
 RowOutcome evaluateRow(isoline::compiler::x86_64::StepRowId rowId,
                        isoline::compiler::machine::Facts facts,
                        std::span<uint64_t const> operands,
@@ -1888,6 +2043,7 @@ RowOutcome evaluateRow(isoline::compiler::x86_64::StepRowId rowId,
                 return isoline::compiler::intermediate::staticEndOverflows(value, immediates[which + 1U])
                            ? ~uint64_t { 0 }
                            : value + immediates[which + 1U];
+            case ImmediateTransform::Negated: return uint64_t { 0 } - value;
             default: FAIL("a transform the guards do not use"); return 0;
         }
     };
@@ -3191,7 +3347,8 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
     using namespace isoline::compiler::x86_64::rowSteps;
     using isoline::compiler::machine::ProviderEffect;
     using isoline::compiler::x86_64::StepProvider;
-    CHECK(isoline::compiler::x86_64::effectOf(StepProvider::FoldedComparison) == ProviderEffect::EmitsCode);
+    CHECK(isoline::compiler::x86_64::effectOf(StepProvider::FoldedComparison)
+          == ProviderEffect::EmitsNothing);
     CHECK(isoline::compiler::x86_64::effectOf(StepProvider::Reserve) == ProviderEffect::EmitsNothing);
     for (auto const& provider: isoline::compiler::x86_64::StepProviderTable)
     {
@@ -3206,11 +3363,22 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
         auto const operands = std::array { writer.general() };
         auto const addresses = std::array { std::optional { isoline::compiler::x86_64::GuardedAddress {
             .base = writer.general(), .index = writer.general(), .displacement = 0 } } };
+        auto const immediates = std::array { uint64_t { 4 } };
+        // An operand whose high half is known zero, which ZeroExtended names as it is.
+        writer.zeroThroughout(operands[0]);
         auto const row = [&]() -> std::optional<Step> {
             switch (provider.provider)
             {
                 case StepProvider::Reserve: return reserve(General0);
                 case StepProvider::Unused: return derive(provider.provider, { def(General0) });
+                case StepProvider::ZeroExtended:
+                    return derive(provider.provider, { def(General0), use(Operand0) });
+                case StepProvider::BoundLess:
+                    return derive(provider.provider, { def(General0), use(Operand0), immediateOf(0) });
+                case StepProvider::CheckedArray:
+                    return derive(provider.provider,
+                                  { def(General0), def(General1), def(General2), immediateValue(1) });
+                case StepProvider::FoldedComparison: return foldedComparison(0, General0, General1);
                 case StepProvider::AddressIndex: return addressIndex(General0, 0);
                 case StepProvider::OperandRegister: return operandRegister(General0, 0);
                 case StepProvider::HeapOf:
@@ -3221,11 +3389,11 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
             }
         }();
         REQUIRE(row.has_value());
-        // A selection whose heap and checked object are registers of their own.
+        // A selection whose block's array, heap and checked object are registers of their own.
         auto selection = isoline::compiler::x86_64::testing::GivenSelection {
             writer.general(),
-            writer.general(),
-            {},
+            isoline::compiler::x86_64::CheckedArrayRegisters {
+                .offset = writer.general(), .relative = writer.general(), .length = writer.general() },
             isoline::compiler::x86_64::HeapRegisters { .view = writer.general(),
                                                        .base = writer.general(),
                                                        .start = writer.general(),
@@ -3236,8 +3404,11 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
         std::ignore = isoline::compiler::x86_64::emitSteps(
             writer,
             std::span { &*row, 1 },
-            isoline::compiler::x86_64::StepInputs {
-                .operands = operands, .addresses = addresses, .selection = &selection });
+            isoline::compiler::x86_64::StepInputs { .operands = operands,
+                                                    .immediates = immediates,
+                                                    .addresses = addresses,
+                                                    .sharedLimit = writer.general(),
+                                                    .selection = &selection });
         CHECK(function.instructions(block).empty());
     }
 }
@@ -3590,6 +3761,25 @@ TEST_CASE("X86_64Steps.captureOldStageSevenEmissions", "[.capture]")
             out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
                 << ")text\" },\n";
         }
+    }
+}
+
+TEST_CASE("X86_64Steps.captureOldProviderEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldProviderEmissions: run on the tree before
+    // the code-emitting providers are converted (#541's L9), and committed as
+    // testing/OldProviderEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& text: providerTextCases())
+    {
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
     }
 }
 
@@ -4010,6 +4200,46 @@ TEST_CASE("X86_64Steps.entryPollEmitsTheOldCode")
     checkStageSevenCases(polls, old);
 }
 
+TEST_CASE("X86_64Steps.zeroExtendedEmitsTheOldCode")
+{
+    // An index or dividend zero-extended (ZeroExtended): itself where its high half is known zero, the
+    // block's copy where it made one, else a mov r32 of its own that the block's later readers share.
+    checkProviderFamily("zeroExtended", "ZeroExtended");
+}
+
+TEST_CASE("X86_64Steps.boundLessEmitsTheOldCode")
+{
+    // An index-clamped check's bound - size (BoundLess): the one its bound's definition made, the block's, or
+    // a lea of its own.
+    checkProviderFamily("boundLess", "BoundLess");
+}
+
+TEST_CASE("X86_64Steps.checkedArrayEmitsTheOldCode")
+{
+    // An array checked against its heap once per block (CheckedArray): its offset, half-relative offset, the
+    // reach of its header and its length, or the block's.
+    checkProviderFamily("checkedArray", "CheckedArray");
+}
+
+TEST_CASE("X86_64Steps.foldedComparisonEmitsTheOldCode")
+{
+    // A comparison folded into its select (FoldedComparison): its cmp, test or ucomis of registers, an
+    // immediate or a dispatch row's TypeId, the condition its result is.
+    checkProviderFamily("foldedComparison", "FoldedComparison");
+}
+
+TEST_CASE("X86_64Steps.tableViewEmitsTheOldCode")
+{
+    // A table's view (TableView): table 0's from the instance context, any other's through its tables.
+    checkProviderFamily("tableView", "TableView");
+}
+
+TEST_CASE("X86_64Steps.dispatchRowsEmitsTheOldCode")
+{
+    // The store's dispatch rows (DispatchRows), through the execution state.
+    checkProviderFamily("dispatchRows", "DispatchRows");
+}
+
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")
 {
     // array.copy's inline path (#541's E16): both arrays checked (once per block), their extents, the
@@ -4071,12 +4301,12 @@ TEST_CASE("X86_64Steps.checkTableClampIsTheTrapCondition")
             auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
             auto const writer = x64::Writer { function, block };
             auto const index = writer.general();
-            auto const view = writer.general();
             auto const pointer = x64::testing::checkTable(
                 writer,
-                x64::testing::TableCheck {
-                    .index = index, .indexType = edge.indexType, .view = view, .code = code });
+                x64::testing::TableCheck { .index = index, .indexType = edge.indexType, .code = code });
             auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+                if (at == x64::testing::TableViewAt)
+                    return View;
                 return at
                                == View
                                       + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Data)
@@ -4084,11 +4314,8 @@ TEST_CASE("X86_64Steps.checkTableClampIsTheTrapCondition")
                            ? Data
                            : edge.size;
             };
-            auto const evaluation = x64::testing::evaluate(
-                function,
-                block,
-                { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
-                read);
+            auto const evaluation =
+                x64::testing::evaluate(function, block, { { std::to_underlying(index), edge.index } }, read);
             CHECK(evaluation.misunderstood == 0);
             CHECK(evaluation.trap.has_value()
                   == (edge.outcome == isoline::compiler::intermediate::testing::EdgeOutcome::Traps));
@@ -4121,10 +4348,10 @@ TEST_CASE("X86_64Steps.checkArrayIndexClampIsTheTrapCondition")
                 auto function = MachineFunction { memory };
                 auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
                 auto const writer = x64::Writer { function, block };
-                auto const array = x64::CheckedArrayRegisters { .relative = writer.general(),
-                                                                .length = writer.general(),
-                                                                .base = writer.general(),
-                                                                .bound = writer.general() };
+                auto const array = x64::testing::GivenArray { .relative = writer.general(),
+                                                              .length = writer.general(),
+                                                              .base = writer.general(),
+                                                              .bound = writer.general() };
                 auto const reg = writer.general();
                 auto const address = x64::testing::checkArrayIndex(
                     writer, array, reg, width, TrapCode::ArrayOutOfBounds, SpectreGuard::Enabled);
@@ -4246,23 +4473,19 @@ void checkTableClampsWhereItsMeaningTraps()
         auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
         auto const writer = x64::Writer { function, block };
         auto const index = writer.general();
-        auto const view = writer.general();
-        auto const pointer =
-            x64::testing::checkTable(writer,
-                                     x64::testing::TableCheck { .index = index,
-                                                                .indexType = edge.indexType,
-                                                                .view = view,
-                                                                .code = TrapCode::UndefinedElement });
+        auto const pointer = x64::testing::checkTable(
+            writer,
+            x64::testing::TableCheck {
+                .index = index, .indexType = edge.indexType, .code = TrapCode::UndefinedElement });
         auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+            if (at == x64::testing::TableViewAt)
+                return View;
             return at == View + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Data).offset
                        ? Data
                        : edge.size;
         };
-        auto const evaluation = x64::testing::evaluate(
-            function,
-            block,
-            { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
-            read);
+        auto const evaluation =
+            x64::testing::evaluate(function, block, { { std::to_underlying(index), edge.index } }, read);
         CHECK(evaluation.misunderstood == 0);
         CHECK((evaluation.valueOf(pointer) == 0)
               == isoline::compiler::intermediate::testing::tableGuardTraps(
@@ -4289,10 +4512,10 @@ void checkArrayIndexClampsWhereItsMeaningTraps()
             auto function = MachineFunction { memory };
             auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
             auto const writer = x64::Writer { function, block };
-            auto const array = x64::CheckedArrayRegisters { .relative = writer.general(),
-                                                            .length = writer.general(),
-                                                            .base = writer.general(),
-                                                            .bound = writer.general() };
+            auto const array = x64::testing::GivenArray { .relative = writer.general(),
+                                                          .length = writer.general(),
+                                                          .base = writer.general(),
+                                                          .bound = writer.general() };
             auto const reg = writer.general();
             auto const address = x64::testing::checkArrayIndex(
                 writer, array, reg, 8, TrapCode::ArrayOutOfBounds, SpectreGuard::Enabled);

@@ -504,10 +504,18 @@ class Writer
     /// Only the zero is shared; each clamp keeps its own compare and cmov.
     [[nodiscard]] machine::ConstantOperand clampZero() const;
 
-    /// A General register holding @p bound - @p size: what an index-clamped checkMemory compares index +
-    /// offset against (intermediate::MemoryClamp::Index). Made at the block's first such check of @p bound
-    /// and @p size, and shared by the checks after it in the block, as long as its ring holds it.
-    [[nodiscard]] machine::VirtualRegister boundLess(machine::VirtualRegister bound, uint64_t size) const;
+    /// The block's General register holding @p bound - @p size, as long as its ring holds it: what an
+    /// index-clamped checkMemory compares index + offset against (intermediate::MemoryClamp::Index), made by
+    /// the block's first such check of @p bound and @p size (keepBoundLess()) and shared by the checks after
+    /// it; none before.
+    [[nodiscard]] std::optional<machine::VirtualRegister> boundLessOf(machine::VirtualRegister bound,
+                                                                      uint64_t size) const noexcept;
+
+    /// Keeps @p reg, which holds @p bound - @p size, as the block's (boundLessOf()), in place of its ring's
+    /// oldest.
+    void keepBoundLess(machine::VirtualRegister bound,
+                       uint64_t size,
+                       machine::VirtualRegister reg) const noexcept;
 
     /// Names the step countdown the trap sites written from now on store as they trap (trapCountdown); none
     /// once the execution state holds the live one, or the block ends.
@@ -582,7 +590,7 @@ class Writer
     /// clampZero()'s constant, once added: a cache, hence mutable.
     mutable std::optional<machine::ConstantOperand> _clampZero {};
 
-    /// One boundLess() register of the current block.
+    /// One boundLessOf() register of the current block.
     struct BoundLess
     {
         machine::VirtualRegister bound {}; ///< The bound it was made from.
@@ -590,10 +598,10 @@ class Writer
         machine::VirtualRegister reg {};   ///< bound - size.
     };
 
-    /// How many boundLess() registers a block keeps: one per access width a block's memory accesses mix.
+    /// How many boundLessOf() registers a block keeps: one per access width a block's memory accesses mix.
     static constexpr std::size_t BoundsLessCapacity = 4;
 
-    /// The current block's boundLess() registers, a ring: a cache, hence mutable.
+    /// The current block's boundLessOf() registers, a ring: a cache, hence mutable.
     mutable std::array<std::optional<BoundLess>, BoundsLessCapacity> _boundsLess {};
     mutable std::size_t _nextBoundLess = 0; ///< That ring's next slot.
     /// What the block's writes so far left in each register's high half: a record, hence mutable.
@@ -615,12 +623,6 @@ struct CallConventions
 };
 
 // --- Selection-time sequences -----------------------------------------------------------------------------
-
-/// @p a with its high half zero, to be read only: @p a itself when the block last wrote it with a 32-bit
-/// form, or the row of the value it holds did in any block (Writer::highHalfOf()), else the block's
-/// zero-extending copy of it (Writer::zeroExtensionOf()), made here the first time.
-/// @return The register that holds it so.
-[[nodiscard]] machine::VirtualRegister zeroExtended(Writer const& writer, machine::VirtualRegister a);
 
 /// @p value in a new General register: mov r32, imm32 or a 64-bit form, the shortest that holds it, noted as
 /// the register's constant (MachineFunction::noteRegisterConstant()).
@@ -652,7 +654,7 @@ struct MemoryCheck
     /// memory's declared minimum, which the caller vouches for.
     intermediate::MemoryClamp clamp = intermediate::MemoryClamp::Pointer;
     /// MemoryClamp::Index's bound - size, where the bound's definition made it once for every check of it;
-    /// none for the block's own (Writer::boundLess()).
+    /// none for the block's own (Writer::boundLessOf()).
     std::optional<machine::VirtualRegister> limit {};
 };
 
@@ -1693,57 +1695,18 @@ struct HeapRegisters
     machine::VirtualRegister bound {}; ///< The active half's region size.
 };
 
-/// The heap offset of the object @p reference names: its Ref word's address, zero-extended (D2).
-/// @param writer Where the instructions go.
-/// @param reference The Ref's word.
-/// @return The offset, in a 64-bit register.
-[[nodiscard]] machine::VirtualRegister objectOffsetOf(Writer const& writer,
-                                                      machine::VirtualRegister reference);
-
-/// An object's offset checked against the heap's bound (D12), as checkObject() left it: what a later access
-/// of the same object under the same heapBase reuses rather than checking again (P20b).
+/// An object's offset checked against the heap's bound (D12), as the rows that check it left it
+/// (StepRows.def's LoadField, StoreField and ISOLINE_X86_64_CHECKED_ARRAY): what a later access of the same
+/// object under the same heapBase reuses rather than checking again (P20b).
 struct CheckedObject
 {
-    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended (objectOffsetOf()).
+    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended (its Ref word shifted down).
     machine::VirtualRegister relative {}; ///< The offset less the active half's start, zero-extended.
     uint64_t reach = 0;                   ///< The bytes past the object's start checked so far.
-    /// An array's length, once an access loaded it (checkedArrayLength()): an array's length never changes.
+    /// An array's length, once an access loaded it (StepProvider::CheckedArray): an array's length never
+    /// changes.
     std::optional<machine::VirtualRegister> length;
 };
-
-/// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
-/// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, in unsigned
-/// arithmetic, so that an offset below the active half fails too; with the registers a later access reuses.
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers.
-/// @param reference The Ref's word.
-/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
-/// @return The offset, its half-relative form and the reach checked.
-[[nodiscard]] CheckedObject checkObject(Writer const& writer,
-                                        HeapRegisters const& heap,
-                                        machine::VirtualRegister reference,
-                                        uint64_t reach);
-
-/// Checks @p object, checked before for its reach, for @p reach as well, where that reaches further: a
-/// trap (HeapCorrupted) unless its half-relative offset + @p reach <= bound.
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers, those @p object was checked against.
-/// @param object The object, its reach raised to @p reach where that is further.
-/// @param reach The bytes past the object's start the access reaches.
-void extendObjectReach(Writer const& writer,
-                       HeapRegisters const& heap,
-                       CheckedObject& object,
-                       uint64_t reach);
-
-/// An array's length (arrayLength): its header checked against the heap's bound (extendObjectReach() of
-/// @p array to the header), then its u32 length, loaded once per checked array (CheckedObject::length).
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers.
-/// @param array The array, as checkObject() checked it for any reach; its reach covers the header after.
-/// @return The length, an I32.
-[[nodiscard]] machine::VirtualRegister checkedArrayLength(Writer const& writer,
-                                                          HeapRegisters const& heap,
-                                                          CheckedObject& array);
 
 /// Encodes @p function, allocated, with @p frame into @p buffer: what X64Target::encode() runs. The blocks
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the

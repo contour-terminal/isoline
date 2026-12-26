@@ -26,7 +26,8 @@ namespace isoline::compiler::x86_64::testing
 {
 
 /// The facts of a memory check of @p check, read from it and from @p writer as the selector reads them of an
-/// instruction: the spectre guard and the clamp it names, its index's high half, its offset and span.
+/// instruction: the spectre guard and the clamp it names, its index's high half and the block's zero-extending
+/// copy of it, its offset and span, and the block's bound - size (#541's L9).
 [[nodiscard]] inline machine::Facts factsOf(Writer const& writer, MemoryCheck const& check)
 {
     using machine::Fact;
@@ -36,6 +37,10 @@ namespace isoline::compiler::x86_64::testing
         facts = facts.with(Fact::SpectreGuard);
     if (writer.highHalfOf(check.index) == HighHalf::Zero)
         facts = facts.with(Fact::HighHalfZero);
+    if (writer.highHalfOf(check.index) == HighHalf::Zero || writer.zeroExtensionOf(check.index))
+        facts = facts.with(Fact::ZeroExtensionKnown);
+    if (check.limit || writer.boundLessOf(check.bound, check.size))
+        facts = facts.with(Fact::LimitKnown);
     if (check.offset == 0)
         facts = facts.with(Fact::OffsetIsZero);
     if (check.offset <= Int32Maximum)
@@ -191,21 +196,18 @@ namespace isoline::compiler::x86_64::testing
     return *bindings.address;
 }
 
-/// The registers a guard row's Derive steps take from the selection, given: a table's view (TableView), the
-/// store's dispatch rows (DispatchRows), a checked array's (CheckedArray), a heap's (HeapOf) and a checked
-/// object's (CheckedObject). A row that folds a load or a
-/// comparison is not run with it.
+/// The registers a guard row's Derive steps take from the selection, given: an operand's (OperandRegister), a
+/// block's check of an array (CheckedArray), a heap's (HeapOf) and a checked object's (CheckedObject). A row
+/// that folds a load or a comparison is not run with it, nor one that keeps an array's check.
 class GivenSelection final: public IStepSelection
 {
   public:
-    /// The selection whose table view is @p view, whose dispatch rows are @p rows and whose checked array is
-    /// @p array.
-    GivenSelection(machine::VirtualRegister view,
-                   machine::VirtualRegister rows,
-                   CheckedArrayRegisters array = {},
-                   HeapRegisters heap = {},
-                   CheckedObject object = {}) noexcept:
-        _view { view }, _rows { rows }, _array { array }, _heap { heap }, _object { object }
+    /// The selection whose operands are @p operand, whose block checked @p array and whose heap is @p heap.
+    explicit GivenSelection(machine::VirtualRegister operand,
+                            CheckedArrayRegisters array = {},
+                            HeapRegisters heap = {},
+                            CheckedObject object = {}) noexcept:
+        _operand { operand }, _array { array }, _heap { heap }, _object { object }
     {
     }
 
@@ -215,10 +217,12 @@ class GivenSelection final: public IStepSelection
         return immediate(0);
     }
 
-    [[nodiscard]] ConditionCode emitFoldedComparison(std::size_t /*position*/) override
+    /// A comparison of the operand with itself: a provider's test reads one, no guard row does.
+    [[nodiscard]] FoldedComparisonRegisters foldedComparisonAt(std::size_t /*position*/) override
     {
-        Require(false); // no guard row folds a comparison
-        return ConditionCode::Overflow;
+        return FoldedComparisonRegisters { .left = _operand,
+                                           .right = _operand,
+                                           .condition = ConditionCode::Equal };
     }
 
     [[nodiscard]] machine::MachineOperand floatConstantAt(std::size_t /*position*/) override
@@ -237,23 +241,24 @@ class GivenSelection final: public IStepSelection
         return immediate(0);
     }
 
-    [[nodiscard]] machine::VirtualRegister tableViewOf(uint64_t /*table*/) override { return _view; }
-
-    [[nodiscard]] machine::VirtualRegister dispatchRows() override { return _rows; }
-
     [[nodiscard]] CheckedArrayRegisters checkedArrayOf(std::size_t /*position*/) override { return _array; }
 
-    /// The table view's register stands in for any operand's: a provider's test reads one, no guard row does.
+    void keepCheckedArray(std::size_t /*position*/, CheckedArrayRegisters const& /*array*/) override
+    {
+        Require(false); // run with the block's check given (Fact::ArrayChecked), a row keeps none
+    }
+
+    /// The operand's register stands in for any operand's: a provider's test reads one, no guard row does.
     [[nodiscard]] machine::VirtualRegister operandRegisterOf(std::size_t /*position*/) override
     {
-        return _view;
+        return _operand;
     }
 
     [[nodiscard]] machine::VirtualRegister callStub(
         RuntimeStub /*stub*/, std::span<machine::VirtualRegister const> /*words*/) override
     {
         Require(false); // no guard row calls a stub
-        return _view;
+        return _operand;
     }
 
     void setEntryOperand(std::size_t /*position*/, machine::MachineOperand const& /*operand*/) override
@@ -262,12 +267,19 @@ class GivenSelection final: public IStepSelection
     }
 
   private:
-    machine::VirtualRegister _view;
-    machine::VirtualRegister _rows;
+    machine::VirtualRegister _operand;
     CheckedArrayRegisters _array;
     HeapRegisters _heap;
     CheckedObject _object;
 };
+
+/// Where an evaluation (Evaluator.hpp, which takes a physical register for 0) reads table 0's view from: its
+/// entry in the instance context, which checkTable's row loads first (Fact::TableIsZero).
+inline constexpr auto TableViewAt = uint64_t { layoutOf(InstanceContextField::Table0).offset };
+
+/// Where it reads the store's dispatch rows from: their entry in the execution state, which
+/// checkFunctionReference's row loads first.
+inline constexpr auto DispatchRowsAt = uint64_t { layoutOf(ExecutionStateField::DispatchRows).offset };
 
 /// Whether trap code @p code names its guard's index as the trap's subject, as the selector's
 /// TrapNamesSubject reads it.
@@ -276,12 +288,12 @@ class GivenSelection final: public IStepSelection
     return code == runtime::TrapCode::UndefinedElement || code == runtime::TrapCode::UninitializedElement;
 }
 
-/// One checkTable's operands: the index and the table's view.
+/// One checkTable's operands: the index of table 0, whose view the row loads from the instance context
+/// (TableViewAt).
 struct TableCheck
 {
     machine::VirtualRegister index {};                      ///< The index.
     intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
-    machine::VirtualRegister view {};                       ///< The table's runtime::TableView.
     runtime::TrapCode code =
         runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
@@ -293,14 +305,14 @@ struct TableCheck
 [[nodiscard]] inline machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
     using machine::Fact;
-    auto facts = machine::Facts {};
+    auto facts = machine::Facts { Fact::TableIsZero };
     if (check.spectre == SpectreGuard::Enabled)
         facts = facts.with(Fact::SpectreGuard);
     if (check.indexType == intermediate::Type::I64)
         facts = facts.with(Fact::Index64);
     if (namesSubject(check.code))
         facts = facts.with(Fact::TrapNamesSubject);
-    auto selection = GivenSelection { check.view, machine::VirtualRegister {} };
+    auto selection = GivenSelection { machine::VirtualRegister {} };
     auto const operands = std::array { check.index };
     auto const immediates = std::array<uint64_t, 2> { 0, std::to_underlying(check.code) };
     auto const bindings = emitSteps(
@@ -340,11 +352,11 @@ struct TableRowLoad
     return *bindings.registers[std::to_underlying(machine::Slot::Result)];
 }
 
-/// One checkFunctionReference's operands.
+/// One checkFunctionReference's operands; the store's dispatch rows the row loads from the execution state
+/// (DispatchRowsAt).
 struct FunctionReferenceCheck
 {
     machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
     SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
     /// What translation proved of the reference: NonNull omits the test, whose trap could never fire.
@@ -363,7 +375,7 @@ struct FunctionReferenceCheck
         facts = facts.with(Fact::SpectreGuard);
     if (check.nullness == intermediate::Nullness::NonNull)
         facts = facts.with(Fact::ReferenceTypedNonNull);
-    auto selection = GivenSelection { machine::VirtualRegister {}, check.rows };
+    auto selection = GivenSelection { machine::VirtualRegister {} };
     auto const operands = std::array { check.reference };
     auto const immediates =
         std::array<uint64_t, 2> { std::to_underlying(check.code), std::to_underlying(check.nullness) };
@@ -375,23 +387,39 @@ struct FunctionReferenceCheck
     return *bindings.registers[std::to_underlying(machine::Slot::Result)];
 }
 
-/// checkArrayIndex (StepRows.def's CheckArrayIndex) of @p index into the checked array @p array of
+/// An array its block checked (Fact::ArrayChecked), and its heap's registers.
+struct GivenArray
+{
+    machine::VirtualRegister relative {}; ///< Its offset less the active half's start.
+    machine::VirtualRegister length {};   ///< Its length.
+    machine::VirtualRegister base {};     ///< The heap's base.
+    machine::VirtualRegister bound {};    ///< The heap's bound.
+};
+
+/// checkArrayIndex (StepRows.def's CheckArrayIndex) of @p index into the array @p array its block checked, of
 /// elements of @p elementBytes, its trap @p code, clamped under @p spectre.
 /// @return The register its steps bound to the result: the element's address, heap base + index × width.
 [[nodiscard]] inline machine::VirtualRegister checkArrayIndex(Writer const& writer,
-                                                              CheckedArrayRegisters const& array,
+                                                              GivenArray const& array,
                                                               machine::VirtualRegister index,
                                                               uint64_t elementBytes,
                                                               runtime::TrapCode code,
                                                               SpectreGuard spectre)
 {
     using machine::Fact;
-    auto facts = machine::Facts {};
+    auto facts = machine::Facts { Fact::ArrayChecked, Fact::ArrayLengthRead };
     if (spectre == SpectreGuard::Enabled)
         facts = facts.with(Fact::SpectreGuard);
     if (elementBytes == 16)
         facts = facts.with(Fact::WideElement);
-    auto selection = GivenSelection { machine::VirtualRegister {}, machine::VirtualRegister {}, array };
+    auto selection =
+        GivenSelection { machine::VirtualRegister {},
+                         CheckedArrayRegisters {
+                             .offset = writer.general(), .relative = array.relative, .length = array.length },
+                         HeapRegisters { .view = machine::VirtualRegister {},
+                                         .base = array.base,
+                                         .start = machine::VirtualRegister {},
+                                         .bound = array.bound } };
     auto const operands = std::array { machine::VirtualRegister {}, machine::VirtualRegister {}, index };
     auto const immediates = std::array<uint64_t, 2> { elementBytes, std::to_underlying(code) };
     auto const bindings = emitSteps(

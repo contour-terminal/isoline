@@ -16,36 +16,38 @@
 //
 // clang-format off
 
-ISOLINE_X86_64_STEP_PROVIDER(ZeroExtended, EmitsCode,
-    "Its operand with its high half zero: zeroExtended(), the operand itself where the high half is known Zero, "
-    "else the block's zero-extending copy of it, made the first time.")
-ISOLINE_X86_64_STEP_PROVIDER(BoundLess, EmitsCode,
-    "bound - size, the bound its first operand, the size its InstructionImmediate: the bound's shared one where "
-    "its definition made it (StepInputs::sharedLimit), else Writer::boundLess()'s, made the first time.")
+ISOLINE_X86_64_STEP_PROVIDER(ZeroExtended, EmitsNothing,
+    "Its operand with its high half zero, where Fact::ZeroExtensionKnown holds: the operand itself where the high "
+    "half is known Zero, else the block's zero-extending copy of it (Writer::zeroExtensionOf()). Of a Use first, "
+    "after the row's own mov r32 made the copy, it keeps that copy as the block's (Writer::zeroExtendedInto()).")
+ISOLINE_X86_64_STEP_PROVIDER(BoundLess, EmitsNothing,
+    "bound - size, the bound its second operand, the size its InstructionImmediate, where Fact::LimitKnown holds: "
+    "the bound's shared one where its definition made it (StepInputs::sharedLimit), else the block's "
+    "(Writer::boundLessOf()). Of a Use first, after the row's own lea made it, it keeps it as the block's "
+    "(Writer::keepBoundLess()).")
 ISOLINE_X86_64_STEP_PROVIDER(Reserve, EmitsNothing,
     "Creates the register of the slot its Immediate operand names, which a later step defines: a register the "
     "C++ it replaces made before the steps before that definition.")
-ISOLINE_X86_64_STEP_PROVIDER(FoldedComparison, EmitsCode,
-    "The comparison folded into the instruction's operand its Immediate operand names, emitted as its cmp or "
-    "test (IStepSelection::emitFoldedComparison()): the condition foldedCondition() then names.")
+ISOLINE_X86_64_STEP_PROVIDER(FoldedComparison, EmitsNothing,
+    "The registers of the comparison folded into the instruction's operand its Immediate operand names "
+    "(IStepSelection::foldedComparisonAt()): its Def operands, in order, the left one and, where a second is "
+    "named, the right one or the base of the word it reads (Fact::FoldedMemory), and the condition "
+    "foldedCondition() then names. The row's step emits its cmp or test, the form FormChoice::FoldedComparison "
+    "chose.")
 ISOLINE_X86_64_STEP_PROVIDER(AddressIndex, EmitsNothing,
     "The index register of the guarded address the instruction's operand its Immediate operand names is "
     "(StepInputs::addresses): an index-clamped guard's selected index, which clampAddress takes.")
-ISOLINE_X86_64_STEP_PROVIDER(TableView, EmitsCode,
-    "The register of the view of the table its InstructionImmediate names (IStepSelection::tableViewOf()): table "
-    "0's from the instance context, any other's through the context's tables, loaded the first time.")
-ISOLINE_X86_64_STEP_PROVIDER(DispatchRows, EmitsCode,
-    "The store's dispatch rows, through the execution state (IStepSelection::dispatchRows()), loaded the first "
-    "time.")
-ISOLINE_X86_64_STEP_PROVIDER(CheckedArray, EmitsCode,
-    "The array of the instruction's operand 1 checked against the heap of its operand 0 "
-    "(IStepSelection::checkedArrayOf()): its four Def operands, in order, the array's half-relative offset, its "
-    "length, the heap's base and the heap's bound; its header's reach checked and its length read where the "
-    "block has not. With an Immediate last, the array of the operand it names, the Def before it its offset: of "
-    "four operands its relative offset and length alone (#541).")
+ISOLINE_X86_64_STEP_PROVIDER(CheckedArray, EmitsNothing,
+    "The registers of the block's check of the array of the instruction's operand its Immediate operand names, "
+    "under the heapBase of its operand 0 (IStepSelection::checkedArrayOf(), the CheckedObject memo), where "
+    "Fact::ArrayChecked (operand 1) or Fact::SourceArrayChecked (operand 3) holds: of three Def operands, in "
+    "order, the array's half-relative offset, its length (Fact::ArrayLengthRead) and its offset; of two, its "
+    "half-relative offset and its offset. Of Use operands, after the row's own steps checked the array and read "
+    "its length, it keeps them as the block's check (IStepSelection::keepCheckedArray()).")
 ISOLINE_X86_64_STEP_PROVIDER(HeapOf, EmitsNothing,
     "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
-    "two Def operands, in order, the active half's start and the heap's bound, which heapBase's row loaded.")
+    "two Def operands, in order, the active half's start and the heap's bound, which heapBase's row loaded; of a "
+    "third, the heap's base too.")
 ISOLINE_X86_64_STEP_PROVIDER(CheckedObject, EmitsNothing,
     "The registers of the block's check of the instruction's object (IStepSelection::checkedObjectOf(), the "
     "CheckedObject memo), where Fact::ObjectChecked holds: its two Def operands, in order, the object's offset and "

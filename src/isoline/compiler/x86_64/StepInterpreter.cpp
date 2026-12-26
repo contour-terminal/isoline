@@ -307,6 +307,7 @@ namespace
                     return uint64_t { std::to_underlying(runtime::RefKind::Null) }
                            | (value << intermediate::RefWordHeapKindShift);
                 case ImmediateTransform::HeapKindBits: return value << intermediate::RefWordHeapKindShift;
+                case ImmediateTransform::Negated: return uint64_t { 0 } - value;
                 case ImmediateTransform::BottomHeapKindBits:
                     return uint64_t {
                         std::to_underlying(validate::HeapTable[static_cast<std::size_t>(value)].bottom)
@@ -345,6 +346,12 @@ namespace
                 return 0;
             auto const which = static_cast<uint8_t>(displacement.source - 1U);
             auto const bits = immediateValueOf(which, displacement.transform);
+            if (displacement.transform == ImmediateTransform::Negated)
+            {
+                // A displacement below its base: the immediate at most a signed 32-bit one's reach.
+                Require(sourceOf(which) <= Int32Maximum);
+                return -static_cast<int64_t>(sourceOf(which));
+            }
             if (which == ConstantOperandIndex)
             {
                 // The constant operand is signed: its pattern (AddressAddConst) held it to 32 bits.
@@ -539,16 +546,41 @@ namespace
         {
             switch (provider)
             {
-                case StepProvider::ZeroExtended:
+                case StepProvider::ZeroExtended: {
+                    // Fact::ZeroExtensionKnown: the operand or the block's copy of it; of a Use first, the
+                    // copy the row's mov r32 just made, kept as the block's.
                     Require(operands.size() == 2);
-                    bindTo(operands[0], zeroExtended(_writer, registerOf(operands[1].slot)));
+                    auto const source = registerOf(operands[1].slot);
+                    if (operands[0].role == Role::Use)
+                    {
+                        _writer.zeroExtendedInto(source, registerOf(operands[0].slot));
+                        return;
+                    }
+                    if (_writer.highHalfOf(source) == HighHalf::Zero)
+                    {
+                        bindTo(operands[0], source);
+                        return;
+                    }
+                    auto const copy = _writer.zeroExtensionOf(source);
+                    Require(copy.has_value());
+                    bindTo(operands[0], *copy);
+                }
                     return;
                 case StepProvider::BoundLess: {
+                    // Fact::LimitKnown: the bound's shared limit or the block's; of a Use first, the limit
+                    // the row's lea just made, kept as the block's.
                     Require(operands.size() == 3);
-                    auto const limit = _inputs.sharedLimit ? *_inputs.sharedLimit
-                                                           : _writer.boundLess(registerOf(operands[1].slot),
-                                                                               immediateValueOf(operands[2]));
-                    bindTo(operands[0], limit);
+                    auto const bound = registerOf(operands[1].slot);
+                    auto const size = immediateValueOf(operands[2]);
+                    if (operands[0].role == Role::Use)
+                    {
+                        _writer.keepBoundLess(bound, size, registerOf(operands[0].slot));
+                        return;
+                    }
+                    auto const limit =
+                        _inputs.sharedLimit ? _inputs.sharedLimit : _writer.boundLessOf(bound, size);
+                    Require(limit.has_value());
+                    bindTo(operands[0], *limit);
                 }
                     return;
                 case StepProvider::Reserve: {
@@ -568,33 +600,7 @@ namespace
                     bindTo(operands[0], *address.index);
                 }
                     return;
-                case StepProvider::TableView:
-                    Require(operands.size() == 2 && _inputs.selection != nullptr);
-                    bindTo(operands[0], _inputs.selection->tableViewOf(immediateValueOf(operands[1])));
-                    return;
-                case StepProvider::DispatchRows:
-                    Require(operands.size() == 1 && _inputs.selection != nullptr);
-                    bindTo(operands[0], _inputs.selection->dispatchRows());
-                    return;
-                case StepProvider::CheckedArray: {
-                    // Operand 1's array (four Defs, the heap's base and bound last); or the one an Immediate
-                    // last names, its offset before it, of six operands the heap's too (#541).
-                    Require((operands.size() == 4 || operands.size() == 6) && _inputs.selection != nullptr);
-                    auto const named = operands.back().slot == Slot::Immediate;
-                    auto const position =
-                        named ? static_cast<std::size_t>(operands.back().value) : std::size_t { 1 };
-                    auto const array = _inputs.selection->checkedArrayOf(position);
-                    bindTo(operands[0], array.relative);
-                    bindTo(operands[1], array.length);
-                    if (operands.size() == 6 || !named)
-                    {
-                        bindTo(operands[2], array.base);
-                        bindTo(operands[3], array.bound);
-                    }
-                    if (named)
-                        bindTo(operands[operands.size() - 2], array.offset);
-                }
-                    return;
+                case StepProvider::CheckedArray: checkedArray(operands); return;
                 case StepProvider::OperandRegister:
                     Require(operands.size() == 2 && operands[1].slot == Slot::Immediate
                             && _inputs.selection != nullptr);
@@ -602,10 +608,13 @@ namespace
                            _inputs.selection->operandRegisterOf(static_cast<std::size_t>(operands[1].value)));
                     return;
                 case StepProvider::HeapOf: {
-                    Require(operands.size() == 2 && _inputs.selection != nullptr);
+                    // The active half's start and the bound; of a third Def, the heap's base (#541's L9).
+                    Require((operands.size() == 2 || operands.size() == 3) && _inputs.selection != nullptr);
                     auto const heap = _inputs.selection->heapOf();
                     bindTo(operands[0], heap.start);
                     bindTo(operands[1], heap.bound);
+                    if (operands.size() == 3)
+                        bindTo(operands[2], heap.base);
                 }
                     return;
                 case StepProvider::HeapView: {
@@ -622,14 +631,66 @@ namespace
                     bindTo(operands[1], object.relative);
                 }
                     return;
-                case StepProvider::FoldedComparison:
-                    Require(operands.size() == 1 && operands[0].slot == Slot::Immediate
-                            && _inputs.selection != nullptr);
-                    _foldedCondition =
-                        _inputs.selection->emitFoldedComparison(static_cast<std::size_t>(operands[0].value));
+                case StepProvider::FoldedComparison: {
+                    // The folded comparison's registers, the right one where a second Def names it, and its
+                    // condition; the row's step emits it.
+                    Require((operands.size() == 2 || operands.size() == 3)
+                            && operands.back().slot == Slot::Immediate && _inputs.selection != nullptr);
+                    auto const folded = _inputs.selection->foldedComparisonAt(
+                        static_cast<std::size_t>(operands.back().value));
+                    bindTo(operands[0], folded.left);
+                    if (operands.size() == 3)
+                    {
+                        Require(folded.right.has_value());
+                        bindTo(operands[1], *folded.right);
+                    }
+                    _foldedCondition = folded.condition;
+                }
                     return;
             }
             Require(false); // uncovered(exhaustive-switch)
+        }
+
+        /// A CheckedArray step of @p operands: the registers of the block's check of an array, under the
+        /// heapBase of the instruction's operand 0. Of four Defs, operand 1's array: its half-relative
+        /// offset, its length, the heap's base and bound; of five and an Immediate, the array of the operand
+        /// it names, its offset fifth; of three Defs and an Immediate, its half-relative offset, length and
+        /// offset: each its length read (an ArrayCheck row before, the selector's StepRowPreludes). Of two
+        /// Defs and an Immediate, a check that read no length (Fact::ArrayChecked): its half-relative offset
+        /// and offset. Of three Uses and an Immediate, the check the row made, kept as the block's.
+        void checkedArray(std::span<StepOperand const> operands)
+        {
+            Require(!operands.empty() && _inputs.selection != nullptr);
+            auto const named = operands.back().slot == Slot::Immediate;
+            auto const position = named ? static_cast<std::size_t>(operands.back().value) : std::size_t { 1 };
+            if (operands[0].role == Role::Use)
+            {
+                Require(operands.size() == 4 && named);
+                _inputs.selection->keepCheckedArray(
+                    position,
+                    CheckedArrayRegisters { .offset = registerOf(operands[2].slot),
+                                            .relative = registerOf(operands[0].slot),
+                                            .length = registerOf(operands[1].slot) });
+                return;
+            }
+            auto const array = _inputs.selection->checkedArrayOf(position);
+            bindTo(operands[0], array.relative);
+            if (operands.size() == 3)
+            {
+                Require(named);
+                bindTo(operands[1], array.offset);
+                return;
+            }
+            Require((operands.size() == 4 || operands.size() == 6) && array.length.has_value());
+            bindTo(operands[1], *array.length);
+            if (operands.size() == 6 || !named)
+            {
+                auto const heap = _inputs.selection->heapOf();
+                bindTo(operands[2], heap.base);
+                bindTo(operands[3], heap.bound);
+            }
+            if (named)
+                bindTo(operands[operands.size() - 2], array.offset);
         }
 
         /// The guarded address of the instruction's operand @p position; Require: one.

@@ -186,10 +186,41 @@ enum class Fact : uint8_t
     IsFloat,     ///< The element is a scalar float (f32 or f64).
     IsVector,    ///< The element is a v128.
     IsReference, ///< The element is a reference.
+    // Facts of the block's memos that a provider names a register of (#541's L9): where one holds, the
+    // provider names the register the memo keeps, and nothing is emitted; where it does not, the row's steps
+    // make the value and the provider keeps it.
+    /// The table the instruction's immediate 0 names is table 0, whose view the instance context holds
+    /// itself.
+    TableIsZero,
+    /// The instruction's operand 0 needs no zero-extension made: its high half is known zero, or the block
+    /// holds a zero-extending copy of it (x86-64's ZeroExtended).
+    ZeroExtensionKnown,
+    /// An index-clamped memory check's limit, bound - size, is made already: by its bound's definition, or
+    /// by the block's check of the same bound and size (BoundLess).
+    LimitKnown,
+    /// The array an ArrayCheck row checks (the instruction's operand 1; x86-64's SourceArrayCheck: its
+    /// operand 3) was checked against its heap under the same heapBase before in the block (the selector's
+    /// CheckedObject memo): its offsets are the block's.
+    ArrayChecked,
+    /// That check read the array's length too, its header's reach checked: the block's length is the array's.
+    /// Never without ArrayChecked.
+    ArrayLengthRead,
+    /// The block has no check of the array that reaches past its header: none, or one an access of its first
+    /// bytes made; the check is made or extended to the header. Never with ArrayLengthRead.
+    ArrayReachGrows,
+    /// The comparison folded into the instruction compares a register with an immediate (x86-64's
+    /// FoldedComparison).
+    FoldedImmediate,
+    /// It compares a register with a word in memory: a dispatch row's TypeId (x86-64's FoldedComparison).
+    FoldedMemory,
+    /// A memory check's 32-bit index is zero-extended in a register already: a W write's, or the widening its
+    /// block's checks of it share, made by an earlier one (arm64's MemoryCheckShares makes it where not).
+    /// Never without IndexWidened.
+    WideningKnown,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::IsReference;
+inline constexpr auto LastFact = Fact::WideningKnown;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -307,6 +338,12 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
     { .fact = Fact::DivisorIsOne, .implied = Fact::DivisionByShift },
     /// A word in place is a whole word of its operand.
     { .fact = Fact::WordInPlace, .implied = Fact::WordWhole },
+    /// An operand whose high half is known zero needs no zero-extension made (#541's L9).
+    { .fact = Fact::HighHalfZero, .implied = Fact::ZeroExtensionKnown },
+    /// A widening made already is a widened index's.
+    { .fact = Fact::WideningKnown, .implied = Fact::IndexWidened },
+    /// An array's length is read with its check.
+    { .fact = Fact::ArrayLengthRead, .implied = Fact::ArrayChecked },
 });
 
 /// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew

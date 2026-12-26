@@ -3,8 +3,9 @@
 
 // x86-64's rows as steps (#528): StepRows.def's rows, each a list of machine::Steps over x86-64's Mnemonics,
 // and emitSteps(), which maps them onto a Writer. A row's steps make the Writer calls the C++ emitter they
-// replace made, in its order: a register is created at the step that defines it, a Derive step keeps its
-// provider's memo (zeroExtended(), Writer::boundLess()), and a Trap step is a trap site (Writer::emitTrap()).
+// replace made, in its order: a register is created at the step that defines it, a Derive step names what a
+// provider's memo keeps (Writer::zeroExtensionOf(), Writer::boundLessOf()) or keeps what the row made there,
+// and a Trap step is a trap site (Writer::emitTrap()).
 // The facts a row's steps test are computed once per instruction, before its first step, by the selector.
 
 #include <algorithm>
@@ -70,14 +71,24 @@ static_assert(machine::isProviderTable(StepProviderTable, &StepProviderRow::prov
     return StepProviderTable[std::to_underlying(provider)].effect;
 }
 
-/// What IStepSelection::checkedArrayOf() gives of a checked array: its registers and its heap's.
+/// What IStepSelection::checkedArrayOf() gives of a block's check of an array: its registers.
 struct CheckedArrayRegisters
 {
-    machine::VirtualRegister offset {};   ///< The array's offset in the heap (objectOffsetOf()).
+    machine::VirtualRegister offset {};   ///< The array's offset in the heap (its word shifted down).
     machine::VirtualRegister relative {}; ///< The array's offset less the active half's start (D12).
-    machine::VirtualRegister length {};   ///< Its length, read from its header.
-    machine::VirtualRegister base {};     ///< The heap's base.
-    machine::VirtualRegister bound {};    ///< The heap's bound.
+    /// Its length, read from its header, where the check read it (Fact::ArrayLengthRead).
+    std::optional<machine::VirtualRegister> length {};
+};
+
+/// What IStepSelection::foldedComparisonAt() gives of a comparison folded into its user: its registers and
+/// its condition, its form and any immediate being the instruction's (FormChoice::FoldedComparison).
+struct FoldedComparisonRegisters
+{
+    machine::VirtualRegister left {}; ///< The register it compares.
+    /// The register it compares with, or the base of the word it reads (Fact::FoldedMemory); none for an
+    /// immediate (Fact::FoldedImmediate).
+    std::optional<machine::VirtualRegister> right {};
+    ConditionCode condition {}; ///< True exactly when the comparison is.
 };
 
 /// The fixed displacements a row's Memory operand names that no instruction immediate holds: fields of the
@@ -114,6 +125,11 @@ enum class FixedOffset : uint8_t
     ObjectHeaderEnd, ///< garbagecollection::ObjectHeaderBytes: the end of an object's header.
     ArrayHeaderEnd,  ///< garbagecollection::ArrayHeaderBytes: where an array's elements start (#541).
     LessOne,         ///< -1: the element before a count's (#541: array.copy's one-granule test).
+    // The loads the code-emitting providers made, now steps (#541's L9).
+    ContextTable0, ///< InstanceContext::table0: table 0's view.
+    ContextTables, ///< InstanceContext::tables: the tables' views.
+    DispatchRows,  ///< ExecutionState::dispatchRows: the store's dispatch rows.
+    ArrayLength,   ///< garbagecollection::ArrayLengthOffset: an array's length in its header.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -146,9 +162,13 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(garbagecollection::ObjectHeaderBytes),
     static_cast<int64_t>(garbagecollection::ArrayHeaderBytes),
     int64_t { -1 },
+    static_cast<int64_t>(layoutOf(InstanceContextField::Table0).offset),
+    static_cast<int64_t>(layoutOf(InstanceContextField::Tables).offset),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::DispatchRows).offset),
+    static_cast<int64_t>(garbagecollection::ArrayLengthOffset),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::LessOne) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::ArrayLength) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -225,6 +245,9 @@ enum class ImmediateTransform : uint8_t
     /// How many elements of the type value's bytes one granule of a bulk operation's poll holds, less one
     /// (runtime::BulkPollBytes / bytes - 1, #541: array.copy's one-granule test).
     GranuleElementsLessOne,
+    /// The immediate negated: a displacement below a register (#541's L9: an index-clamped check's bound -
+    /// size, at most a signed 32-bit displacement's reach).
+    Negated,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -770,13 +793,16 @@ namespace rowSteps
         return step;
     }
 
-    /// Emits the comparison folded into the instruction's operand @p position
-    /// (StepProvider::FoldedComparison).
-    [[nodiscard]] constexpr Step foldedComparison(uint8_t position,
-                                                  Facts when = {},
-                                                  Facts unless = {}) noexcept
+    /// Names the registers of the comparison folded into the instruction's operand @p position, @p left and
+    /// @p right (None for an immediate's), and its condition (StepProvider::FoldedComparison).
+    [[nodiscard]] constexpr Step foldedComparison(
+        uint8_t position, Slot left, Slot right, Facts when = {}, Facts unless = {}) noexcept
     {
-        auto step = stepOf(StepKind::Derive, 0, { immediateValue(position) }, when, unless);
+        auto step =
+            right == Slot::None
+                ? stepOf(StepKind::Derive, 0, { def(left), immediateValue(position) }, when, unless)
+                : stepOf(
+                      StepKind::Derive, 0, { def(left), def(right), immediateValue(position) }, when, unless);
         step.derive = std::to_underlying(StepProvider::FoldedComparison);
         return step;
     }
@@ -951,7 +977,9 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::StoreField,
                                StepRowId::Jump,
                                StepRowId::Switch,
-                               StepRowId::EntryPoll });
+                               StepRowId::EntryPoll,
+                               StepRowId::ArrayCheck,
+                               StepRowId::SourceArrayCheck });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -1058,19 +1086,19 @@ class IStepSelection
     /// The memory operand of the load folded into the instruction's operand @p position.
     [[nodiscard]] virtual machine::MachineOperand foldedLoadAt(std::size_t position) = 0;
 
-    /// Emits the comparison folded into the instruction's operand @p position, as its cmp or test.
-    /// @return The condition its result is.
-    [[nodiscard]] virtual ConditionCode emitFoldedComparison(std::size_t position) = 0;
+    /// The comparison folded into the instruction's operand @p position (StepProvider::FoldedComparison): its
+    /// registers and the condition its result is; the row's steps emit it.
+    [[nodiscard]] virtual FoldedComparisonRegisters foldedComparisonAt(std::size_t position) = 0;
 
-    /// The register of table @p table's view (StepProvider::TableView).
-    [[nodiscard]] virtual machine::VirtualRegister tableViewOf(uint64_t table) = 0;
-
-    /// The register of the store's dispatch rows (StepProvider::DispatchRows).
-    [[nodiscard]] virtual machine::VirtualRegister dispatchRows() = 0;
-
-    /// The array of the instruction's operand @p position, checked against the heap of its operand 0
-    /// (StepProvider::CheckedArray): its header's reach checked and its length read, where the block has not.
+    /// The block's check of the array of the instruction's operand @p position, under the heapBase of its
+    /// operand 0 (StepProvider::CheckedArray), where Fact::ArrayChecked says the block made one or an
+    /// ArrayCheck row before made it: its registers, its length where the check read it.
     [[nodiscard]] virtual CheckedArrayRegisters checkedArrayOf(std::size_t position) = 0;
+
+    /// Keeps @p array, the registers of the row's own check of the array of the instruction's operand
+    /// @p position, as the block's (StepProvider::CheckedArray of Use operands): its length read and its
+    /// header's reach checked, a check the block had extended.
+    virtual void keepCheckedArray(std::size_t position, CheckedArrayRegisters const& array) = 0;
 
     /// The register of the instruction's operand @p position, made where the selector has not made it yet
     /// (StepProvider::OperandRegister).

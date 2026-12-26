@@ -1917,7 +1917,6 @@ src/isoline/compiler/x86_64/Instructions.hpp              100.00 98.48
 # x86_64/Lowering.cpp's branches lowered from 91.00 (P21b, the inline copy and fill): CopyMemoryTable fixes a copy's transfer per pseudo-instruction and the host's tier decides only the backward copy's kernel, FillMemoryTable's invariant, and a masked fill of a value that is not a constant.
 # x86_64/Lowering.cpp's lines lowered from 99.70 (#42's per-value upper halves, #419; #422's native vector results):
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
-src/isoline/compiler/x86_64/LoweringAggregates.cpp        100.00 81.48
 src/isoline/compiler/x86_64/LoweringAtomics.cpp           100.00 80.85
 src/isoline/compiler/x86_64/LoweringVector.cpp            100.00 96.22
 src/isoline/compiler/x86_64/LoweringVector.hpp            100.00 90.00

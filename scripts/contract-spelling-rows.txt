@@ -443,7 +443,6 @@ compiler/x86_64/EncodingSamples.cpp | encodeSample | 1 | allocates (std::bad_all
 compiler/x86_64/InstructionText.cpp | instructionText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | Writer::emit | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | Writer::emitTrap | 2 | calls a function that may throw
-compiler/x86_64/Lowering.cpp | Writer::boundLess | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | emitTailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | tailOperandsOf | 2 | a throwing interface
 compiler/x86_64/Lowering.cpp | tailShufflePath | 1 | calls a function that may throw
@@ -459,8 +458,6 @@ compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 3 | a throwing interfac
 compiler/x86_64/Lowering.cpp | FunctionEmitter::emitSection | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/LoweringAggregates.cpp | checkObject | 1 | calls a function that may throw
-compiler/x86_64/LoweringAggregates.cpp | extendObjectReach | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
@@ -480,8 +477,9 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitShuffle | 2 | calls a func
 compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordDiscardedSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Selector.cpp | FunctionSelection::chooseForms | 8 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::chooseForms | 9 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::patternOperandsOf | 2 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FoldedOperands::foldedComparisonAt | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FoldedOperands::checkedArrayOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FoldedOperands::checkedObjectOf | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::fieldAccessOf | 1 | calls a function that may throw
@@ -495,11 +493,12 @@ compiler/x86_64/StepInterpreter.cpp | StepRun::bindTo | 1 | allocates (std::bad_
 compiler/x86_64/StepInterpreter.cpp | StepRun::immediateValueOf | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::sourceOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::divisionValueOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/StepInterpreter.cpp | StepRun::displacementOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::displacementOf | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::operandOf | 8 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::conditionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitForm | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::checkedArray | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 15 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::scaleOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
