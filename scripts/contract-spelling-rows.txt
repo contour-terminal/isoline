@@ -454,6 +454,7 @@ compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 3 | a throwing interfac
 compiler/x86_64/Lowering.cpp | FunctionEmitter::emitSection | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | TrapTrait::functionLabel | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | PollTrait::stubCall | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
@@ -464,7 +465,6 @@ compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a fun
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 2 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 6 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 5 | calls a function that may throw
@@ -481,6 +481,8 @@ compiler/x86_64/Selector.cpp | FoldedOperands::foldedComparisonAt | 1 | a throwi
 compiler/x86_64/Selector.cpp | FoldedOperands::checkedObjectOf | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::fieldAccessOf | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FoldedOperands::floatConstantAt | 1 | a throwing interface
+compiler/x86_64/Selector.cpp | FoldedOperands::memoryView | 1 | a throwing interface
+compiler/x86_64/Selector.cpp | FoldedOperands::addPollCallSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::divisionFactsOf | 1 | calls a function that may throw
 compiler/x86_64/StepInterpreter.cpp | StepRun::run | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::loop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -495,8 +497,8 @@ compiler/x86_64/StepInterpreter.cpp | StepRun::operandOf | 8 | allocates (std::b
 compiler/x86_64/StepInterpreter.cpp | StepRun::conditionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitForm | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 15 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::checkedArray | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 18 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::scaleOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)

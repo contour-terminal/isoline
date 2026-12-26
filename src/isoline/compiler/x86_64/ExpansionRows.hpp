@@ -4,7 +4,8 @@
 // x86-64's pseudo-instruction bodies as post-allocation steps (#541's E20, machine/ExpansionSteps.hpp), rows
 // of ExpansionRows.def: the atomic and, or and xor's lock cmpxchg loop (Pseudo::AtomicLoop), the trap that
 // names its subject (Pseudo::TrapIfSubject, #541's E21: its site an out-of-line section), and the branches,
-// the switch and the traps (#541's L1) with the shared trap site they branch to (TrapSiteBody) so far. A
+// the switch and the traps (#541's L1) with the shared trap site they branch to (TrapSiteBody), and the polls
+// with their slow paths (#541's L2) so far. A
 // row's table forms come of its pseudo's operands (AtomicLoopForm: the operation and the width), so that no
 // row names a width; expandSteps() (Lowering.hpp) interprets them.
 
@@ -59,6 +60,23 @@ enum class SwitchOperand : uint8_t
 {
     TableAddress, ///< The jump table's address, rip-relative (the switch's own constant label).
     Entry,        ///< The entry [table + index × 4]: the target's 32-bit displacement from the table.
+};
+
+/// An immediate of a poll's table (machine::ExpansionSlot::TableImmediate), computed of its pseudo's site
+/// (#541's L2).
+enum class PollImmediate : uint8_t
+{
+    Site, ///< Its runtime::PollSite: PollSlow's word.
+    /// Where its fast path enters its slow path past the flag: Below (a borrow) where its site charges a
+    /// step, else Equal (a countdown of 0).
+    ExhaustedCondition,
+};
+
+/// An operand of a poll's table (machine::ExpansionSlot::TableOperand), made of its registers.
+enum class PollOperand : uint8_t
+{
+    FlagAddress, ///< The interrupt flag, [flag]: at its flag operand's register, or at rax a stored poll
+                 ///< loaded.
 };
 
 /// One pseudo-instruction's body.
@@ -143,6 +161,20 @@ namespace expansionRows
     /// A switch's jump table's entry of its index.
     inline constexpr auto JumpTableEntry = tableOperand(std::to_underlying(SwitchOperand::Entry));
 
+    // A poll's (#541's L2): its site, its slow path's entry past the flag, the flag, and whether it charges.
+    inline constexpr auto PollSiteWord = tableImmediate(std::to_underlying(PollImmediate::Site));
+    inline constexpr auto ExhaustedCondition =
+        tableImmediate(std::to_underlying(PollImmediate::ExhaustedCondition));
+    inline constexpr auto FlagAddress = tableOperand(std::to_underlying(PollOperand::FlagAddress));
+    inline constexpr auto Charges = machine::ExpansionFacts { machine::ExpansionFact::ChargesStep };
+    inline constexpr auto StateRegister = role(machine::ExpansionRole::ExecutionState);
+    inline constexpr auto ContextRegister = role(machine::ExpansionRole::InstanceContext);
+    inline constexpr auto StackRegister = role(machine::ExpansionRole::StackPointer);
+    inline constexpr auto PollScratchRegister =
+        role(machine::ExpansionRole::Scratch); ///< rax, what a poll clobbers.
+    inline constexpr auto KeptBytes = frameValue(machine::FrameQuantity::KeptBytes);
+    inline constexpr auto StoredCountdown = stateAddress(StateField::StepsLeft);
+
     /// The condition code @p condition, as a jcc's immediate.
     constexpr machine::ExpansionOperand conditionOf(ConditionCode condition) noexcept
     {
@@ -152,6 +184,9 @@ namespace expansionRows
     // A body's local labels.
     inline constexpr auto Again = uint8_t { 0 }; ///< The atomic loop's start: its copy of rax.
     inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
+    inline constexpr auto Exhausted =
+        uint8_t { 0 };                          ///< A poll's borrow undone, which falls into its slow path.
+    inline constexpr auto Slow = uint8_t { 1 }; ///< A poll's slow path.
 
     /// The row of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept

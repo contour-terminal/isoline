@@ -312,20 +312,12 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    LoadContext,          ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,        ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    CountdownPastEntry,   ///< The countdown less one, or 0: its copy, sub 1, cmovb back from it.
-    InterruptFlagAddress, ///< The interrupt flag's address, loaded from the execution state.
-    StoreContext,         ///< The step countdown stored.
-    Poll,                 ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
-    PollCountdown,        ///< The PollCountdown pseudo-instruction on a copy of the countdown.
-    PollStored,           ///< The PollStored pseudo-instruction.
-    EnterFrame,           ///< chargeFrame().
-    LeaveFrame,           ///< releaseFrame().
-    Call,                 ///< callDirect().
-    CallIndirect,         ///< callIndirect(): call_indirect's and call_reference's.
-    CallImport,           ///< callImport().
-    CallStub,             ///< callStub().
+    EnterFrame,       ///< chargeFrame().
+    LeaveFrame,       ///< releaseFrame().
+    Call,             ///< callDirect().
+    CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
+    CallImport,       ///< callImport().
+    CallStub,         ///< callStub().
     TailCall,         ///< tailCallDirect() or tailCallImport(): return_call, by its callee (P5b Decision D7).
     TailCallIndirect, ///< tailCallIndirect(): return_call_indirect's and return_call_reference's.
     CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.

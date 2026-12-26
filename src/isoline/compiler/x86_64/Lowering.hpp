@@ -1088,7 +1088,6 @@ struct OutOfLinePath
         /// the instruction's pseudo, the section its Defer's label `section` names, placed where `order`
         /// says.
         Section,
-        PollSlow,     ///< A poll's slow path.
         CopyMemory,   ///< memory.copy's out-of-line path: the stub on the stored operands.
         FillMemory,   ///< memory.fill's out-of-line path: the stub on the stored operands.
         HostCall,     ///< A dispatched call's host-call path.
@@ -1102,19 +1101,17 @@ struct OutOfLinePath
     uint8_t section = 0;                                         ///< Section: its Defer's label.
     machine::DeferredOrder order = machine::DeferredOrder::Body; ///< Section: where it is placed.
     machine::CodeLabel label {};                                 ///< Where it starts.
-    machine::CodeLabel resume {}; ///< Where it returns to (PollSlow, HostCall, a Section that does).
+    machine::CodeLabel resume {}; ///< Where it returns to (HostCall, a Section that does).
     /// HostCall, where the function records exception sites: the dispatched call's in-line return address,
     /// its site, which the host path's CallHost records as its exit (P5b Decision D15).
     std::optional<machine::CodeLabel> site {};
-    /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
+    /// EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
     /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
     /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
     /// returns to; none where it checks them inline.
     std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
-    uint32_t instruction = 0;                        ///< The instruction it belongs to.
-    runtime::PollSite pollSite {};                   ///< PollSlow: the poll's site.
-    std::optional<machine::PhysicalRegister> reg {}; ///< PollSlow: the countdown.
+    uint32_t instruction = 0; ///< The instruction it belongs to.
 };
 
 /// How much of a function's frame is built where code runs, which decides the frame description, and so the
@@ -1367,26 +1364,6 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction);
 /// stack arguments moved above it; the canonical epilogue's jumping form. The outgoing area the selection
 /// reserved (twice the callee's area) keeps the moved link clear of the arguments still to move.
 void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path);
-
-/// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
-/// Pseudo::PollCountdown's countdown alone, which tests no flag.
-struct PollRegisters
-{
-    machine::PhysicalRegister steps; ///< The countdown.
-    /// The interrupt flag's address (intermediate::Operation::InterruptFlagAddress); none for a
-    /// PollCountdown.
-    std::optional<machine::PhysicalRegister> flag;
-};
-
-/// The poll fast path (P5 Decision "Poll fast path"): cmp byte [flag], 0, jne slow, then the countdown
-/// decremented and tested; the slow path (pollSlowPath()) out of line. pollStored loads the flag's address
-/// into rax first, and charges the countdown the execution state holds.
-/// @param registers The countdown's and the flag address's registers; none for pollStored.
-void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegisters> registers);
-
-/// A poll's slow path: the countdown stored, callStub(PollSlow) with the poll site, a failed status to the
-/// trap exit, the countdown reloaded, back to the fast path's end.
-void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// memory.copy of operands below 2^32 (Pseudo::CopyMemory, Pseudo::SharedCopyMemory): its count of 1 to
 /// BulkPollBytes bytes, no interrupt raised, both ranges within their memories, then its granule's step taken

@@ -217,10 +217,14 @@ enum class Fact : uint8_t
     /// block's checks of it share, made by an earlier one (arm64's MemoryCheckShares makes it where not).
     /// Never without IndexWidened.
     WideningKnown,
+    // A context value's (#541's L2): which field load_context names, and the block's memo of memory 0's view.
+    ContextCountdown,   ///< The field is the step countdown (ContextValue::StepCountdown).
+    ContextMemoryBound, ///< The field is memory 0's bound (ContextValue::Memory0Bound), not its base.
+    MemoryViewKnown, ///< The block loaded memory 0's view already, which a load of its base or bound reuses.
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::WideningKnown;
+inline constexpr auto LastFact = Fact::MemoryViewKnown;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -527,7 +531,10 @@ enum class Slot : uint8_t
     General36, ///< A general-purpose temporary.
     General37, ///< A general-purpose temporary.
     General38, ///< A general-purpose temporary (#541's L0: arm64's array.copy).
-    None,      ///< No value: an unused operand, or a Memory operand without an index.
+    /// The registers a call of the convention `value` (a machine::Convention) clobbers, as one operand: what
+    /// a poll's slow path keeps (#541's L2).
+    Clobber,
+    None, ///< No value: an unused operand, or a Memory operand without an index.
 };
 
 /// The number of Slot enumerators.
@@ -632,6 +639,7 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::General36, .kind = SlotKind::General },
     { .slot = Slot::General37, .kind = SlotKind::General },
     { .slot = Slot::General38, .kind = SlotKind::General },
+    { .slot = Slot::Clobber, .kind = SlotKind::Value },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 

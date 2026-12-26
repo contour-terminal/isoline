@@ -114,6 +114,7 @@ enum class StateField : uint8_t
     StepsLeft,      ///< The step countdown (ExecutionStateField::StepsLeft).
     Pending,        ///< The pending abrupt's first word: kind, code and subject presence (one 32-bit store).
     PendingSubject, ///< The pending abrupt's subject bits (PendingAbruptField::SubjectBits).
+    InterruptFlag,  ///< The interrupt flag's address (ExecutionStateField::InterruptFlag, #541's L2).
 };
 
 /// A value an ExpansionStep's operand names.
@@ -154,6 +155,9 @@ enum class ExpansionSlot : uint8_t
     /// memory operand of its registers (a jump table's entry), a constant's (the jump table's address), no
     /// number of the row's (#541's L1).
     TableOperand,
+    /// The memory operand where the enclosing ForEach's element is kept: its slot (only inside one; #541's
+    /// L2).
+    ElementAddress,
     None, ///< No value: an unused operand.
 };
 
@@ -219,10 +223,13 @@ enum class ExpansionFact : uint8_t
     SwitchBranches,
     /// A switch clamps its index to its fallback's entry past its targets (x86-64's SwitchGuard::Clamp).
     SwitchClamps,
+    /// A poll's site charges a step (its PollSiteTable row): it counts the countdown down and goes slow where
+    /// it borrows, else only tests it for 0 (#541's L2).
+    ChargesStep,
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::SwitchClamps;
+inline constexpr auto LastExpansionFact = ExpansionFact::ChargesStep;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -302,6 +309,9 @@ enum class ExpansionIteration : uint8_t
     TailWords,          ///< The words a tail call moves into the caller's frame.
     Parameters,         ///< The function's parameters.
     ResultCells,        ///< The cells of its results.
+    /// The Float registers a slow path keeps across its call, kept first, each slot 16 bytes (#541's L2).
+    KeptFloatRegisters,
+    KeptGeneralRegisters, ///< The General registers it keeps, after the Float ones, each slot 8 bytes.
 };
 
 /// What an ExpansionStep does to memory: what isWellFormedExpansion() judges a body by.
@@ -413,9 +423,11 @@ namespace detail
             if (step.count > MaxExpansionOperands)
                 return ExpansionWellFormedness::TooManyOperands;
             if (!_loopOpenedPair.has_value()
-                && std::ranges::any_of(
-                    std::span { step.operands }.first(step.count),
-                    [](ExpansionOperand const& operand) { return operand.slot == ExpansionSlot::Element; }))
+                && std::ranges::any_of(std::span { step.operands }.first(step.count),
+                                       [](ExpansionOperand const& operand) {
+                                           return operand.slot == ExpansionSlot::Element
+                                                  || operand.slot == ExpansionSlot::ElementAddress;
+                                       }))
                 return ExpansionWellFormedness::ElementOutsideForEach;
             if (auto const structure = structureOf(step))
                 return structure;
@@ -787,6 +799,12 @@ namespace expansion
     constexpr ExpansionOperand element() noexcept
     {
         return { .slot = ExpansionSlot::Element };
+    }
+
+    /// The memory operand where the enclosing ForEach's element is kept.
+    constexpr ExpansionOperand elementAddress() noexcept
+    {
+        return { .slot = ExpansionSlot::ElementAddress };
     }
 
     /// The function label @p label, of argument @p index: a branch's target.

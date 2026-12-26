@@ -62,3 +62,13 @@ ISOLINE_X86_64_STEP_PROVIDER(OperandRegister, EmitsNothing,
     "The register of the instruction's operand its Immediate operand names (IStepSelection::operandRegisterOf()), "
     "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "
     "it replaces read it (#541).")
+
+ISOLINE_X86_64_STEP_PROVIDER(TrapsStore, EmitsNothing,
+    "Names its Use operand, the step countdown, to the block's trap sites after it, which store it on their trap "
+    "paths (Writer::trapsStore(), #541's L2).")
+ISOLINE_X86_64_STEP_PROVIDER(MemoryView, EmitsNothing,
+    "The register of memory 0's view the block loaded already, where Fact::MemoryViewKnown holds "
+    "(IStepSelection::memoryView()): its Def operand (#541's L2).")
+ISOLINE_X86_64_STEP_PROVIDER(PollCallSite, EmitsNothing,
+    "Records the poll just emitted as a call site of one stub word under the host convention "
+    "(IStepSelection::addPollCallSite(), #541's L2).")

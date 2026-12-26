@@ -406,6 +406,9 @@ namespace
             switch (operand.slot)
             {
                 case Slot::Condition: return conditionOperand(conditionOf(operand.value));
+                case Slot::Clobber:
+                    return machine::ClobberOperand { .convention =
+                                                         static_cast<machine::Convention>(operand.value) };
                 case Slot::FoldedLoad:
                     Require(_inputs.selection != nullptr);
                     return _inputs.selection->foldedLoadAt(operand.a);
@@ -608,6 +611,18 @@ namespace
                 }
                     return;
                 case StepProvider::CheckedArray: checkedArray(operands); return;
+                case StepProvider::TrapsStore:
+                    Require(operands.size() == 1 && _inputs.selection != nullptr);
+                    _inputs.selection->trapsStore(registerOf(operands[0].slot));
+                    return;
+                case StepProvider::MemoryView:
+                    Require(operands.size() == 1 && _inputs.selection != nullptr);
+                    bindTo(operands[0], _inputs.selection->memoryView());
+                    return;
+                case StepProvider::PollCallSite:
+                    Require(operands.empty() && _inputs.selection != nullptr);
+                    _inputs.selection->addPollCallSite();
+                    return;
                 case StepProvider::OperandRegister:
                     Require(operands.size() == 2 && operands[1].slot == Slot::Immediate
                             && _inputs.selection != nullptr);

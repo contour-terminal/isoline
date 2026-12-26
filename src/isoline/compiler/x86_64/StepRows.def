@@ -1703,3 +1703,54 @@ ISOLINE_X86_64_STEP_ROW(TrapIf,
     instruction(Mnemonic::Test32RR, { use(Operand0), use(Operand0) }),
     trapIfCode(NotEqual, 0))
 
+// load_context [field] (#541's L2): the step countdown from the execution state; memory 0's base or bound through
+// its view, the block's (MemoryView) or loaded from the instance context the first time, which keeps it
+// (keepBindings()). The view's address is the instance's for good: the runtime rewrites what the view holds when
+// the memory grows, not where it is.
+ISOLINE_X86_64_STEP_ROW(LoadContext,
+    instruction(Mnemonic::Mov64RM, { def(Result), executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)) },
+                Facts { ContextCountdown }),
+    derive(MemoryView, { def(General0) }, Facts { MemoryViewKnown }, Facts { ContextCountdown }),
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextMemory0)) },
+                {}, Facts { ContextCountdown, MemoryViewKnown }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::MemoryViewBytes)) },
+                Facts { ContextMemoryBound }, Facts { ContextCountdown }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::MemoryViewBase)) },
+                {}, Facts { ContextCountdown, ContextMemoryBound }))
+
+// store_context(countdown) [field]: the step countdown into the execution state (the one field it stores).
+ISOLINE_X86_64_STEP_ROW(StoreContext,
+    instruction(Mnemonic::Mov64MR, { executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)), use(Operand0) }))
+
+// trap_countdown(countdown): named to the block's trap sites after it, which store it as they trap; no code.
+ISOLINE_X86_64_STEP_ROW(TrapCountdown, derive(TrapsStore, { use(Operand0) }))
+
+// countdown_past_entry(countdown): its copy, sub 1, which borrows only from a countdown of 0, which cmovb then
+// puts back.
+ISOLINE_X86_64_STEP_ROW(CountdownPastEntry,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Sub64RI8, { useDef(Result), immediateValue(1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(Operand0) }))
+
+// interrupt_flag_address: the interrupt flag's address, from the execution state.
+ISOLINE_X86_64_STEP_ROW(InterruptFlagAddress,
+    instruction(Mnemonic::Mov64RM, { def(Result), executionStateAt(fixedDisplacement(FixedOffset::InterruptFlag)) }))
+
+// poll(countdown, flag) [site]: Pseudo::Poll of a copy of the countdown, which it charges, the flag's address,
+// its site and the registers its slow path keeps (the Safepoint convention's clobbers: a loop's values stay in
+// their registers across it), a call site of one stub word; the copy is its result.
+ISOLINE_X86_64_STEP_ROW(Poll,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    pseudo(Pseudo::Poll, { useDef(Result), use(Operand1), immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(PollCallSite, {}))
+
+// poll_countdown(countdown) [site]: Poll's without the flag (Pseudo::PollCountdown).
+ISOLINE_X86_64_STEP_ROW(PollCountdown,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    pseudo(Pseudo::PollCountdown, { useDef(Result), immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(PollCallSite, {}))
+
+// poll_stored [site] past the function's entry: Pseudo::PollStored of its site, the stored countdown its own.
+ISOLINE_X86_64_STEP_ROW(PollStored,
+    pseudo(Pseudo::PollStored, { immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(PollCallSite, {}))

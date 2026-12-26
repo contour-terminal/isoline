@@ -1988,6 +1988,12 @@ constexpr auto OldBranchTrapEmissions = std::to_array<OldEmission>({
 #include "testing/OldBranchTrapEmissions.inc"
 });
 
+/// What the old emitters of the context values and polls selected for their text cases (pollTextCases()),
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions).
+constexpr auto OldPollEmissions = std::to_array<OldEmission>({
+#include "testing/OldPollEmissions.inc"
+});
+
 /// Whether a stage 7 case's row is steps yet.
 enum class RowConversion : uint8_t
 {
@@ -3500,6 +3506,9 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::HeapView:
                 case StepProvider::CheckedObject:
                     return derive(provider.provider, { def(General0), def(General1) });
+                case StepProvider::TrapsStore: return derive(provider.provider, { use(Operand0) });
+                case StepProvider::MemoryView: return derive(provider.provider, { def(General0) });
+                case StepProvider::PollCallSite: return derive(provider.provider, {});
                 default: return std::nullopt;
             }
         }();
@@ -4405,6 +4414,17 @@ TEST_CASE("X86_64Steps.controlFamiliesEmitTheOldCode")
             | std::ranges::to<std::vector>();
         checkStageSevenCases(ofRow, old, conversion);
     }
+}
+
+TEST_CASE("X86_64Steps.pollFamiliesEmitTheOldCode")
+{
+    // The context values and polls are steps (#541's L2): the step countdown loaded from the execution state,
+    // memory 0's base and bound through its view (the block's, loaded the first time), the countdown stored,
+    // named to the trap sites after it, and taken past a leaf callee's entry (a copy, sub 1, cmovb back), the
+    // interrupt flag's address loaded, and a poll's pseudo-instruction on a copy of the countdown (and the
+    // flag's address), its site and the registers its slow path keeps, a call site of one stub word.
+    auto const cases = pollTextCases();
+    checkStageSevenCases(cases, OldPollEmissions);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")

@@ -448,3 +448,31 @@ TEST_CASE("X86_64Expansion.branchesAndTrapsEmitTheOldBytes")
         CHECK(text.second == old.hex);
     }
 }
+
+TEST_CASE("X86_64Expansion.pollsEmitTheOldBytes")
+{
+    // The polls are rows of ExpansionRows.def, their slow paths out-of-line sections: the borrow undone, the
+    // countdown stored, the registers the host call clobbers kept around PollSlow (Float first, each slot
+    // aligned), the countdown reloaded and back; they emit what poll() and pollSlowPath() emitted, within
+    // whole functions under every OS ABI and execution mode, without the Spectre guard and with the observer
+    // polls.
+    using x64::Pseudo;
+    for (auto const pseudo: { Pseudo::Poll, Pseudo::PollCountdown, Pseudo::PollStored })
+    {
+        INFO(std::to_underlying(pseudo));
+        REQUIRE(x64::hasExpansionRow(pseudo));
+        CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(pseudo).used())
+              == machine::ExpansionWellFormedness::Ok);
+    }
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldPollBytes.inc"
+    });
+    auto const texts = familyTextsOf(PollModule);
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}

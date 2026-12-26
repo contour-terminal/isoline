@@ -11,6 +11,7 @@
 //     ExpansionFacts facts() const;                            `when`, `unless` (none without the member)
 //     std::size_t countOf(ExpansionIteration) const;           ForEach
 //     MachineOperand element(ExpansionElement) const;          Element
+//     MachineOperand elementAddress(ExpansionElement) const;   ElementAddress
 //     MachineOperand role(ExpansionRole, uint8_t) const;       Role, Scratch0 and Scratch1, StateAddress's
 //     and
 //                                                              FrameAddress's base
@@ -69,6 +70,7 @@ inline constexpr auto StateFieldTable = std::to_array<StateFieldRow>({
     { .field = StateField::PendingSubject,
       .state = ExecutionStateField::Pending,
       .pending = PendingAbruptField::SubjectBits },
+    { .field = StateField::InterruptFlag, .state = ExecutionStateField::InterruptFlag },
 });
 
 static_assert(
@@ -77,7 +79,7 @@ static_assert(
         for (auto const& row: StateFieldTable)
             if (std::to_underlying(row.field) != index++)
                 return false;
-        return index == std::size_t { std::to_underlying(StateField::PendingSubject) } + 1;
+        return index == std::size_t { std::to_underlying(StateField::InterruptFlag) } + 1;
     }(),
     "StateFieldTable holds one row per StateField, at its index");
 
@@ -229,6 +231,13 @@ template <typename Trait>
         case ExpansionSlot::TableImmediate:
             if constexpr (requires { trait.tableImmediate(operand.value); })
                 return Immediate { .value = trait.tableImmediate(operand.value) };
+            break;
+        case ExpansionSlot::ElementAddress:
+            if constexpr (requires { trait.elementAddress(ExpansionElement {}); })
+            {
+                Require(element.has_value()); // isWellFormedExpansion(): only inside a ForEach
+                return trait.elementAddress(*element);
+            }
             break;
         case ExpansionSlot::TableOperand:
             if constexpr (requires { trait.tableOperand(operand.value); })

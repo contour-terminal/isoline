@@ -1952,120 +1952,14 @@ void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path)
 
 namespace
 {
-    /// The site of Pseudo::Poll, PollCountdown or PollStored @p instruction: its immediate, past the
-    /// registers it has (@p registers: the countdown, and the flag's address but for a PollCountdown).
-    [[nodiscard]] runtime::PollSite pollSiteOf(FunctionEmitter& emitter,
-                                               uint32_t instruction,
-                                               std::optional<PollRegisters> const& registers)
-    {
-        auto const operands = emitter.function().operands(instruction);
-        auto position = std::size_t { 0 };
-        if (registers)
-            position = registers->flag ? 2 : 1;
-        return static_cast<runtime::PollSite>(immediateOf(operands[position]));
-    }
-
     /// Whether a poll's fast path at @p site counts the countdown down: what its PollSiteTable row charges.
-    /// An Atomic poll charges nothing, so it only tests the countdown (pollSlowAtZero()); the slow path's
-    /// stub charges by the same row (StubCall::poll()).
+    /// An Atomic poll charges nothing, so it only tests the countdown for 0; the slow path's stub charges by
+    /// the same row (StubCall::poll()).
     [[nodiscard]] constexpr bool chargesStep(runtime::PollSite site) noexcept
     {
         return runtime::PollSiteTable[static_cast<std::size_t>(site)].charge != runtime::StepCharge::None;
     }
-
-    /// The fast path of a poll that charges nothing: to @p slow when the countdown (@p steps, or the stored
-    /// one through rax) is 0, left as it is. An observed store lends 0 steps (PollGate::lend()), so its
-    /// every poll still reaches the observer; an unobserved one at 0 asks the stub, which charges nothing
-    /// and goes on.
-    void pollSlowAtZero(Assembler& assembler, std::optional<PhysicalRegister> steps, CodeLabel slow)
-    {
-        auto const countdown = steps ? operandOf(*steps) : gpr(Gpr::Rax);
-        if (!steps)
-            assembler.emit(Mnemonic::Mov64RM,
-                           { countdown, at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
-        assembler.emit(Mnemonic::Test64RR, { countdown, countdown });
-        assembler.jumpTo(slow, ConditionCode::Equal);
-    }
 } // namespace
-
-void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegisters> registers)
-{
-    // rax is what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use it; its
-    // slow path keeps every other register the host call clobbers. A poll on the countdown has the flag's
-    // address in a register (Operation::InterruptFlagAddress), which a loop keeps; a stored poll loads it.
-    auto& assembler = emitter.assembler();
-    auto const slow = assembler.label();
-    auto const resume = assembler.label();
-    auto const exhausted = assembler.label();
-    auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
-    auto const site = pollSiteOf(emitter, instruction, registers);
-    // A PollCountdown tests no flag: a callee's entry poll covers it (translation/BackEdgePolls.hpp).
-    if (!registers || registers->flag)
-    {
-        if (registers)
-            assembler.emit(Mnemonic::Cmp8MI, { at(static_cast<Gpr>(registers->flag->number)), immediate(0) });
-        else
-        {
-            assembler.emit(Mnemonic::Mov64RM,
-                           { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-            assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
-        }
-        assembler.jumpTo(slow, ConditionCode::NotEqual);
-    }
-    // A site that charges nothing (an Atomic poll) goes slow at a countdown of 0 without borrowing.
-    if (!chargesStep(site))
-        pollSlowAtZero(assembler, steps, slow);
-    else
-    {
-        if (steps)
-        {
-            // Decremented and tested at once: a countdown of 0 borrows, and its slow path undoes the borrow
-            // before it stores the countdown, so no reader sees it wrap.
-            assembler.emit(Mnemonic::Sub64RI8, { operandOf(*steps), immediate(1) });
-            assembler.jumpTo(exhausted, ConditionCode::Below);
-        }
-        else
-            chargeStoredCountdown(assembler, exhausted);
-    }
-    assembler.bind(resume);
-    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
-                                  .label = slow,
-                                  .resume = resume,
-                                  .exhausted = exhausted,
-                                  .instruction = instruction,
-                                  .pollSite = site,
-                                  .reg = steps });
-}
-
-void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
-{
-    auto& assembler = emitter.assembler();
-    auto const site = path.pollSite;
-    // The borrow poll() took undone, at the entry an exhausted countdown takes; a site charging nothing took
-    // none.
-    if (chargesStep(site))
-    {
-        if (path.reg)
-        {
-            assembler.bind(path.exhausted);
-            assembler.emit(Mnemonic::Add64RI8, { operandOf(*path.reg), immediate(1) });
-        }
-        else
-            undoStoredCountdown(assembler, path.exhausted);
-    }
-    assembler.bind(path.label);
-    auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
-    if (path.reg)
-        assembler.emit(Mnemonic::Mov64MR, { stepsLeft, operandOf(*path.reg) });
-    // The countdown is reloaded after the kept registers are restored, since it may be one of them.
-    callPollSlowKeeping(emitter,
-                        pollKeptRegisters(emitter.conventions(), emitter.memory()),
-                        static_cast<int64_t>(std::to_underlying(site)),
-                        FramePhase::Body);
-    if (path.reg)
-        assembler.emit(Mnemonic::Mov64RM, { operandOf(*path.reg), stepsLeft });
-    assembler.jumpTo(path.resume);
-}
 
 namespace
 {
@@ -3616,6 +3510,177 @@ namespace
         std::array<MachineOperand, 1> _countdown;
         std::size_t _count;
     };
+
+    /// What a poll's slots are (Pseudo::Poll's, PollCountdown's and PollStored's rows, #541's L2): its
+    /// operands (countdown, flag, site, kept registers; the countdown and the flag only as far as it has
+    /// them), whether its site charges a step, the registers its slow path keeps around PollSlow and where,
+    /// the roles its rows name, and its sections deferred to the emitter.
+    class PollTrait
+    {
+      public:
+        /// The trait of instruction @p instruction, a poll, emitted by @p emitter.
+        PollTrait(FunctionEmitter& emitter, uint32_t instruction):
+            _emitter { &emitter },
+            _instruction { instruction },
+            _operands { emitter.function().operands(instruction) },
+            _site { static_cast<runtime::PollSite>(
+                immediateOf(_operands[sitePositionOf(emitter, instruction)])) },
+            _floats { &emitter.memory() },
+            _generals { &emitter.memory() },
+            _keptBytes { pollPathBytes(emitter.conventions(), emitter.memory()) },
+            _outgoing { alignedToStack(stubOutgoingBytes(emitter.conventions().host, 1, emitter.memory())) }
+        {
+            for (auto const reg: pollKeptRegisters(emitter.conventions(), emitter.memory()))
+                (reg.registerClass == RegisterClass::Float ? _floats : _generals).push_back(reg);
+        }
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        /// @return ChargesStep where its site charges a step.
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+        {
+            return chargesStep(_site) ? machine::ExpansionFacts { machine::ExpansionFact::ChargesStep }
+                                      : machine::ExpansionFacts {};
+        }
+
+        /// @return The Mnemonic of @p form: the rows name no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The register of @p role: the execution state's, the instance context's, the stack
+        /// pointer, or rax, the scratch a poll clobbers.
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) const noexcept
+        {
+            switch (role)
+            {
+                case machine::ExpansionRole::ExecutionState:
+                    return physicalOperand(static_cast<Gpr>(X64RegisterRoles.executionState));
+                case machine::ExpansionRole::InstanceContext:
+                    return physicalOperand(static_cast<Gpr>(X64RegisterRoles.instanceContext));
+                case machine::ExpansionRole::StackPointer: return gpr(Gpr::Rsp);
+                default: break;
+            }
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch);
+            return gpr(Gpr::Rax);
+        }
+
+        /// @return The bytes its slow path keeps its registers in, below the host's outgoing area.
+        [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
+        {
+            ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::KeptBytes);
+            return static_cast<int64_t>(_keptBytes);
+        }
+
+        /// @return How many Float, or General, registers its slow path keeps.
+        [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+        {
+            ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::KeptFloatRegisters
+                                 || iteration == machine::ExpansionIteration::KeptGeneralRegisters);
+            return iteration == machine::ExpansionIteration::KeptFloatRegisters ? _floats.size()
+                                                                                : _generals.size();
+        }
+
+        /// @return The kept register @p element names.
+        [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const noexcept
+        {
+            return operandOf(keptOf(element));
+        }
+
+        /// @return Its slot: past the host's outgoing area, the Float ones' 16 bytes each first, then the
+        /// General ones' 8 each.
+        [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const noexcept
+        {
+            auto offset = _outgoing;
+            if (element.iteration == machine::ExpansionIteration::KeptGeneralRegisters)
+                offset += _floats.size() * 16;
+            offset += element.index
+                      * (element.iteration == machine::ExpansionIteration::KeptFloatRegisters ? 16 : 8);
+            return at(Gpr::Rsp, static_cast<int64_t>(offset));
+        }
+
+        /// @return Its site, or the condition its fast path enters its slow path by past the flag.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            if (std::cmp_equal(which, std::to_underlying(PollImmediate::Site)))
+                return std::to_underlying(_site);
+            ISOLINE_PRECONDITION(
+                std::cmp_equal(which, std::to_underlying(PollImmediate::ExhaustedCondition)));
+            return std::to_underlying(chargesStep(_site) ? ConditionCode::Below : ConditionCode::Equal);
+        }
+
+        /// @return The interrupt flag: at its flag operand's register (Poll), else at rax (PollStored).
+        [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::FlagAddress)));
+            if (pseudoOf(_emitter->function().instruction(_instruction).opcode) == Pseudo::Poll)
+                return at(static_cast<Gpr>(registerOf(_operands[1]).number));
+            return at(Gpr::Rax);
+        }
+
+        /// Calls PollSlow of its words (the execution state, the instance context, its site) as callStubNow()
+        /// does, a failed status to the body's pending exit.
+        void stubCall(uint16_t stub, std::span<MachineOperand const> words) const
+        {
+            auto arguments = std::array<StubArgument, 3> {};
+            Require(words.size() <= arguments.size());
+            for (auto const [position, word]: core::views::enumerate(words))
+            {
+                if (auto const* value = std::get_if<machine::Immediate>(&word))
+                    arguments[static_cast<std::size_t>(position)] = StubArgument { .value = value->value };
+                else
+                    arguments[static_cast<std::size_t>(position)] =
+                        StubArgument { .reg = static_cast<Gpr>(registerOf(word).number) };
+            }
+            callStubNow(*_emitter,
+                        static_cast<RuntimeStub>(stub),
+                        std::span { arguments }.first(words.size()),
+                        FramePhase::Body,
+                        std::nullopt);
+        }
+
+        /// Defers @p section to the emitter, with the body's paths.
+        void defer(machine::DeferredSection<CodeLabel> const& section) const
+        {
+            _emitter->defer(OutOfLinePath { .kind = OutOfLinePath::Kind::Section,
+                                            .section = section.entry,
+                                            .order = section.order,
+                                            .label = section.label,
+                                            .resume = section.resume.value_or(CodeLabel {}),
+                                            .instruction = _instruction });
+        }
+
+      private:
+        /// The position of the site among the operands of poll @p instruction: past its countdown and flag.
+        [[nodiscard]] static std::size_t sitePositionOf(FunctionEmitter const& emitter, uint32_t instruction)
+        {
+            switch (*pseudoOf(emitter.function().instruction(instruction).opcode))
+            {
+                case Pseudo::Poll: return 2;
+                case Pseudo::PollCountdown: return 1;
+                default: return 0;
+            }
+        }
+
+        [[nodiscard]] PhysicalRegister keptOf(machine::ExpansionElement element) const noexcept
+        {
+            auto const& kept =
+                element.iteration == machine::ExpansionIteration::KeptFloatRegisters ? _floats : _generals;
+            ISOLINE_PRECONDITION(element.index < kept.size());
+            return kept[element.index];
+        }
+
+        FunctionEmitter* _emitter;
+        uint32_t _instruction;
+        std::span<MachineOperand const> _operands;
+        runtime::PollSite _site;
+        std::pmr::vector<PhysicalRegister> _floats;
+        std::pmr::vector<PhysicalRegister> _generals;
+        uint64_t _keptBytes;
+        uint64_t _outgoing;
+    };
 } // namespace
 
 void FunctionEmitter::emitSection(OutOfLinePath const& path)
@@ -3630,8 +3695,20 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
     auto const section = machine::DeferredSection<CodeLabel> {
         .order = path.order, .entry = path.section, .label = path.label, .resume = resume
     };
-    Require(*pseudo == Pseudo::TrapIfSubject); // every pseudo whose row defers a section has its trait here
-    expandSection(*_assembler, steps, section, TrapSubjectTrait { *this, path.instruction });
+    // Every pseudo whose row defers a section has its trait here.
+    switch (*pseudo)
+    {
+        case Pseudo::TrapIfSubject:
+            expandSection(*_assembler, steps, section, TrapSubjectTrait { *this, path.instruction });
+            return;
+        case Pseudo::Poll:
+        case Pseudo::PollCountdown:
+        case Pseudo::PollStored:
+            expandSection(*_assembler, steps, section, PollTrait { *this, path.instruction });
+            return;
+        default: break;
+    }
+    Require(false); // uncovered(pseudo-of-no-section)
 }
 
 void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags)
@@ -3676,15 +3753,10 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         }
             return;
         case Pseudo::Poll:
-            poll(*this,
-                 instruction,
-                 PollRegisters { .steps = registerOf(operands[0]), .flag = registerOf(operands[1]) });
-            return;
         case Pseudo::PollCountdown:
-            poll(
-                *this, instruction, PollRegisters { .steps = registerOf(operands[0]), .flag = std::nullopt });
+        case Pseudo::PollStored:
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), PollTrait { *this, instruction });
             return;
-        case Pseudo::PollStored: poll(*this, instruction, std::nullopt); return;
         case Pseudo::CallDirect: {
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
             Require(codeIndex < _labels->functions.size());
@@ -3764,7 +3836,6 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
                 if (path.order == machine::DeferredOrder::Body)
                     emitSection(path);
                 break;
-            case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
             case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
             case OutOfLinePath::Kind::FillMemory: fillMemorySlowPath(*this, path); break;
             case OutOfLinePath::Kind::EntryPoll: break; // last, a frame of its own (below)

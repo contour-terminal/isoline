@@ -1587,7 +1587,10 @@ target or instruction form is a matter of rows.
   `TrapIf`, `TrapIfZero`, `TrapIfPending`); x86-64's atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
-  `TrapIf`, `TrapIfPending`); each target's traps branch to its shared trap site, a body of its own
+  `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a
+  fact, the borrow undone and the slow path two sections with the body's paths, the slow path keeping the registers
+  the host call clobbers by `ForEach` over the kept Float and General registers, each at its slot, `ElementAddress`,
+  around a `StubCall` of PollSlow); each target's traps branch to its shared trap site, a body of its own
   (`TrapSiteBody`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every

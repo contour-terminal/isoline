@@ -130,6 +130,7 @@ enum class FixedOffset : uint8_t
     ContextTables, ///< InstanceContext::tables: the tables' views.
     DispatchRows,  ///< ExecutionState::dispatchRows: the store's dispatch rows.
     ArrayLength,   ///< garbagecollection::ArrayLengthOffset: an array's length in its header.
+    ContextMemory0,  ///< InstanceContext::memory0: memory 0's view (#541's L2).
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -166,9 +167,10 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(InstanceContextField::Tables).offset),
     static_cast<int64_t>(layoutOf(ExecutionStateField::DispatchRows).offset),
     static_cast<int64_t>(garbagecollection::ArrayLengthOffset),
+    static_cast<int64_t>(layoutOf(InstanceContextField::Memory0).offset),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::ArrayLength) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::ContextMemory0) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -735,6 +737,12 @@ namespace rowSteps
         return stepOf(StepKind::Trap, 0, { immediateOf(which) }, {}, {});
     }
 
+    /// The registers a call of @p convention clobbers, as one operand (Slot::Clobber, #541's L2).
+    [[nodiscard]] constexpr StepOperand clobber(machine::Convention convention) noexcept
+    {
+        return { .slot = Slot::Clobber, .role = Role::Value, .value = std::to_underlying(convention) };
+    }
+
     /// The block's successors set to none (StepKind::SetEdges of no edges): a trap's.
     [[nodiscard]] constexpr Step setEdges() noexcept
     {
@@ -995,7 +1003,10 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::SourceArrayCheck,
                                StepRowId::Branch,
                                StepRowId::Trap,
-                               StepRowId::TrapIf });
+                               StepRowId::TrapIf,
+                               StepRowId::StoreContext,
+                               StepRowId::TrapCountdown,
+                               StepRowId::PollStored });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -1129,6 +1140,17 @@ class IStepSelection
     /// Writes @p operand into operand @p position of the function's Entry pseudo-instruction (an EntryOperand
     /// step, #541's E17).
     virtual void setEntryOperand(std::size_t position, machine::MachineOperand const& operand) = 0;
+
+    /// The register of memory 0's view the block loaded already (Fact::MemoryViewKnown, #541's L2).
+    [[nodiscard]] virtual machine::VirtualRegister memoryView() = 0;
+
+    /// Names @p countdown to the block's trap sites after it, which store it on their trap paths
+    /// (Writer::trapsStore(), #541's L2).
+    virtual void trapsStore(machine::VirtualRegister countdown) = 0;
+
+    /// Records the instruction just emitted, a poll, as a call site of one stub word under the host
+    /// convention: what its slow path's call needs below the stack pointer (#541's L2).
+    virtual void addPollCallSite() = 0;
 
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
     /// as a memory operand (rowSteps::floatConstantOperand()).

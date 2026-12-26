@@ -266,6 +266,15 @@ class GivenSelection final: public IStepSelection
         Require(false); // no guard row writes the Entry pseudo-instruction
     }
 
+    /// The operand's register, as memory 0's view (a provider's sample: no guard row loads a context value).
+    [[nodiscard]] machine::VirtualRegister memoryView() override { return _operand; }
+
+    /// Nothing: no guard row names the countdown (a provider's sample runs it).
+    void trapsStore(machine::VirtualRegister /*countdown*/) override {}
+
+    /// Nothing: no guard row polls (a provider's sample runs it).
+    void addPollCallSite() override {}
+
   private:
     machine::VirtualRegister _operand;
     CheckedArrayRegisters _array;

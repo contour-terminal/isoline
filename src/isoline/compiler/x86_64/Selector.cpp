@@ -84,15 +84,6 @@ namespace
         return memory;
     }
 
-    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
-    /// form.
-    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
-    {
-        if (kind == EmitterKind::Poll)
-            return Pseudo::Poll;
-        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
-    }
-
     /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
     /// [base + index + displacement], without a register of its own (GuardedAddress).
     struct AddressOperand
@@ -2790,6 +2781,18 @@ namespace
                 facts = facts.with(Fact::ResultIsWide);
             if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
+            // A context load's field, and the block's memo of memory 0's view (#541's L2).
+            if (instruction.operation == Operation::LoadContext)
+            {
+                auto const field =
+                    static_cast<intermediate::ContextValue>(_function.immediates(instruction.immediates)[0]);
+                if (field == intermediate::ContextValue::StepCountdown)
+                    facts = facts.with(Fact::ContextCountdown);
+                if (field == intermediate::ContextValue::Memory0Bound)
+                    facts = facts.with(Fact::ContextMemoryBound);
+                if (_memory0View)
+                    facts = facts.with(Fact::MemoryViewKnown);
+            }
             // A guard's index, by its GuardTable row: an i64 of a 64-bit memory or table.
             if (guard && guard->indexOperand != intermediate::NoIndexOperand
                 && _function.typeOf(operands[guard->indexOperand]) == Type::I64)
@@ -3203,6 +3206,22 @@ namespace
                 _selection._machine.operands(_selection._entryInstruction)[position] = operand;
             }
 
+            [[nodiscard]] VirtualRegister memoryView() override
+            {
+                Require(_selection._memory0View.has_value()); // Fact::MemoryViewKnown
+                return *_selection._memory0View;
+            }
+
+            void trapsStore(VirtualRegister countdown) override { _selection._writer.trapsStore(countdown); }
+
+            void addPollCallSite() override
+            {
+                auto& machine = _selection._machine;
+                Require(machine.instructionCount() != 0);
+                machine.addCallSite(machine.instructionCount() - 1,
+                                    stubOutgoingBytes(_selection._conventions.host, 1, _selection._memory));
+            }
+
           private:
             FunctionSelection& _selection;
             uint32_t _index;
@@ -3398,7 +3417,6 @@ namespace
         }
         void emitArithmetic(SelectionRow const& row, uint32_t index);
         void emitMemory(SelectionRow const& row, uint32_t index);
-        void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
         void emitVectorSequence(VectorSequence sequence,
@@ -3686,7 +3704,8 @@ namespace
         // The emitters by group, each a switch of its own: values, then memory and tables, then the state the
         // runtime keeps, then control and calls.
         auto const kind = row.emitter.kind;
-        if (kind != EmitterKind::LoadContext)
+        // Memory 0's view is kept across a run of context loads alone (LoadContext's MemoryView).
+        if (!isStepRow(row.emitter, StepRowId::LoadContext))
             _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
@@ -3698,8 +3717,6 @@ namespace
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::Shuffle)
             emitMemory(row, index);
-        else if (kind <= EmitterKind::StoreContext)
-            emitState(row, index);
         else
             emitControl(row, index);
     }
@@ -3759,6 +3776,11 @@ namespace
                                     .start = registerAt(machine::Slot::General1),
                                     .bound = registerAt(machine::Slot::General2) };
             }
+                return;
+            case StepRowId::LoadContext:
+                // Memory 0's view, which the block's later loads of its base or bound reuse (MemoryView).
+                if (auto const view = bindings.registers[std::to_underlying(machine::Slot::General0)])
+                    _memory0View = *view;
                 return;
             case StepRowId::LoadField:
             case StepRowId::StoreField: {
@@ -3827,76 +3849,6 @@ namespace
         }
     }
 
-    void FunctionSelection::emitState(SelectionRow const& row, uint32_t index)
-    {
-        auto const operands = operandsOf(index);
-        auto const immediates = immediatesOf(index);
-        switch (row.emitter.kind)
-        {
-            case EmitterKind::LoadContext: {
-                switch (static_cast<intermediate::ContextValue>(immediates[0]))
-                {
-                    case intermediate::ContextValue::StepCountdown: {
-                        auto const steps = _writer.general();
-                        _writer.emit(Mnemonic::Mov64RM,
-                                     { _writer.def(steps),
-                                       at(Gpr::R15, layoutOf(ExecutionStateField::StepsLeft).offset) });
-                        define(index, steps);
-                    }
-                    break;
-                    case intermediate::ContextValue::Memory0Base:
-                    case intermediate::ContextValue::Memory0Bound: {
-                        // The view's address is the instance's for good: the runtime rewrites what the view
-                        // holds when the memory grows, not where it is.
-                        if (!_memory0View)
-                        {
-                            _memory0View = _writer.general();
-                            _writer.emit(Mnemonic::Mov64RM,
-                                         { _writer.def(*_memory0View),
-                                           at(Gpr::R14, layoutOf(InstanceContextField::Memory0).offset) });
-                        }
-                        auto const view = *_memory0View;
-                        auto const field = static_cast<intermediate::ContextValue>(immediates[0])
-                                                   == intermediate::ContextValue::Memory0Base
-                                               ? MemoryViewField::Base
-                                               : MemoryViewField::Bytes;
-                        define(index, fieldOf(view, layoutOf(field).offset, IntegerWidth::Bits64));
-                    }
-                    break;
-                }
-            }
-                return;
-            case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
-            case EmitterKind::CountdownPastEntry: {
-                // sub borrows only from a countdown of 0, which cmovb then puts back.
-                auto const result = copyOf(operands[0], Type::I64);
-                _writer.emit(Mnemonic::Sub64RI8, { _writer.useDef(result), immediate(1) });
-                _writer.emit(Mnemonic::Cmovcc64RR,
-                             { conditionOperand(ConditionCode::Below),
-                               _writer.useDef(result),
-                               _writer.use(registerOf(operands[0])) });
-                define(index, result);
-                return;
-            }
-            case EmitterKind::InterruptFlagAddress: {
-                auto const flag = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(flag), at(Gpr::R15, layoutOf(ExecutionStateField::InterruptFlag).offset) });
-                define(index, flag);
-            }
-                return;
-            case EmitterKind::StoreContext:
-                Require(static_cast<intermediate::ContextValue>(immediates[0])
-                        == intermediate::ContextValue::StepCountdown);
-                _writer.emit(Mnemonic::Mov64MR,
-                             { at(Gpr::R15, layoutOf(ExecutionStateField::StepsLeft).offset),
-                               _writer.use(registerOf(operands[0])) });
-                return;
-            default: Require(false); // uncovered(kind-of-another-group)
-        }
-    }
-
     void FunctionSelection::emitControl(SelectionRow const& row, uint32_t index)
     {
         auto const& instruction = _function.instruction(index);
@@ -3905,29 +3857,6 @@ namespace
         auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::Poll:
-            case EmitterKind::PollCountdown:
-            case EmitterKind::PollStored: {
-                auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
-                auto steps = std::optional<VirtualRegister> {};
-                if (emitter.kind != EmitterKind::PollStored)
-                {
-                    steps = copyOf(operands[0], Type::I64);
-                    pollOperands.push_back(_writer.useDef(*steps));
-                    if (emitter.kind == EmitterKind::Poll)
-                        pollOperands.push_back(_writer.use(registerOf(operands[1])));
-                }
-                pollOperands.push_back(immediate(static_cast<int64_t>(immediates[0])));
-                // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
-                // stay in their registers across the poll.
-                pollOperands.emplace_back(
-                    machine::ClobberOperand { .convention = machine::Convention::Safepoint });
-                auto const poll = _writer.append(pollPseudoOf(emitter.kind), pollOperands);
-                _machine.addCallSite(poll, stubOutgoingBytes(_conventions.host, 1, _memory));
-                if (steps)
-                    define(index, *steps);
-            }
-                return;
             case EmitterKind::EnterFrame:
                 chargeFrame(_writer, immediates[0]);
                 // Its leaveFrame gives nothing back (LeaveCheckedFrame): the charge's traps alone were asked

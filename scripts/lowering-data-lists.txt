@@ -36,26 +36,18 @@ x86_64:CallReference
 x86_64:CallStub
 x86_64:CaughtValue
 x86_64:CopyMemory
-x86_64:CountdownPastEntry
 x86_64:EnterFrame
 x86_64:EnterFrameAtEntry
 x86_64:FillMemory
-x86_64:InterruptFlagAddress
 x86_64:LeaveFrame
-x86_64:LoadContext
-x86_64:Poll
-x86_64:PollCountdown
-x86_64:PollStored
 x86_64:Return
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect
 x86_64:ReturnCallReference
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
-x86_64:StoreContext
 x86_64:Throw
 x86_64:ThrowReference
-x86_64:TrapCountdown
 x86_64:TrapIfCompare
 
 [meaning]
@@ -141,9 +133,6 @@ x86_64:LoadIncomingFloat
 x86_64:LoadIncomingGeneral
 x86_64:LoadIncomingVector
 x86_64:LoadVectorConstant
-x86_64:Poll
-x86_64:PollCountdown
-x86_64:PollStored
 x86_64:RestoreInstanceContext
 x86_64:Return
 x86_64:SharedCopyMemory
