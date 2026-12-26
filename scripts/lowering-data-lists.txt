@@ -19,30 +19,16 @@ x86_64:Throw
 x86_64:ThrowReference
 
 [meaning]
-arm64:Call
-arm64:CallImport
-arm64:CallIndirect
-arm64:CallReference
-arm64:CallStub
 arm64:CaughtValue
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:Throw
 arm64:ThrowReference
-x86_64:Call
-x86_64:CallImport
-x86_64:CallIndirect
-x86_64:CallReference
-x86_64:CallStub
 x86_64:CaughtValue
-x86_64:CopyMemory
-x86_64:FillMemory
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect
 x86_64:ReturnCallReference
-x86_64:SharedCopyMemory
-x86_64:SharedFillMemory
 x86_64:Throw
 x86_64:ThrowReference
 

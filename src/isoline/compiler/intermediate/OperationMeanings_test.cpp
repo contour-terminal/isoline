@@ -180,7 +180,7 @@ TEST_CASE("OperationMeanings.checkMemoryIndexAgreesWithGuards")
 
 TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
 {
-    CHECK_FALSE(meaningOf(Operation::Call).has_value());
+    CHECK_FALSE(meaningOf(Operation::ReturnCall).has_value());
     CHECK_FALSE(meaningOf(Operation::Throw).has_value());
 }
 
@@ -1056,7 +1056,7 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
     // its result, or where it has none its meaning's root, is the uninterpreted call of its contract's
     // callee, and it states no trap condition and no write of its own, which its contract's effects state.
     // The stub-call rows' contracts name the stubs their selection rows call, and collect exactly where that
-    // stub records its exit frame (an allocation's).
+    // stub records its exit frame (an allocation's); a call's callee its operands name (#541's L4).
     using isoline::compiler::RuntimeStub;
     using isoline::compiler::intermediate::ContractEffect;
     using isoline::compiler::intermediate::Effect;
@@ -1089,7 +1089,11 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
                 }));
         auto const& call = row.nodes[*row.call];
         CHECK(call.op == MeaningOp::Call);
-        CHECK(isoline::compiler::machine::calleeOf(call.literal) == std::to_underlying(row.contract->callee));
+        CHECK(isoline::compiler::machine::calleeOf(call.literal)
+              == isoline::compiler::intermediate::calleeLiteralOf(*row.contract));
+        // A call of a callee its operands name may do anything a call may (callsStateTheirCallee).
+        if (row.contract->calleeKind != isoline::compiler::intermediate::CalleeKind::Stub)
+            continue;
         CHECK(row.contract->effects.contains(ContractEffect::Collects)
               == (isoline::compiler::recordsExitFrame(std::to_underlying(row.contract->callee))
                   && !isoline::compiler::isThrowingStub(std::to_underlying(row.contract->callee))));
@@ -1116,6 +1120,69 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
     CHECK(std::ranges::count_if(isoline::compiler::intermediate::OperationMeaningTable,
                                 [](OperationMeaning const& row) { return row.contract.has_value(); })
           == static_cast<std::ptrdiff_t>(contracted.size()));
+}
+
+TEST_CASE("OperationMeanings.callsStateTheirCallee")
+{
+    // A call's meaning is its contract's (#541's L4): the uninterpreted call of its callee, which no fixed
+    // stub is but the callee its operands and immediates name (CalleeKind): a function by its index (call, a
+    // module's; call_import, an import's), a table's row of its type and table (call_indirect, the row its
+    // operand 0 is, loadTableRow's), a reference's row of its type (call_reference,
+    // checkFunctionReference's), or the stub its immediate names (call_stub). Its arguments are variadic:
+    // they cross the callee's convention, which no fixed variable names, so its contract says
+    // CallOperands::Omitted. What the callee may do is its effects: write memory, charge the countdown, trap,
+    // collect, and throw.
+    using isoline::compiler::intermediate::CalleeKind;
+    using isoline::compiler::intermediate::calleeLiteralOf;
+    using isoline::compiler::intermediate::CallOperands;
+    using isoline::compiler::intermediate::ContractEffect;
+    using isoline::compiler::machine::testing::smtLibOf;
+    struct Callee
+    {
+        Operation operation;
+        CalleeKind kind;
+        std::vector<uint16_t> identity; ///< The variables that name its callee, which its call reads.
+    };
+    auto const operand0 = operationVariableOf(0U);
+    auto const callees = std::to_array<Callee>({
+        { Operation::Call, CalleeKind::Function, { operationVariableOf(ImmediateField::Function) } },
+        { Operation::CallImport, CalleeKind::Import, { operationVariableOf(ImmediateField::Function) } },
+        { Operation::CallIndirect,
+          CalleeKind::Table,
+          { operand0,
+            operationVariableOf(ImmediateField::TypeIndex),
+            operationVariableOf(ImmediateField::Table) } },
+        { Operation::CallReference,
+          CalleeKind::Reference,
+          { operand0, operationVariableOf(ImmediateField::TypeIndex) } },
+        { Operation::CallStub, CalleeKind::StubFromImmediate, { operationVariableOf(ImmediateField::Stub) } },
+    });
+    for (auto const& [operation, kind, identity]: callees)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        auto const meaning = meaningOf(operation);
+        REQUIRE(meaning.has_value());
+        REQUIRE(meaning->contract.has_value());
+        CHECK(meaning->contract->calleeKind == kind);
+        CHECK(meaning->contract->operands == CallOperands::Omitted);
+        REQUIRE(meaning->call.has_value());
+        auto const& call = meaning->nodes[*meaning->call];
+        CHECK(call.op == isoline::compiler::machine::MeaningOp::Call);
+        CHECK(isoline::compiler::machine::calleeOf(call.literal) == calleeLiteralOf(*meaning->contract));
+        auto const text = smtLibOf(meaning->nodes, *meaning->call);
+        for (auto const variable: identity)
+            CHECK(text.contains(std::format(" v{}", variable)));
+        for (auto const effect: { ContractEffect::ClobbersMemory,
+                                  ContractEffect::Countdown,
+                                  ContractEffect::Traps,
+                                  ContractEffect::Collects,
+                                  ContractEffect::Throws })
+            CHECK(meaning->contract->effects.contains(effect));
+    }
+    // A callee kind's call is no stub's: its callee byte names no RuntimeStub.
+    CHECK(calleeLiteralOf(isoline::compiler::intermediate::contractOf(
+              CalleeKind::Function, isoline::compiler::intermediate::CallEffects, CallOperands::Omitted))
+          > std::to_underlying(isoline::compiler::LastRuntimeStub));
 }
 
 TEST_CASE("OperationMeanings.branchConditionIsOneBit")

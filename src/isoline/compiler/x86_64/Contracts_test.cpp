@@ -90,12 +90,19 @@ TEST_CASE("X86_64Contracts.stubCallRowsCallTheirMeaningsCallee")
     // Every selection row of an operation whose meaning is a contract's (#541's E19) calls that contract's
     // callee: a stub row's stub, or a StubCall step of its step row.
     auto checked = std::size_t { 0 };
+    auto calls = std::size_t { 0 };
     for (auto const& row: x64::SelectionTable)
     {
         auto const meaning = isoline::compiler::intermediate::meaningOf(row.root);
         if (!meaning || !meaning->contract)
             continue;
         INFO(row.name);
+        // A call's callee its operands name, no fixed stub (#541's L4): a call row of its own.
+        if (meaning->contract->calleeKind != isoline::compiler::intermediate::CalleeKind::Stub)
+        {
+            ++calls;
+            continue;
+        }
         auto const callee = std::to_underlying(meaning->contract->callee);
         if (row.emitter.kind == x64::EmitterKind::StubCall)
             CHECK(std::to_underlying(x64::stubRow(static_cast<x64::StubRowId>(row.emitter.parameter)).stub)
@@ -111,6 +118,7 @@ TEST_CASE("X86_64Contracts.stubCallRowsCallTheirMeaningsCallee")
         ++checked;
     }
     CHECK(checked == 4);
+    CHECK(calls == 9); // call, call_indirect, call_reference, call_import, call_stub and bulk memory's four
 }
 
 namespace

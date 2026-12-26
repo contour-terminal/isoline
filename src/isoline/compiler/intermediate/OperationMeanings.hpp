@@ -70,10 +70,13 @@ enum class ContractEffect : uint8_t
     Countdown,      ///< It charges the step countdown: a poll, a granule's step.
     Traps,          ///< It may trap: an Abrupt its callee leaves pending, or a check of its own.
     Collects,       ///< It may run a collection: a safepoint, whose roots its caller records.
+    /// It may throw: an exception its callee raises unwinds through it to a handler (P5b Decision D15; a
+    /// call's, #541's L4).
+    Throws,
 };
 
 /// The last ContractEffect enumerator.
-inline constexpr auto LastContractEffect = ContractEffect::Collects;
+inline constexpr auto LastContractEffect = ContractEffect::Throws;
 
 /// A set of ContractEffects.
 class ContractEffects
@@ -117,17 +120,58 @@ enum class CallOperands : uint8_t
     Stated,
 };
 
+/// What a contract meaning's call calls (#541's L4): a runtime stub its contract names, or a callee its
+/// operation's operands and immediates name, which its call reads first (CalleeKindTable).
+enum class CalleeKind : uint8_t
+{
+    Stub,              ///< The runtime stub its contract names (OperationContract::callee).
+    StubFromImmediate, ///< The runtime stub its immediate `stub` names: call_stub's.
+    Function,          ///< The module's function its immediate `function` names: call's.
+    Import,            ///< The imported function its immediate `function` names: call_import's.
+    /// The function of a table's row, its operand 0 (loadTableRow's), of its immediates `type_index` and
+    /// `table`: call_indirect's.
+    Table,
+    /// The function of a reference's row, its operand 0 (checkFunctionReference's), of its immediate
+    /// `type_index`: call_reference's.
+    Reference,
+};
+
+/// The last CalleeKind enumerator.
+inline constexpr auto LastCalleeKind = CalleeKind::Reference;
+
 /// The contract of an operation whose effect is a call or a runtime transition (#541's E19): the callee its
 /// meaning's result applies (MeaningOp::Call), and what else it does, which no term of its meaning states.
 struct OperationContract
 {
-    RuntimeStub callee = RuntimeStub::PollSlow;    ///< The runtime stub it calls.
+    RuntimeStub callee = RuntimeStub::PollSlow;    ///< The runtime stub it calls, where calleeKind is Stub.
     ContractEffects effects {};                    ///< What it does beside its result.
     CallOperands operands = CallOperands::Omitted; ///< Whether its call names every operand that decides it.
+    CalleeKind calleeKind = CalleeKind::Stub;      ///< What names its callee (#541's L4).
 
     /// Whether both state the same.
     [[nodiscard]] constexpr bool operator==(OperationContract const&) const noexcept = default;
 };
+
+/// The callee byte of a MeaningOp::Call whose callee no fixed stub is: past every RuntimeStub, one per
+/// CalleeKind, so that a solver sees one uninterpreted function per kind, of the callee its operands name.
+inline constexpr auto CalleeKindLiteralBase = uint8_t { 0xF0 };
+
+static_assert(std::to_underlying(LastRuntimeStub) < CalleeKindLiteralBase
+                  && std::to_underlying(LastCalleeKind) < 0x100 - CalleeKindLiteralBase,
+              "a callee kind's byte must name no RuntimeStub, and fit its byte");
+
+/// The callee byte (machine::calleeOf()) of a call of the callee kind @p kind, not Stub.
+[[nodiscard]] constexpr uint8_t calleeLiteralOf(CalleeKind kind) noexcept
+{
+    return static_cast<uint8_t>(CalleeKindLiteralBase + std::to_underlying(kind));
+}
+
+/// The callee byte (machine::calleeOf()) of @p contract's call: its stub's, or its callee kind's.
+[[nodiscard]] constexpr uint8_t calleeLiteralOf(OperationContract const& contract) noexcept
+{
+    return contract.calleeKind == CalleeKind::Stub ? std::to_underlying(contract.callee)
+                                                   : calleeLiteralOf(contract.calleeKind);
+}
 
 /// The contract of an operation that calls @p callee with @p effects.
 [[nodiscard]] constexpr OperationContract contractOf(RuntimeStub callee,
@@ -144,6 +188,34 @@ struct OperationContract
     return OperationContract { .callee = callee,
                                .effects = ContractEffects { effects },
                                .operands = operands };
+}
+
+/// What a call of a function or of the stub its immediate names may do (#541's L4): its callee runs any code,
+/// which may write memory, charge the countdown, trap, collect (a call is a safepoint) and throw.
+inline constexpr auto CallEffects = ContractEffects { ContractEffect::ClobbersMemory,
+                                                      ContractEffect::Countdown,
+                                                      ContractEffect::Traps,
+                                                      ContractEffect::Collects,
+                                                      ContractEffect::Throws };
+
+/// The contract of an operation that calls the callee its operands name, of @p kind (not Stub), with
+/// @p effects, its call naming @p operands (#541's L4).
+[[nodiscard]] constexpr OperationContract contractOf(CalleeKind kind,
+                                                     ContractEffects effects,
+                                                     CallOperands operands) noexcept
+{
+    return OperationContract { .effects = effects, .operands = operands, .calleeKind = kind };
+}
+
+/// The callee of @p kind (not Stub) called on @p first and @p rest, the callee's identity first
+/// (CalleeKindTable), @p width bits wide: a call's meaning's call (#541's L4).
+template <std::size_t N, std::same_as<machine::MeaningTerm<N>>... Rest>
+[[nodiscard]] constexpr machine::MeaningTerm<N> callOf(CalleeKind kind,
+                                                       uint8_t width,
+                                                       machine::MeaningTerm<N> first,
+                                                       Rest... rest)
+{
+    return machine::meaning::call(calleeLiteralOf(kind), width, first, rest...);
 }
 
 /// The callee @p callee called on @p first and @p rest, @p width bits wide: a contract meaning's result.
@@ -219,6 +291,47 @@ inline constexpr auto OperationOperandVariables = uint16_t { 6 };
 {
     return static_cast<uint16_t>(OperationOperandVariables + std::to_underlying(field));
 }
+
+/// What names the callee of one CalleeKind: the variables of its operation's meaning its call must read.
+struct CalleeKindRow
+{
+    CalleeKind kind;                     ///< The kind; equal to the row's index.
+    std::array<uint16_t, 3> identity {}; ///< The variables that name its callee; the first `count`.
+    uint8_t count = 0;                   ///< How many.
+
+    /// @return Its variables.
+    [[nodiscard]] constexpr std::span<uint16_t const> variables() const noexcept
+    {
+        return std::span { identity }.first(count);
+    }
+};
+
+/// Every CalleeKind's identity, in CalleeKind order: a stub's none (its byte names it).
+inline constexpr auto CalleeKindTable = std::to_array<CalleeKindRow>({
+    { .kind = CalleeKind::Stub },
+    { .kind = CalleeKind::StubFromImmediate,
+      .identity = { operationVariableOf(ImmediateField::Stub) },
+      .count = 1 },
+    { .kind = CalleeKind::Function,
+      .identity = { operationVariableOf(ImmediateField::Function) },
+      .count = 1 },
+    { .kind = CalleeKind::Import, .identity = { operationVariableOf(ImmediateField::Function) }, .count = 1 },
+    { .kind = CalleeKind::Table,
+      .identity = { operationVariableOf(0U),
+                    operationVariableOf(ImmediateField::TypeIndex),
+                    operationVariableOf(ImmediateField::Table) },
+      .count = 3 },
+    { .kind = CalleeKind::Reference,
+      .identity = { operationVariableOf(0U), operationVariableOf(ImmediateField::TypeIndex) },
+      .count = 2 },
+});
+
+static_assert(CalleeKindTable.size() == std::size_t { std::to_underlying(LastCalleeKind) } + 1
+                  && std::ranges::all_of(std::views::iota(std::size_t { 0 }, CalleeKindTable.size()),
+                                         [](std::size_t index) {
+                                             return std::to_underlying(CalleeKindTable[index].kind) == index;
+                                         }),
+              "CalleeKindTable holds one row per CalleeKind, at its index");
 
 /// The number of variables of an operation's meaning that its immediates reserve, one per ImmediateField.
 inline constexpr auto OperationImmediateVariables =
@@ -1157,11 +1270,41 @@ template <std::size_t N>
     return machine::meaning::sub(countdown, charge);
 }
 
+/// The variables of an operation's meaning a contract's call may read: its operands' and its immediates'.
+inline constexpr auto ContractCallVariables =
+    std::size_t { OperationOperandVariables } + OperationImmediateVariables;
+
+/// @return Which of the operand and immediate variables the node @p call of @p nodes reaches (its children
+///         come before their parents, so one pass down marks them).
+template <std::size_t Count>
+[[nodiscard]] constexpr std::array<bool, ContractCallVariables> variablesReachedBy(
+    std::array<machine::MeaningNode, Count> const& nodes, uint16_t call) noexcept
+{
+    auto reached = std::array<bool, Count> {};
+    auto reads = std::array<bool, ContractCallVariables> {};
+    reached[call] = true;
+    for (auto const index:
+         std::views::iota(std::size_t { 0 }, std::size_t { call } + 1U) | std::views::reverse)
+    {
+        if (!reached[index])
+            continue;
+        auto const& each = nodes[index];
+        if (each.op == machine::MeaningOp::Variable && each.literal < ContractCallVariables)
+            reads[each.literal] = true;
+        auto const children = machine::operandsOf(each);
+        for (auto const child: std::span(children).first(machine::operandCountOf(each)))
+            if (child < index)
+                reached[child] = true;
+    }
+    return reads;
+}
+
 /// @return Whether @p built states @p contract (#541's E19): its result, or where it has none its root (its
-///         transition), a MeaningOp::Call of the contract's callee; no trap condition and no write of its
-///         own, which the contract's effects state.
-///         Where the contract says CallOperands::Stated, @p operation's operand list is fixed and the call
-///         reads every operand of it; where it says Omitted, the list is variadic.
+///         transition), a MeaningOp::Call of the contract's callee (calleeLiteralOf()), which reads what
+///         names that callee where its operands do (CalleeKindTable, #541's L4); no trap condition and no
+///         write of its own, which the contract's effects state. Where the contract says
+///         CallOperands::Stated, @p operation's operand list is fixed and the call reads every operand of it;
+///         where it says Omitted, the list is variadic.
 template <typename Built>
 [[nodiscard]] constexpr bool statesItsContract(Built const& built,
                                                OperationContract const& contract,
@@ -1171,33 +1314,19 @@ template <typename Built>
         return false;
     auto const call = built.result.value_or(built.meaning.root);
     auto const& node = built.meaning.nodes[call];
-    if (node.op != machine::MeaningOp::Call
-        || machine::calleeOf(node.literal) != std::to_underlying(contract.callee))
+    if (node.op != machine::MeaningOp::Call || machine::calleeOf(node.literal) != calleeLiteralOf(contract))
+        return false;
+    auto const reads = variablesReachedBy(built.meaning.nodes, call);
+    if (!std::ranges::all_of(CalleeKindTable[std::to_underlying(contract.calleeKind)].variables(),
+                             [&](uint16_t variable) { return reads[variable]; }))
         return false;
     auto const& signature = operandSignatureRow(operationRow(operation).operands);
     if (contract.operands == CallOperands::Omitted)
         return signature.tail == OperandTail::Variadic;
     if (signature.tail != OperandTail::Fixed || signature.count > OperationOperandVariables)
         return false;
-    // The variables the call reaches: children come before their parents, so one pass down marks them.
-    auto reached = std::array<bool, std::tuple_size_v<decltype(built.meaning.nodes)>> {};
-    auto readsOperand = std::array<bool, OperationOperandVariables> {};
-    reached[call] = true;
-    for (auto const index:
-         std::views::iota(std::size_t { 0 }, std::size_t { call } + 1U) | std::views::reverse)
-    {
-        if (!reached[index])
-            continue;
-        auto const& each = built.meaning.nodes[index];
-        if (each.op == machine::MeaningOp::Variable && each.literal < OperationOperandVariables)
-            readsOperand[each.literal] = true;
-        auto const children = machine::operandsOf(each);
-        for (auto const child: std::span(children).first(machine::operandCountOf(each)))
-            if (child < index)
-                reached[child] = true;
-    }
     return std::ranges::all_of(std::views::iota(0U, unsigned { signature.count }),
-                               [&](unsigned operand) { return readsOperand[operand]; });
+                               [&](unsigned operand) { return reads[operand]; });
 }
 
 namespace detail

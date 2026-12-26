@@ -15,7 +15,8 @@ routine generated outside a function body steps too. Five lists say how far that
               includes (OperationMeaningsSimd.def, …Float.def, …Atomic.def, …Memory.def, …Control.def); any row
               macro counts, a relaxed operation's ISOLINE_RELAXED_OPERATION_MEANING (one per choice) among them, and
               a contract meaning's ISOLINE_CONTRACT_OPERATION_MEANING (#541's E19: an operation whose effect is a
-              call, its result the call of the stub its contract names), whose contract must name its stub.
+              call, its result the call of the stub its contract names), whose contract must name its stub, or a
+              call's callee kind (contractOf(CalleeKind::Function, ...), #541's L4).
   [provider]  the providers of Derive steps that emit code (each target's StepProviders.def rows marked
               EmitsCode): C++ a step calls, which is no data yet.
   [expansion] each target's pseudo-instructions (its Instructions.hpp's Pseudo enum) whose expansion after
@@ -147,8 +148,12 @@ def meaningsOf(text):
     return set(re.findall(r"^\s*ISOLINE_(?:[A-Z]+_)*OPERATION_MEANING\(\s*([A-Za-z0-9_]+)", text, re.MULTILINE))
 
 
-# A contract meaning's row macro (#541's E19): (Name, Contract, Nodes, Build), its contract contractOf(stub, ...).
+# A contract meaning's row macro (#541's E19): (Name, Contract, Nodes, Build), its contract contractOf(stub, ...), or
+# for a call, whose callee its operands name, contractOf(CalleeKind::<kind>, ...) (#541's L4).
 CONTRACT_MEANING = "ISOLINE_CONTRACT_OPERATION_MEANING"
+
+# The callee kinds a contract may name instead of a stub (intermediate::CalleeKind but Stub, which names its stub).
+CALLEE_KINDS = {"StubFromImmediate", "Function", "Import", "Table", "Reference"}
 
 
 def macroCallsOf(text, macro):
@@ -167,20 +172,21 @@ def macroCallsOf(text, macro):
 
 
 def contractMeaningsOf(text):
-    """The operations a contract meaning gives a meaning, each with the stub its contract calls: {operation: stub};
-    refuses a row of other than four arguments, or whose contract names no stub (contractOf(RuntimeStub::Stub,
-    ...))."""
+    """The operations a contract meaning gives a meaning, each with the stub its contract calls, or CalleeKind::<kind>
+    for a call whose callee its operands name: {operation: callee}; refuses a row of other than four arguments, or
+    whose contract names neither a stub (contractOf(RuntimeStub::Stub, ...)) nor one of CALLEE_KINDS."""
     contracts = {}
     for inner in macroCallsOf(text, CONTRACT_MEANING):
         arguments = splitArguments(" ".join(inner.split()))
         if len(arguments) != 4:
             raise SystemExit(f"{CONTRACT_MEANING}: expected 4 arguments (Name, Contract, Nodes, Build), got "
                              f"{len(arguments)}: {arguments[0]}")
-        stub = re.match(r"contractOf\(\s*RuntimeStub::([A-Za-z0-9_]+)\s*,", arguments[1])
-        if stub is None:
+        callee = re.match(r"contractOf\(\s*(RuntimeStub|CalleeKind)::([A-Za-z0-9_]+)\s*,", arguments[1])
+        if callee is None or (callee.group(1) == "CalleeKind" and callee.group(2) not in CALLEE_KINDS):
             raise SystemExit(f"{CONTRACT_MEANING}({arguments[0]}): its contract names no stub "
-                             f"(contractOf(RuntimeStub::<stub>, ...)): {arguments[1]}")
-        contracts[arguments[0]] = stub.group(1)
+                             f"(contractOf(RuntimeStub::<stub>, ...)) and no callee kind of its operands "
+                             f"(contractOf(CalleeKind::<{'|'.join(sorted(CALLEE_KINDS))}>, ...)): {arguments[1]}")
+        contracts[arguments[0]] = callee.group(2) if callee.group(1) == "RuntimeStub" else f"CalleeKind::{callee.group(2)}"
     return contracts
 
 

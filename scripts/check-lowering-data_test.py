@@ -327,6 +327,24 @@ class CheckLoweringDataTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     checkLoweringData.computeLists(root)
 
+    def test_callContractNamesItsCalleeKind(self):
+        # A call's contract meaning (#541's L4) names the callee kind its operands name instead of a stub; a kind
+        # not of CALLEE_KINDS (Stub, which names its stub, or none at all) is refused.
+        call = ("ISOLINE_CONTRACT_OPERATION_MEANING(I32Const,\n"
+                "    contractOf(CalleeKind::Function, CallEffects, CallOperands::Omitted),\n"
+                "    2, ([](auto& build) { return x; }))\n")
+        self.assertEqual(checkLoweringData.meaningsOf(call), {"I32Const"})
+        self.assertEqual(checkLoweringData.contractMeaningsOf(call), {"I32Const": "CalleeKind::Function"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            (root / checkLoweringData.MEANINGS).write_text(MEANINGS + call, encoding="utf-8")
+            self.assertEqual(checkLoweringData.computeLists(root)["meaning"], {"x86_64:I32Sub"})
+            for kind in ("Stub", "Unknown"):
+                malformed = call.replace("CalleeKind::Function", f"CalleeKind::{kind}")
+                (root / checkLoweringData.MEANINGS).write_text(MEANINGS + malformed, encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    checkLoweringData.computeLists(root)
+
     def test_includedMeaningFilesCount(self):
         # The per-stage files OperationMeanings.def includes give meanings as its own rows do.
         with tempfile.TemporaryDirectory() as directory:

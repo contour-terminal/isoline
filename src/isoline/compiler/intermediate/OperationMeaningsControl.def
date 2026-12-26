@@ -70,6 +70,54 @@ ISOLINE_CONTRACT_OPERATION_MEANING(CopyArrayInline,
                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
 }))
 
+// The calls (#541's L4): each is a contract meaning whose callee no fixed stub is but what its operands and
+// immediates name (CalleeKind): its call reads that identity first (CalleeKindTable). Its arguments and results
+// cross the callee's convention, a variadic list no fixed variable names: its contract says CallOperands::Omitted,
+// and its meaning's root is the call (transitionTerms()), its results the callee's. A callee runs any code: it may
+// write memory, charge the countdown, trap, collect (a call is a safepoint) and throw (CallEffects).
+// call(arguments...) [function]: the module's function its `function` index names.
+ISOLINE_CONTRACT_OPERATION_MEANING(Call, contractOf(CalleeKind::Function, CallEffects, CallOperands::Omitted),
+    2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Function, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// call_import(arguments...) [function]: the imported function its `function` index names, a host's or another
+// instance's.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallImport,
+    contractOf(CalleeKind::Import, CallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Import, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// call_indirect(row, arguments...) [type_index, table]: the function of the dispatch row its first operand is,
+// which loadTableRow returned of its table and checked against its type.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallIndirect,
+    contractOf(CalleeKind::Table, CallEffects, CallOperands::Omitted), 4, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Table, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                  build.variable(operationVariableOf(ImmediateField::Table), 64)));
+}))
+
+// call_reference(row, arguments...) [type_index]: the function of the dispatch row its first operand is, which
+// checkFunctionReference returned of its reference.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallReference,
+    contractOf(CalleeKind::Reference, CallEffects, CallOperands::Omitted), 3, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Reference, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
+// call_stub(operands...) [stub]: the runtime stub its `stub` immediate names, on its RuntimeStub row's operands,
+// its results the stub's status and value. Whichever stub it is, the stub may do what any call may: the bulk
+// stubs charge their granules and write memory, the allocations collect, the throws throw.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallStub,
+    contractOf(CalleeKind::StubFromImmediate, CallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::StubFromImmediate, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Stub), 64)));
+}))
+
 // Control flow and traps (#541's L1). A terminator's meaning is which of its successors it takes, where it
 // takes more than one; its edges' arguments are moves the edges make, no terms of its own.
 
