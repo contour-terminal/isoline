@@ -114,8 +114,44 @@ namespace
         return row.kind != RowKind::Keyed;
     }
 
-    /// The enum-first tables under the root, found once.
-    constexpr auto Discovered = std::define_static_array(discoveredTables(DiscoveryRoot));
+    /// Whether @p table holds row bodies, not an enum table: an array of isoline::compiler::machine::Step or
+    /// machine::ExpansionStep. A step's first member is its kind (StepKind, ExpansionStepKind) because a step
+    /// starts with what it does, not because its kind indexes or keys anything: such an array (x86-64's
+    /// rowSteps::<Name>Steps, a frame's sequences, a trap site's body) is the steps of one row, in order. The
+    /// types are compared by name, so that a scope whose headers declare no machine namespace still compiles.
+    /// @param table The reflection of a discovered table.
+    /// @return Whether its rows are steps.
+    consteval bool isRowBody(std::meta::info table)
+    {
+        auto const row = std::meta::dealias(
+            std::meta::template_arguments_of(std::meta::remove_cvref(std::meta::type_of(table))).front());
+        if (!std::meta::has_identifier(row)
+            || (std::meta::identifier_of(row) != "Step" && std::meta::identifier_of(row) != "ExpansionStep"))
+            return false;
+        auto space = std::meta::parent_of(row);
+        for (auto const name: { std::string_view { "machine" }, std::string_view { "compiler" } })
+        {
+            if (!std::meta::is_namespace(space) || !std::meta::has_identifier(space)
+                || std::meta::identifier_of(space) != name)
+                return false;
+            space = std::meta::parent_of(space);
+        }
+        return std::meta::is_namespace(space) && std::meta::has_identifier(space)
+               && std::meta::identifier_of(space) == "isoline";
+    }
+
+    /// The enum-first tables under @p root but the row bodies (isRowBody()).
+    consteval std::vector<std::meta::info> enumTablesUnder(std::meta::info root)
+    {
+        auto tables = std::vector<std::meta::info> {};
+        for (auto const table: discoveredTables(root))
+            if (!isRowBody(table))
+                tables.push_back(table);
+        return tables;
+    }
+
+    /// The enum-first tables under the root, found once, but the row bodies.
+    constexpr auto Discovered = std::define_static_array(enumTablesUnder(DiscoveryRoot));
 
     /// The Last constants under the root, found once.
     constexpr auto DiscoveredLasts = std::define_static_array(discoveredLastConstants(DiscoveryRoot));

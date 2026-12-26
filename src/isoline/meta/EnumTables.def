@@ -27,7 +27,7 @@
 // Each ENUM and SIZED row restates the table's own C++23 check (rubric R8: spelled twice, accepted).
 // Where reflection is native, meta/reflection/EnumTablesCheck.cpp extends it: Last is the final
 // enumerator and the enumerators are dense from 0; every namespace-scope enum-first table of a header
-// is an ENUM or KEYED row, and every KEYED row (and ENUM row keyed by its first member) is such a
+// (but an array of machine::Step or ExpansionStep, a row's body: isRowBody()) is an ENUM or KEYED row, and every KEYED row (and ENUM row keyed by its first member) is such a
 // table; every Last constant is the Last of a row. SIZED and PREFIX tables have no row struct, so
 // discovery cannot find one whose row is missing, and that a KEYED table's relation holds is a review
 // question: reflection checks only that it is registered; a table under a testing namespace is never
@@ -302,6 +302,18 @@ ISOLINE_KEYED_TABLE(compiler::arm64::LoadFormTable, "one row per load a Load's i
 ISOLINE_KEYED_TABLE(compiler::arm64::StoreFormTable, "one row per store a Store names: a type repeats per width")
 ISOLINE_ENUM_TABLE(compiler::arm64::SelectionTable, compiler::arm64::LastSelectionRowId, compiler::arm64::SelectionRow::row)
 ISOLINE_LAST_ENUMERATOR(compiler::arm64::LastPattern, "Pattern indexes no table: a selection row names the pattern it asks of its operands")
+// isoline::compiler::arm64: lowering as data (#528). Arrays of machine::Step and machine::ExpansionStep are
+// row bodies, which EnumTablesCheck.cpp's discovery leaves out.
+ISOLINE_ENUM_TABLE(compiler::arm64::StepRowTable, compiler::arm64::StepRowId::Return, compiler::arm64::StepRow::row)
+ISOLINE_ENUM_TABLE(compiler::arm64::DerivationTable, compiler::arm64::Derivation::PollCallSite, compiler::arm64::DerivationRow::derivation)
+ISOLINE_KEYED_TABLE(compiler::arm64::FoldableShiftTable, "one row per shift a shifted-register operand folds, keyed by its Operation, a subset of Operation")
+ISOLINE_ENUM_TABLE(compiler::arm64::VectorLoadFormTable, compiler::intermediate::LastVectorLoad, compiler::arm64::VectorLoadForm::load)
+ISOLINE_ENUM_TABLE(compiler::arm64::ShuffleShapeTable, compiler::arm64::ShuffleShape::TableTwo, compiler::arm64::ShuffleShapeRow::shape)
+ISOLINE_KEYED_TABLE(compiler::arm64::InstructionMeaningTable, "one row per Mnemonic with a meaning (Meanings.def), a subset of Mnemonic")
+ISOLINE_KEYED_TABLE(compiler::arm64::ExpansionRowTable, "one row per pseudo-instruction whose body is steps (ExpansionRows.def), keyed by its Pseudo and variant, a subset of Pseudo")
+ISOLINE_ENUM_TABLE(compiler::arm64::ExclusiveLoopTable, compiler::arm64::ExclusiveLoop::NarrowCompare, compiler::arm64::ExclusiveLoopRow::loop)
+ISOLINE_KEYED_TABLE(compiler::arm64::HardeningTable, "one row per hardening sequence (FrameRows.def), keyed by its HardeningSite in site order: a site repeats under other facts")
+ISOLINE_ENUM_TABLE(compiler::arm64::FrameRowTable, compiler::machine::LastOperatingSystemAbi, compiler::machine::FrameRow::abi)
 
 // isoline::compiler
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFaultSiteLocationKind, "no public table is indexed by it: a FaultSiteLocation's kind is decoded by a switch; object/Structure.cpp's source-local CountdownRows is (below)")
@@ -434,6 +446,26 @@ ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPseudo, "its table is source-local
 ISOLINE_ENUM_TABLE(compiler::x86_64::BitwiseOperationTable, compiler::x86_64::LastBitwiseOperation, compiler::x86_64::BitwiseOperationRow::bitwise)
 ISOLINE_KEYED_TABLE(compiler::x86_64::VectorRotateTable, "one row per rotate fusion pattern, a subset of Pattern")
 ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPattern, "Pattern indexes no table: a selection row names the pattern it asks of its operands")
+ISOLINE_ENUM_TABLE(compiler::x86_64::StepProviderTable, compiler::x86_64::StepProvider::NarrowedOperand, compiler::x86_64::StepProviderRow::provider)
+ISOLINE_ENUM_TABLE(compiler::x86_64::IterationSourceTable, compiler::x86_64::IterationSource::ShuffleWords, compiler::x86_64::IterationSourceRow::source)
+ISOLINE_ENUM_TABLE(compiler::x86_64::ShuffleShapeTable, compiler::x86_64::ShuffleShape::Words, compiler::x86_64::ShuffleShapeRow::shape)
+ISOLINE_KEYED_TABLE(compiler::x86_64::ExpansionRowTable, "one row per pseudo-instruction whose body is steps (ExpansionRows.def), keyed by its Pseudo, a subset of Pseudo")
+ISOLINE_ENUM_TABLE(compiler::x86_64::HardeningTable, compiler::x86_64::HardeningSite::ResumePop, compiler::machine::HardeningRow<compiler::x86_64::HardeningSite>::site)
+ISOLINE_ENUM_TABLE(compiler::x86_64::FrameRowTable, compiler::machine::LastOperatingSystemAbi, compiler::machine::FrameRow::abi)
+ISOLINE_ENUM_TABLE(compiler::x86_64::RoutineStepTable, compiler::x86_64::RoutineKind::HostAdapter, compiler::x86_64::RoutineSteps::kind)
+ISOLINE_ENUM_TABLE(compiler::x86_64::RoutineTable, compiler::x86_64::RoutineKind::HostAdapter, compiler::machine::RoutineRow<compiler::x86_64::RoutineKind>::kind)
+
+// isoline::compiler::machine and intermediate: the forms of lowering as data (#528).
+ISOLINE_ENUM_TABLE(compiler::machine::StateFieldTable, compiler::machine::StateField::HostScratch, compiler::machine::StateFieldRow::field)
+ISOLINE_ENUM_TABLE(compiler::machine::SlotKinds, compiler::machine::Slot::None, compiler::machine::SlotKindRow::slot)
+ISOLINE_KEYED_TABLE(compiler::machine::FactImplications, "one row per fact that implies another, keyed by it: a fact that implies none has no row")
+ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFact, "Fact indexes no table: a Facts holds one bit per enumerator, within FactCapacity")
+ISOLINE_LAST_ENUMERATOR(compiler::machine::LastExpansionFact, "ExpansionFact indexes no table: it sizes ExpansionFacts, one bit per enumerator (ExpansionFactCount)")
+ISOLINE_LAST_ENUMERATOR(compiler::machine::LastSpreadRule, "SpreadRule indexes no table: isWellFormed() range-checks a spread's or a ForEach's rule against it")
+ISOLINE_LAST_ENUMERATOR(compiler::machine::LastContractRecord, "ContractRecord indexes no table: it sizes ContractRecords, one bit per enumerator")
+ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastContractEffect, "ContractEffect indexes no table: it sizes ContractEffects, one bit per enumerator")
+ISOLINE_KEYED_TABLE(compiler::intermediate::ExtremumChoices, "relaxed min and max's choices 1 to 3, at index choice - 1: its first member is the pick for a NaN, which neither indexes nor keys it")
+ISOLINE_KEYED_TABLE(compiler::intermediate::AtomicOperationMeaningTable, "one row per read-modify-write, in AtomicOperation order from Add: a subset of AtomicOperation")
 
 // isoline::execution
 ISOLINE_ENUM_TABLE(execution::RuntimeStubTable, compiler::LastRuntimeStub, execution::RuntimeStubRow::stub)
