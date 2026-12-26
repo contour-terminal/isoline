@@ -20363,3 +20363,134 @@ TEST_CASE("Arm64Steps.testCastEmitsTheOldCode")
     // without a branch: steps(TestCast), past MaxRowSteps' old 32 steps.
     checkStageSevenCases(castCases(), OldCastEmissions);
 }
+
+namespace
+{
+
+// clang-format off
+constexpr auto BranchOnRegisterWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (if (result i32) (local.get 0) (then (i32.const 5)) (else (i32.const 6))))))" };
+constexpr auto BranchOnBitWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (if (i32.and (local.get 0) (i32.const 8)) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnWrappedBitWat = std::string_view { R"((module
+    (func (param i64) (result i32)
+        (if (i32.wrap_i64 (i64.and (local.get 0) (i64.const 16))) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnClearBitWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (if (i32.eqz (i32.and (local.get 0) (i32.const 4))) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnHighBitWat = std::string_view { R"((module
+    (func (param i64) (result i32)
+        (if (i64.ne (i64.and (local.get 0) (i64.const 0x100000000)) (i64.const 0)) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnZeroWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (if (i32.eqz (local.get 0)) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnWideZeroWat = std::string_view { R"((module
+    (func (param i64) (result i32)
+        (if (i64.eqz (local.get 0)) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnNonZeroWat = std::string_view { R"((module
+    (func (param i64) (result i32)
+        (if (i64.ne (local.get 0) (i64.const 0)) (then (return (i32.const 1))))
+        (i32.const 0))))" };
+constexpr auto BranchOnComparisonWat = std::string_view { R"((module
+    (func (param i32 i32) (result i32)
+        (if (i32.lt_s (local.get 0) (local.get 1)) (then (return (i32.const 1))))
+        (if (i32.gt_u (local.get 0) (i32.const 10)) (then (return (i32.const 2))))
+        (i32.const 0))))" };
+constexpr auto BranchOnOrderingWat = std::string_view { R"((module
+    (func (param f64 f64 f32) (result i32)
+        (if (f64.lt (local.get 0) (local.get 1)) (then (return (i32.const 1))))
+        (if (f32.eq (local.get 2) (f32.const 1)) (then (return (i32.const 2))))
+        (i32.const 0))))" };
+constexpr auto TrapWat = std::string_view { R"((module
+    (func (param i32) (result i32) (if (local.get 0) (then unreachable)) (i32.const 1))))" };
+constexpr auto TrapInLoopWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (loop $l (if (i32.eq (local.get 0) (i32.const 7)) (then unreachable))
+            (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+        (local.get 0))))" };
+constexpr auto TrapIfTruncationWat = std::string_view { R"((module
+    (func (param f32) (result i32) (i32.trunc_f32_s (local.get 0)))))" };
+constexpr auto TrapIfSignatureWat = std::string_view { R"((module
+    (type $f (func (param i32) (result i32)))
+    (table $t 2 funcref)
+    (func (param i32) (result i32) (call_indirect $t (type $f) (local.get 0) (local.get 0)))))" };
+constexpr auto TrapIfDivisionWat = std::string_view { R"((module
+    (func (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1)))))" };
+// clang-format on
+
+/// Branches on a register, a bit, a zero test, a comparison and a float ordering, traps and trap_ifs, each
+/// under the Spectre guard (#541's L1).
+constexpr auto BranchTrapCases = std::to_array<StageSevenCase>({
+    { "branch on a register", SelectionRowId::Branch, BranchOnRegisterWat, GcSelection::Guarded },
+    { "branch on a bit", SelectionRowId::BranchBitTest, BranchOnBitWat, GcSelection::Guarded },
+    { "branch on a wrapped bit", SelectionRowId::BranchBitTest, BranchOnWrappedBitWat, GcSelection::Guarded },
+    { "branch on a clear bit", SelectionRowId::BranchBitTest, BranchOnClearBitWat, GcSelection::Guarded },
+    { "branch on a high bit", SelectionRowId::BranchBitTest, BranchOnHighBitWat, GcSelection::Guarded },
+    { "branch on zero", SelectionRowId::BranchZeroTest, BranchOnZeroWat, GcSelection::Guarded },
+    { "branch on a wide zero", SelectionRowId::BranchZeroTest, BranchOnWideZeroWat, GcSelection::Guarded },
+    { "branch on non-zero", SelectionRowId::BranchZeroTest, BranchOnNonZeroWat, GcSelection::Guarded },
+    { "branch on a comparison", SelectionRowId::BranchCompare, BranchOnComparisonWat, GcSelection::Guarded },
+    { "branch on an ordering",
+      SelectionRowId::BranchFloatCompare,
+      BranchOnOrderingWat,
+      GcSelection::Guarded },
+    { "trap", SelectionRowId::Trap, TrapWat, GcSelection::Guarded },
+    { "trap in a loop", SelectionRowId::Trap, TrapInLoopWat, GcSelection::Guarded },
+    { "trap_if of a truncation", SelectionRowId::TrapIf, TrapIfTruncationWat, GcSelection::Guarded },
+    { "trap_if of a signature", SelectionRowId::TrapIfCompare, TrapIfSignatureWat, GcSelection::Guarded },
+    { "trap_if of a division", SelectionRowId::TrapIf, TrapIfDivisionWat, GcSelection::Guarded },
+    { "trap_if compare of a truncation",
+      SelectionRowId::TrapIfCompare,
+      TrapIfTruncationWat,
+      GcSelection::Guarded },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldControlFamilyEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldBranchTrapEmissions: run on the tree
+    // before the branch and trap rows are converted (#541's L1), and committed as
+    // testing/OldBranchTrapEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& stageSeven: BranchTrapCases)
+    {
+        INFO(stageSeven.name);
+        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
+        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
+        out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
+namespace
+{
+
+/// What the old emitters of the branches and traps selected for BranchTrapCases, captured from the tree
+/// before their rows were converted (Arm64Steps.captureOldControlFamilyEmissions).
+constexpr auto OldBranchTrapEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldBranchTrapEmissions.inc>
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.controlFamiliesEmitTheOldCode")
+{
+    // A branch on a register (cbnz and b to its edges), on a bit (tbz or tbnz of the bit the selector folds,
+    // and b), on a zero test (cbz or cbnz at the tested register's width, and b), on a comparison or a float
+    // ordering (its flags, b.cond and b); a trap (no successors, Pseudo::Trap of its code) and a trap_if (its
+    // condition compared with #0, or a folded comparison's flags, then Pseudo::TrapIf), each steps (#541's
+    // L1).
+    checkStageSevenCases(BranchTrapCases, OldBranchTrapEmissions);
+}
