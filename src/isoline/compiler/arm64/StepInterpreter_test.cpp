@@ -13080,22 +13080,16 @@ TEST_CASE("Arm64Steps.immediateTransformsReadTheOperandsWidth")
 
 TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
 {
-    // A provider DerivationTable marks EmitsCode is the selector's (StepProviders::derived()), asked once by
-    // its step; the others are the interpreter's and emit nothing. Neither is told apart by its enumerator's
-    // place.
+    // Every provider DerivationTable holds is the interpreter's and emits nothing (#541's L9 made the last
+    // that emitted code steps): each names a register the selector passes, or creates one.
     namespace arm64 = isoline::compiler::arm64;
     using namespace arm64::stepRows;
     using machine::ProviderEffect;
-    /// Counts what it is asked, and answers each with one register.
+    /// Refuses what no provider asks.
     class CountingProviders final: public arm64::StepProviders
     {
       public:
         explicit CountingProviders(machine::VirtualRegister reg): _reg { reg } {}
-        [[nodiscard]] machine::VirtualRegister derived(arm64::Derivation derivation) override
-        {
-            asked.push_back(derivation);
-            return _reg;
-        }
         [[nodiscard]] machine::VirtualRegister callStub(isoline::compiler::RuntimeStub,
                                                         std::span<machine::VirtualRegister const>) override
         {
@@ -13106,13 +13100,13 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
         {
             FAIL("no provider writes the Entry pseudo-instruction");
         }
-        std::vector<arm64::Derivation> asked;
 
       private:
         machine::VirtualRegister _reg;
     };
     CHECK(arm64::effectOf(arm64::Derivation::SameAs) == ProviderEffect::EmitsNothing);
-    CHECK(arm64::effectOf(arm64::Derivation::TableView) == ProviderEffect::EmitsCode);
+    CHECK(std::ranges::none_of(arm64::DerivationTable,
+                               [](auto const& row) { return row.effect == ProviderEffect::EmitsCode; }));
     for (auto const& provider: arm64::DerivationTable)
     {
         INFO(provider.name);
@@ -13128,8 +13122,9 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
         auto providers = CountingProviders { writer.create(machine::RegisterClass::General) };
         auto const heap =
             arm64::HeapRegisters { .view = operand, .base = operand, .start = operand, .bound = operand };
-        auto const checked =
-            arm64::CheckedObject { .offset = operand, .relative = operand, .pointer = operand };
+        auto const checked = arm64::CheckedObject {
+            .offset = operand, .relative = operand, .pointer = operand, .length = operand
+        };
         auto const step = [&] {
             switch (provider.derivation)
             {
@@ -13159,11 +13154,10 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                                                            .guarded = guarded,
                                                            .providers = &providers,
                                                            .heap = &heap,
-                                                           .checked = &checked });
+                                                           .checked = &checked,
+                                                           .limit = operand,
+                                                           .widened = operand });
         CHECK(function.instructions(block).empty());
-        auto const isSelectors = provider.effect == ProviderEffect::EmitsCode;
-        CHECK(providers.asked
-              == (isSelectors ? std::vector { provider.derivation } : std::vector<arm64::Derivation> {}));
     }
 }
 
@@ -19907,6 +19901,168 @@ constexpr auto ArrayCopyCases = std::to_array<StageSevenCase>({
     { "copy of constants", SelectionRowId::CopyArrayInline, CopyConstantWat, GcSelection::Guarded },
 });
 
+/// A case of a row that derives a code-emitting provider (#541's L9): its module, the row it selects, and
+/// how.
+struct ProviderCase
+{
+    std::string_view family; ///< The provider whose test checks it.
+    std::string_view name;   ///< What it is, unique.
+    SelectionRowId row;      ///< The row it selects.
+    std::string_view wat;    ///< The module; its function 0 is selected.
+    GcSelection selection;   ///< The Spectre guard and the barrier.
+    /// Whether selection knows the memories' minimums: an index-clamped check needs them.
+    testing::MemoryMinimums minimums = testing::MemoryMinimums::Unknown;
+};
+
+/// The options of @p provider: its function 0 with its frame, garbage collection lowered.
+SelectionOptions optionsOf(ProviderCase const& provider)
+{
+    auto options = gcOptionsOf(0, provider.selection);
+    options.minimums = provider.minimums;
+    return options;
+}
+
+// clang-format off
+constexpr auto LoadTwiceWat = std::string_view { R"((module (memory 1)
+    (func (param i32) (result i32) (i32.add (i32.load (local.get 0)) (i32.load offset=4 (local.get 0))))))" };
+constexpr auto LoadOfSumWat = std::string_view { R"((module (memory 1)
+    (func (param i32 i32) (result i32)
+        (i32.add (i32.load offset=4 (i32.add (local.get 0) (local.get 1))) (i32.load (i32.add (local.get 0) (local.get 1)))))))" };
+constexpr auto LoadThriceWat = std::string_view { R"((module (memory 1)
+    (func (param i32 i32) (result i32)
+        (i32.add (i32.add (i32.load (local.get 0)) (i32.load (local.get 1))) (i32.load8_u (local.get 0))))))" };
+constexpr auto LoadSizesWat = std::string_view { R"((module (memory 1)
+    (func (param i32 i32) (result i64)
+        (i64.add (i64.load (local.get 0))
+            (i64.add (i64.extend_i32_u (i32.load (local.get 1))) (i64.load (local.get 1)))))))" };
+constexpr auto LoadAcrossBlocksWat = std::string_view { R"((module (memory 1)
+    (func (param i32) (result i32)
+        (if (local.get 0) (then (return (i32.load (local.get 0)))))
+        (i32.load offset=8 (local.get 0)))))" };
+constexpr auto TableTwiceWat = std::string_view { R"((module (table 2 funcref)
+    (func (param i32) (result i32)
+        (i32.add (ref.is_null (table.get 0 (local.get 0))) (ref.is_null (table.get 0 (local.get 0)))))))" };
+constexpr auto TableOneWat = std::string_view { R"((module (table 2 funcref) (table 3 funcref)
+    (func (param i32) (result i32) (ref.is_null (table.get 1 (local.get 0))))))" };
+constexpr auto TableSizesWat = std::string_view { R"((module (table 2 funcref) (table 3 funcref)
+    (func (result i32) (i32.add (table.size 0) (table.size 1)))))" };
+constexpr auto CallRefWat = std::string_view { R"((module (type $t (func (param i32) (result i32)))
+    (elem declare func 0)
+    (func (type $t) (call_ref $t (local.get 0) (ref.func 0)))))" };
+constexpr auto TableSetWat = std::string_view { R"((module (table 2 funcref) (elem declare func 0)
+    (func (param i32) (table.set 0 (local.get 0) (ref.func 0)))))" };
+constexpr auto ArrayTwiceWat = std::string_view { R"((module (type $a (array (mut i32)))
+    (func (param (ref $a) i32 i32) (result i32)
+        (i32.add (array.get $a (local.get 0) (local.get 1)) (array.get $a (local.get 0) (local.get 2))))))" };
+constexpr auto ArrayLengthAfterWat = std::string_view { R"((module (type $a (array (mut i32)))
+    (func (param (ref $a) i32) (result i32)
+        (i32.add (array.get $a (local.get 0) (local.get 1)) (array.len (local.get 0))))))" };
+constexpr auto ArrayLengthWat = std::string_view { R"((module (type $a (array (mut i64)))
+    (func (param (ref $a)) (result i32) (array.len (local.get 0)))))" };
+constexpr auto ArraysWat = std::string_view { R"((module (type $a (array (mut i8)))
+    (func (param (ref $a) (ref $a) i32) (result i32)
+        (i32.add (array.get_u $a (local.get 0) (local.get 2)) (array.get_s $a (local.get 1) (local.get 2))))))" };
+// clang-format on
+
+/// The rows that derive a code-emitting provider, each family named after its provider: its block's memo
+/// missed and hit, and each shape it emits.
+constexpr auto ProviderCases = std::to_array<ProviderCase>({
+    { "boundLess",
+      "bound less thrice",
+      SelectionRowId::CheckMemory,
+      LoadThriceWat,
+      GcSelection::Guarded,
+      testing::MemoryMinimums::Declared },
+    { "boundLess",
+      "bound less thrice unguarded",
+      SelectionRowId::CheckMemory,
+      LoadThriceWat,
+      GcSelection::Unguarded,
+      testing::MemoryMinimums::Declared },
+    { "boundLess",
+      "bound less of sizes",
+      SelectionRowId::CheckMemory,
+      LoadSizesWat,
+      GcSelection::Barrier,
+      testing::MemoryMinimums::Declared },
+    { "boundLess",
+      "bound less across blocks",
+      SelectionRowId::CheckMemory,
+      LoadAcrossBlocksWat,
+      GcSelection::Guarded,
+      testing::MemoryMinimums::Declared },
+    { "widenedIndex",
+      "widened index twice",
+      SelectionRowId::CheckMemory,
+      LoadTwiceWat,
+      GcSelection::Guarded },
+    { "widenedIndex",
+      "widened index twice clamped",
+      SelectionRowId::CheckMemory,
+      LoadTwiceWat,
+      GcSelection::Guarded,
+      testing::MemoryMinimums::Declared },
+    { "widenedIndex",
+      "widened index written",
+      SelectionRowId::CheckMemory,
+      LoadOfSumWat,
+      GcSelection::Guarded },
+    { "widenedIndex",
+      "widened index thrice",
+      SelectionRowId::CheckMemory,
+      LoadThriceWat,
+      GcSelection::Unguarded },
+    { "widenedIndex",
+      "widened index across blocks",
+      SelectionRowId::CheckMemory,
+      LoadAcrossBlocksWat,
+      GcSelection::Guarded },
+    { "tableView", "table view of table 0", SelectionRowId::CheckTable, TableTwiceWat, GcSelection::Guarded },
+    { "tableView", "table view of table 1", SelectionRowId::CheckTable, TableOneWat, GcSelection::Barrier },
+    { "tableView", "table sizes", SelectionRowId::TableSize, TableSizesWat, GcSelection::Guarded },
+    { "dispatchRows",
+      "dispatch rows of a call_ref",
+      SelectionRowId::CheckFunctionReference,
+      CallRefWat,
+      GcSelection::Guarded },
+    { "dispatchRows",
+      "dispatch rows of a call_ref unguarded",
+      SelectionRowId::CheckFunctionReference,
+      CallRefWat,
+      GcSelection::Unguarded },
+    { "dispatchRows",
+      "dispatch rows of a call_ref barrier",
+      SelectionRowId::CheckFunctionReference,
+      CallRefWat,
+      GcSelection::Barrier },
+    { "dispatchRows",
+      "dispatch rows of table.set",
+      SelectionRowId::StoreTableElement,
+      TableSetWat,
+      GcSelection::Guarded },
+    { "dispatchRows",
+      "dispatch rows of table.set unguarded",
+      SelectionRowId::StoreTableElement,
+      TableSetWat,
+      GcSelection::Unguarded },
+    { "checkedArray",
+      "checked array twice",
+      SelectionRowId::CheckArrayIndex,
+      ArrayTwiceWat,
+      GcSelection::Guarded },
+    { "checkedArray",
+      "checked array length after",
+      SelectionRowId::ArrayLength,
+      ArrayLengthAfterWat,
+      GcSelection::Guarded },
+    { "checkedArray",
+      "checked array length",
+      SelectionRowId::ArrayLength,
+      ArrayLengthWat,
+      GcSelection::Guarded },
+    { "checkedArray", "checked arrays", SelectionRowId::CheckArrayIndex, ArraysWat, GcSelection::Unguarded },
+});
+
 /// One case's function as the old emitters selected it: its name and labelledTextOf() of it.
 using StageSevenRecord = std::pair<std::string_view, std::string_view>;
 
@@ -19921,6 +20077,42 @@ constexpr auto OldControlEmissions = std::to_array<StageSevenRecord>({
 constexpr auto OldArrayCopyEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldArrayCopyEmissions.inc>
 });
+
+/// What the rows that derive a code-emitting provider selected for ProviderCases, captured from the tree
+/// before the providers were made steps (Arm64Steps.captureOldProviderEmissions).
+constexpr auto OldProviderEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldProviderEmissions.inc>
+});
+
+/// Whether StepProviders.def's providers named @p names emit code: none of them does once it is steps.
+bool providersEmitCode(std::initializer_list<std::string_view> names)
+{
+    return std::ranges::any_of(isoline::compiler::arm64::DerivationTable, [&](auto const& row) {
+        return std::ranges::contains(names, row.name)
+               && row.effect == isoline::compiler::machine::ProviderEffect::EmitsCode;
+    });
+}
+
+/// Checks every case of ProviderCases of @p family against its record in OldProviderEmissions, and that the
+/// providers @p providers emit no code: their emission is the rows' steps (#541's L9).
+void checkProviderFamily(std::string_view family, std::initializer_list<std::string_view> providers)
+{
+    auto checked = 0;
+    for (auto const& provider: ProviderCases)
+    {
+        if (provider.family != family)
+            continue;
+        INFO(provider.name);
+        auto const record = std::ranges::find(OldProviderEmissions, provider.name, &StageSevenRecord::first);
+        REQUIRE(record != OldProviderEmissions.end());
+        auto const selected = testing::selectOf(testing::bytesOf(provider.wat), optionsOf(provider));
+        CHECK(selected->statistics.hitsOf(provider.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record->second);
+        ++checked;
+    }
+    CHECK(checked > 0);
+    CHECK_FALSE(providersEmitCode(providers));
+}
 
 /// Whether a stage 7 case's row is steps yet.
 enum class RowConversion : uint8_t
@@ -19982,6 +20174,59 @@ TEST_CASE("Arm64Steps.captureOldStageSevenEmissions", "[.capture]")
                 << labelledTextOf(*selected->function) << ")text\" },\n";
         }
     }
+}
+
+TEST_CASE("Arm64Steps.captureOldProviderEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldProviderEmissions: run on the tree before
+    // the code-emitting providers are converted (#541's L9), and committed as
+    // testing/OldProviderEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& provider: ProviderCases)
+    {
+        INFO(provider.name);
+        auto const selected = testing::selectOf(testing::bytesOf(provider.wat), optionsOf(provider));
+        CHECK(selected->statistics.hitsOf(provider.row) >= 1);
+        out << "    { \"" << provider.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
+TEST_CASE("Arm64Steps.boundLessEmitsTheOldCode")
+{
+    // An index-clamped check's limit, bound - size (BoundLess): its bound's definition's, the block's, or a
+    // sub of its own.
+    checkProviderFamily("boundLess", { "BoundLess" });
+}
+
+TEST_CASE("Arm64Steps.widenedIndexEmitsTheOldCode")
+{
+    // A 32-bit check's index zero-extended (WidenedIndex): a W write's register, or the W move its block's
+    // checks of it share, made by the first.
+    checkProviderFamily("widenedIndex", { "WidenedIndex" });
+}
+
+TEST_CASE("Arm64Steps.tableViewEmitsTheOldCode")
+{
+    // A table's view (TableView): table 0's from the instance context, any other's through its tables.
+    checkProviderFamily("tableView", { "TableView" });
+}
+
+TEST_CASE("Arm64Steps.dispatchRowsEmitsTheOldCode")
+{
+    // The store's dispatch rows and, under the Spectre guard, their capacity (DispatchRows,
+    // DispatchCapacity), through the execution state.
+    checkProviderFamily("dispatchRows", { "DispatchRows", "DispatchCapacity" });
+}
+
+TEST_CASE("Arm64Steps.checkedArrayEmitsTheOldCode")
+{
+    // An array checked against its heap once per block, its length read (ArrayLength, ArrayRelative), and its
+    // heap's base and bound (HeapBase, HeapBound).
+    checkProviderFamily("checkedArray", { "ArrayLength", "ArrayRelative", "HeapBase", "HeapBound" });
 }
 
 TEST_CASE("Arm64Steps.jumpEmitsTheOldCode")

@@ -1512,7 +1512,11 @@ target or instruction form is a matter of rows.
 - **Derived operands** keep the memos the handwritten code kept: `ZeroExtended` (the block's zero-extending copy),
   `BoundLess`. Their providers are C++, so each target's `StepProviders.def` is a table of them, each marked
   `EmitsNothing` or `EmitsCode` (`machine::ProviderEffect`) with what it defines; the table, not an enumerator's
-  place, classifies a provider (arm64's interpreter asks the selector for those that emit code).
+  place, classifies a provider. Since #541's L9 none emits code: a provider names the register a memo keeps where
+  a fact says the block made it (`ZeroExtensionKnown`, `LimitKnown`, `ArrayChecked`, `WideningKnown`), and the
+  row's own steps make it where not, which the provider of Use operands, or the selector after the row, then keeps.
+  What would make a row name too many facts goes in a row the selector emits before it (`StepRowPreludes`:
+  x86-64's `ArrayCheck`, arm64's `ArrayCheck` and `MemoryCheckShares`), which makes the memo's value first.
 - **Bounded loops.** A `ForEach` step opens a body, closed by `EndForEach`, that runs once per iteration of a source
   the target names (x86-64's SSE2 shuffle: the eight words of the lane immediate), at most its bound. Each iteration
   has facts of its own (`IterationFacts`, which only a body may test), its index (`Slot::Iteration`) and immediates

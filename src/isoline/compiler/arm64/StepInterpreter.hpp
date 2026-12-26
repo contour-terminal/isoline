@@ -22,9 +22,8 @@
 namespace isoline::compiler::arm64
 {
 
-/// The registers a row's Derive steps take from the selector (the providers DerivationTable marks EmitsCode):
-/// what it keeps per function or block for the instruction whose row it emits, made by the call where it has
-/// not made them yet, so that a row reuses them as the handwritten code did.
+/// What a row's steps ask of the selector beyond the values it passes (StepInputs): a stub call and the
+/// function's Entry pseudo-instruction (#541's E16, E17).
 class StepProviders
 {
   public:
@@ -34,11 +33,6 @@ class StepProviders
     StepProviders(StepProviders&&) = delete;
     StepProviders& operator=(StepProviders&&) = delete;
     virtual ~StepProviders() = default;
-
-    /// The register @p derivation names for the instruction.
-    /// @param derivation One of the selector's derivations.
-    /// @return Its register.
-    [[nodiscard]] virtual machine::VirtualRegister derived(Derivation derivation) = 0;
 
     /// Calls runtime stub @p stub with @p words under the host convention, as the selector's callStubOf()
     /// does (a StubCall step, #541's E16).
@@ -91,9 +85,16 @@ struct StepInputs
     /// The GC heap of the heapBase its operand 0 is, which Derivation::HeapOf reads: none for a row that
     /// reads none, or an operand 0 that is no heapBase.
     HeapRegisters const* heap = nullptr;
-    /// The block's check of its object (the CheckedObject memo), which Derivation::CheckedObject reads: none
-    /// where the block has none (Fact::ObjectChecked).
+    /// The block's check of its object (the CheckedObject memo), which Derivation::CheckedObject, ArrayLength
+    /// and ArrayRelative read: none where the block has none (Fact::ObjectChecked, ArrayChecked).
     CheckedObject const* checked = nullptr;
+    /// An index-clamped memory check's limit, bound - size, which Derivation::BoundLess reads: its bound's
+    /// definition's or the block's (#541's L9); none for any other row.
+    std::optional<machine::VirtualRegister> limit = std::nullopt;
+    /// A 32-bit memory check's index zero-extended, which Derivation::WidenedIndex reads
+    /// (Fact::IndexWidened): a W write's register or the block's widening of it, which the MemoryCheckShares
+    /// row before makes where none is; none for another row.
+    std::optional<machine::VirtualRegister> widened = std::nullopt;
     /// The labels of its successors, in order, where its row names them (StepRow::namesEdges): what an edge,
     /// a list of them and their count read (#541's E14).
     std::span<machine::BlockId const> edges = {};

@@ -331,8 +331,8 @@ inline constexpr auto DerivationTable = std::to_array<DerivationRow>({
 static_assert(machine::isProviderTable(DerivationTable, &DerivationRow::derivation),
               "DerivationTable must hold one row per Derivation, at the index of its enumerator");
 
-/// @return What @p derivation does to the code: a provider that may emit code is the selector's
-///         (StepProviders::derived()), the others the interpreter's.
+/// @return What @p derivation does to the code: EmitsNothing for each, which the interpreter derives itself
+///         (#541's L9).
 [[nodiscard]] constexpr machine::ProviderEffect effectOf(Derivation derivation) noexcept
 {
     return DerivationTable[std::to_underlying(derivation)].effect;
@@ -641,7 +641,13 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::ReachGrows,
                                                        machine::Fact::ElementAccess,
                                                        machine::Fact::ReachEncodes,
-                                                       machine::Fact::TypeIsArray };
+                                                       machine::Fact::TypeIsArray,
+                                                       machine::Fact::TableIsZero,
+                                                       machine::Fact::LimitKnown,
+                                                       machine::Fact::WideningKnown,
+                                                       machine::Fact::ArrayChecked,
+                                                       machine::Fact::ArrayLengthRead,
+                                                       machine::Fact::ArrayReachGrows };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -1285,6 +1291,17 @@ struct StepRow
     }
 };
 
+/// The derivations that read the GC heap's registers or the block's check of an object (StepInputs::heap,
+/// checked), which the selector passes a row of one (SelectorInputs::Heap).
+inline constexpr auto HeapDerivations = std::to_array<uint16_t>({
+    std::to_underlying(Derivation::HeapOf),
+    std::to_underlying(Derivation::CheckedObject),
+    std::to_underlying(Derivation::HeapBase),
+    std::to_underlying(Derivation::HeapBound),
+    std::to_underlying(Derivation::ArrayLength),
+    std::to_underlying(Derivation::ArrayRelative),
+});
+
 /// The row @p name of @p steps.
 constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps) noexcept
 {
@@ -1293,9 +1310,7 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     for (auto const& [step]: steps)
     {
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
-        if (step.kind == machine::StepKind::Derive
-            && (step.derive == std::to_underlying(Derivation::HeapOf)
-                || step.derive == std::to_underlying(Derivation::CheckedObject)))
+        if (step.kind == machine::StepKind::Derive && std::ranges::contains(HeapDerivations, step.derive))
             row.inputs = SelectorInputs::Heap;
         // A Derive step reads its operand's value through its provider, not its register; SameAs reads its
         // register.
@@ -1452,27 +1467,92 @@ inline constexpr auto StepRowTable = [] {
                                });
 }
 
-/// The rows each part of the well-formedness check takes: it runs in eight parts, each within the build's
-/// constexpr budget (#528's split), since the ForEach checks and #541's facts and slot sets of 128 bits made
-/// each row's dearer.
-inline constexpr auto StepRowCheckPart = (StepRowTable.size() + 7) / 8;
+/// About the work stepRowsAreWellFormed() takes on @p row, in units of a step checked under one combination of
+/// facts: its steps under each combination of the facts it names (2^k of k facts), its steps' operands and
+/// loops checked once (about 40 units a step), and the row's own (about 100).
+[[nodiscard]] constexpr std::size_t checkWorkOf(StepRow const& row) noexcept
+{
+    auto facts = 0;
+    for (auto const word: row.named.bits())
+        facts += std::popcount(word);
+    return (std::size_t { row.count } * ((std::size_t { 1 } << facts) + 40U)) + 100U;
+}
 
-static_assert(stepRowsAreWellFormed(0 * StepRowCheckPart, 1 * StepRowCheckPart),
+/// The most work (checkWorkOf()) one part of the well-formedness check takes, within the build's constexpr
+/// budget: the dearest row (checkMemory's, eight facts over 29 steps, about 8'700) and the rows beside it fit
+/// one part, as eight equal parts did before #541's L9.
+inline constexpr auto StepRowCheckWork = std::size_t { 16384 };
+
+/// How many parts the well-formedness check runs in (StepRowCheckBounds).
+inline constexpr auto StepRowCheckParts = std::size_t { 16 };
+
+/// Where each part of the well-formedness check begins, the table's size after the last: StepRowTable cut
+/// into runs of rows of at most StepRowCheckWork together (a dearer row alone), so that a row's facts and
+/// steps, not its place, decide what a part holds (#528's split; #541's L9 put the table views' steps and
+/// facts beside checkMemory's).
+inline constexpr auto StepRowCheckBounds = [] {
+    auto bounds = std::array<std::size_t, StepRowCheckParts + 1> {};
+    auto part = std::size_t { 0 };
+    auto work = std::size_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, StepRowTable.size()))
+    {
+        auto const row = checkWorkOf(StepRowTable[index]);
+        if (work > 0 && work + row > StepRowCheckWork && part + 1 < StepRowCheckParts)
+        {
+            bounds[++part] = index;
+            work = 0;
+        }
+        work += row;
+    }
+    for (auto const rest: std::views::iota(part + 1, StepRowCheckParts + 1))
+        bounds[rest] = StepRowTable.size();
+    return bounds;
+}();
+
+static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, StepRowCheckParts),
+                                  [](std::size_t part) {
+                                      auto work = std::size_t { 0 };
+                                      for (auto const index: std::views::iota(StepRowCheckBounds[part],
+                                                                              StepRowCheckBounds[part + 1]))
+                                          work += checkWorkOf(StepRowTable[index]);
+                                      return work <= StepRowCheckWork
+                                             || StepRowCheckBounds[part + 1] - StepRowCheckBounds[part] == 1;
+                                  }),
+              "every part of the well-formedness check must stay within StepRowCheckWork (or hold one row): "
+              "raise StepRowCheckParts");
+
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[0], StepRowCheckBounds[1]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 1)");
-static_assert(stepRowsAreWellFormed(1 * StepRowCheckPart, 2 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[1], StepRowCheckBounds[2]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 2)");
-static_assert(stepRowsAreWellFormed(2 * StepRowCheckPart, 3 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[2], StepRowCheckBounds[3]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 3)");
-static_assert(stepRowsAreWellFormed(3 * StepRowCheckPart, 4 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[3], StepRowCheckBounds[4]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 4)");
-static_assert(stepRowsAreWellFormed(4 * StepRowCheckPart, 5 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[4], StepRowCheckBounds[5]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 5)");
-static_assert(stepRowsAreWellFormed(5 * StepRowCheckPart, 6 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[5], StepRowCheckBounds[6]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 6)");
-static_assert(stepRowsAreWellFormed(6 * StepRowCheckPart, 7 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[6], StepRowCheckBounds[7]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 7)");
-static_assert(stepRowsAreWellFormed(7 * StepRowCheckPart, 8 * StepRowCheckPart),
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[7], StepRowCheckBounds[8]),
               "every row of StepRows.def must be well formed under every combination of its facts (part 8)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[8], StepRowCheckBounds[9]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 9)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[9], StepRowCheckBounds[10]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 10)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[10], StepRowCheckBounds[11]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 11)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[11], StepRowCheckBounds[12]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 12)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[12], StepRowCheckBounds[13]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 13)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[13], StepRowCheckBounds[14]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 14)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[14], StepRowCheckBounds[15]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 15)");
+static_assert(stepRowsAreWellFormed(StepRowCheckBounds[15], StepRowCheckBounds[16]),
+              "every row of StepRows.def must be well formed under every combination of its facts (part 16)");
 static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, StepRowTable.size()),
                                   [](std::size_t index) {
                                       return std::to_underlying(StepRowTable[index].row) == index;

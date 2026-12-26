@@ -83,6 +83,18 @@ using isoline::runtime::TrapCode;
 /// Both Spectre modes.
 constexpr auto SpectreModes = std::to_array({ SpectreGuard::Enabled, SpectreGuard::Disabled });
 
+/// Where an evaluation (Evaluator.hpp, which takes a pinned register for 0) reads table 0's view from: its
+/// entry in the instance context, which CheckTable's row loads first (Fact::TableIsZero).
+constexpr auto TableViewAt =
+    uint64_t { isoline::compiler::layoutOf(isoline::compiler::InstanceContextField::Table0).offset };
+
+/// Where it reads the store's dispatch rows and their capacity from: their execution state's fields, which
+/// CheckFunctionReference's row loads first.
+constexpr auto DispatchRowsAt =
+    uint64_t { isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::DispatchRows).offset };
+constexpr auto DispatchCapacityAt =
+    uint64_t { isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::DispatchCapacity).offset };
+
 /// A scratch function one sequence is written into.
 struct Scratch
 {
@@ -92,18 +104,19 @@ struct Scratch
     arm64::Writer writer { function, block };
 };
 
-/// The selector's registers a row's Derive steps read (StepProviders), given by the test.
+/// The registers a row's Derive steps read that the selector passes (StepInputs), given by the test: a memory
+/// check's limit and widened index, the heap's base and bound, a checked array's length and relative offset.
 class GivenProviders final: public arm64::StepProviders
 {
   public:
     /// Gives @p derivation the register @p reg.
     void give(arm64::Derivation derivation, VirtualRegister reg) { _registers[derivation] = reg; }
 
-    [[nodiscard]] VirtualRegister derived(arm64::Derivation derivation) override
+    /// The register given @p derivation, if any.
+    [[nodiscard]] std::optional<VirtualRegister> given(arm64::Derivation derivation) const
     {
         auto const found = _registers.find(derivation);
-        REQUIRE(found != _registers.end());
-        return found->second;
+        return found == _registers.end() ? std::nullopt : std::optional { found->second };
     }
 
     [[nodiscard]] VirtualRegister callStub(isoline::compiler::RuntimeStub,
@@ -118,6 +131,11 @@ class GivenProviders final: public arm64::StepProviders
         FAIL("no memory row writes the Entry pseudo-instruction");
     }
 
+    /// The heap the given base and bound are of.
+    arm64::HeapRegisters heap {};
+    /// The block's check of an array the given length and relative offset are of.
+    arm64::CheckedObject checked {};
+
   private:
     std::map<arm64::Derivation, VirtualRegister> _registers;
 };
@@ -130,9 +148,20 @@ arm64::StepBindings emitRow(Scratch const& scratch,
                             isoline::compiler::machine::Facts facts,
                             std::span<std::optional<VirtualRegister> const> operands,
                             std::span<uint64_t const> immediates,
-                            arm64::StepProviders* providers = nullptr,
+                            GivenProviders* providers = nullptr,
                             Type resultType = Type::Pointer)
 {
+    auto* const given = providers;
+    auto const registerOf = [&](arm64::Derivation derivation) {
+        return given == nullptr ? std::nullopt : given->given(derivation);
+    };
+    if (given != nullptr)
+    {
+        given->heap.base = registerOf(arm64::Derivation::HeapBase).value_or(VirtualRegister {});
+        given->heap.bound = registerOf(arm64::Derivation::HeapBound).value_or(VirtualRegister {});
+        given->checked.relative = registerOf(arm64::Derivation::ArrayRelative).value_or(VirtualRegister {});
+        given->checked.length = registerOf(arm64::Derivation::ArrayLength);
+    }
     return arm64::emitSteps(scratch.writer,
                             arm64::stepRow(row).used(),
                             facts,
@@ -144,7 +173,11 @@ arm64::StepBindings emitRow(Scratch const& scratch,
                                                 .foldedCondition = std::nullopt,
                                                 .guarded = {},
                                                 .resultType = resultType,
-                                                .providers = providers });
+                                                .providers = providers,
+                                                .heap = given == nullptr ? nullptr : &given->heap,
+                                                .checked = given == nullptr ? nullptr : &given->checked,
+                                                .limit = registerOf(arm64::Derivation::BoundLess),
+                                                .widened = registerOf(arm64::Derivation::WidenedIndex) });
 }
 
 /// The register the row's steps bound the result to (emitRow()).
@@ -1504,14 +1537,12 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                     auto scratch = Scratch {};
                     auto const index =
                         scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                    // The CheckTable row's steps (StepRows.def), the table's view at View, its data and size
-                    // read from it.
+                    // The CheckTable row's steps (StepRows.def), table 0's view at View (read from the
+                    // instance context, the evaluator taking x27 for 0), its data and size read from it.
                     constexpr auto View = uint64_t { 0x1000'0000 };
-                    auto const view =
-                        scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
                     auto providers = GivenProviders {};
-                    providers.give(arm64::Derivation::TableView, view);
-                    auto facts = isoline::compiler::machine::Facts {};
+                    auto facts =
+                        isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::TableIsZero };
                     if (edge.indexType == Type::I64)
                         facts = facts.with(isoline::compiler::machine::Fact::Index64);
                     if (arm64::trapNamesASubject(code))
@@ -1527,14 +1558,13 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                         scratch, arm64::StepRowId::CheckTable, facts, operands, immediates, &providers));
                     auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
                         REQUIRE(bytes == 8);
+                        if (address == TableViewAt)
+                            return View;
                         REQUIRE((address == View || address == View + 8));
                         return address == View ? Data : edge.size;
                     };
                     auto const evaluation = evaluate(
-                        scratch.function,
-                        scratch.block,
-                        { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
-                        read);
+                        scratch.function, scratch.block, { { std::to_underlying(index), edge.index } }, read);
                     CHECK(evaluation.misunderstood == 0);
                     // What intermediate/Guards.hpp says checkTable computes.
                     auto const computed = isoline::compiler::intermediate::guardTableIndex(
@@ -1669,13 +1699,9 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
                         return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
                     };
                     auto const reference = general();
-                    auto const rows = general();
-                    auto const capacity = general();
-                    // The CheckFunctionReference row's steps (StepRows.def), the rows and the capacity the
-                    // selector's.
+                    // The CheckFunctionReference row's steps (StepRows.def), the rows and the capacity read
+                    // from the execution state (the evaluator taking x28 for 0).
                     auto providers = GivenProviders {};
-                    providers.give(arm64::Derivation::DispatchRows, rows);
-                    providers.give(arm64::Derivation::DispatchCapacity, capacity);
                     auto facts = isoline::compiler::machine::Facts {};
                     if (spectre == SpectreGuard::Enabled)
                         facts = facts.with(isoline::compiler::machine::Fact::SpectreGuard);
@@ -1690,11 +1716,14 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
                                                           operands,
                                                           immediates,
                                                           &providers));
-                    auto const evaluation = evaluate(scratch.function,
-                                                     scratch.block,
-                                                     { { std::to_underlying(reference), word },
-                                                       { std::to_underlying(rows), Rows },
-                                                       { std::to_underlying(capacity), edge.capacity } });
+                    auto const read = [&](uint64_t at, uint32_t bytes) -> uint64_t {
+                        if (at == DispatchRowsAt)
+                            return Rows;
+                        REQUIRE((at == DispatchCapacityAt && bytes == 4));
+                        return edge.capacity;
+                    };
+                    auto const evaluation = evaluate(
+                        scratch.function, scratch.block, { { std::to_underlying(reference), word } }, read);
                     CHECK(evaluation.misunderstood == 0);
                     CHECK_FALSE(evaluation.subject.has_value());
                     if (isNull)
@@ -2091,10 +2120,9 @@ void checkTableClampsWhereItsMeaningTraps()
             INFO("index " << edge.index << " size " << edge.size);
             auto scratch = Scratch {};
             auto const index = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-            auto const view = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
             auto providers = GivenProviders {};
-            providers.give(arm64::Derivation::TableView, view);
-            auto facts = isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::SpectreGuard };
+            auto facts = isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::SpectreGuard,
+                                                             isoline::compiler::machine::Fact::TableIsZero };
             if (edge.indexType == Type::I64)
                 facts = facts.with(isoline::compiler::machine::Fact::Index64);
             if (arm64::trapNamesASubject(code))
@@ -2104,13 +2132,12 @@ void checkTableClampsWhereItsMeaningTraps()
             auto const pointer = resultOf(
                 emitRow(scratch, arm64::StepRowId::CheckTable, facts, operands, immediates, &providers));
             auto const read = [&](uint64_t address, uint32_t /*bytes*/) -> uint64_t {
+                if (address == TableViewAt)
+                    return View;
                 return address == View ? Data : edge.size;
             };
-            auto const evaluation =
-                evaluate(scratch.function,
-                         scratch.block,
-                         { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
-                         read);
+            auto const evaluation = evaluate(
+                scratch.function, scratch.block, { { std::to_underlying(index), edge.index } }, read);
             CHECK(evaluation.misunderstood == 0);
             CHECK((evaluation.valueOf(pointer) == 0)
                   == isoline::compiler::intermediate::testing::tableGuardTraps(

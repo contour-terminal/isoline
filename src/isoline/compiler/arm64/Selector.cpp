@@ -81,6 +81,31 @@ namespace
         return type == Type::I32 ? OperandWidth::W32 : OperandWidth::X64;
     }
 
+    /// The step rows the selector emits before a step row, for the same instruction (#541's L9): each makes
+    /// what a Derive step of the row names where the block has not made it, the selector keeping it after
+    /// (keepBindings()).
+    struct StepRowPrelude
+    {
+        StepRowId row;     ///< The row.
+        StepRowId prelude; ///< The row before it.
+    };
+
+    /// Every step row that has a row before it: what a memory check shares with its block's others
+    /// (MemoryCheckShares), an array's check (ArrayCheck).
+    inline constexpr auto StepRowPreludes = std::to_array<StepRowPrelude>({
+        { .row = StepRowId::CheckMemory, .prelude = StepRowId::MemoryCheckShares },
+        { .row = StepRowId::CheckArrayIndex, .prelude = StepRowId::ArrayCheck },
+        { .row = StepRowId::ArrayLength, .prelude = StepRowId::ArrayCheck },
+    });
+
+    /// The rows the selector emits before @p row (StepRowPreludes); none for most.
+    [[nodiscard]] constexpr std::span<StepRowId const> preludesOf(StepRowId row) noexcept
+    {
+        auto const found = std::ranges::find(StepRowPreludes, row, &StepRowPrelude::row);
+        return found == StepRowPreludes.end() ? std::span<StepRowId const> {}
+                                              : std::span<StepRowId const> { &found->prelude, 1 };
+    }
+
     /// How the instruction chooses its stub row among the rows from the one its selection row names: by an
     /// index added to that row's StubRowId.
     enum class StubChoice : uint8_t
@@ -2499,24 +2524,6 @@ namespace
             return pointer;
         }
 
-        /// Entry @p entry of the array of pointers the instance context's @p field points at: a memory's or a
-        /// table's view, a global's cell.
-        [[nodiscard]] VirtualRegister pointerAt(InstanceContextField field, uint64_t entry)
-        {
-            return loadField(_writer, contextPointer(field), entry * sizeof(void*), sizeof(void*));
-        }
-
-        /// The view of table @p table: table 0's straight from the context (InstanceContextField::Table0),
-        /// any other's through the context's tables.
-        [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
-        {
-            if (table != 0)
-                return pointerAt(InstanceContextField::Tables, table);
-            auto const view = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Table0) });
-            return view;
-        }
-
         /// The bias of memory pointer @p pointer: the size of the checkMemory at the root of its guardAddress
         /// chain, 0 for an inBoundsAddress (Lowering.hpp: an access reaches its address by −bias).
         [[nodiscard]] uint64_t pointerBiasOf(ValueId pointer) const
@@ -2775,6 +2782,52 @@ namespace
         {
             return movedTypeOf(index) == Type::Ref ? machine::Facts { machine::Fact::ReferenceValue }
                                                    : machine::Facts {};
+        }
+
+        /// The table the instruction's immediate 0 names is table 0, whose view the instance context holds.
+        [[nodiscard]] machine::Facts tableFactsOf(uint32_t index) const
+        {
+            return immediatesOf(index)[0] == 0 ? machine::Facts { machine::Fact::TableIsZero }
+                                               : machine::Facts {};
+        }
+
+        /// The memory check's limit is made already (knownLimitOf()).
+        [[nodiscard]] machine::Facts limitFactsOf(uint32_t index) const
+        {
+            return knownLimitOf(index) ? machine::Facts { machine::Fact::LimitKnown } : machine::Facts {};
+        }
+
+        /// The memory check's 32-bit index is zero-extended in a register already (widenedOf()): a W write's,
+        /// or the widening an earlier check of its block made.
+        [[nodiscard]] machine::Facts wideningFactsOf(uint32_t index) const
+        {
+            auto const value = operandsOf(index)[0];
+            if (_function.typeOf(value) != Type::I32)
+                return {};
+            if (isZeroExtendedI32(value))
+                return machine::Facts { machine::Fact::WideningKnown };
+            if (!sharesItsWidening(index, memoryCheckShapeOf(index)))
+                return {};
+            auto const& widened = _widened[std::to_underlying(value)];
+            return widened && widened->first == _blockOf[index]
+                       ? machine::Facts { machine::Fact::WideningKnown }
+                       : machine::Facts {};
+        }
+
+        /// The block's check of the array of the instruction's operand 1, under the heapBase of its operand 0
+        /// (the CheckedObject memo): whether it made one, read the array's length with it, and reached past
+        /// the array's header.
+        [[nodiscard]] machine::Facts arrayCheckFactsOf(uint32_t index) const
+        {
+            auto const* const checked = checkedObjectOf(operandsOf(index)[0], operandsOf(index)[1]);
+            if (checked == nullptr)
+                return machine::Facts { machine::Fact::ArrayReachGrows };
+            auto facts = machine::Facts { machine::Fact::ArrayChecked };
+            if (checked->length)
+                facts = facts.with(machine::Fact::ArrayLengthRead);
+            if (checked->reach < garbagecollection::ArrayHeaderBytes)
+                facts = facts.with(machine::Fact::ArrayReachGrows);
+            return facts;
         }
 
         /// The entry the instruction's immediate 0 indexes, of an array the instance context points at, is
@@ -3049,6 +3102,16 @@ namespace
                   .holds = &FunctionSelection::fieldAccessFactsOf },
                 { .facts = machine::Facts { machine::Fact::TypeIsArray },
                   .holds = &FunctionSelection::typeSectionFactsOf },
+                { .facts = machine::Facts { machine::Fact::TableIsZero },
+                  .holds = &FunctionSelection::tableFactsOf },
+                { .facts = machine::Facts { machine::Fact::LimitKnown },
+                  .holds = &FunctionSelection::limitFactsOf },
+                { .facts = machine::Facts { machine::Fact::WideningKnown },
+                  .holds = &FunctionSelection::wideningFactsOf },
+                { .facts = machine::Facts { machine::Fact::ArrayChecked,
+                                            machine::Fact::ArrayLengthRead,
+                                            machine::Fact::ArrayReachGrows },
+                  .holds = &FunctionSelection::arrayCheckFactsOf },
             });
 
             static_assert(
@@ -3068,58 +3131,12 @@ namespace
             return facts;
         }
 
-        /// The register @p derivation names for the instruction at @p index (StepProviders): made here where
-        /// the selector has not made it yet.
-        [[nodiscard]] VirtualRegister derivedOf(Derivation derivation, uint32_t index)
-        {
-            switch (derivation)
-            {
-                case Derivation::TableView: return tableViewOf(immediatesOf(index)[0]);
-                case Derivation::DispatchRows: return dispatchRows();
-                case Derivation::DispatchCapacity: return dispatchCapacity();
-                case Derivation::HeapBase: return heapOf(operandsOf(index)[0]).base;
-                case Derivation::HeapBound: return heapOf(operandsOf(index)[0]).bound;
-                case Derivation::ArrayLength: {
-                    auto const length = checkedArray(operandsOf(index)[0], operandsOf(index)[1]).length;
-                    Require(length.has_value()); // checkedArray() loads it
-                    return *length;
-                }
-                case Derivation::ArrayRelative:
-                    return checkedArray(operandsOf(index)[0], operandsOf(index)[1]).relative;
-                case Derivation::BoundLess: {
-                    auto const limit = clampedFor(index, memoryCheckOf(index)).limit;
-                    Require(limit.has_value()); // Fact::IndexClamp: an index-clamped check
-                    return *limit;
-                }
-                case Derivation::WidenedIndex: {
-                    auto const widened = clampedOrWidenedFor(index, memoryCheckOf(index)).widenedIndex;
-                    Require(widened.has_value()); // Fact::IndexWidened
-                    return *widened;
-                }
-                case Derivation::GuardedIndex:
-                case Derivation::GuardedBase:
-                case Derivation::Reserved:
-                case Derivation::SameAs:
-                case Derivation::HeapOf:
-                case Derivation::CheckedObject: break;
-            }
-            Require(false); // the interpreter derives the others itself
-            return {};
-        }
-
-        /// The selector's registers for the instruction at an index, which its row's Derive steps read.
+        /// What the row of the instruction at an index asks of the selector: its stub calls and the Entry
+        /// pseudo-instruction.
         class InstructionProviders final: public StepProviders
         {
           public:
-            InstructionProviders(FunctionSelection& selection, uint32_t index) noexcept:
-                _selection { selection }, _index { index }
-            {
-            }
-
-            [[nodiscard]] VirtualRegister derived(Derivation derivation) override
-            {
-                return _selection.derivedOf(derivation, _index);
-            }
+            explicit InstructionProviders(FunctionSelection& selection) noexcept: _selection { selection } {}
 
             [[nodiscard]] VirtualRegister callStub(RuntimeStub stub,
                                                    std::span<VirtualRegister const> words) override
@@ -3134,7 +3151,6 @@ namespace
 
           private:
             FunctionSelection& _selection;
-            uint32_t _index;
         };
 
         /// @p steps, a Single row's (machine::StepRowShape), for the instruction at @p index of the selection
@@ -3194,12 +3210,14 @@ namespace
 
         /// @p steps, of the Steps row @p row of @p emitter, for the instruction at @p index
         /// (StepInterpreter.hpp): its operands' registers, in operand order, before the first step, and the
-        /// selection row's forms.
+        /// selection row's forms; @p moreRegisters the operands whose registers it makes beside its own (bit
+        /// k for operand k: a row before another, StepRowPreludes, makes that row's).
         /// @return What the steps defined.
         [[nodiscard]] StepBindings emitStepsOf(Emission const& emitter,
                                                StepRowId row,
                                                std::span<machine::Step const> steps,
-                                               uint32_t index)
+                                               uint32_t index,
+                                               uint8_t moreRegisters = 0)
         {
             auto const& named = stepRow(row);
             auto const operands = operandsOf(index);
@@ -3229,7 +3247,7 @@ namespace
                 // Nor a guard-page address, which has none: its base and index (OperandGuarded); nor a check
                 // whose address the row folds; nor a stored 0, which the zero register stores.
                 auto const isStoredZero = at == 1 && facts.contains(machine::Fact::StoredValueIsZero);
-                if ((named.operandRegisters & (1U << at)) != 0 && !isFoldedValue(operand)
+                if (((named.operandRegisters | moreRegisters) & (1U << at)) != 0 && !isFoldedValue(operand)
                     && !_indexed[std::to_underlying(operand)].has_value() && !isStoredZero
                     && !(at == 0 && addressFoldedCheckOf(index)))
                     registers[at] = registerOf(operand);
@@ -3281,10 +3299,13 @@ namespace
             if (named.inputs == SelectorInputs::Heap)
             {
                 heap = heapIfAny(operands[0]);
-                if (facts.contains(machine::Fact::ObjectChecked))
-                    checked = checkedObjectOf(checkedBaseOf(index), operands[1]);
+                checked = checkedObjectOf(checkedBaseOf(index), operands[1]);
             }
-            auto providers = InstructionProviders { *this, index };
+            // A memory check's limit and its index widened, of a check whose row names them (#541's L9).
+            auto const limit = facts.contains(machine::Fact::IndexClamp) ? knownLimitOf(index) : std::nullopt;
+            auto const widened =
+                facts.contains(machine::Fact::IndexWidened) ? widenedOf(index) : std::nullopt;
+            auto providers = InstructionProviders { *this };
             // A terminator's edges, where its row names them: made after its operands' registers and its
             // facts, as the C++ the rows replaced made them (#541's E14).
             auto const edges =
@@ -3310,6 +3331,8 @@ namespace
                                           .selected = selected,
                                           .heap = heap,
                                           .checked = checked,
+                                          .limit = limit,
+                                          .widened = widened,
                                           .edges = edges });
         }
 
@@ -3362,6 +3385,45 @@ namespace
                                                    .length = std::nullopt } });
                     return;
                 }
+                case StepRowId::MemoryCheckShares: {
+                    // What the row made where the block had none: the limit as the block's of its bound and
+                    // size, the widening as the one its block's checks of the index share.
+                    if (auto const& limit = bindings.registers[std::to_underlying(machine::Slot::General0)])
+                        _boundLess[std::to_underlying(operandsOf(index)[2])] = BoundLess {
+                            .block = _blockOf[index], .size = immediatesOf(index)[2], .reg = *limit
+                        };
+                    if (auto const& widened = bindings.registers[std::to_underlying(machine::Slot::General1)])
+                        _widened[std::to_underlying(operandsOf(index)[0])] =
+                            std::pair { _blockOf[index], *widened };
+                    return;
+                }
+                case StepRowId::ArrayCheck: {
+                    // The array's check the row made, its length read, where the block had read none: a check
+                    // of its first bytes extended to its header, or the block's first.
+                    auto const operands = operandsOf(index);
+                    auto const found =
+                        std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+                            return access.base == operands[0] && access.object == operands[1];
+                        });
+                    if (found != _checkedAccesses.end())
+                    {
+                        if (found->checked.length)
+                            return;
+                        found->checked.reach =
+                            std::max(found->checked.reach, uint64_t { garbagecollection::ArrayHeaderBytes });
+                        found->checked.length = registerAt(machine::Slot::General8);
+                        return;
+                    }
+                    _checkedAccesses.push_back(CheckedAccess {
+                        .base = operands[0],
+                        .object = operands[1],
+                        .checked = CheckedObject { .offset = registerAt(machine::Slot::General4),
+                                                   .relative = registerAt(machine::Slot::General5),
+                                                   .reach = garbagecollection::ArrayHeaderBytes,
+                                                   .pointer = registerAt(machine::Slot::General7),
+                                                   .length = registerAt(machine::Slot::General8) } });
+                    return;
+                }
                 default: return;
             }
         }
@@ -3371,6 +3433,17 @@ namespace
         void emitStepRow(Emission const& emitter, uint32_t index)
         {
             auto const row = chosenStepRow(emitter, index);
+            // A row before it makes the registers of the row's operands too, in their order, as the row
+            // would.
+            for (auto const prelude: preludesOf(row))
+                keepBindings(prelude,
+                             index,
+                             emitStepsOf(emitter,
+                                         prelude,
+                                         stepRow(prelude).used(),
+                                         index,
+                                         static_cast<uint8_t>(stepRow(row).operandRegisters
+                                                              & ((1U << FoldedConstantBase) - 1U))));
             auto const bindings = emitStepsOf(emitter, row, stepRow(row).used(), index);
             keepBindings(row, index, bindings);
             if (bindings.address.has_value())
@@ -3755,47 +3828,40 @@ namespace
             return VirtualRegister { made };
         }
 
-        /// @p check with its clamp, and for an index-clamped one its limit: bound − size, made once per
-        /// block, bound and size (a `sub` immediate: a check's size is at most MaximumCheckSpan) and shared
-        /// by every check of them in the block.
-        [[nodiscard]] MemoryCheck clampedFor(uint32_t index, MemoryCheck check)
+        /// The limit of the index-clamped memory check at @p index, bound − size (Derivation::BoundLess): the
+        /// one its bound's definition made (makeBoundsLess()), or the block's of the same bound and size,
+        /// which the MemoryCheckShares row makes where neither did (keepBindings()); none for another check,
+        /// or before.
+        [[nodiscard]] std::optional<VirtualRegister> knownLimitOf(uint32_t index) const
         {
-            check.clamp = clampOf(index);
             if (!isIndexClamped(index))
-                return check;
-            if (auto const made = boundLessMade(index, check.size))
-            {
-                check.limit = made;
-                return check;
-            }
-            auto& limit = _boundLess[std::to_underlying(operandsOf(index)[2])];
-            if (!limit || limit->block != _blockOf[index] || limit->size != check.size)
-            {
-                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(check.size));
-                Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs);
-                auto const reg = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::SubImmediateX,
-                             { _writer.def(reg),
-                               _writer.use(check.bound),
-                               immediate(encoded->immediate12),
-                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-                limit = BoundLess { .block = _blockOf[index], .size = check.size, .reg = reg };
-            }
-            check.limit = limit->reg;
-            return check;
+                return std::nullopt;
+            auto const size = immediatesOf(index)[2];
+            if (auto const made = boundLessMade(index, size))
+                return made;
+            auto const& limit = _boundLess[std::to_underlying(operandsOf(index)[2])];
+            if (limit && limit->block == _blockOf[index] && limit->size == size)
+                return limit->reg;
+            return std::nullopt;
         }
 
-        /// @p check as the CheckMemory row's 32-bit forms take it: index-clamped with its limit
-        /// (clampedFor()), and its index the register a W write defined, or else widened where its checks
-        /// share it (widenedFor()).
-        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck check)
+        /// The 32-bit index of the memory check at @p index zero-extended (Derivation::WidenedIndex): the
+        /// register a W instruction of its own wrote, which no W move is made of; or, where its block's
+        /// checks of it share their widening (sharesItsWidening()), the one an earlier check made
+        /// (keepBindings()); none else.
+        [[nodiscard]] std::optional<VirtualRegister> widenedOf(uint32_t index)
         {
-            // An index a W instruction of its own wrote is zero-extended already: its register is its
-            // widening, and no W move is made of it.
-            if (isZeroExtendedI32(operandsOf(index)[0]))
-                check.widenedIndex = registerOf(operandsOf(index)[0]);
-            auto const clamped = clampedFor(index, check);
-            return clamped.widenedIndex ? clamped : widenedFor(index, clamped);
+            auto const value = operandsOf(index)[0];
+            if (_function.typeOf(value) != Type::I32)
+                return std::nullopt;
+            if (isZeroExtendedI32(value))
+                return registerOf(value);
+            if (!sharesItsWidening(index, memoryCheckShapeOf(index)))
+                return std::nullopt;
+            auto const& widened = _widened[std::to_underlying(value)];
+            if (widened && widened->first == _blockOf[index])
+                return widened->second;
+            return std::nullopt;
         }
 
         /// Whether the 32-bit memory check at @p index, @p check, reads its index widened (index-clamped, or
@@ -3826,18 +3892,6 @@ namespace
             };
         }
 
-        /// The checkMemory or checkMemoryContained at @p index (memoryCheckShapeOf()), with its index, base
-        /// and bound.
-        [[nodiscard]] MemoryCheck memoryCheckOf(uint32_t index)
-        {
-            auto const operands = operandsOf(index);
-            auto check = memoryCheckShapeOf(index);
-            check.index = registerOf(operands[0]);
-            check.base = registerOf(operands[1]);
-            check.bound = registerOf(operands[2]);
-            return check;
-        }
-
         /// The facts of the memory check at @p index (memoryCheckFactsOf()): its form, and whether its 32-bit
         /// index is widened already, a W write's or shared by its block's checks of it.
         [[nodiscard]] machine::Facts memoryCheckFactsAt(uint32_t index) const noexcept
@@ -3848,27 +3902,6 @@ namespace
             auto const widened =
                 type == Type::I32 && (isZeroExtendedI32(value) || sharesItsWidening(index, check));
             return memoryCheckFactsOf(check, type, widened ? IndexWidening::Widened : IndexWidening::None);
-        }
-
-        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
-        /// where its index is that of another check and the check reads it widened (index-clamped, or an end
-        /// that is an add of it: takesAWidenedIndex()), the index zero-extended once in its block (a W move),
-        /// each check of it there reading that.
-        [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
-        {
-            auto const value = operandsOf(index)[0];
-            if (!sharesItsWidening(index, check))
-                return check;
-            auto& widened = _widened[std::to_underlying(value)];
-            if (!widened || widened->first != _blockOf[index])
-            {
-                auto const low = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::OrrW,
-                             { _writer.def(low), zeroRegister(machine::OperandRole::Use), use(value) });
-                widened = std::pair { _blockOf[index], low };
-            }
-            check.widenedIndex = widened->second;
-            return check;
         }
 
         intermediate::Function const& _function;

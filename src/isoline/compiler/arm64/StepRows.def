@@ -484,14 +484,24 @@ ISOLINE_ARM64_STEP_ROW(LoadTableRow,
     trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1) }),
     bind({ def(Result), use(General0) }))
 
+// A table's view (immediate 0, #541's L9): table 0's from the instance context (TableIsZero), any other's entry of
+// the context's tables, a scaled ldr where it reaches the entry (ContextEntryInScaledReach), else the entry's offset
+// made first and a register-offset ldr, its register made before that offset's (loadField()).
+#define ISOLINE_ARM64_TABLE_VIEW \
+    instruction(LdrX, { def(General0), contextAt(InstanceContextField::Table0) }).when(TableIsZero), \
+    instruction(LdrX, { def(General6), contextAt(InstanceContextField::Tables) }).unless(TableIsZero), \
+    instruction(LdrX, { def(General0), memoryAt(General6, 0, ImmediateTransform::TimesPointer) }).when(ContextEntryInScaledReach).unless(TableIsZero), \
+    reserve(General0).unless(TableIsZero, ContextEntryInScaledReach), \
+    pseudo(Pseudo::MoveConstant, { def(General7), immediateOf(0, ImmediateTransform::TimesPointer), imm(X64) }).unless(TableIsZero, ContextEntryInScaledReach), \
+    instruction(LdrXRegister, { def(General0), indexedAt(General6, General7) }).unless(TableIsZero, ContextEntryInScaledReach)
+
 // checkTable: the index (operand 0) below the table's size, else the trap the instruction carries (immediate 1),
 // naming the index where its code has a subject (TrapNamesSubject); then the slot's pointer, data + (index << 4).
-// The table's view (immediate 0, the selector's: Derivation::TableView) holds its data and size, adjacent words,
-// read by one ldp. An i32 index is its low word, zero-extended by a W move unless its high half is known 0; an i64
+// The table's view (ISOLINE_ARM64_TABLE_VIEW) holds its data and size, adjacent words, read by one ldp. An i32 index is its low word, zero-extended by a W move unless its high half is known 0; an i64
 // is read whole. Under SpectreGuard::Enabled the pointer is 0 past the size (csel lo, the trap's hs inverted),
 // then csdb under SpeculationBarrier.
 ISOLINE_ARM64_STEP_ROW(CheckTable,
-    derive(Derivation::TableView, { def(General0) }),
+    ISOLINE_ARM64_TABLE_VIEW,
     instruction(LdpX, { def(General1), def(General2), memoryAtOffset(General0, TableViewData) }),
     instruction(OrrW, { def(General3), use(Zero), use(Operand0) }).unless(HighHalfZero, Index64),
     derive(Derivation::SameAs, { def(General3), valueOf(Operand0) }).when(HighHalfZero),
@@ -510,10 +520,10 @@ ISOLINE_ARM64_STEP_ROW(CheckTable,
 // (ReferenceTestedNonNull); then the row of its address (word >> 32, ubfm) among the store's dispatch rows, four words
 // each (a shifted add). Under SpectreGuard::Enabled the row is 0 where the address is at or past the rows'
 // capacity, which only a misspeculated path forms (cmp, csel lo), then csdb under SpeculationBarrier. The rows,
-// and the capacity where it is compared, are the selector's (Derivation::DispatchRows, DispatchCapacity).
+// and the capacity where it is compared, are loaded first, through the execution state (#541's L9).
 ISOLINE_ARM64_STEP_ROW(CheckFunctionReference,
-    derive(Derivation::DispatchRows, { def(General0) }),
-    derive(Derivation::DispatchCapacity, { def(General1) }).when(SpectreGuard),
+    instruction(LdrX, { def(General0), stateAt(ExecutionStateField::DispatchRows) }),
+    instruction(LdrW, { def(General1), stateAt(ExecutionStateField::DispatchCapacity) }).when(SpectreGuard),
     instruction(AndsImmediateX, { def(Zero), use(Operand0), imm(RefKindMask) }).unless(ReferenceTestedNonNull),
     trap(Pseudo::TrapIf, { cond(Equal), trapCodeOf(0) }).unless(ReferenceTestedNonNull),
     instruction(UbfmX, { def(General2), use(Operand0), imm(RefAddressShift), imm(63) }),
@@ -529,12 +539,14 @@ ISOLINE_ARM64_STEP_ROW(CheckFunctionReference,
 // - A 64-bit memory's (Index64): the end index + (offset + size, synthesized) by adds, a carry folded into all
 //   ones (csinv of xzr on lo), so that the one compare, trap and clamp below cover the overflow too.
 // - A 32-bit memory's index-clamped check (IndexClamp: offset 0, the size within the declared minimum): the
-//   index, zero-extended, compared with the limit, bound − size (Derivation::BoundLess), the trap on lo, and the
+//   index, zero-extended, compared with the limit, bound − size (Derivation::BoundLess: the MemoryCheckShares row
+//   before it makes it where the block has none), the trap on lo, and the
 //   pointer base + index formed beside the compare; under SpectreGuard::Enabled clamped to the base (csel hs),
 //   which reads the memory's first size bytes, then csdb under SpeculationBarrier. The pointer's bias is 0.
 // - Else a 32-bit index is its low word, zero-extended: the end one W add of the end where the index's bound keeps
 //   the sum below 2^32 (EndIsAWordAdd), else an X add of the index zero-extended (Derivation::WidenedIndex where
-//   it is already, IndexWidened, else a W move of its own) and the end, an add immediate where it encodes
+//   it is already or its block's checks share it, IndexWidened, which the MemoryCheckShares row before it makes
+//   where none has, else a W move of its own) and the end, an add immediate where it encodes
 //   (SpanEncodes), else from a constant's register, made after the end's.
 // Then, but for the index-clamped form, cmp of the end and the bound, the trap on hi, and where the address is
 // formed (not AddressFolded: a register-offset access reads base and index) the pointer base + end, under
@@ -576,7 +588,8 @@ ISOLINE_ARM64_STEP_ROW(CheckMemory,
 // SpeculationBarrier, else a W move; the element's end, relative + (index << shift) + header + bytes (immediate 0,
 // the element's bytes), against the heap's bound too, HeapCorrupted past it (a length no valid heap holds reaches
 // no byte past it); the result the element's address, base + (index << shift). The heap's registers and the
-// array's are the block's (the selector's: Derivation::HeapBase, HeapBound, ArrayLength, ArrayRelative).
+// array's are the block's (Derivation::HeapBase, HeapBound, ArrayLength, ArrayRelative), the ArrayCheck row before
+// it checking the array where the block has not.
 ISOLINE_ARM64_STEP_ROW(CheckArrayIndex,
     derive(Derivation::HeapBase, { def(General0) }),
     derive(Derivation::HeapBound, { def(General1) }),
@@ -1375,8 +1388,8 @@ ISOLINE_ARM64_STEP_ROW(LoadTableElement,
 // the barrier), kept only for a function's kind (uxtb, cmp #Func, csel eq: a select of the zero register, which
 // takes the barrier where the guard is on), stored into the slot's row word.
 ISOLINE_ARM64_STEP_ROW(StoreTableElement,
-    derive(Derivation::DispatchRows, { def(General0) }),
-    derive(Derivation::DispatchCapacity, { def(General1) }).when(SpectreGuard),
+    instruction(LdrX, { def(General0), stateAt(ExecutionStateField::DispatchRows) }),
+    instruction(LdrW, { def(General1), stateAt(ExecutionStateField::DispatchCapacity) }).when(SpectreGuard),
     instruction(SturX, { use(Operand1), memoryAt(Operand0, 1) }),
     instruction(UbfmX, { def(General2), use(Operand1), imm(RefAddressShift), imm(63) }),
     instruction(AddShiftedX, { def(General3), use(General0), use(General2), imm(0), imm(DispatchRowShift) }),
@@ -1428,9 +1441,9 @@ ISOLINE_ARM64_STEP_ROW(SharedMemorySize,
     instruction(AddImmediateX, { def(General3), use(General1), imm(MemoryViewBytes), imm(0) }),
     instruction(LdarX, { def(Result), memoryAtOffset(General3, 0) }))
 
-// table.size [table]: the table's view (Derivation::TableView), its size word.
+// table.size [table]: the table's view (ISOLINE_ARM64_TABLE_VIEW), its size word.
 ISOLINE_ARM64_STEP_ROW(TableSize,
-    derive(Derivation::TableView, { def(General0) }),
+    ISOLINE_ARM64_TABLE_VIEW,
     instruction(LdrX, { def(General1), memoryAtOffset(General0, TableViewSize) }),
     bind({ def(Result), use(General1) }))
 
@@ -1577,7 +1590,7 @@ ISOLINE_ARM64_STEP_ROW(StoreField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIEL
 #undef ISOLINE_ARM64_FIELD_ACCESS
 
 // array.len: the array checked against its heap and its length read, as the block's check left them
-// (Derivation::ArrayLength).
+// (Derivation::ArrayLength), the ArrayCheck row before it checking the array where the block has not.
 ISOLINE_ARM64_STEP_ROW(ArrayLength,
     derive(Derivation::ArrayLength, { def(General0) }),
     bind({ def(Result), use(General0) }))
@@ -1676,3 +1689,36 @@ ISOLINE_ARM64_STEP_ROW(Switch,
 
 // The FunctionEntry poll, which the prologue runs: its Entry pseudo-instruction's operand 0 set to 1 (E17).
 ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)), noResult())
+
+// The rows the selector emits before another row of the same instruction (#541's L9, the selector's
+// StepRowPreludes), each making what a Derive step of that row then names:
+// - MemoryCheckShares, before checkMemory's: what a check shares with its block's other checks, each the first
+//   thing its row would make, where none is made: an index-clamped check's limit, bound − size, a sub immediate
+//   of the size from the bound, where neither the bound's definition nor the block's check of the same bound and
+//   size made it (LimitKnown); then its 32-bit index zero-extended, which the block's checks of it share
+//   (IndexWidened), a W move, where neither a W write nor an earlier check made it (WideningKnown). The selector
+//   keeps both as the block's (keepBindings()).
+// - ArrayCheck, before checkArrayIndex's and array.len's: the array (operand 1) checked against its heap once per
+//   block. Nothing where the block read its length (ArrayLengthRead, the CheckedObject memo); else its offset, its
+//   half-relative offset and its pointer the block's where it checked the array (ArrayChecked), otherwise the
+//   offset (lsr #32, ubfm), the half-relative offset (less the active half's start) and, after the reach, the
+//   pointer base + uxtw(offset); its header's reach against the heap's bound where no check reaches past it
+//   (ArrayReachGrows: HeapCorrupted past it, D12); then its length, ldr w of the pointer; the selector keeps it as
+//   the block's check (keepBindings()).
+ISOLINE_ARM64_STEP_ROW(MemoryCheckShares,
+    instruction(SubImmediateX, { def(General0), use(Operand2), immediateOf(2, ImmediateTransform::ArithmeticImmediate12), immediateOf(2, ImmediateTransform::ArithmeticImmediateShift) }).when(IndexClamp).unless(LimitKnown),
+    instruction(OrrW, { def(General1), use(Zero), use(Operand0) }).when(IndexWidened).unless(WideningKnown),
+    noResult())
+ISOLINE_ARM64_STEP_ROW(ArrayCheck,
+    derive(Derivation::HeapOf, { def(General0), def(General1), def(General2), def(General3) }).unless(ArrayLengthRead),
+    derive(Derivation::CheckedObject, { def(General4), def(General5), def(General7) }).when(ArrayChecked).unless(ArrayLengthRead),
+    instruction(UbfmX, { def(General4), use(Operand1), imm(RefAddressShift), imm(63) }).unless(ArrayChecked),
+    instruction(SubW, { def(General5), use(General4), use(General2) }).unless(ArrayChecked),
+    instruction(AddImmediateX, { def(General6), use(General5), imm(garbagecollection::ArrayHeaderBytes), imm(0) }).when(ArrayReachGrows).unless(ArrayLengthRead),
+    instruction(SubsX, { def(Zero), use(General6), use(General3) }).when(ArrayReachGrows).unless(ArrayLengthRead),
+    trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }).when(ArrayReachGrows).unless(ArrayLengthRead),
+    instruction(AddExtendedX, { def(General7), use(General1), use(General4), imm(UnsignedExtendWord) }).unless(ArrayChecked),
+    instruction(LdrW, { def(General8), memoryAtOffset(General7, static_cast<int32_t>(garbagecollection::ArrayLengthOffset)) }).unless(ArrayLengthRead),
+    noResult())
+
+#undef ISOLINE_ARM64_TABLE_VIEW

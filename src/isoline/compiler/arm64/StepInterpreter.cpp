@@ -375,18 +375,17 @@ namespace
         }
 
         /// A Derive step: its first operand's slot given the register its provider names, which already holds
-        /// it, nothing emitted and nothing created; a Reserved slot's register, created and nothing emitted;
-        /// or the selector's register (StepProviders), which it may make here.
+        /// it, nothing emitted and nothing created; or a Reserved slot's register, created and nothing
+        /// emitted.
         void derive(Step const& step)
         {
             auto const derivation = static_cast<Derivation>(step.derive);
-            if (effectOf(derivation) == machine::ProviderEffect::EmitsCode)
+            // Every provider is the interpreter's: each names a register the selector passes (#541's L9).
+            Require(effectOf(derivation) == machine::ProviderEffect::EmitsNothing);
+            if (auto const reg = passedRegisterOf(derivation))
             {
-                // The selector's register, which it may make here.
-                Require(step.count == 1 && step.operands[0].role == Role::Def
-                        && _inputs.providers != nullptr);
-                _bindings.registers[std::to_underlying(step.operands[0].slot)] =
-                    _inputs.providers->derived(derivation);
+                Require(step.count == 1 && step.operands[0].role == Role::Def);
+                _bindings.registers[std::to_underlying(step.operands[0].slot)] = *reg;
                 return;
             }
             if (derivation == Derivation::SameAs)
@@ -439,6 +438,35 @@ namespace
             _bindings.registers[std::to_underlying(step.operands[0].slot)] =
                 derivation == Derivation::GuardedBase ? _inputs.guarded[operand]->base
                                                       : _inputs.guarded[operand]->index;
+        }
+
+        /// The register a derivation of one Def names among those the selector passes (StepInputs): the
+        /// heap's base and bound, a checked array's length and half-relative offset, a memory check's limit
+        /// and its widened index; none for the derivations of other operands.
+        [[nodiscard]] std::optional<machine::VirtualRegister> passedRegisterOf(Derivation derivation) const
+        {
+            switch (derivation)
+            {
+                case Derivation::HeapBase:
+                case Derivation::HeapBound:
+                    Require(_inputs.heap != nullptr);
+                    return derivation == Derivation::HeapBase ? _inputs.heap->base : _inputs.heap->bound;
+                case Derivation::ArrayLength:
+                    Require(_inputs.checked != nullptr && _inputs.checked->length.has_value());
+                    return _inputs.checked->length;
+                case Derivation::ArrayRelative:
+                    Require(_inputs.checked != nullptr);
+                    return _inputs.checked->relative;
+                case Derivation::BoundLess: Require(_inputs.limit.has_value()); return _inputs.limit;
+                case Derivation::WidenedIndex: Require(_inputs.widened.has_value()); return _inputs.widened;
+                case Derivation::GuardedIndex:
+                case Derivation::Reserved:
+                case Derivation::SameAs:
+                case Derivation::GuardedBase:
+                case Derivation::HeapOf:
+                case Derivation::CheckedObject: break;
+            }
+            return std::nullopt;
         }
 
         /// A Bind step: the result as the guarded address of its base, its index and its offset, or the

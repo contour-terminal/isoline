@@ -148,15 +148,6 @@ x86_64:TrapIf
 x86_64:TrapIfCompare
 
 [provider]
-arm64:ArrayLength
-arm64:ArrayRelative
-arm64:BoundLess
-arm64:DispatchCapacity
-arm64:DispatchRows
-arm64:HeapBase
-arm64:HeapBound
-arm64:TableView
-arm64:WidenedIndex
 
 [expansion]
 arm64:AllocateStack
