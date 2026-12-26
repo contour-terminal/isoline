@@ -3243,7 +3243,8 @@ namespace
                 return;
             }
             auto const immediates = immediatesOf(index);
-            auto const size = immediates[1];
+            // The access's bytes; a global's store has the global alone, and reads neither this nor copy.
+            auto const size = immediates.size() > 1 ? immediates[1] : uint64_t { 0 };
             // A copy at the width the access's operation writes its register at: 64 bits for 8, else 32.
             auto const copy = size == 8 ? Mnemonic::Mov64RR : Mnemonic::Mov32RR;
             switch (choice)
