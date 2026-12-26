@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory_resource>
@@ -401,12 +402,39 @@ TEST_CASE("X86_64Frames.hardeningRowsStandWhereTheirFactsHold")
     // Each hardening row is Intel CET's, in line and under IntelCet, which every x86-64 function holds (its
     // code is CET's: endbr64 a NOP, the pop a test, where CET is off); the byte records above hold it on.
     // Off, the prologue's spliced endbr64 is the one step its walk leaves out, and no landing pad or resume
-    // sequence emits the rows (expandHardening() gates them by the row's facts).
+    // sequence emits the rows (each is spliced under its row's facts, frameRows::under()).
     for (auto const& row: x64::HardeningTable)
     {
         INFO(std::to_underlying(row.site));
         CHECK(row.when == machine::ExpansionFacts { machine::ExpansionFact::IntelCet });
         CHECK(machine::isInLine(row.steps));
+    }
+    // Each sequence splices its site's row under that row's facts, FrameRows.def's Facts column: a row moved
+    // under another fact moves the emitted code with it.
+    struct Splice
+    {
+        x64::HardeningSite site;                          ///< The row's site.
+        std::span<machine::ExpansionStep const> sequence; ///< The sequence it is spliced into.
+        std::size_t offset;                               ///< Where its steps start there.
+    };
+    for (auto const& [site, sequence, offset]: std::to_array<Splice>({
+             { x64::HardeningSite::FunctionEntry,
+               x64::frameRows::PrologueSequence,
+               x64::frameRows::PrologueRecordSteps.size() },
+             { x64::HardeningSite::LandingPad, x64::frameRows::LandingPadSequence, 0 },
+             { x64::HardeningSite::ResumePop,
+               x64::frameRows::ResumeSequence,
+               x64::frameRows::ResumeTestSteps.size() },
+         }))
+    {
+        INFO(std::to_underlying(site));
+        auto const& row = x64::HardeningTable[std::to_underlying(site)];
+        REQUIRE(offset + row.steps.size() <= sequence.size());
+        for (auto const index: std::views::iota(std::size_t { 0 }, row.steps.size()))
+        {
+            CHECK(sequence[offset + index].form == row.steps[index].form);
+            CHECK(sequence[offset + index].when == row.steps[index].when.unitedWith(row.when));
+        }
     }
     auto const prologue = x64::frameRowOf(machine::OperatingSystemAbi::SystemV).prologue;
     REQUIRE(prologue.size() >= 2);

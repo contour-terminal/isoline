@@ -36,9 +36,11 @@ namespace frameRows
 {
     using namespace expansionRows;
 
-    // Each site's steps, and each sequence's, as an array of its own.
-#define ISOLINE_X86_64_HARDENING_ROW(Site, Facts, ...) \
-    inline constexpr auto Site##Hardening = std::to_array<machine::ExpansionStep>({ __VA_ARGS__ });
+    // Each site's steps and the facts they are emitted under, and each sequence's steps, as an array of its
+    // own.
+#define ISOLINE_X86_64_HARDENING_ROW(Site, Facts, ...)                                              \
+    inline constexpr auto Site##Hardening = std::to_array<machine::ExpansionStep>({ __VA_ARGS__ }); \
+    inline constexpr auto Site##HardeningFacts = (Facts);
 #define ISOLINE_X86_64_FRAME_SEQUENCE(Name, ...) \
     inline constexpr auto Name##Steps = std::to_array<machine::ExpansionStep>({ __VA_ARGS__ });
 #define ISOLINE_X86_64_FRAME_ROW(Abi)
@@ -71,22 +73,24 @@ namespace frameRows
     }
 
     /// The prologue: the frame's record, the FunctionEntry site's hardening where its facts hold, the rest.
-    inline constexpr auto PrologueSequence =
-        joined(PrologueRecordSteps, under(IntelCetCode, FunctionEntryHardening), PrologueSteps);
+    inline constexpr auto PrologueSequence = joined(
+        PrologueRecordSteps, under(FunctionEntryHardeningFacts, FunctionEntryHardening), PrologueSteps);
 
     /// What a landing pad opens with (#541's L6): the LandingPad site's hardening, then the frame's context.
     inline constexpr auto LandingPadSequence = joined(std::array<machine::ExpansionStep, 0> {},
-                                                      under(IntelCetCode, LandingPadHardening),
+                                                      under(LandingPadHardeningFacts, LandingPadHardening),
                                                       ContextReloadSteps);
     /// The unwound exit, which goes on at a landing pad (#541's L6): its hardening the ResumePop site's.
     inline constexpr auto ResumeSequence =
-        joined(ResumeTestSteps, under(IntelCetCode, ResumePopHardening), ResumeEntrySteps);
+        joined(ResumeTestSteps, under(ResumePopHardeningFacts, ResumePopHardening), ResumeEntrySteps);
 } // namespace frameRows
 
 /// Every hardening row (FrameRows.def), each site's steps where its facts hold.
 inline constexpr auto HardeningTable = std::to_array<machine::HardeningRow<HardeningSite>>({
 #define ISOLINE_X86_64_HARDENING_ROW(Site, Facts, ...) \
-    { .site = HardeningSite::Site, .when = frameRows::Facts, .steps = frameRows::Site##Hardening },
+    { .site = HardeningSite::Site,                     \
+      .when = frameRows::Site##HardeningFacts,         \
+      .steps = frameRows::Site##Hardening },
 #define ISOLINE_X86_64_FRAME_SEQUENCE(Name, ...)
 #define ISOLINE_X86_64_FRAME_ROW(Abi)
 #include <isoline/compiler/x86_64/FrameRows.def>
@@ -107,13 +111,6 @@ static_assert(
         return index == std::size_t { std::to_underlying(HardeningSite::ResumePop) } + 1;
     }(),
     "HardeningTable holds one row per HardeningSite, at its index");
-
-/// The hardening row of @p site.
-[[nodiscard]] constexpr machine::HardeningRow<HardeningSite> const& hardeningRowOf(
-    HardeningSite site) noexcept
-{
-    return HardeningTable[std::to_underlying(site)];
-}
 
 /// Every OS ABI's frame (FrameRows.def), at its index: a tail call's leave its TailLeave (#541's L5). x86-64
 /// has no tail entry past the checks (a call of the function itself enters at its first instruction), so its
