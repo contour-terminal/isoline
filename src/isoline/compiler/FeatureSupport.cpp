@@ -137,6 +137,9 @@ namespace
                                                                   FeatureSet admitted) noexcept
     {
         auto const required = binary::opcodeInfo(opcode).required;
+        // What every admitted instruction takes: one test, not a walk of CompilerFeatureTable.
+        if (admitted.includes(required))
+            return {};
         for (auto const& row: CompilerFeatureTable)
             if (!admitted.has(row.feature) && required.has(row.feature))
                 return unsupported(row.feature, function);
