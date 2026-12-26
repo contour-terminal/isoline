@@ -11,15 +11,9 @@ x86_64:ThrowReference
 
 [meaning]
 arm64:CaughtValue
-arm64:ReturnCall
-arm64:ReturnCallIndirect
-arm64:ReturnCallReference
 arm64:Throw
 arm64:ThrowReference
 x86_64:CaughtValue
-x86_64:ReturnCall
-x86_64:ReturnCallIndirect
-x86_64:ReturnCallReference
 x86_64:Throw
 x86_64:ThrowReference
 

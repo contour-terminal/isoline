@@ -111,7 +111,8 @@ TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
         ++checked;
     }
     CHECK(checked == 4);
-    CHECK(calls == 5); // call, call_indirect, call_reference, call_import and call_stub
+    // call, call_indirect, call_reference, call_import, call_stub and the three tail calls
+    CHECK(calls == 8);
 }
 
 namespace
