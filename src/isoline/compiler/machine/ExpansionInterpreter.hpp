@@ -346,6 +346,25 @@ template <typename Sink>
         return false;
 }
 
+/// @return The label of the function that @p named, an ExpansionSlot::FunctionLabel operand, names: the way
+///         back of @p section for FunctionLabel::Resume, else @p trait's.
+template <typename Label, typename Trait>
+[[nodiscard]] Label expansionFunctionLabelOf(ExpansionOperand const& named,
+                                             Trait const& trait,
+                                             std::optional<DeferredSection<Label>> const& section)
+{
+    auto const label = static_cast<FunctionLabel>(named.value);
+    if (label == FunctionLabel::Resume)
+    {
+        Require(section.has_value() && section->resume.has_value()); // a section's way back
+        return *section->resume;
+    }
+    if constexpr (requires { trait.functionLabel(label, named.index); })
+        return trait.functionLabel(label, named.index);
+    Require(false); // a trait of a body naming a function label provides it
+    return {};
+}
+
 /// Emits @p steps through @p sink, as @p trait says their slots are: a body, or one of its out-of-line
 /// sections
 /// (@p section, as its body deferred it). Each step that holds under the trait's facts, in order, a ForEach's
@@ -430,16 +449,8 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                     return;
                 case ExpansionStepKind::Bind: {
                     auto const named = functionLabelOf(step);
-                    if (!named)
-                    {
-                        sink.bind(labelOf(step.label));
-                        return;
-                    }
-                    if constexpr (requires { trait.functionLabel(FunctionLabel {}, uint8_t {}); })
-                        sink.bind(
-                            trait.functionLabel(static_cast<FunctionLabel>(named->value), named->index));
-                    else
-                        Require(false); // a trait of a body binding a function label provides it
+                    sink.bind(named ? expansionFunctionLabelOf<Label>(*named, trait, section)
+                                    : labelOf(step.label));
                     return;
                 }
                 case ExpansionStepKind::BranchTo: {
@@ -451,20 +462,10 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                         sink.branch(step.form, operandsOfStep, labelOf(step.label), reach);
                         return;
                     }
-                    auto const label = static_cast<FunctionLabel>(named->value);
-                    if (label == FunctionLabel::Resume)
-                    {
-                        Require(section.has_value() && section->resume.has_value()); // a section's way back
-                        sink.branch(step.form, operandsOfStep, *section->resume, ExpansionReach::Function);
-                        return;
-                    }
-                    if constexpr (requires { trait.functionLabel(label, named->index); })
-                        sink.branch(step.form,
-                                    operandsOfStep,
-                                    trait.functionLabel(label, named->index),
-                                    ExpansionReach::Function);
-                    else
-                        Require(false); // a trait of a body naming a function label provides it
+                    sink.branch(step.form,
+                                operandsOfStep,
+                                expansionFunctionLabelOf<Label>(*named, trait, section),
+                                ExpansionReach::Function);
                     return;
                 }
                 case ExpansionStepKind::Defer: {
