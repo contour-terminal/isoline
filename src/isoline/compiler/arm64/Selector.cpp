@@ -312,21 +312,10 @@ namespace
     /// The largest value an int64_t holds, as an unsigned count.
     constexpr auto Int64Maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 
-    /// The furthest an outgoing slot lies from sp as an immediate: a doubleword's scaled 12-bit offset. A
-    /// call's stack arguments and results stay below it under the default DecodeLimits (1'000 of each); past
-    /// raised limits a slot is reached through its address (stackAt()).
-    constexpr auto OutgoingReach = uint64_t { 4095 } * 8;
-
-    /// The furthest emitStackAddress() reaches from sp by two add immediates, the high one shifted by 12.
+    /// The furthest two add immediates reach from sp, the high one shifted by 12 (PassResultArea).
     constexpr auto StackAddressReach = (uint64_t { 1 } << 24) - 1;
     /// The farthest one add immediate reaches from the stack pointer.
     constexpr auto AddImmediateReach = uint64_t { 0xFFF };
-
-    /// The operand of physical register @p reg in @p role.
-    [[nodiscard]] MachineOperand physicalOperand(PhysicalRegister reg, machine::OperandRole role) noexcept
-    {
-        return machine::RegisterOperand { .name = machine::RegisterName::of(reg), .role = role };
-    }
 
     /// The memory operand [@p base, #@p displacement] of a pinned register.
     [[nodiscard]] MachineOperand pinnedAt(GeneralRegister base, uint64_t displacement) noexcept
@@ -374,45 +363,6 @@ namespace
         }(),
         "ContextValueTable must hold one row per ContextValue, at the index of its enumerator");
 
-    /// A value passed to or returned from a call.
-    struct CallValue
-    {
-        VirtualRegister reg {}; ///< Its register.
-        Type type = Type::I64;  ///< Its type.
-    };
-
-    /// Whether a call's operands end in its signature's types, as Immediates.
-    enum class TrailingTypes : uint8_t
-    {
-        No,  ///< They do not.
-        Yes, ///< The parameter count, each parameter's type, then each result's (CallDispatched's host path).
-    };
-
-    /// Whether a call's operands end in the bytes of its stack arguments, as an Immediate.
-    enum class TrailingStackBytes : uint8_t
-    {
-        Omitted,       ///< They do not.
-        WhereItHasAny, ///< They do where it passes any (Pseudo::CallDirect, Pseudo::TailCallDirect).
-    };
-
-    /// What a call sequence emits around its pseudo-instruction.
-    struct CallShape
-    {
-        Pseudo pseudo;                            ///< CallDirect, CallDispatched or CallStub.
-        CallLayout layout;                        ///< Its operands' layout.
-        machine::ConventionRow const& convention; ///< Its convention.
-        std::span<MachineOperand const> lead;     ///< Its leading operands.
-        std::span<CallValue const> arguments;     ///< Its arguments.
-        std::span<Type const> results;            ///< Its results' types.
-        TrailingTypes types = TrailingTypes::No;  ///< Whether its types follow as Immediates.
-        /// The outgoing bytes it needs at least: a dispatched call's host path calls CallHost from the same
-        /// frame bottom.
-        uint32_t minimumOutgoing = 0;
-        /// Whether its stack arguments' bytes follow as an Immediate where it passes any (CallDirect's, which
-        /// subtracts them again after the callee popped them).
-        TrailingStackBytes stackBytes = TrailingStackBytes::Omitted;
-    };
-
     /// The position of argument register @p reg among @p row's argument registers, General then Float
     /// (Require: one of them): a call's operand position past its layout's lead.
     [[nodiscard]] std::size_t argumentIndexOf(machine::ConventionRow const& row, PhysicalRegister reg)
@@ -436,25 +386,6 @@ namespace
         auto const results = std::array { Type::I64, Type::I64 };
         auto const assignment = machine::assignCall(pseudoRows::Host, parameters, results, memory);
         return assignment.arguments.memoryBytes + assignment.results.memoryBytes;
-    }
-
-    /// The forms that load and store a value of each type from a slot: an 8-byte word for every type but a
-    /// V128, whose 16 bytes are a q register's (P5b Decision D4).
-    [[nodiscard]] constexpr Mnemonic slotLoadOf(RegisterClass registerClass,
-                                                machine::ValueWidth width) noexcept
-    {
-        if (width == machine::ValueWidth::Vector)
-            return Mnemonic::LdrQ;
-        return registerClass == RegisterClass::Float ? Mnemonic::LdrD : Mnemonic::LdrX;
-    }
-
-    /// @copydoc slotLoadOf
-    [[nodiscard]] constexpr Mnemonic slotStoreOf(RegisterClass registerClass,
-                                                 machine::ValueWidth width) noexcept
-    {
-        if (width == machine::ValueWidth::Vector)
-            return Mnemonic::StrQ;
-        return registerClass == RegisterClass::Float ? Mnemonic::StrD : Mnemonic::StrX;
     }
 
     /// The forms of a branch on whether a register is zero, by its width.
@@ -1699,61 +1630,56 @@ namespace
             return element;
         }
 
-        /// ExecutionState::hostScratch's address, in a register of its own.
-        [[nodiscard]] VirtualRegister hostScratchCells()
+        /// The lists of a call of runtime stub @p stub of @p words under the host convention (#541's L4, L6):
+        /// the row's own copies of the execution state and the instance context first, each word a 64-bit
+        /// word (a word of no register yet a step's: StubWord), its status and value its results.
+        [[nodiscard]] CallSpreads stubSpreadsOf(RuntimeStub stub,
+                                                std::span<std::optional<VirtualRegister> const> words)
         {
-            auto const cells = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(cells), stateAt(ExecutionStateField::HostScratch) });
-            return cells;
+            constexpr auto Pointers = std::size_t { 2 };
+            constexpr auto Results = std::array { Type::I64, Type::I64 };
+            auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                         .results = std::pmr::vector<SpreadElement> { &_memory },
+                                         .payload = std::pmr::vector<SpreadElement> { &_memory },
+                                         .clobbers = _callClobbers,
+                                         .stub = stub };
+            auto const& convention = pseudoRows::Host;
+            auto types = std::pmr::vector<Type>(Pointers + words.size(), Type::I64, &_memory);
+            std::ranges::fill(std::span { types }.first(Pointers), Type::Pointer);
+            auto const assignment = machine::assignCall(convention, types, Results, _memory);
+            // Every stub's words pass in registers (MaxStubWords): the CallStub row stores none to the stack.
+            Require(assignment.arguments.memoryBytes == 0 && !assignment.resultPointer);
+            auto const passed = std::span { assignment.arguments.locations }.subspan(
+                assignment.arguments.locations.size() - words.size());
+            for (auto const& [word, location]: std::views::zip(words, passed))
+                spreads.arguments.push_back(
+                    elementAt(word, Type::I64, location, 0, [&](PhysicalRegister reg) {
+                        return argumentIndexOf(convention, reg) - Pointers;
+                    }));
+            for (auto const& [type, location]: std::views::zip(Results, assignment.results.locations))
+                spreads.results.push_back(
+                    elementAt(std::nullopt, type, location, 0, [&](PhysicalRegister reg) {
+                        auto const position = resultIndexOf(convention, reg);
+                        Require(position.has_value()); // a result register is one of the row's
+                        return *position;
+                    }));
+            spreads.argumentPositions = pseudoRows::StubLayout.arguments - Pointers;
+            spreads.resultPositions = pseudoRows::StubLayout.results;
+            spreads.outgoingBytes = assignment.results.memoryBytes;
+            return spreads;
         }
 
-        /// The address of cell @p cell of ExecutionState::hostScratch, whose address @p cells holds, as a
-        /// base and the displacement of the cell's word 0 from it: within every access form's reach of the
-        /// cell's two words (ldrh's 8 KiB the shortest), or from a base of its own past it.
-        [[nodiscard]] std::pair<VirtualRegister, int64_t> scratchCellOf(VirtualRegister cells, uint64_t cell)
+        /// The values @p values in the host scratch's cells, one each (SpreadRule::Payload, #541's L6): each
+        /// value's register and type, its cell's offset its `stackOffset`.
+        [[nodiscard]] std::pmr::vector<SpreadElement> payloadOf(std::span<ValueId const> values)
         {
-            // Lowering.hpp's CellBytes, unsigned: the offset is compared against an unsigned reach.
-            constexpr auto CellSize = static_cast<uint64_t>(CellBytes);
-            constexpr auto Reach = uint64_t { 4096 };
-            auto const offset = cell * CellSize;
-            if (offset + CellSize <= Reach)
-                return { cells, static_cast<int64_t>(offset) };
-            auto const constant = _writer.create(RegisterClass::General);
-            _writer.emit(Pseudo::MoveConstant,
-                         { _writer.def(constant),
-                           immediate(static_cast<int64_t>(offset)),
-                           immediate(std::to_underlying(OperandWidth::X64)) });
-            auto const base = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::AddX, { _writer.def(base), _writer.use(cells), _writer.use(constant) });
-            return { base, 0 };
-        }
-
-        /// The value @p value of @p type stored to the host-scratch cell at @p base + @p displacement, for a
-        /// stub call that roots it there (StubRows.def): as the stubs encode values (runtime::encodeValue()),
-        /// its bits zero-extended in word 0 and 0 in word 1; a Ref in both words (refWordToCellOf()).
-        void storeToCell(VirtualRegister value, Type type, VirtualRegister base, int64_t displacement)
-        {
-            if (type == Type::Ref)
-            {
-                auto const low = _writer.create(RegisterClass::General);
-                auto const high = _writer.create(RegisterClass::General);
-                auto const reg = [&](RefRegister which, machine::OperandRole role) -> MachineOperand {
-                    auto const name = std::array { value, low, high }[std::to_underlying(which)];
-                    return machine::RegisterOperand { .name = _machine.name(name), .role = role };
-                };
-                auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-                    _writer.emit(mnemonic, operands);
-                };
-                refWordToCellOf(
-                    emit, reg, _writer.at(base, displacement), _writer.at(base, displacement + 8));
-                return;
-            }
-            auto const& forms = valueFormOf(type);
-            for (auto const word: { int64_t { 0 }, int64_t { 8 } })
-                _writer.emit(
-                    Mnemonic::StrX,
-                    { zeroRegister(machine::OperandRole::Use), _writer.at(base, displacement + word) });
-            _writer.emit(forms.store, { _writer.use(value), _writer.at(base, displacement) });
+            constexpr auto CellSize = static_cast<uint32_t>(CellBytes);
+            auto payload = std::pmr::vector<SpreadElement> { &_memory };
+            for (auto const [cell, value]: core::views::enumerate(values))
+                payload.push_back(SpreadElement { .reg = registerOf(value),
+                                                  .type = _function.typeOf(value),
+                                                  .stackOffset = static_cast<uint32_t>(cell) * CellSize });
+            return payload;
         }
 
         /// The lists of the throw or caught value at @p index, of row @p row (#541's L6): the values it
@@ -1761,35 +1687,23 @@ namespace
         /// step's.
         [[nodiscard]] CallSpreads exceptionSpreadsOf(StepRowId row, uint32_t index)
         {
-            auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
-                                         .results = std::pmr::vector<SpreadElement> { &_memory },
-                                         .payload = std::pmr::vector<SpreadElement> { &_memory },
-                                         .clobbers = _callClobbers };
-            constexpr auto CellSize = static_cast<uint32_t>(CellBytes);
             if (row == StepRowId::CaughtValue)
             {
                 auto const immediates = immediatesOf(index); // its cell and type
-                spreads.payload.push_back(
-                    SpreadElement { .type = static_cast<Type>(immediates[1]),
-                                    .stackOffset = static_cast<uint32_t>(immediates[0]) * CellSize });
+                auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                             .results = std::pmr::vector<SpreadElement> { &_memory },
+                                             .payload = std::pmr::vector<SpreadElement> { &_memory },
+                                             .clobbers = _callClobbers };
+                spreads.payload.push_back(SpreadElement {
+                    .type = static_cast<Type>(immediates[1]),
+                    .stackOffset = static_cast<uint32_t>(immediates[0]) * static_cast<uint32_t>(CellBytes) });
                 return spreads;
             }
-            if (row == StepRowId::Throw)
-                for (auto const [cell, value]: core::views::enumerate(ownOperandsOf(index)))
-                    spreads.payload.push_back(
-                        SpreadElement { .reg = registerOf(value),
-                                        .type = _function.typeOf(value),
-                                        .stackOffset = static_cast<uint32_t>(cell) * CellSize });
-            constexpr auto Pointers = std::size_t { 2 };
-            constexpr auto Words = std::array { Type::Pointer, Type::Pointer, Type::I64 };
-            constexpr auto Results = std::array { Type::I64, Type::I64 };
-            auto const assignment = machine::assignCall(pseudoRows::Host, Words, Results, _memory);
-            spreads.arguments.push_back(SpreadElement { .type = Type::I64, .position = 0 });
-            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
-                spreads.results.push_back(SpreadElement { .type = Type::I64, .position = position });
-            spreads.argumentPositions = pseudoRows::StubLayout.arguments - Pointers;
-            spreads.resultPositions = pseudoRows::StubLayout.results;
-            spreads.outgoingBytes = assignment.arguments.memoryBytes;
+            auto const isThrow = row == StepRowId::Throw;
+            constexpr auto Word = std::array { std::optional<VirtualRegister> {} };
+            auto spreads = stubSpreadsOf(isThrow ? RuntimeStub::Throw : RuntimeStub::ThrowReference, Word);
+            if (isThrow)
+                spreads.payload = payloadOf(ownOperandsOf(index));
             return spreads;
         }
 
@@ -1803,15 +1717,20 @@ namespace
                                          .clobbers = _callClobbers,
                                          .row = std::exchange(_importRow, std::nullopt),
                                          .returnArea = _resultArea };
-            auto const isStub = row == StepRowId::CallStub;
-            auto const& convention = isStub ? pseudoRows::Host : _internal;
+            if (row == StepRowId::CallStub)
+            {
+                auto words = std::pmr::vector<std::optional<VirtualRegister>> { &_memory };
+                for (auto const value: ownOperandsOf(index))
+                    words.emplace_back(registerOf(value));
+                return stubSpreadsOf(static_cast<RuntimeStub>(immediatesOf(index)[0]), words);
+            }
+            auto const& convention = _internal;
             auto const resultPositionOf = [&](PhysicalRegister reg) {
                 auto const position = resultIndexOf(convention, reg);
                 Require(position.has_value()); // a result register is one of the row's
                 return *position;
             };
-            spreads.resultPositions =
-                convention.integerResults.size() + (isStub ? 0 : convention.floatResults.size());
+            spreads.resultPositions = convention.integerResults.size() + convention.floatResults.size();
             auto types = std::pmr::vector<Type> { &_memory };
             if (row == StepRowId::Return)
             {
@@ -1826,9 +1745,6 @@ namespace
                         elementAt(registerOf(value), _function.typeOf(value), location, 0, resultPositionOf));
                 return spreads;
             }
-            // A stub's first two words are the row's own copies of the pinned registers.
-            auto const lead = isStub ? std::size_t { 2 } : std::size_t { 0 };
-            types.resize(lead, Type::Pointer);
             // A call through a row a check gave (GuardedUseTable): its first operand is that row's.
             auto const isTail = isTailCall(row);
             auto const isThroughRow =
@@ -1842,30 +1758,25 @@ namespace
             }
             auto const values = ownOperandsOf(index).subspan(isThroughRow ? 1 : 0);
             for (auto const value: values)
-                types.push_back(isStub ? Type::I64 : _function.typeOf(value));
+                types.push_back(_function.typeOf(value));
             // A tail call's callee returns this function's results, into its caller's area.
-            auto const resultTypes = [&] {
-                if (isStub)
-                    return std::pmr::vector<Type>(2, Type::I64, &_memory);
-                return isTail ? std::pmr::vector<Type> { _resultTypes.begin(), _resultTypes.end(), &_memory }
-                              : resultTypesOf(index);
-            }();
+            auto const resultTypes =
+                isTail ? std::pmr::vector<Type> { _resultTypes.begin(), _resultTypes.end(), &_memory }
+                       : resultTypesOf(index);
             auto const assignment = machine::assignCall(convention, types, resultTypes, _memory);
             auto const hidden = assignment.arguments.locations.size() - types.size();
-            auto const passed = std::span { assignment.arguments.locations }.subspan(hidden + lead);
-            for (auto const& [value, type, location]:
-                 std::views::zip(values, std::span { types }.subspan(lead), passed))
+            auto const passed = std::span { assignment.arguments.locations }.subspan(hidden);
+            for (auto const& [value, type, location]: std::views::zip(values, types, passed))
                 spreads.arguments.push_back(
                     elementAt(registerOf(value), type, location, 0, [&](PhysicalRegister reg) {
-                        return argumentIndexOf(convention, reg) - lead;
+                        return argumentIndexOf(convention, reg);
                     }));
             auto const resultArea = assignment.arguments.memoryBytes;
             for (auto const& [type, location]: std::views::zip(resultTypes, assignment.results.locations))
                 spreads.results.push_back(
                     elementAt(std::nullopt, type, location, resultArea, resultPositionOf));
-            auto const layout = isStub ? pseudoRows::StubLayout : pseudoRows::DirectLayout;
-            spreads.argumentPositions = layout.arguments - lead;
-            spreads.hasPointerPosition = layout.resultPointer != 0;
+            spreads.argumentPositions = pseudoRows::DirectLayout.arguments;
+            spreads.hasPointerPosition = pseudoRows::DirectLayout.resultPointer != 0;
             if (isTail)
             {
                 if (assignment.resultPointer)
@@ -2340,170 +2251,6 @@ namespace
                 bind(value, registers[static_cast<std::size_t>(position)]);
         }
 
-        /// @p shape's arguments at their places of @p assignment: each register argument's Use at its
-        /// register's position of @p operands, each stack argument stored to the outgoing area. arm64 passes
-        /// the result area's pointer in x8, beside the arguments: none shifts.
-        void placeArguments(CallShape const& shape,
-                            machine::CallAssignment const& assignment,
-                            std::pmr::vector<MachineOperand>& operands)
-        {
-            auto const hidden = assignment.arguments.locations.size() - shape.arguments.size();
-            for (auto const [position, argument]: core::views::enumerate(shape.arguments))
-            {
-                auto const& location =
-                    assignment.arguments.locations[hidden + static_cast<std::size_t>(position)];
-                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
-                    operands[shape.layout.argument(argumentIndexOf(shape.convention, *reg))] =
-                        _writer.use(argument.reg);
-                else
-                {
-                    auto const offset = std::get<machine::StackOffset>(location).bytes;
-                    _writer.emit(
-                        slotStoreOf(_machine.registerClass(argument.reg), _machine.width(argument.reg)),
-                        { _writer.use(argument.reg), stackAt(offset) });
-                }
-            }
-        }
-
-        /// The Immediates that follow @p shape's operands: its signature's types (TrailingTypes::Yes), then
-        /// its stack arguments' bytes where it passes any and its shape asks for them.
-        void appendTrailing(CallShape const& shape,
-                            machine::CallAssignment const& assignment,
-                            std::pmr::vector<MachineOperand>& operands)
-        {
-            if (shape.types == TrailingTypes::Yes)
-            {
-                operands.push_back(immediate(static_cast<int64_t>(shape.arguments.size())));
-                for (auto const& argument: shape.arguments)
-                    operands.push_back(immediate(std::to_underlying(argument.type)));
-                for (auto const type: shape.results)
-                    operands.push_back(immediate(std::to_underlying(type)));
-            }
-            if (shape.stackBytes == TrailingStackBytes::WhereItHasAny
-                && assignment.arguments.memoryBytes != 0)
-                operands.push_back(immediate(static_cast<int64_t>(assignment.arguments.memoryBytes)));
-        }
-
-        /// The internal convention's call of @p shape: stack arguments stored to the outgoing area, the
-        /// result area's pointer in x8 when the results need one, the pseudo-instruction with an argument at
-        /// each register's position and a result at each result register's, the call site recorded with the
-        /// outgoing bytes it needs, and the results in memory loaded after it.
-        /// @return The results' registers, in order.
-        std::pmr::vector<VirtualRegister> emitCall(CallShape const& shape)
-        {
-            auto parameterTypes = std::pmr::vector<Type> { &_memory };
-            for (auto const& argument: shape.arguments)
-                parameterTypes.push_back(argument.type);
-            auto const assignment =
-                machine::assignCall(shape.convention, parameterTypes, shape.results, _memory);
-            auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &_memory);
-            std::ranges::copy(shape.lead, operands.begin());
-            placeArguments(shape, assignment, operands);
-            auto const resultArea = assignment.arguments.memoryBytes;
-            if (assignment.resultPointer)
-            {
-                Require(shape.layout.resultPointer != 0); // the layout has x8's position
-                auto const pointer = _writer.create(RegisterClass::General);
-                emitStackAddress(pointer, resultArea);
-                operands[shape.layout.pointer()] = _writer.use(pointer);
-            }
-            auto results = std::pmr::vector<VirtualRegister> { &_memory };
-            auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &_memory };
-            // Every register the convention does not preserve is clobbered, and a result is a definition
-            // fixed to its register, written after the clobber; every register for a call with exception
-            // edges (P5b Decision D15).
-            operands[shape.layout.clobber()] =
-                machine::ClobberOperand { .convention = shape.convention.convention, .scope = _callClobbers };
-            for (auto const [position, location]: core::views::enumerate(assignment.results.locations))
-            {
-                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
-                {
-                    auto const result = _machine.createVirtualRegister(
-                        reg->registerClass,
-                        machine::valueWidthOf(shape.results[static_cast<std::size_t>(position)]));
-                    auto const slot = resultIndexOf(shape.convention, *reg);
-                    Require(slot.has_value() && *slot < shape.layout.results); // one of the row's
-                    operands[shape.layout.result(*slot)] = _writer.def(result);
-                    results.push_back(result);
-                }
-                else
-                {
-                    results.push_back(VirtualRegister {});
-                    inMemory.emplace_back(static_cast<std::size_t>(position),
-                                          resultArea + std::get<machine::StackOffset>(location).bytes);
-                }
-            }
-            appendTrailing(shape, assignment, operands);
-            auto const call = _writer.append(shape.pseudo, operands);
-            _machine.addCallSite(call,
-                                 std::max(shape.minimumOutgoing,
-                                          assignment.arguments.memoryBytes + assignment.results.memoryBytes));
-            for (auto const& [position, offset]: inMemory)
-            {
-                auto const type = shape.results[position];
-                auto const result = _machine.createVirtualRegister(machine::registerClassOf(type),
-                                                                   machine::valueWidthOf(type));
-                _writer.emit(slotLoadOf(machine::registerClassOf(type), machine::valueWidthOf(type)),
-                             { _writer.def(result), stackAt(offset) });
-                results[position] = result;
-            }
-            return results;
-        }
-
-        /// The outgoing area's slot at @p offset: [sp, #offset] within the scaled reach; past it, [address]
-        /// of the slot's address computed into a register of its own (a call past raised DecodeLimits).
-        [[nodiscard]] MachineOperand stackAt(uint64_t offset)
-        {
-            Require(offset % 8 == 0);
-            if (offset <= OutgoingReach)
-                return pinnedAt(GeneralRegister::StackPointer, offset);
-            auto const address = _writer.create(RegisterClass::General);
-            emitStackAddress(address, offset);
-            return _writer.at(address);
-        }
-
-        /// @p reg = sp + @p offset: the high part's add shifted by 12 when there is one, then the low part's;
-        /// past StackAddressReach, sp copied and the offset added as a constant.
-        void emitStackAddress(VirtualRegister reg, uint64_t offset)
-        {
-            auto const high = offset >> 12;
-            auto const stackPointer =
-                physicalOperand(physical(GeneralRegister::StackPointer), machine::OperandRole::Use);
-            if (offset > StackAddressReach)
-            // uncovered-begin(outgoing-past-16-mib)
-            {
-                auto const base = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::AddImmediateX,
-                             { _writer.def(base), stackPointer, immediate(0), immediate(0) });
-                auto const constant = _writer.create(RegisterClass::General);
-                _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(constant),
-                               immediate(static_cast<int64_t>(offset)),
-                               immediate(std::to_underlying(OperandWidth::X64)) });
-                _writer.emit(Mnemonic::AddX, { _writer.def(reg), _writer.use(base), _writer.use(constant) });
-                return;
-            }
-            // uncovered-end(outgoing-past-16-mib)
-            if (high == 0)
-            {
-                _writer.emit(Mnemonic::AddImmediateX,
-                             { _writer.def(reg),
-                               stackPointer,
-                               immediate(static_cast<int64_t>(offset)),
-                               immediate(0) });
-                return;
-            }
-            auto const upper = _writer.create(RegisterClass::General);
-            _writer.emit(
-                Mnemonic::AddImmediateX,
-                { _writer.def(upper), stackPointer, immediate(static_cast<int64_t>(high)), immediate(1) });
-            _writer.emit(Mnemonic::AddImmediateX,
-                         { _writer.def(reg),
-                           _writer.use(upper),
-                           immediate(static_cast<int64_t>(offset & 0xFFF)),
-                           immediate(0) });
-        }
-
         /// The store's dispatch rows, through the execution state: fixed for the store's life.
         [[nodiscard]] VirtualRegister dispatchRows()
         {
@@ -2883,6 +2630,7 @@ namespace
                 case SelectedValue::GuardedOffset:
                 case SelectedValue::CodeIndex:
                 case SelectedValue::ResultAreaOffset:
+                case SelectedValue::Stub:
                 case SelectedValue::TestedBit: break;
             }
             Require(false); // an access's address facts give the others (AddressFacts), a bit test its bit
@@ -3218,7 +2966,7 @@ namespace
             [[nodiscard]] VirtualRegister callStub(RuntimeStub stub,
                                                    std::span<VirtualRegister const> words) override
             {
-                return _selection.callStubOf(stub, words);
+                return _selection.callStubOf(stub, words, _index);
             }
 
             [[nodiscard]] VirtualRegister operandRegisterOf(std::size_t position) override
@@ -3428,6 +3176,8 @@ namespace
             }
             if (_call && _call->resultAreaOffset)
                 selected[std::to_underlying(SelectedValue::ResultAreaOffset)] = *_call->resultAreaOffset;
+            if (_call)
+                selected[std::to_underlying(SelectedValue::Stub)] = std::to_underlying(_call->stub);
             // A branch on a bit or a zero test: its form by the test it folds, and a bit test's register and
             // bit
             // (#541's L1), made where the C++ the rows replaced made them, before the edges.
@@ -3689,10 +3439,16 @@ namespace
         // --- Garbage collection (P20b Task 24; LoweringAggregates.cpp)
         // ---------------------------------------------------------------------------------------------
 
-        /// A call of stub @p stub on the execution state, the instance context and @p words, each one 64-bit
-        /// word, as CallStub's; a failed status to the trap exit.
-        /// @return The stub's value.
-        [[nodiscard]] VirtualRegister callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words);
+        /// Calls runtime stub @p stub of @p words, each a 64-bit word, for the instruction at @p index, by
+        /// the CallStub row (#541's L6): the execution state's and the instance context's copies,
+        /// Pseudo::CallStub, a failed status to the pending exit.
+        /// @return The stub's value: its call's result 1.
+        [[nodiscard]] VirtualRegister callStubOf(RuntimeStub stub,
+                                                 std::span<VirtualRegister const> words,
+                                                 uint32_t index);
+        /// The values @p values of the instruction at @p index passed through the host scratch's cells, one
+        /// cell each, by PassPayload's steps (#541's L6): a stub that roots its operands reads them there.
+        void passPayload(std::span<ValueId const> values, uint32_t index);
         /// The stub call of StubRows.def's @p row for the instruction at @p index (#528's E6): its words in
         /// order (machine::stubWordRegisters()), each constant by Pseudo::MoveConstant, callStubOf(), and the
         /// instruction's result the stub's value where the row says.
@@ -4071,14 +3827,7 @@ namespace
         // The operands cross the host scratch, one value per cell, for a stub that roots them while it runs,
         // so that an allocation's collection rewrites them in place (D18).
         if (machine::passesOperandsInScratch(stub.stub) && !own.empty())
-        {
-            auto const cells = hostScratchCells();
-            for (auto const [cell, value]: core::views::enumerate(own))
-            {
-                auto const [base, displacement] = scratchCellOf(cells, static_cast<uint64_t>(cell));
-                storeToCell(registerOf(value), _function.typeOf(value), base, displacement);
-            }
-        }
+            passPayload(own, index);
         auto const words = machine::stubWordRegisters<VirtualRegister>(
             stub,
             immediatesOf(index),
@@ -4092,37 +3841,39 @@ namespace
                 return reg;
             },
             own.size());
-        auto const value = callStubOf(stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
+        auto const value =
+            callStubOf(stub.stub, std::span<VirtualRegister const>(words).first(stub.count), index);
         if (stub.result == machine::StubResult::Value)
             define(index, value);
     }
 
-    VirtualRegister FunctionSelection::callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words)
+    VirtualRegister FunctionSelection::callStubOf(RuntimeStub stub,
+                                                  std::span<VirtualRegister const> words,
+                                                  uint32_t index)
     {
-        // The execution state and the instance context, then the words, as CallStub's.
-        auto arguments = std::pmr::vector<CallValue> { &_memory };
-        for (auto const pinned: { ExecutionStateRegister, InstanceContextRegister })
-        {
-            auto const copy = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::OrrX,
-                         { _writer.def(copy),
-                           zeroRegister(machine::OperandRole::Use),
-                           physicalOperand(physical(pinned), machine::OperandRole::Use) });
-            arguments.push_back(CallValue { .reg = copy, .type = Type::Pointer });
-        }
-        for (auto const word: words)
-            arguments.push_back(CallValue { .reg = word, .type = Type::I64 });
-        auto const lead = std::array { immediate(static_cast<int64_t>(std::to_underlying(stub))) };
-        auto const resultTypes = std::array { Type::I64, Type::I64 };
-        auto const results = emitCall(CallShape { .pseudo = Pseudo::CallStub,
-                                                  .layout = pseudoRows::StubLayout,
-                                                  .convention = pseudoRows::Host,
-                                                  .lead = lead,
-                                                  .arguments = arguments,
-                                                  .results = resultTypes });
-        // The status is a uint32_t: its whole W register is tested (P5 amendment I8).
-        _writer.emit(Pseudo::TrapIfPending, { _writer.use(results[0]) });
-        return results[1];
+        // Every stub's words pass in registers: no row stores one before the call, or loads a result after.
+        static_assert(preludesOf(StepRowId::CallStub).empty() && postludesOf(StepRowId::CallStub).empty());
+        constexpr auto Emitter =
+            Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(StepRowId::CallStub) };
+        Require(!_call.has_value()); // a stub row or a StubCall step, within no call's rows
+        auto values =
+            std::pmr::vector<std::optional<VirtualRegister>> { words.begin(), words.end(), &_memory };
+        _call.emplace(stubSpreadsOf(stub, values));
+        // Its bindings are the instruction's, whose result is the stub row's to define (emitStubCall()).
+        std::ignore = emitStepsOf(Emitter, StepRowId::CallStub, StepRowPart::Whole, index);
+        return *std::exchange(_call, std::nullopt)->results[1].reg;
+    }
+
+    void FunctionSelection::passPayload(std::span<ValueId const> values, uint32_t index)
+    {
+        constexpr auto Emitter =
+            Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(StepRowId::PassPayload) };
+        Require(!_call.has_value()); // a stub row, within no call's rows
+        _call.emplace(CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                    .results = std::pmr::vector<SpreadElement> { &_memory },
+                                    .payload = payloadOf(values) });
+        std::ignore = emitStepsOf(Emitter, StepRowId::PassPayload, StepRowPart::Whole, index);
+        _call.reset();
     }
 } // namespace
 
