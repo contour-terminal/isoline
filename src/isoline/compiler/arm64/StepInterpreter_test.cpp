@@ -20980,3 +20980,88 @@ TEST_CASE("Arm64Steps.tailCallFamiliesEmitTheOldCode")
               == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }
+
+namespace
+{
+/// Every throw and caught value the record covers (#541's L6): payloads of 0, 1, 9 and 260 values of each
+/// class, past what one access reaches of the host scratch's cells (256 of them); within no try_table, in one
+/// and in two; throw_ref; and a caught value of each class first, tenth and past those cells.
+[[nodiscard]] std::vector<CallCase> exceptionCases()
+{
+    auto cases = std::vector<CallCase> {};
+    auto const add = [&](std::string name, SelectionRowId row, std::string wat) {
+        cases.push_back(CallCase { .name = std::move(name), .row = row, .wat = std::move(wat) });
+    };
+    auto const thrown = [&](std::string_view type, std::size_t count, std::size_t handlers) {
+        auto body = repeated(" (local.get 0)", count) + " (throw $e)";
+        for ([[maybe_unused]] auto const handler: std::views::iota(std::size_t { 0 }, handlers))
+            body = std::format(" (block $all (try_table (catch_all $all){}))", body);
+        add(std::format("throw {} x{} in {}", type, count, handlers),
+            SelectionRowId::Throw,
+            std::format("(module (tag $e (param{})) (func (param {}){}))",
+                        repeated(std::format(" {}", type), count),
+                        type,
+                        body));
+    };
+    auto const types =
+        std::to_array<std::string_view>({ "i32", "i64", "f32", "f64", "v128", "funcref", "exnref" });
+    for (auto const type: types)
+        for (auto const count:
+             { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 9 }, std::size_t { 260 } })
+            thrown(type, count, 0);
+    for (auto const handlers: { std::size_t { 1 }, std::size_t { 2 } })
+        thrown("i32", 2, handlers);
+    for (auto const handlers: { std::size_t { 0 }, std::size_t { 1 } })
+        add(std::format("throw_ref in {}", handlers),
+            SelectionRowId::ThrowReference,
+            std::format("(module (func (param exnref){}))",
+                        handlers == 0
+                            ? " (local.get 0) (throw_ref)"
+                            : " (block $all (try_table (catch_all $all) (local.get 0) (throw_ref)))"));
+    for (auto const type: types)
+        for (auto const before: { std::size_t { 0 }, std::size_t { 9 }, std::size_t { 259 } })
+            add(std::format("caught {} at {}", type, before),
+                SelectionRowId::CaughtValue,
+                std::format(
+                    "(module (tag $e (param{0} {1})) (func (result {1}) (local $r {1}) (block $h (result{0} "
+                    "{1}) "
+                    "(try_table (catch $e $h) (call $f)) (unreachable)) (local.set $r){2} (local.get $r)) "
+                    "(func $f))",
+                    repeated(" i32", before),
+                    type,
+                    repeated(" (drop)", before)));
+    return cases;
+}
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldExceptionFamilyEmissions", "[.capture]")
+{
+    // Run on the tree before the exceptions' rows are converted (#541's L6):
+    // testing/OldExceptionEmissions.inc.
+    captureCalls(exceptionCases());
+}
+
+namespace
+{
+/// The throws' and caught values' old emissions.
+constexpr auto OldExceptionEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldExceptionEmissions.inc>
+});
+} // namespace
+
+TEST_CASE("Arm64Steps.exceptionFamiliesEmitTheOldCode")
+{
+    // A throw is a row of steps over its payload (#541's L6): each value to its cell of the host scratch, the
+    // stub's call, the landing pads its block's successors, and its exit; a caught value one over the cell it
+    // is read from.
+    auto const cases = exceptionCases();
+    REQUIRE(cases.size() == OldExceptionEmissions.size());
+    for (auto const& [thrown, record]: std::views::zip(cases, OldExceptionEmissions))
+    {
+        INFO(thrown.name);
+        CHECK(record.first == thrown.name);
+        auto const selected = selectedOf(thrown);
+        CHECK(selected->statistics.hitsOf(thrown.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record.second);
+    }
+}

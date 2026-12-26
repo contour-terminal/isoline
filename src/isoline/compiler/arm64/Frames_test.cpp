@@ -206,6 +206,13 @@ enum class TailEntries : uint8_t
     Bound, ///< One per TailEntryKind.
 };
 
+/// A register operand of @p reg, as the register allocator leaves a Def.
+[[nodiscard]] MachineOperand allocated(machine::PhysicalRegister reg)
+{
+    return machine::RegisterOperand { .name = machine::RegisterName::of(reg),
+                                      .role = machine::OperandRole::Def };
+}
+
 /// A function's lowering over a buffer of its own, with no instruction but its Entry, if any, every branch to
 /// a label anywhere in the function in one form: a short one, or a relaxed one, which shows which branches
 /// relax.
@@ -292,6 +299,31 @@ class FrameHarness
                + framesTextOf(_buffer.frames(), _buffer.unwindRecords());
     }
 
+    /// The text of a throw's exit, the resume sequence and the pending exit after it (#541's L6).
+    [[nodiscard]] std::string throwTextOf()
+    {
+        auto const operands = std::vector { allocated(arm64::physical(GeneralRegister::X0)) };
+        auto const instruction =
+            _function.append(_block, arm64::opcodeOf(arm64::Pseudo::ThrowExit), operands);
+        return textOf([&](auto& lowering, auto& assembler) {
+            lowering.beginBody();
+            lowering.expand(
+                assembler, instruction, arm64::Pseudo::ThrowExit, _function.operands(instruction));
+        });
+    }
+
+    /// The text of what a landing pad opens with: the entry of a block an exceptional edge goes to (#541's
+    /// L6).
+    [[nodiscard]] std::string landingPadTextOf()
+    {
+        auto const pad = _function.createBlock(machine::Hotness::Cold);
+        _function.setEdges(_block,
+                           std::array { machine::EdgeTo {
+                               .target = pad, .arguments = {}, .kind = machine::EdgeKind::Exceptional } });
+        _blockLabels.push_back(_buffer.createLabel());
+        return textOf([&](auto& lowering, auto& assembler) { lowering.enterBlock(assembler, pad); });
+    }
+
   private:
     static constexpr auto MostFarBranches = std::size_t { 64 };
 
@@ -362,13 +394,6 @@ class FrameHarness
                                    }));
             }
     return texts;
-}
-
-/// A register operand of @p reg, as the register allocator leaves a Def.
-[[nodiscard]] MachineOperand allocated(machine::PhysicalRegister reg)
-{
-    return machine::RegisterOperand { .name = machine::RegisterName::of(reg),
-                                      .role = machine::OperandRole::Def };
 }
 
 /// Each pseudo-instruction of the frame that needs its lowering, expanded alone: a stack parameter of each
@@ -546,6 +571,26 @@ class FrameHarness
                          .context = context },
                        pending,
                        TailEntries::Bound);
+    return texts;
+}
+
+/// What throws and handlers add to a function's code (#541's L6), under each hardening, its branches short
+/// and relaxed: a throw's exit with the resume sequence after it, and a landing pad's opening.
+[[nodiscard]] Texts exceptionTexts()
+{
+    auto texts = Texts {};
+    auto const none = EntryCase { .name = {}, .entry = {} };
+    auto const frame = FrameLayout { .totalBytes = 64, .contextSlotBytes = 8 };
+    for (auto const& hardening: hardeningCases())
+        for (auto const form: { arm64::BranchForm::Short, arm64::BranchForm::Relaxed })
+        {
+            auto const name =
+                std::format("{} {}", hardening.name, form == arm64::BranchForm::Short ? "short" : "far");
+            texts.emplace_back("exception throw " + name,
+                               FrameHarness { frame, hardening.row, none, form }.throwTextOf());
+            texts.emplace_back("exception pad " + name,
+                               FrameHarness { frame, hardening.row, none, form }.landingPadTextOf());
+        }
     return texts;
 }
 
@@ -727,6 +772,13 @@ constexpr auto Abis = std::to_array({ machine::OperatingSystemAbi::SystemV,
 
 } // namespace
 
+TEST_CASE("Arm64Frames.captureOldExceptionBytes", "[.capture]")
+{
+    // Run on the tree before the exceptions became steps (#541's L6): testing/OldExceptionUnitBytes.inc.
+    for (auto const& [name, hex]: exceptionTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
 TEST_CASE("Arm64Frames.captureOldTailCallBytes", "[.capture]")
 {
     // Run on the tree before the tail calls became steps (#541's L5): testing/OldTailCallUnitBytes.inc.
@@ -846,4 +898,13 @@ TEST_CASE("Arm64Frames.tailEntriesAreSteps")
                 CHECK(arm64::hardeningFactsOf(hardeningCases().back().row)
                           .containsAll(step.when.unitedWith(step.unless)));
         }
+}
+
+TEST_CASE("Arm64Frames.exceptionsEmitTheOldBytes")
+{
+    // A throw's exit and the resume sequence it goes to, and a landing pad's opening, under each hardening.
+    constexpr auto OldExceptions = std::to_array<OldBytes>({
+#include "testing/OldExceptionUnitBytes.inc"
+    });
+    checkAgainst(OldExceptions, "exception ", exceptionTexts());
 }
