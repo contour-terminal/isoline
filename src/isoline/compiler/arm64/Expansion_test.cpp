@@ -19,7 +19,9 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
@@ -34,6 +36,9 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/OldModuleBytes.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace
@@ -460,6 +465,174 @@ struct ControlUnitCase
     return texts;
 }
 
+/// A module of the context and poll families (#541's L2): loops whose back edges poll the countdown and the
+/// interrupt flag, the countdown alone (a call in the loop polls at its callee's entry), calls that store the
+/// countdown and take it past a leaf callee's entry, a trap that stores it, memory 0's base and bound, an
+/// atomic wait and (with the observer polls) an atomic add, whose polls charge nothing, and a loop of a
+/// function of vectors, whose slow path keeps the Float registers whole.
+constexpr auto PollModule = std::string_view { R"((module
+  (memory i64 1 1 shared)
+  (func $g (param i32) (result i32)
+    (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))
+  (func (param i32) (result i32)
+    (loop $l (br_if $l (call $g (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))) (local.get 0))
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func (param i32) (result i32) (i32.add (call $leaf (local.get 0)) (call $leaf (local.get 0))))
+  (func (param i32 i32) (result i32)
+    (loop $l (local.set 0 (i32.div_u (local.get 0) (local.get 1))) (br_if $l (local.get 0)))
+    (local.get 0))
+  (func (param i64) (result i32) (i32.load (local.get 0)))
+  (func (result i64) (memory.size))
+  (func (param i64) (result i32) (memory.atomic.wait32 (local.get 0) (i32.const 0) (i64.const 0)))
+  (func (param i64) (result i32) (i32.atomic.rmw.add (local.get 0) (i32.const 1)))
+  (func (param i64 i32) (result i32)
+    (loop $l (local.set 1 (i32.add (local.get 1) (i32.load (local.get 0))))
+      (br_if $l (i32.wrap_i64 (local.tee 0 (i64.sub (local.get 0) (i64.const 4))))))
+    (local.get 1))
+  (func (param v128 i32) (result v128)
+    (loop $l (local.set 0 (i32x4.add (local.get 0) (local.get 0)))
+      (br_if $l (local.tee 1 (i32.sub (local.get 1) (i32.const 1)))))
+    (local.get 0))
+))" };
+
+/// A module of 32-bit memory 0, whose accesses its guard pages check (#541's L2): memory 0's base loaded
+/// alone, its bound alone.
+constexpr auto PollGuardModule = std::string_view { R"((module
+  (memory 1)
+  (func (param i32) (result i32) (i32.load (local.get 0)))
+  (func (result i32) (memory.size))
+  (func (param i32) (result i32) (i32.add (memory.size) (i32.load (local.get 0))))
+))" };
+
+/// Each function of @p wat compiled for arm64 under SystemV in Production mode, its config adjusted by
+/// @p adjust: its name (`<variant> f<code index>`) and its bytes as hex, as functionTextsOf() cuts them.
+template <typename Adjust>
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> variantTextsOf(std::string_view wat,
+                                                                              std::string_view variant,
+                                                                              Adjust const& adjust)
+{
+    namespace testing = isoline::execution::testing;
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    auto const module = testing::moduleOf(wat);
+    auto config =
+        testing::configFor(machine::Architecture::Arm64, isoline::runtime::ExecutionMode::Production, {});
+    config.target.abi = machine::OperatingSystemAbi::SystemV;
+    adjust(config);
+    auto const code = testing::compileModule(*module, config);
+    REQUIRE(code.has_value());
+    auto const& compiled = (*code)->compiled();
+    auto starts =
+        std::vector<uint32_t> { compiled.codeBytes, compiled.trampolineOffset, compiled.trapExitOffset };
+    for (auto const offsets: { std::span<uint32_t const> { compiled.functionOffsets },
+                               std::span<uint32_t const> { compiled.adapterOffsets },
+                               std::span<uint32_t const> { compiled.tailCodeOffsets },
+                               std::span<uint32_t const> { compiled.typedEntryOffsets },
+                               std::span<uint32_t const> { compiled.hostAdapterOffsets } })
+        starts.insert(starts.end(), offsets.begin(), offsets.end());
+    if (compiled.constantPoolOffset != 0)
+        starts.push_back(compiled.constantPoolOffset);
+    std::ranges::sort(starts);
+    auto const bytes = std::as_bytes(std::span { compiled.code });
+    for (auto const index: std::views::iota(std::size_t { 0 }, compiled.functionOffsets.size()))
+    {
+        auto const offset = compiled.functionOffsets[index];
+        auto const end = *std::ranges::upper_bound(starts, offset);
+        texts.emplace_back(std::format("{} f{}", variant, index),
+                           isoline::compiler::testing::hexOfBytes(bytes.subspan(offset, end - offset)));
+    }
+    return texts;
+}
+
+/// One poll pseudo expanded alone (#541's L2): its name, pseudo, operands and whether its function holds
+/// vectors.
+struct PollUnitCase
+{
+    std::string name;                                   ///< How the record names it.
+    arm64::Pseudo pseudo;                               ///< The pseudo.
+    std::vector<machine::MachineOperand> operands;      ///< Its operands, allocated.
+    machine::WideValues wide = machine::WideValues::No; ///< Whether its function holds a vector.
+};
+
+/// The assembler calls of each poll pseudo expanded alone through a FunctionLowering, its slow path after
+/// the body (finish()): a poll, a poll of the countdown alone and a stored poll, at a site that charges a
+/// step and at one that does not, in a function with and without vectors.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> pollUnitTexts()
+{
+    using arm64::GeneralRegister;
+    using isoline::runtime::PollSite;
+    auto const site = [](PollSite poll) {
+        return machine::MachineOperand { machine::Immediate { .value = std::to_underlying(poll) } };
+    };
+    auto const clobber = machine::MachineOperand { machine::ClobberOperand {
+        .convention = arm64::pseudoRows::Safepoint.convention } };
+    auto cases = std::vector<PollUnitCase> {};
+    for (auto const wide: { machine::WideValues::No, machine::WideValues::Yes })
+        for (auto const [poll, siteName]: { std::pair { PollSite::LoopBackEdge, "LoopBackEdge" },
+                                            std::pair { PollSite::Atomic, "Atomic" } })
+        {
+            auto const suffix =
+                std::format("{}{}", siteName, wide == machine::WideValues::Yes ? " wide" : "");
+            cases.push_back(
+                { std::format("Poll x3 x4 {}", suffix),
+                  arm64::Pseudo::Poll,
+                  { allocated(GeneralRegister::X3), allocated(GeneralRegister::X4), site(poll), clobber },
+                  wide });
+            cases.push_back({ std::format("PollCountdown x9 {}", suffix),
+                              arm64::Pseudo::PollCountdown,
+                              { allocated(GeneralRegister::X9), site(poll), clobber },
+                              wide });
+            cases.push_back({ std::format("PollStored {}", suffix),
+                              arm64::Pseudo::PollStored,
+                              { site(poll), clobber },
+                              wide });
+        }
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    for (auto const& unit: cases)
+    {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = machine::MachineFunction { memory };
+        auto const block = function.createBlock(machine::Hotness::Normal);
+        if (unit.wide == machine::WideValues::Yes)
+            std::ignore =
+                function.createVirtualRegister(machine::RegisterClass::Float, machine::ValueWidth::Vector);
+        auto const instruction = function.append(block, arm64::opcodeOf(unit.pseudo), unit.operands);
+        auto buffer = machine::CodeBuffer { memory };
+        auto const functions = std::vector<machine::CodeLabel> {};
+        auto const labels =
+            machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+        auto const frame = machine::FrameLayout { .totalBytes = 16 };
+        auto lowering = arm64::FunctionLowering {
+            function, frame, labels, arm64::hardeningFor(machine::OperatingSystemAbi::SystemV), memory
+        };
+        auto assembler = RecordingAssembler {};
+        lowering.beginBody();
+        lowering.expand(assembler, instruction, unit.pseudo, function.operands(instruction));
+        lowering.finish(assembler);
+        texts.emplace_back(std::format("unit {}", unit.name), assembler.text());
+    }
+    return texts;
+}
+
+/// Every poll the record covers: each pseudo expanded alone, then each function of PollModule and
+/// PollGuardModule under each OS ABI and execution mode, then without the Spectre guard and with the observer
+/// polls.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> pollTexts()
+{
+    auto texts = pollUnitTexts();
+    for (auto const wat: { PollModule, PollGuardModule })
+        for (auto& text: isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::Arm64))
+            texts.push_back(std::move(text));
+    for (auto& text: variantTextsOf(PollModule, "unguarded", [](isoline::compiler::CompileConfig& config) {
+             config.spectre = isoline::compiler::SpectreGuard::Disabled;
+         }))
+        texts.push_back(std::move(text));
+    for (auto& text: variantTextsOf(PollModule, "observed", [](isoline::compiler::CompileConfig& config) {
+             config.observerPolls = isoline::compiler::ObserverPolls::Emitted;
+         }))
+        texts.push_back(std::move(text));
+    return texts;
+}
+
 } // namespace
 
 TEST_CASE("Arm64Expansion.captureOldTrapSiteBytes", "[.capture]")
@@ -471,6 +644,12 @@ TEST_CASE("Arm64Expansion.captureOldTrapSiteBytes", "[.capture]")
 TEST_CASE("Arm64Expansion.captureOldBranchTrapBytes", "[.capture]")
 {
     for (auto const& [name, text]: branchTrapTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
+}
+
+TEST_CASE("Arm64Expansion.captureOldPollBytes", "[.capture]")
+{
+    for (auto const& [name, text]: pollTexts())
         std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
 }
 

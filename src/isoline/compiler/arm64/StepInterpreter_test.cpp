@@ -20508,3 +20508,74 @@ TEST_CASE("Arm64Steps.controlFamiliesEmitTheOldCode")
     // L1).
     checkStageSevenCases(BranchTrapCases, OldBranchTrapEmissions);
 }
+
+namespace
+{
+
+// clang-format off
+constexpr auto PollLoopWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+constexpr auto PollMemoryWat = std::string_view { R"((module (memory 1)
+    (func (param i32) (result i32) (i32.load (local.get 0)))))" };
+constexpr auto PollMemory64Wat = std::string_view { R"((module (memory i64 1)
+    (func (param i64) (result i32) (i32.load (local.get 0)))))" };
+constexpr auto PollMemorySizeWat = std::string_view { R"((module (memory 1)
+    (func (result i32) (memory.size))))" };
+constexpr auto PollCallWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (call $g (local.get 0)))
+    (func $g (param i32) (result i32)
+        (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+constexpr auto PollLeafCallWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (i32.add (call $leaf (local.get 0)) (call $leaf (local.get 0))))
+    (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))))" };
+constexpr auto PollLoopCallWat = std::string_view { R"((module
+    (func (param i32) (result i32)
+        (loop $l (br_if $l (call $g (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))) (local.get 0))
+    (func $g (param i32) (result i32)
+        (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+constexpr auto PollTrapCountdownWat = std::string_view { R"((module
+    (func (param i32 i32) (result i32)
+        (loop $l (local.set 0 (i32.div_u (local.get 0) (local.get 1))) (br_if $l (local.get 0)))
+        (local.get 0))))" };
+// clang-format on
+
+/// The context values and polls (#541's L2): the step countdown loaded (in a loop, and bound to the entry
+/// poll's register), memory 0's base and bound (one ldp of both), the countdown stored before a call, named
+/// to a trap site and taken past a leaf callee's entry, the interrupt flag's address, a loop's poll and a
+/// poll of the countdown alone, each under the Spectre guard. (A stored poll past the function's entry,
+/// PollStored's own row, comes of no module: translation emits only the entry's.)
+constexpr auto PollCases = std::to_array<StageSevenCase>({
+    { "load countdown", SelectionRowId::LoadContext, PollLoopWat, GcSelection::Guarded },
+    { "load memory", SelectionRowId::LoadContext, PollMemoryWat, GcSelection::Guarded },
+    { "load memory64", SelectionRowId::LoadContext, PollMemory64Wat, GcSelection::Guarded },
+    { "load memory bound", SelectionRowId::LoadContext, PollMemorySizeWat, GcSelection::Guarded },
+    { "store countdown", SelectionRowId::StoreContext, PollCallWat, GcSelection::Guarded },
+    { "trap countdown", SelectionRowId::TrapCountdown, PollTrapCountdownWat, GcSelection::Guarded },
+    { "countdown past entry", SelectionRowId::CountdownPastEntry, PollLeafCallWat, GcSelection::Guarded },
+    { "interrupt flag address", SelectionRowId::InterruptFlagAddress, PollLoopWat, GcSelection::Guarded },
+    { "poll", SelectionRowId::Poll, PollLoopWat, GcSelection::Guarded },
+    { "poll countdown", SelectionRowId::PollCountdown, PollLoopCallWat, GcSelection::Guarded },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldPollFamilyEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldPollEmissions: run on the tree before the
+    // context and poll rows are converted (#541's L2), and committed as testing/OldPollEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& stageSeven: PollCases)
+    {
+        INFO(stageSeven.name);
+        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
+        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
+        out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
