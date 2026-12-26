@@ -1063,7 +1063,8 @@ enum class WellFormedness : uint8_t
     /// A StubCall step that defines a register in an operand but its last, or rewrites one (#541's E16).
     MalformedStubCall,
     /// An edge, a spread or a spread's count in a role other than Value, a SetEdges step naming anything but
-    /// edges, or an EntryOperand step of anything but one immediate (#541's E14, E15, E17).
+    /// edges, an EntryOperand step of anything but one immediate (#541's E14, E15, E17), or a Reserve step
+    /// of anything but a register slot.
     MalformedOperand,
 };
 
@@ -1400,7 +1401,12 @@ namespace detail
             if (step.kind == StepKind::Derive && reserveProvider == step.derive && step.count == 1
                 && step.operands[0].slot == Slot::Immediate)
             {
-                reserved = reserved.with(static_cast<Slot>(step.operands[0].value));
+                // The slot it reserves: a register slot, which a later step defines.
+                auto const value = step.operands[0].value;
+                if (value < 0 || std::cmp_greater_equal(value, SlotCount)
+                    || !isRegisterSlot(static_cast<Slot>(value)))
+                    return WellFormedness::MalformedOperand;
+                reserved = reserved.with(static_cast<Slot>(value));
                 continue;
             }
             if (!shape.reads.minus(defined).empty())

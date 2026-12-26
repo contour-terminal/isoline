@@ -973,3 +973,23 @@ TEST_CASE("Steps.slotRegistersBindAndUnbindBySlot")
     registers.unbind(Slot::General38);
     CHECK_FALSE(registers.contains(Slot::General38));
 }
+
+TEST_CASE("Steps.reserveNamesARegisterSlot")
+{
+    // A Reserve step (a Derive of the target's reserving provider) names the register slot a later step
+    // defines by its immediate: one past the slots (which would shift by 64 or more) or of no register is
+    // refused as the operand it is, rather than reported as a reserve nothing consumed.
+    constexpr auto Reserving = uint16_t { 7 };
+    auto const reserveOf = [](int32_t value) {
+        auto reserve = step(StepKind::Derive, { immediate(value) });
+        reserve.derive = Reserving;
+        return std::array { reserve,
+                            step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }) };
+    };
+    CHECK(isWellFormed(reserveOf(std::to_underlying(Slot::Result)), RowResult::Defined, Reserving)
+          == WellFormedness::Ok);
+    CHECK(isWellFormed(reserveOf(200), RowResult::Defined, Reserving) == WellFormedness::MalformedOperand);
+    CHECK(isWellFormed(reserveOf(-1), RowResult::Defined, Reserving) == WellFormedness::MalformedOperand);
+    CHECK(isWellFormed(reserveOf(std::to_underlying(Slot::Immediate)), RowResult::Defined, Reserving)
+          == WellFormedness::MalformedOperand);
+}
