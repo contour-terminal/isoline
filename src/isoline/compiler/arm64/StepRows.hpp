@@ -25,6 +25,7 @@
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
@@ -694,7 +695,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::ContextCountdown,
                                                        machine::Fact::ContextMemoryBound,
                                                        machine::Fact::ContextValueBound,
-                                                       machine::Fact::ContextViewPaired };
+                                                       machine::Fact::ContextViewPaired,
+                                                       machine::Fact::FrameCharged };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().

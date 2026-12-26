@@ -11,9 +11,6 @@ arm64:CallIndirect
 arm64:CallReference
 arm64:CallStub
 arm64:CaughtValue
-arm64:EnterFrame
-arm64:EnterFrameAtEntry
-arm64:LeaveFrame
 arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
