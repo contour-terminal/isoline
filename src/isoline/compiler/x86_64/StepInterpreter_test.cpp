@@ -2652,51 +2652,51 @@ RowOutcome evaluateRow(isoline::compiler::x86_64::StepRowId rowId,
     {
         if (!isoline::compiler::machine::appliesUnder(step, facts))
             continue;
-        auto const operands = std::span(step.operands).first(step.count);
+        auto const stepOperands = std::span(step.operands).first(step.count);
         switch (step.kind)
         {
             case StepKind::Instruction: {
                 auto values = std::vector<BitVector> {};
-                for (auto const& operand: operands)
+                for (auto const& operand: stepOperands)
                     values.push_back(valueOf(operand));
                 auto const isClamp = std::ranges::any_of(
-                    operands, [](StepOperand const& operand) { return operand.slot == Slot::ClampZero; });
+                    stepOperands, [](StepOperand const& operand) { return operand.slot == Slot::ClampZero; });
                 if (isClamp)
                 {
                     ++outcome.clamps;
-                    outcome.clamped = outcome.clamped || conditionHolds(operands[0].value, machine);
+                    outcome.clamped = outcome.clamped || conditionHolds(stepOperands[0].value, machine);
                 }
                 runMeaning(static_cast<Mnemonic>(step.form),
                            values,
-                           std::to_underlying(operands[0].slot == Slot::Condition ? operands[1].slot
-                                                                                  : operands[0].slot),
+                           std::to_underlying(stepOperands[0].slot == Slot::Condition ? stepOperands[1].slot
+                                                                                      : stepOperands[0].slot),
                            machine,
                            Zeros);
                 break;
             }
             case StepKind::Trap:
-                outcome.trapped = outcome.trapped || conditionHolds(operands[0].value, machine);
+                outcome.trapped = outcome.trapped || conditionHolds(stepOperands[0].value, machine);
                 break;
             case StepKind::Constant:
-                machine.slots[std::to_underlying(operands[0].slot)] = valueOf(operands[1]);
+                machine.slots[std::to_underlying(stepOperands[0].slot)] = valueOf(stepOperands[1]);
                 break;
             case StepKind::Derive:
                 switch (static_cast<StepProvider>(step.derive))
                 {
                     case StepProvider::ZeroExtended:
-                        machine.slots[std::to_underlying(operands[0].slot)] =
-                            bitsOf(machine.slots.at(std::to_underlying(operands[1].slot)).low & 0xFFFF'FFFFU);
+                        machine.slots[std::to_underlying(stepOperands[0].slot)] = bitsOf(
+                            machine.slots.at(std::to_underlying(stepOperands[1].slot)).low & 0xFFFF'FFFFU);
                         break;
                     case StepProvider::BoundLess:
-                        machine.slots[std::to_underlying(operands[0].slot)] =
-                            bitsOf(machine.slots.at(std::to_underlying(operands[1].slot)).low
-                                   - valueOf(operands[2]).low);
+                        machine.slots[std::to_underlying(stepOperands[0].slot)] =
+                            bitsOf(machine.slots.at(std::to_underlying(stepOperands[1].slot)).low
+                                   - valueOf(stepOperands[2]).low);
                         break;
                     case StepProvider::Reserve: break;
                     default: FAIL("a provider the guards do not use");
                 }
                 break;
-            case StepKind::Bind: outcome.result = valueOf(operands[1]); break;
+            case StepKind::Bind: outcome.result = valueOf(stepOperands[1]); break;
             default: FAIL("a step kind these rows do not use");
         }
     }
@@ -2791,7 +2791,7 @@ std::vector<IntegerCase> integerCases()
                              int64_t { 0xFFFF'FFFF },
                              int64_t { 0x1'0000'0000 },
                              int64_t { 0x7FFF'FFFF'FFFF'FFFF },
-                             int64_t { -0x8000'0000 } })
+                             int64_t { 0x8000'0000 } })
         add({ "constant", std::format("i64.const {}", value), I64Const, I64Code, I64Code, i64Const(value) });
     // Two registers, two-address.
     struct Binary
@@ -2894,7 +2894,7 @@ std::vector<IntegerCase> integerCases()
         { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 7 },
         { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 10 },
         { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 16 },
-        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, -0x8000'0000 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 0x8000'0000 },
         { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, -1 },
         { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 1 },
         { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 3 },
@@ -4152,12 +4152,12 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
         {
             if (!isoline::compiler::machine::appliesUnder(step, facts))
                 continue;
-            auto const operands = std::span(step.operands).first(step.count);
+            auto const stepOperands = std::span(step.operands).first(step.count);
             switch (step.kind)
             {
                 case StepKind::Instruction: {
                     auto values = std::vector<BitVector> {};
-                    for (auto const& operand: operands)
+                    for (auto const& operand: stepOperands)
                         switch (operand.slot)
                         {
                             case Slot::Memory: values.push_back(addressOf(operand)); break;
@@ -4172,8 +4172,9 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                         }
                     runMeaning(static_cast<Mnemonic>(step.form),
                                values,
-                               std::to_underlying(operands[0].slot == Slot::Condition ? operands[1].slot
-                                                                                      : operands[0].slot),
+                               std::to_underlying(stepOperands[0].slot == Slot::Condition
+                                                      ? stepOperands[1].slot
+                                                      : stepOperands[0].slot),
                                machine,
                                zeros);
                     break;
@@ -4181,7 +4182,7 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                 case StepKind::Trap: {
                     // The trap's condition, as cmovcc's meaning reads it: the trap taken where it selects 1.
                     auto probe = machine;
-                    auto const values = std::array { bitsOf(static_cast<uint64_t>(operands[0].value), 8),
+                    auto const values = std::array { bitsOf(static_cast<uint64_t>(stepOperands[0].value), 8),
                                                      bitsOf(0),
                                                      bitsOf(1) };
                     runMeaning(Mnemonic::Cmovcc64RR, values, -1, probe);
@@ -4191,10 +4192,10 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                 case StepKind::Derive:
                     REQUIRE(static_cast<isoline::compiler::x86_64::StepProvider>(step.derive)
                             == isoline::compiler::x86_64::StepProvider::ZeroExtended);
-                    machine.slots[std::to_underlying(operands[0].slot)] =
-                        bitsOf(machine.slots.at(std::to_underlying(operands[1].slot)).low & 0xFFFF'FFFFU);
+                    machine.slots[std::to_underlying(stepOperands[0].slot)] =
+                        bitsOf(machine.slots.at(std::to_underlying(stepOperands[1].slot)).low & 0xFFFF'FFFFU);
                     break;
-                case StepKind::Bind: outcome.result = addressOf(operands[1]); break;
+                case StepKind::Bind: outcome.result = addressOf(stepOperands[1]); break;
                 default: FAIL("a step kind these rows do not use");
             }
         }

@@ -190,7 +190,7 @@ Outcome canonicalizedLanes(std::span<V128 const> operands)
     {
         auto const word = index * LaneBits / 64;
         auto const shift = (index * LaneBits) % 64;
-        auto const mask = LaneBits == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << LaneBits) - 1;
+        auto const mask = ~uint64_t { 0 } >> (64 - LaneBits);
         auto const lane = Box { static_cast<decltype(Box::bits)>((operands[0].lanes[word] >> shift) & mask) };
         auto const kept = numerics::isNan(lane) ? Box { numerics::FloatFormat<Box>::CanonicalNan } : lane;
         result.lanes[word] |= uint64_t { kept.bits } << shift;

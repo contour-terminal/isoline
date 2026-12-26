@@ -557,10 +557,10 @@ namespace
             if (which == ConstantOperandIndex)
             {
                 // The constant operand is signed: its pattern (AddressAddConst) held it to 32 bits.
-                auto const value = static_cast<int64_t>(bits);
-                Require(value >= std::numeric_limits<int32_t>::min()
-                        && value <= std::numeric_limits<int32_t>::max());
-                return value;
+                auto const addend = static_cast<int64_t>(bits);
+                Require(addend >= std::numeric_limits<int32_t>::min()
+                        && addend <= std::numeric_limits<int32_t>::max());
+                return addend;
             }
             Require(bits <= Int32Maximum);
             return static_cast<int64_t>(bits);

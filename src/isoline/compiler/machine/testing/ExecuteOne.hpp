@@ -25,6 +25,8 @@ struct MachineState
     std::array<uint64_t, 4> registers {};
     /// arm64: NZCV, N at bit 31; x86-64: RFLAGS, of which the harness sets CF, PF, ZF, SF and OF only.
     uint64_t flags = 0;
+    /// The word before the vectors, which their alignment leaves unused.
+    uint64_t unused = 0;
     /// The 128-bit vector registers, each its low and high 64 bits: arm64's v0 to v3, x86-64's xmm0 to xmm3.
     /// At offset 48, 16-byte aligned, where the harness loads and stores them in pairs (arm64) or one by one.
     alignas(16) std::array<std::array<uint64_t, 2>, 4> vectors {};
