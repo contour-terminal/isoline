@@ -486,6 +486,25 @@ void expandSection(IAssembler& assembler,
         machine::deferredSectionOf(steps, section.entry), trait, sink, std::optional { section });
 }
 
+/// expandSteps() of the body @p Source gives (machine::ExpansionStepSource), compiled at build time
+/// (machine::compiledExpansion(), #541's stage 7): the same emissions, no step decoded at run time.
+template <machine::ExpansionStepSource Source, typename Trait>
+void expandCompiled(IAssembler& assembler, Trait const& trait)
+{
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::compiledExpansion<Source, LocalLabel>(trait, sink);
+}
+
+/// expandSection() of the body @p Source gives, compiled as expandCompiled() is.
+template <machine::ExpansionStepSource Source, typename Trait>
+void expandCompiledSection(IAssembler& assembler,
+                           machine::DeferredSection<LocalLabel> const& section,
+                           Trait const& trait)
+{
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::compiledSection<Source, LocalLabel>(trait, sink, section);
+}
+
 /// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
 /// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The
 /// frame-free ones (MoveConstant, AllocateStack, the LL/SC loops) emitBody() expands itself.

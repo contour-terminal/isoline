@@ -34,6 +34,47 @@
 namespace isoline::compiler::arm64
 {
 
+using machine::ExpansionArraySteps;
+
+namespace
+{
+    /// Expands @p pseudo, one of @p Candidates, by its row compiled at build time (expandCompiled()): one
+    /// instantiation per candidate, chosen at run time.
+    template <Pseudo... Candidates, typename Trait>
+    void expandRow(IAssembler& assembler, Pseudo pseudo, Trait const& trait)
+    {
+        auto const expanded =
+            ((pseudo == Candidates && (expandCompiled<ExpansionRowSteps<Candidates>>(assembler, trait), true))
+             || ...);
+        Require(expanded); // the pseudo is a candidate
+    }
+
+    /// Emits the section @p section of @p pseudo's row, one of @p Candidates, compiled as expandRow() is.
+    template <Pseudo... Candidates, typename Trait>
+    void expandRowSection(IAssembler& assembler,
+                          Pseudo pseudo,
+                          machine::DeferredSection<LocalLabel> const& section,
+                          Trait const& trait)
+    {
+        auto const expanded =
+            ((pseudo == Candidates
+              && (expandCompiledSection<ExpansionRowSteps<Candidates>>(assembler, section, trait), true))
+             || ...);
+        Require(expanded); // the pseudo is a candidate
+    }
+} // namespace
+
+// Every OS ABI's frame is the one sequence of each part, which prologue(), leaveFrame() and
+// emitFrameSection() name at build time, compiled (#541's stage 7).
+static_assert(std::ranges::all_of(FrameRowTable,
+                                  [](machine::FrameRow const& row) {
+                                      return row.prologue.data() == frameRows::PrologueSequence.data()
+                                             && row.bodyEntry.data() == frameRows::BodyEntrySequence.data()
+                                             && row.epilogue.data()
+                                                    == expansionRowOf(Pseudo::Return).used().data();
+                                  }),
+              "every arm64 OS ABI's frame row is the one prologue, body entry and epilogue");
+
 namespace
 {
     using intermediate::Type;
@@ -934,10 +975,9 @@ void FunctionLowering::prologue(IAssembler& assembler)
     _unwoundExit.reset();
     _entry.pastSigning = assembler.label();
     _entry.nativeCheck = assembler.label();
-    auto const& row = frameRowOf(_hardening.abi);
     auto const trait = FrameTrait { *this, assembler };
-    expandSteps(assembler, row.prologue, trait);
-    expandSteps(assembler, row.bodyEntry, trait);
+    expandCompiled<ExpansionArraySteps<frameRows::PrologueSequence>>(assembler, trait);
+    expandCompiled<ExpansionArraySteps<frameRows::BodyEntrySequence>>(assembler, trait);
     _prologueTrapSites = _trapSites.size();
     _prologueDeferred = _deferred.size();
 }
@@ -960,14 +1000,13 @@ void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
 
 void FunctionLowering::leaveFrame(IAssembler& assembler)
 {
-    expandSteps(assembler, frameRowOf(_hardening.abi).epilogue, FrameTrait { *this, assembler });
+    expandCompiled<ExpansionRowSteps<Pseudo::Return>>(assembler, FrameTrait { *this, assembler });
 }
 
 void FunctionLowering::emitFrameSection(IAssembler& assembler, OutOfLinePath const& path)
 {
-    expandSection(
+    expandCompiledSection<ExpansionArraySteps<frameRows::PrologueSequence>>(
         assembler,
-        frameRowOf(_hardening.abi).prologue,
         machine::DeferredSection<LocalLabel> {
             .order = path.order, .entry = path.section, .label = path.label, .resume = path.resume },
         FrameTrait { *this, assembler });
@@ -1623,15 +1662,17 @@ void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& p
     {
         case Pseudo::TrapIfSubject:
         case Pseudo::TrapIfZeroSubject:
-            expandSection(assembler, steps, section, TrapSubjectTrait { *this, path.instruction, operands });
+            expandRowSection<Pseudo::TrapIfSubject, Pseudo::TrapIfZeroSubject>(
+                assembler, *pseudo, section, TrapSubjectTrait { *this, path.instruction, operands });
             return;
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
         case Pseudo::PollStored:
-            expandSection(assembler,
-                          steps,
-                          section,
-                          PollTrait { *this, assembler, path.instruction, *pseudo, operands });
+            expandRowSection<Pseudo::Poll, Pseudo::PollCountdown, Pseudo::PollStored>(
+                assembler,
+                *pseudo,
+                section,
+                PollTrait { *this, assembler, path.instruction, *pseudo, operands });
             return;
         default: break;
     }
@@ -2669,25 +2710,24 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
         case Pseudo::PollStored:
-            expandSteps(assembler,
-                        expansionRowOf(pseudo).used(),
-                        PollTrait { *this, assembler, instruction, pseudo, operands });
+            expandRow<Pseudo::Poll, Pseudo::PollCountdown, Pseudo::PollStored>(
+                assembler, pseudo, PollTrait { *this, assembler, instruction, pseudo, operands });
             return;
         case Pseudo::Trap:
         case Pseudo::TrapIf:
         case Pseudo::TrapIfZero:
         case Pseudo::TrapIfPending:
         case Pseudo::ThrowExit:
-            expandSteps(
-                assembler, expansionRowOf(pseudo).used(), TrapTrait { *this, assembler, pseudo, operands });
+            expandRow<Pseudo::Trap, Pseudo::TrapIf, Pseudo::TrapIfZero, Pseudo::TrapIfPending, Pseudo::ThrowExit>(
+                assembler, pseudo, TrapTrait { *this, assembler, pseudo, operands });
             return;
         case Pseudo::TrapIfSubject:
         case Pseudo::TrapIfZeroSubject:
-            expandSteps(
-                assembler, expansionRowOf(pseudo).used(), TrapSubjectTrait { *this, instruction, operands });
+            expandRow<Pseudo::TrapIfSubject, Pseudo::TrapIfZeroSubject>(
+                assembler, pseudo, TrapSubjectTrait { *this, instruction, operands });
             return;
         case Pseudo::Switch: {
-            expandSteps(assembler, expansionRowOf(pseudo).used(), SwitchTrait { operands, *_memory });
+            expandRow<Pseudo::Switch>(assembler, pseudo, SwitchTrait { operands, *_memory });
             // The table, right after the br: count + 1 entries, the targets', then the fallback's (the
             // clamp's entry), each its block's offset from the table.
             auto const table = assembler.label();
@@ -2745,7 +2785,8 @@ void FunctionLowering::finish(IAssembler& assembler)
     {
         auto const site = _trapSites[index];
         assembler.bind(site.label);
-        expandSteps(assembler, TrapSiteBody, TrapSiteTrait { *this, site.code, site.countdown });
+        expandCompiled<ExpansionArraySteps<TrapSiteBody>>(assembler,
+                                                          TrapSiteTrait { *this, site.code, site.countdown });
     }
     if (_unwoundExit)
     {

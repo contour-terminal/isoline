@@ -1053,7 +1053,7 @@ TEST_CASE("X86_64Expansion.compiledBodiesEmitWhatTheInterpreterDoes")
         ((compiledWalkDifferences<TableRowSteps<Row>>() == 0 ? void() : failing.push_back(Row)), ...);
     }(std::make_index_sequence<x64::ExpansionRowTable.size()> {});
     CHECK(failing.empty());
-    CHECK(compiledWalkDifferences<x64::ExpansionArraySteps<x64::TrapSiteBody>>() == 0);
-    CHECK(compiledWalkDifferences<x64::ExpansionArraySteps<x64::frameRows::PrologueSequence>>() == 0);
-    CHECK(compiledWalkDifferences<x64::ExpansionArraySteps<x64::frameRows::BodyEntrySteps>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::TrapSiteBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::PrologueSequence>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<x64::frameRows::BodyEntrySteps>>() == 0);
 }

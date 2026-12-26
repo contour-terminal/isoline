@@ -13,6 +13,7 @@
 #include <memory_resource>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,6 +26,7 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/ExpansionRows.hpp>
+#include <isoline/compiler/arm64/FrameRows.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
@@ -34,6 +36,7 @@
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/testing/ExpansionWalks.hpp>
 #include <isoline/compiler/testing/OldModuleBytes.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -1082,4 +1085,35 @@ TEST_CASE("Arm64Expansion.landingPadsEmitTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
+}
+
+namespace
+{
+
+/// The steps of ExpansionRowTable's row @p Row, a source of a compiled walk.
+template <std::size_t Row>
+struct TableRowSteps
+{
+    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    {
+        return arm64::ExpansionRowTable[Row].used();
+    }
+};
+
+} // namespace
+
+TEST_CASE("Arm64Expansion.compiledBodiesEmitWhatTheInterpreterDoes")
+{
+    // Every row, the shared trap site and the frame's sequences compiled at build time (#541's stage 7)
+    // emit what the interpreter emits of them, their sections too, under every combination of the facts
+    // their steps name (machine/testing/ExpansionWalks.hpp).
+    using machine::testing::compiledWalkDifferences;
+    auto failing = std::vector<std::size_t> {};
+    [&]<std::size_t... Row>(std::index_sequence<Row...>) {
+        ((compiledWalkDifferences<TableRowSteps<Row>>() == 0 ? void() : failing.push_back(Row)), ...);
+    }(std::make_index_sequence<arm64::ExpansionRowTable.size()> {});
+    CHECK(failing.empty());
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::TrapSiteBody>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::PrologueSequence>>() == 0);
+    CHECK(compiledWalkDifferences<machine::ExpansionArraySteps<arm64::frameRows::BodyEntrySequence>>() == 0);
 }

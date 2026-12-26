@@ -38,6 +38,7 @@ namespace isoline::compiler::x86_64
 using intermediate::Type;
 using machine::CodeLabel;
 using machine::ConventionRow;
+using machine::ExpansionArraySteps;
 using machine::MachineOperand;
 using machine::OperandRole;
 using machine::PhysicalRegister;

@@ -991,14 +991,6 @@ struct ExpansionRowSteps
     }
 };
 
-/// The steps of the constexpr array @p Steps, a source of a compiled walk (machine::compiledExpansion()).
-template <auto const& Steps>
-struct ExpansionArraySteps
-{
-    /// @return The steps.
-    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept { return Steps; }
-};
-
 static_assert(std::ranges::all_of(ExpansionRowTable,
                                   [](ExpansionRow const& row) {
                                       return std::ranges::count(

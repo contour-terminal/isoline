@@ -604,6 +604,14 @@ concept ExpansionStepSource = requires {
     { Source::steps() } -> std::convertible_to<std::span<ExpansionStep const>>;
 };
 
+/// The steps of the constexpr array @p Steps, a source of a compiled walk (compiledExpansion()).
+template <auto const& Steps>
+struct ExpansionArraySteps
+{
+    /// @return The steps.
+    [[nodiscard]] static constexpr std::span<ExpansionStep const> steps() noexcept { return Steps; }
+};
+
 namespace detail
 {
     /// @return The positions of @p steps from @p begin to @p end that a walk of that range reaches itself:
