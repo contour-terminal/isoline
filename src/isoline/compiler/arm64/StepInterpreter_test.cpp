@@ -20722,3 +20722,157 @@ TEST_CASE("Arm64Steps.frameFamiliesEmitTheOldCode")
               == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }
+
+namespace
+{
+/// How a call case reaches its callee.
+enum class CallKind : uint8_t
+{
+    Direct,    ///< call of a function of the module.
+    Import,    ///< call of an import.
+    Indirect,  ///< call_indirect.
+    Reference, ///< call_ref.
+};
+
+/// Each kind: its name, and the row that selects it.
+struct CallKindRow
+{
+    CallKind kind;         ///< The kind; equal to the row's index.
+    std::string_view name; ///< How the record names it.
+    SelectionRowId row;    ///< Its selection row.
+};
+
+constexpr auto CallKindTable = std::to_array<CallKindRow>({
+    { .kind = CallKind::Direct, .name = "direct", .row = SelectionRowId::Call },
+    { .kind = CallKind::Import, .name = "import", .row = SelectionRowId::CallImport },
+    { .kind = CallKind::Indirect, .name = "indirect", .row = SelectionRowId::CallIndirect },
+    { .kind = CallKind::Reference, .name = "reference", .row = SelectionRowId::CallReference },
+});
+
+/// One case of the calls and returns (#541's L4): its name, the row it selects and its module.
+struct CallCase
+{
+    std::string name;   ///< What it is, unique.
+    SelectionRowId row; ///< The row it selects.
+    std::string wat;    ///< Its module; its first function of a body is selected.
+};
+
+/// @p count times @p text.
+[[nodiscard]] std::string repeated(std::string_view text, std::size_t count)
+{
+    auto whole = std::string {};
+    for ([[maybe_unused]] auto const time: std::views::iota(std::size_t { 0 }, count))
+        whole += text;
+    return whole;
+}
+
+/// The module of a caller that passes @p count arguments of @p type, its own parameter each, to a callee of
+/// @p results, which it returns, reached by @p kind.
+[[nodiscard]] std::string callModuleOf(CallKind kind,
+                                       std::string_view type,
+                                       std::size_t count,
+                                       std::string_view results)
+{
+    auto const passed = repeated(" (local.get 0)", count);
+    auto const isImport = kind == CallKind::Import;
+    auto const call = [&] {
+        switch (kind)
+        {
+            case CallKind::Direct:
+            case CallKind::Import: return std::string { " (call $callee)" };
+            case CallKind::Indirect: return std::string { " (i32.const 0) (call_indirect $t (type $f))" };
+            case CallKind::Reference: return std::string { " (ref.func $callee) (call_ref $f)" };
+        }
+        return std::string {};
+    }();
+    return std::format(
+        "(module (type $f (func (param{}) (result {}))){} (table $t 1 funcref) (elem (table $t) "
+        "(i32.const 0) func $callee) (func (param {}) (result {}){}{}){})",
+        repeated(std::format(" {}", type), count),
+        results,
+        isImport ? " (import \"h\" \"f\" (func $callee (type $f)))" : "",
+        type,
+        results,
+        passed,
+        call,
+        isImport ? "" : " (func $callee (type $f) unreachable)");
+}
+
+/// Every call and return the record covers: 0, 1, 7, 9 and 20 arguments of each class, by each kind of call;
+/// results in registers, split over them and memory, and in memory alone; the stubs' calls with and without a
+/// result; and returns of the same results.
+[[nodiscard]] std::vector<CallCase> callCases()
+{
+    auto cases = std::vector<CallCase> {};
+    auto const add = [&](CallKindRow const& kind,
+                         std::string_view type,
+                         std::size_t count,
+                         std::string_view results) {
+        cases.push_back(CallCase { .name = std::format("{} {} x{} -> {}", kind.name, type, count, results),
+                                   .row = kind.row,
+                                   .wat = callModuleOf(kind.kind, type, count, results) });
+    };
+    constexpr auto Results = std::to_array<std::string_view>({ "",
+                                                               "i32",
+                                                               "f64",
+                                                               "v128",
+                                                               "funcref",
+                                                               "i32 i64 f32 f64",
+                                                               "i32 i32 i32",
+                                                               "f32 v128 f64 v128 i64 funcref i32 i64" });
+    for (auto const& kind: CallKindTable)
+    {
+        for (auto const type: { "i32", "i64", "f32", "f64", "v128", "funcref" })
+            for (auto const count: { std::size_t { 0 },
+                                     std::size_t { 1 },
+                                     std::size_t { 7 },
+                                     std::size_t { 9 },
+                                     std::size_t { 20 } })
+                add(kind, type, count, "i64");
+        for (auto const results: Results)
+            add(kind, "i32", 10, results);
+    }
+    for (auto const& [name, wat]:
+         { std::pair { "stub with a result",
+                       "(module (memory 1) (func (param i32) (result i32) "
+                       "(memory.grow (local.get 0))))" },
+           std::pair { "stub without a result",
+                       "(module (table $t 1 funcref) (func (param i32) "
+                       "(table.fill $t (local.get 0) (ref.null func) (local.get 0))))" } })
+        cases.push_back(CallCase { .name = name, .row = SelectionRowId::CallStub, .wat = wat });
+    for (auto const results: Results)
+    {
+        auto wat = std::format("(module (func (param {}) (result {})", results, results);
+        auto const count = results.empty() ? 0 : std::ranges::count(results, ' ') + 1;
+        for (auto const position: std::views::iota(std::ptrdiff_t { 0 }, std::ptrdiff_t { count }))
+            wat += std::format(" (local.get {})", position);
+        cases.push_back(CallCase {
+            .name = std::format("return {}", results), .row = SelectionRowId::Return, .wat = wat + "))" });
+    }
+    return cases;
+}
+
+/// The function of @p call selected, its frame and returns kept.
+[[nodiscard]] std::unique_ptr<testing::Selected> selectedOf(CallCase const& call)
+{
+    return testing::selectOf(testing::bytesOf(call.wat), { .frame = testing::FrameRewrite::None });
+}
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldCallFamilyEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldCallEmissions: run on the tree before the
+    // call rows are converted (#541's L4), and committed as testing/OldCallEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& call: callCases())
+    {
+        INFO(call.name << ": " << call.wat);
+        auto const selected = selectedOf(call);
+        CHECK(selected->statistics.hitsOf(call.row) >= 1);
+        out << "    { \"" << call.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
