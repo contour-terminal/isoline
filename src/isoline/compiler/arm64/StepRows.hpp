@@ -1786,10 +1786,11 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
     return (std::size_t { row.count } * ((std::size_t { 1 } << facts) + 40U)) + 100U;
 }
 
-/// The most work (checkWorkOf()) one part of the well-formedness check takes, within the build's constexpr
-/// budget: the dearest row (checkMemory's, eight facts over 29 steps, about 8'700) and the rows beside it fit
-/// one part, as eight equal parts did before #541's L9.
-inline constexpr auto StepRowCheckWork = std::size_t { 16384 };
+/// The most work (checkWorkOf()) one part of the well-formedness check takes, within half the build's
+/// constexpr budget (Clang's -fconstexpr-steps=1048576) under libstdc++: the dearest row (checkMemory's,
+/// eight facts over 29 steps, about 8'700) and the rows beside it fit one part. 16'384 took a part to about
+/// 478'000 steps once the rows were checked with their RowResult (#535) and the calls' rows came (#541's L4).
+inline constexpr auto StepRowCheckWork = std::size_t { 12288 };
 
 /// How many parts the well-formedness check runs in (StepRowCheckBounds).
 inline constexpr auto StepRowCheckParts = std::size_t { 16 };

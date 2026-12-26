@@ -1050,14 +1050,18 @@ namespace rowSteps
 ///         (StepInputs::addresses, #541).
 [[nodiscard]] constexpr bool readsGuardedAddresses(std::span<machine::Step const> steps) noexcept
 {
-    return std::ranges::any_of(steps, [](machine::Step const& step) {
-        return (step.kind == machine::StepKind::Derive
-                && step.derive == std::to_underlying(StepProvider::AddressIndex))
-               || std::ranges::any_of(std::span(step.operands).first(step.count),
-                                      [](machine::StepOperand const& operand) {
-                                          return operand.slot == machine::Slot::OperandAddress;
-                                      });
-    });
+    // Loops, not std::ranges::any_of(): StepRowTable makes every row in one constant evaluation, within the
+    // build's constexpr budget, where each call through a standard algorithm costs steps (libstdc++'s more).
+    for (auto const& step: steps)
+    {
+        if (step.kind == machine::StepKind::Derive
+            && step.derive == std::to_underlying(StepProvider::AddressIndex))
+            return true;
+        for (auto const& operand: std::span(step.operands).first(step.count))
+            if (operand.slot == machine::Slot::OperandAddress)
+                return true;
+    }
+    return false;
 }
 
 /// The rows whose instruction has no result (machine::RowResult::None): checks that only trap.
