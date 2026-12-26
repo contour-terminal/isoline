@@ -1083,3 +1083,58 @@ TEST_CASE("Arm64Expansion.landingPadsEmitTheOldBytes")
         CHECK(text.second == old.hex);
     }
 }
+
+namespace
+{
+/// A module of the stub calls arm64's stub rows make (#541's L6, StubRows.def): the GC's allocations of a
+/// struct of every field class and of each array source (array.new_fixed past the host scratch's reach), and
+/// each bulk array operation, array.copy's CopyElements (a StubCall step) among them.
+constexpr auto StubCallModule = std::string_view { R"((module
+  (type $s (struct (field i32) (field i64) (field f32) (field f64) (field v128) (field anyref)))
+  (type $a (array (mut i32)))
+  (type $f (array (mut funcref)))
+  (data $d "\01\02\03\04\05\06\07\08")
+  (elem $e func $g)
+  (func $g)
+  (func (param i32 i64 f32 f64 v128 anyref) (result (ref $s))
+    (struct.new $s (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)))
+  (func (result (ref $s)) (struct.new_default $s))
+  (func (param i32) (result (ref $a)) (array.new $a (local.get 0) (local.get 0)))
+  (func (param i32) (result (ref $a)) (array.new_default $a (local.get 0)))
+  (func (param i32) (result (ref $a)) (array.new_data $a $d (local.get 0) (local.get 0)))
+  (func (param i32) (result (ref $f)) (array.new_elem $f $e (local.get 0) (local.get 0)))
+  (func (param (ref $a) i32) (array.fill $a (local.get 0) (local.get 1) (local.get 1) (local.get 1)))
+  (func (param (ref $a) i32) (array.init_data $a $d (local.get 0) (local.get 1) (local.get 1) (local.get 1)))
+  (func (param (ref $f) i32) (array.init_elem $f $e (local.get 0) (local.get 1) (local.get 1) (local.get 1)))
+  (func (param (ref $a) (ref $a) i32)
+    (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 2) (local.get 2)))
+  (func (param i32) (result (ref $a)) (array.new_fixed $a 300 )" };
+
+/// Each function of the stub call module under each OS ABI and execution mode.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> stubCallTexts()
+{
+    auto wat = std::string { StubCallModule };
+    for ([[maybe_unused]] auto const operand: std::views::iota(0, 300))
+        wat += " (local.get 0)";
+    wat += ")))";
+    return isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::Arm64);
+}
+} // namespace
+
+TEST_CASE("Arm64Expansion.stubCallsEmitTheOldBytes")
+{
+    // The stub calls of stub rows and of a StubCall step go through the call rows (#541's L6): each function
+    // of the stub call module emits what the C++ stub call emitted, under each OS ABI and execution mode.
+    // Not constexpr: its text takes most of the steps a constant may.
+    auto const oldTexts = std::to_array<OldBytes>({
+#include "testing/OldStubCallBytes.inc"
+    });
+    auto const texts = stubCallTexts();
+    REQUIRE(texts.size() == oldTexts.size());
+    for (auto const& [old, text]: std::views::zip(oldTexts, texts))
+    {
+        INFO(old.name);
+        CHECK(std::format("stubs {}", text.first) == old.name);
+        CHECK(text.second == old.hex);
+    }
+}

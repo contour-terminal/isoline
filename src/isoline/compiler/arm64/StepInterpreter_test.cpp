@@ -21035,3 +21035,97 @@ TEST_CASE("Arm64Steps.exceptionFamiliesEmitTheOldCode")
               == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }
+
+namespace
+{
+/// Every stub call a stub row makes on arm64 (#541's L6, StubRows.def): struct.new of a field of each class,
+/// struct.new_default, each array allocation (array.new_fixed of 3 operands, and of 300, past what one access
+/// reaches of the host scratch's cells), and each bulk array operation. arm64 has no v128 or float stubs; a
+/// StubCall step's call (array.copy's CopyElements) is OldArrayCopyEmissions', a throw's
+/// OldExceptionEmissions'.
+[[nodiscard]] std::vector<CallCase> stubCallCases()
+{
+    auto cases = std::vector<CallCase> {};
+    auto const add = [&](std::string name, SelectionRowId row, std::string wat) {
+        cases.push_back(CallCase { .name = std::move(name), .row = row, .wat = std::move(wat) });
+    };
+    for (auto const type: { "i32", "i64", "f32", "f64", "v128", "anyref", "funcref" })
+        add(std::format("struct.new {}", type),
+            SelectionRowId::AllocateStruct,
+            std::format(
+                "(module (type $s (struct (field {0}) (field i32))) (func (param {0} i32) (result (ref "
+                "$s)) (struct.new $s (local.get 0) (local.get 1))))",
+                type));
+    add("struct.new_default",
+        SelectionRowId::AllocateStruct,
+        "(module (type $s (struct (field i32) (field i64))) (func (result (ref $s)) (struct.new_default "
+        "$s)))");
+    constexpr auto Arrays = std::string_view { "(type $a (array (mut i32))) (type $f (array (mut funcref))) "
+                                               "(data $d \"\\01\\02\\03\\04\\05\\06\\07\\08\") "
+                                               "(elem $e func $g)" };
+    auto const array = [&](std::string name,
+                           SelectionRowId row,
+                           std::string_view signature,
+                           std::string body) {
+        add(std::move(name), row, std::format("(module {} (func {} {}) (func $g))", Arrays, signature, body));
+    };
+    array("array.new",
+          SelectionRowId::AllocateArray,
+          "(param i32) (result (ref $a))",
+          "(array.new $a (local.get 0) (local.get 0))");
+    array("array.new_default",
+          SelectionRowId::AllocateArray,
+          "(param i32) (result (ref $a))",
+          "(array.new_default $a (local.get 0))");
+    array("array.new_fixed 3",
+          SelectionRowId::AllocateArray,
+          "(param i32) (result (ref $a))",
+          "(array.new_fixed $a 3" + repeated(" (local.get 0)", 3) + ")");
+    array("array.new_fixed 300",
+          SelectionRowId::AllocateArray,
+          "(param i32) (result (ref $a))",
+          "(array.new_fixed $a 300" + repeated(" (local.get 0)", 300) + ")");
+    array("array.new_data",
+          SelectionRowId::AllocateArray,
+          "(param i32) (result (ref $a))",
+          "(array.new_data $a $d (local.get 0) (local.get 0))");
+    array("array.new_elem",
+          SelectionRowId::AllocateArray,
+          "(param i32) (result (ref $f))",
+          "(array.new_elem $f $e (local.get 0) (local.get 0))");
+    array("array.fill",
+          SelectionRowId::BulkArray,
+          "(param (ref $a) i32)",
+          "(array.fill $a (local.get 0) (local.get 1) (local.get 1) (local.get 1))");
+    array("array.init_data",
+          SelectionRowId::BulkArray,
+          "(param (ref $a) i32)",
+          "(array.init_data $a $d (local.get 0) (local.get 1) (local.get 1) (local.get 1))");
+    array("array.init_elem",
+          SelectionRowId::BulkArray,
+          "(param (ref $f) i32)",
+          "(array.init_elem $f $e (local.get 0) (local.get 1) (local.get 1) (local.get 1))");
+    return cases;
+}
+} // namespace
+
+TEST_CASE("Arm64Steps.stubCallsEmitTheOldCode")
+{
+    // A stub row's call is L4's stub call rows (#541's L6): the operands a stub roots through the host
+    // scratch's cells (PassPayload), the execution state's and the instance context's copies,
+    // Pseudo::CallStub of its words, its status to the pending exit; its value the instruction's result where
+    // the stub row says. Not constexpr: its text takes most of the steps a constant may.
+    auto const oldEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldStubCallEmissions.inc>
+    });
+    auto const cases = stubCallCases();
+    REQUIRE(cases.size() == oldEmissions.size());
+    for (auto const& [stub, record]: std::views::zip(cases, oldEmissions))
+    {
+        INFO(stub.name);
+        CHECK(record.first == stub.name);
+        auto const selected = selectedOf(stub);
+        CHECK(selected->statistics.hitsOf(stub.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record.second);
+    }
+}
