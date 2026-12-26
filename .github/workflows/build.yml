@@ -219,6 +219,11 @@ jobs:
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
+        # Its own limit, below the job's: a build that reaches it fails, and the job still has the time to save the
+        # compile cache, so the next build starts from what this one compiled. At the job's limit the job is cancelled
+        # instead: from 2026-12-23 to 26 no build of master saved its store, and three ended at 120 minutes. The
+        # 20 minutes left cover what comes before (about 2) and after (the tree's upload about 8, the store's 1).
+        timeout-minutes: 100
         run: cmake --build --preset clang-asan
       # The stack constants' measurements (F7: EntryOverheadBytes, the stub budget, NestedInvocationBytes),
       # printed: ctest shows a passing case's output to no one, and the reports read them per architecture.
@@ -251,7 +256,9 @@ jobs:
           name: build-tree-${{ matrix.build }}
           path: out/clang-asan
       - name: Report and save the compile cache
-        if: ${{ !cancelled() }}
+        # Cancelled too, by a newer push most often: GitHub gives the steps of a cancelled job that still run five
+        # minutes, and the save takes one at most.
+        if: always()
         uses: ./.github/actions/pace
         with:
           step: finish

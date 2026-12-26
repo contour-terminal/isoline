@@ -1365,6 +1365,20 @@ class WorkflowsTest(unittest.TestCase):
                         if "uses: actions/cache/save@" in step:
                             self.assertRegex(step, rf"\n\s*if: {re.escape(master)}", step)
 
+    def test_anUnfinishedAsanBuildSavesItsCompileCache(self):
+        # docs/ci.md, "Which run writes a store": the build ends at a limit of its own, which leaves the job the time to
+        # save, and the save runs in a cancelled job too. A job at its own limit is cancelled, not failed.
+        job = workflowJobs("build.yml")["linux-clang-asan-build"]["text"]
+        steps = {re.match(r"[^\n]*", step)[0]: step for step in re.split(r"\n      - name: ", job)[1:]}
+        limit = int(re.search(r"\n    timeout-minutes: (\d+)\n", job)[1])
+        build = re.search(r"\n        timeout-minutes: (\d+)\n", steps["Build"])
+        self.assertIsNotNone(build, "the Build step has no limit of its own")
+        self.assertLessEqual(int(build[1]), limit - 20)
+        save = steps["Report and save the compile cache"]
+        self.assertIn("\n        if: always()\n", save)
+        # Whether it writes a store at all stays the plan's choice: master's runs alone (test_onlyMasterSavesACache).
+        self.assertIn("\n          save: ${{ needs.plan.outputs.store_save != '' }}\n", save)
+
     def test_aDocsOnlyChangeRunsNoBuildOrTestJob(self):
         # Every job that compiles or tests asks after docs_only; the required verdicts are skipped (a skipped check
         # passes the ruleset, as a draft's do); the documentation checks run then alone.
