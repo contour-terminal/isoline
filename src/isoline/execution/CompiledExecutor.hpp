@@ -17,6 +17,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/TypedLane.hpp>
@@ -319,12 +320,16 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         LineAlignedState state;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
-        uint32_t invocations = 0; ///< Its invocations of module functions in progress, nested ones too.
+        /// Its invocations of module functions in progress, nested ones too, but for calls back through the
+        /// re-entry lane, which run inside one counted (ReentryLane()): only ever compared with zero.
+        uint32_t invocations = 0;
         /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
         /// time.
         KnownStackBounds stack;
         /// The fast lane of the store's typed calls, made with the first typed target.
         std::unique_ptr<TypedLane> lane {};
+        /// The lane of the calls back from its re-entry callables, made with the first typed target.
+        std::unique_ptr<ReentryLane> reentry {};
         /// The typed targets handed out, by function address: a map, whose elements stay where they are.
         std::map<runtime::FuncAddr, TypedTarget> typedTargets {};
     };

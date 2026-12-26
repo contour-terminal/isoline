@@ -1760,7 +1760,6 @@ set(isolineContractRows
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     # A frame's own check, not ~InvocationScope's (whose text reads "_store->"): through an interpreter's
     # frame, and with both of the states a frame Requires violated at once.
-    "Contract.Interpreter.lentBudgetEndsAtTheEntryFrame|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Interpreter.lentBudgetEndsAtAReentryFrame|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Observer.chargeFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
@@ -1790,7 +1789,9 @@ set(isolineContractRows
     "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
     "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
     "Contract.Roots.listOutlivesItsRegistrations|_lead == nullptr && _first == nullptr"
-    "Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused|_next == nullptr \\|\\| _list->_unregistering == Unregistering::Any"
+    "Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused|next == nullptr \\|\\| list\\._unregistering == Unregistering::Any"
+    "Contract.Roots.onlyTheTailLinkEndsWhileACollectionIsPaused|next == nullptr \\|\\| list\\._unregistering == Unregistering::Any"
+    "Contract.Roots.linkEndsUnlinked|_state == RootSourceLinkState::Unlinked"
     "Contract.Heap.fromSpaceOnlyInACollection|_phase == HeapPhase::Collecting"
     "Contract.CopyingCollector.collectOnlyWhenIdle|_phase == CollectionPhase::Idle"
     "Contract.CopyingCollector.resumeBeforeTheMutator|context\\.heap\\.get\\(\\)\\.usedBytes\\(\\) == _pausedUsedBytes"

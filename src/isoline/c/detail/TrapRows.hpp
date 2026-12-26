@@ -106,6 +106,7 @@ inline constexpr auto HostFailureTexts = std::to_array<std::string_view>({
     "a host function failed",
     "a host function's results are not of its type",
     "a host function was given values not of their types",
+    "a typed host function called into its store while the budget was lent to its caller",
 });
 
 /// What an argument mismatch says, by its MismatchKind.
@@ -149,8 +150,7 @@ static_assert(isInOrder(TrapCodeRows, &TrapCodeRow::code, runtime::LastTrapCode)
 static_assert(isInOrder(RefusalRows, &RefusalRow::refusal, runtime::LastRefusal)
                   && cIsIndex(RefusalRows, &RefusalRow::cRefusal),
               "RefusalRows: one row per runtime::Refusal, in order, its C constant its number");
-static_assert(HostFailureTexts.size()
-                  == static_cast<std::size_t>(runtime::HostFailureKind::ArgumentMismatch) + 1,
+static_assert(HostFailureTexts.size() == static_cast<std::size_t>(runtime::LastHostFailureKind) + 1,
               "HostFailureTexts: one text per runtime::HostFailureKind");
 static_assert(MismatchTexts.size() == static_cast<std::size_t>(runtime::LastMismatchKind) + 1,
               "MismatchTexts: one text per runtime::MismatchKind");

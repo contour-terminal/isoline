@@ -542,7 +542,8 @@ runs straight into the function, some twenty times faster ([performance.md](perf
 `Store::call()`'s path inside, and its time:
 
 - the first on a thread, and the first after the store gained code, a host function or a tag;
-- one made from a host function, while an `InvocationScope` is open, or on a fiber;
+- one made from a host function through the store, while an `InvocationScope` is open, or on a fiber (a re-entry
+  callable's call back takes a lane of its own: "Calling back from a host function", below);
 - one of a signature with a `Ref`, whose store is checked;
 - every one in a store with a poll observer, on an interpreter, or on the main thread of FreeBSD.
 
@@ -628,6 +629,54 @@ imports.define("env",
   instantiation, as any host function's.
 - A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
   (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
+
+**Calling back from a host function.** A host function that calls back into its guest at a typed call's price is a
+**re-entry callable**: a typed host function whose callable takes a `ReentryContext&` first. The context offers typed
+calls back into the store and the caller's memory (`callerMemory()`), nothing else, so its call, like a leaf's, settles
+nothing: the budget stays lent to the compiled code that called it, and a call back runs straight on it, through the
+re-entry lane, with none of the checked call's bookkeeping. On x86-64 a hop, guest to host to guest, costs fewer
+instructions and less time than Wasmtime's `wasmtime_func_new_unchecked()` host function calling back through
+`wasmtime_func_call_unchecked()` ([performance.md](performance.md), `nested-calls`).
+
+<!-- example: examples/website/typed_calls.cpp#reentry-callable -->
+```cpp
+auto ping = std::optional<TypedCall<int32_t(int32_t)>> {}; // made once the guest is instantiated
+imports.define(
+    "env",
+    "pong",
+    FuncType { .params = { i32 }, .results = { i32 } },
+    makeTypedHostFunction<int32_t(int32_t)>(
+        [&ping](ReentryContext& context, int32_t value) noexcept -> std::expected<int32_t, Abrupt> {
+            return ping->call(context, value + 1); // std::expected<int32_t, Abrupt>
+        }));
+```
+
+- `TypedCall::call(ReentryContext&, …)` returns `std::expected<R, Abrupt>`, ending as `HostContext::invoke()` does,
+  so the host may return its error as its own: a `Trap` or `HostFailure` as it is, and a `Thrown` as the store's live
+  exception, pinned for the host's call, which throws it on into the outer guest by returning it, with no copy. A
+  `TypedCall` of another store is `HostFailure` of `ArgumentMismatch`, and nothing runs.
+- Every signature a `TypedCall` takes calls back so, but one with a `Ref`, which takes the checked path. So does a call
+  back the lane does not admit, unchanged in its result and its limits: on an interpreter; at the nesting limit; with
+  the step budget held by an `InvocationScope`; on a store with a poll observer or a paused collection; on a stack that
+  unwinds; where the entry no longer fits on the native stack; and the first after the store gained code, a host
+  function or a tag. Which way a call back went shows in nothing but the time.
+- A call back runs under the floating-point control the host left, as every typed call does (the owner's ruling for
+  #385 and #416), on the stack the host was called on, a fiber's included.
+- The callable may capture anything but the store: a call into the store from a re-entry callable, other than through
+  its context, is refused, as a leaf's is (below).
+
+The general form is `TypedCall::call(HostContext&, …)`, for a context callable or a generic host function: it calls as
+`HostContext::invoke()` does, the arguments and results converted, with the same `std::expected<R, Abrupt>`. A host
+that needs more of the store than calls back and its caller's memory (`addException()`, a `RootScope`, `used()`) is a
+context callable and calls back this way, at the checked call's price. `TypedCall::call(Store&, …)` of a captured store
+works from a context callable too, ending as `Store::call()` does with a `CallError`: an uncaught exception is copied
+out, and a host that throws it on adds it again (`HostContext::addException()`).
+
+A leaf takes no context, and its call leaves the budget lent too: a leaf that captured the store and calls into it
+(`Store::call()`, `TypedCall::call(Store&, …)`) is refused before anything runs or is charged, with a `HostFailure` of
+`LeafReentry` (`CallFailure::HostFailure` through the store), the owner's ruling for #416. It is refused on every
+engine: an interpreter, which lends no budget, closes the store to calls while a leaf or a re-entry callable runs. The
+store goes on.
 
 **Generic host functions.** Host functions are `IHostFunction`s; a typed one (above) takes and returns C++
 numbers. The generic `makeHostFunction()` of a `noexcept` callable is for the rest: a signature known only at run

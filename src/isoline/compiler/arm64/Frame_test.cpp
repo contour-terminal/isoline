@@ -1698,7 +1698,9 @@ TEST_CASE("Arm64Lowering.hostStackPastTheImmediateReach")
     // A host import's stack arguments are read, and its stack results written, sp-relative: past ldr w's
     // 16'380 and str x's 32'760 they are reached through x16 (transferSlot()), not refused by the encoder. An
     // import of 2'060 i32 parameters puts its last arguments past the first; one of 4'000 i64 parameters and
-    // 4'000 results its results past the second, beyond the result area.
+    // 4'000 results its results past the second, beyond the result area. The adapter of the latter puts its
+    // out-of-line context entry past tbnz's 32 KiB: its tag test is relaxed into a tbz over a b
+    // (layoutStubBranches()), and only where the tbnz would not reach.
     struct Row
     {
         std::string_view name;
@@ -1706,10 +1708,12 @@ TEST_CASE("Arm64Lowering.hostStackPastTheImmediateReach")
         int parameters;
         int results;
         std::string_view constant;
+        int relaxedTagTests; ///< Of the import's one host adapter: 1 where its tag test is relaxed.
     };
+    constexpr auto TbnzReachWords = std::ptrdiff_t { 32 * 1024 / 4 };
     for (auto const& row: std::to_array<Row>({
-             { "2'060 i32 parameters", "i32", 2'060, 0, "(i32.const 3)" },
-             { "4'000 i64 parameters and results", "i64", 4'000, 4'000, "(i64.const 3)" },
+             { "2'060 i32 parameters", "i32", 2'060, 0, "(i32.const 3)", 0 },
+             { "4'000 i64 parameters and results", "i64", 4'000, 4'000, "(i64.const 3)", 1 },
          }))
     {
         INFO(row.name);
@@ -1721,7 +1725,33 @@ TEST_CASE("Arm64Lowering.hostStackPastTheImmediateReach")
                         results,
                         results,
                         repeated(row.constant, row.parameters));
-        REQUIRE(compiledRaised(wat).has_value());
+        auto const code = compiledRaised(wat);
+        REQUIRE(code.has_value());
+        auto const& compiled = (*code)->compiled();
+        REQUIRE(compiled.hostAdapterOffsets.size() == 1);
+        auto relaxedTagTests = 0;
+        for (auto const offset: compiled.hostAdapterOffsets)
+        {
+            // Each host adapter lies in a frame of its own.
+            auto const frame = std::ranges::find(
+                compiled.frames, offset, &isoline::compiler::FrameDescription::functionOffset);
+            REQUIRE(frame != compiled.frames.end());
+            auto const adapter = disassembled(compiled, offset, offset + frame->functionBytes);
+            auto const shortTests = adapter.positionsOf(Mnemonic::Tbnz);
+            auto const relaxedTests = adapter.positionsOf(Mnemonic::Tbz);
+            REQUIRE(shortTests.size() + relaxedTests.size() == 1);
+            for (auto const at: relaxedTests)
+            {
+                // The b after the tbz reaches the context entry, which the tbnz would not have.
+                REQUIRE(adapter.rows.at(at + 1) == Mnemonic::B);
+                auto const word = adapter.words[at + 1];
+                auto const displacement = static_cast<std::ptrdiff_t>(
+                    static_cast<int32_t>((word & 0x03FF'FFFFU) << 6U) >> 6); // imm26, in words
+                CHECK(displacement + 1 >= TbnzReachWords);
+                ++relaxedTagTests;
+            }
+        }
+        CHECK(relaxedTagTests == row.relaxedTagTests);
     }
 }
 

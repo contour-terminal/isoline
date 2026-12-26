@@ -26,6 +26,15 @@
 #include <isoline/runtime/TypedValue.hpp>
 #include <isoline/runtime/Value.hpp>
 
+namespace isoline::execution
+{
+class ReentryContext;
+/// The call of a re-entry callable from compiled code (TypedHostKind::Reentry), defined beside
+/// ReentryContext (execution/ReentryLane.hpp), which every translation unit that makes one includes.
+template <typename Function>
+struct ReentryBracket;
+} // namespace isoline::execution
+
 namespace isoline::runtime
 {
 
@@ -34,6 +43,10 @@ enum class TypedHostKind : uint8_t
 {
     Leaf,    ///< It takes no HostContext: it cannot reach the store, so its call settles nothing.
     Context, ///< It takes a HostContext& first: its call settles the budget and opens a host call's scope.
+    /// It takes an execution::ReentryContext& first: it reaches only typed calls back into its store and its
+    /// caller's memory, so its call, like a leaf's, settles nothing (docs/design/typed-host-functions.md,
+    /// "Milestone 2: nested calls").
+    Reentry,
 };
 
 /// What a typed host function's dispatch row points at (runtime::FunctionDispatch::context).
@@ -121,6 +134,27 @@ namespace typed
         using Type =
             std::invoke_result_t<F const&, HostContext&, Args...>; ///< What a context callable returns.
     };
+    template <typename F, typename... Args>
+    struct ReturnedBy<TypedHostKind::Reentry, F, Args...>
+    {
+        /// What a re-entry callable returns.
+        using Type = std::invoke_result_t<F const&, execution::ReentryContext&, Args...>;
+    };
+
+    /// The kind of a callable @p F of the arguments @p Args: a leaf where it takes them alone, even where it
+    /// would take a context too (a variadic one), the leaf's call being the cheapest; else a context callable
+    /// where it takes a HostContext& first, which keeps a generic lambda what it was before re-entry
+    /// callables; else a re-entry callable.
+    template <typename F, typename... Args>
+    [[nodiscard]] consteval TypedHostKind kindOf() noexcept
+    {
+        if constexpr (std::is_invocable_v<F const&, Args...>)
+            return TypedHostKind::Leaf;
+        else if constexpr (std::is_invocable_v<F const&, HostContext&, Args...>)
+            return TypedHostKind::Context;
+        else
+            return TypedHostKind::Reentry;
+    }
 } // namespace typed
 
 /// Whether the C++ signature @p Signature is one a typed host function may have: `R(Args...)`, every argument
@@ -132,8 +166,9 @@ inline constexpr bool IsTypedHostSignature<R(Args...)> =
     (typed::HostValue<Args> && ...) && typed::AllHostValues<typed::ResultsOf<R>>;
 
 /// A typed host function of the C++ signature @p Signature, `R(Args...)`, calling @p F: a leaf when F takes
-/// `(Args...)`, a context callable when it takes `(HostContext&, Args...)`; F returns R, or a
-/// `std::expected<R, Abrupt>` to end the call abruptly. F must be `noexcept`.
+/// `(Args...)`, a context callable when it takes `(HostContext&, Args...)`, a re-entry callable when it takes
+/// `(execution::ReentryContext&, Args...)`; F returns R, or a `std::expected<R, Abrupt>` to end the call
+/// abruptly. F must be `noexcept`.
 template <typename Signature, typename F>
 class TypedHostFunction;
 
@@ -146,13 +181,14 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
         "a typed host function takes and returns numbers and V128s; one with a reference is made by "
         "makeHostFunction()");
 
-    /// Whether F takes a HostContext& first. A callable that takes the arguments alone is a leaf, even where
-    /// it would take a HostContext& too (a variadic one): the leaf's call is the cheaper.
-    static constexpr auto Kind =
-        std::is_invocable_v<F const&, Args...> ? TypedHostKind::Leaf : TypedHostKind::Context;
-    static_assert(std::disjunction_v<std::is_invocable<F const&, Args...>,
-                                     std::is_invocable<F const&, HostContext&, Args...>>,
-                  "the callable takes the signature's arguments, a HostContext& first or not");
+    /// What F takes first, if anything (typed::kindOf()).
+    static constexpr auto Kind = typed::kindOf<F, Args...>();
+    static_assert(
+        std::disjunction_v<std::is_invocable<F const&, Args...>,
+                           std::is_invocable<F const&, HostContext&, Args...>,
+                           std::is_invocable<F const&, execution::ReentryContext&, Args...>>,
+        "the callable takes the signature's arguments, a HostContext& or a ReentryContext& first or "
+        "not");
 
     /// @param function The callable.
     explicit TypedHostFunction(F function): _function { std::move(function) } {}
@@ -164,7 +200,7 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
         auto const arguments = [&]<std::size_t... I>(std::index_sequence<I...>) {
             return std::tuple<Args...> { typed::TypedValue<Args>::fromValue(args[I])... };
         }(std::index_sequence_for<Args...> {});
-        return outcomeOf(&context, arguments).transform([&](Stored const& value) {
+        return outcomeThrough(context, arguments).transform([&](Stored const& value) {
             visitResults(value, [&](std::size_t index, auto const& element) {
                 results[index] = typed::TypedValue<std::remove_cvref_t<decltype(element)>>::toValue(element);
             });
@@ -219,18 +255,52 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
             return binary::ValueKind::I64;
     }
 
-    /// Calls the callable with @p arguments, @p context first for a context callable: its results, or how it
-    /// ended abruptly.
-    [[nodiscard]] std::expected<Stored, Abrupt> outcomeOf(HostContext* context,
+    /// The generic call's outcome (call()): the callable called with @p context first for a context
+    /// callable, and with a ReentryContext of it, whose calls back take the checked path, for a re-entry
+    /// callable. A leaf or a re-entry callable runs with the store closed to calls (CallsInScope): its call
+    /// settles nothing where the compiled engine calls it, so a call it makes into the store other than
+    /// through its context is refused on every path, as the compiled engine refuses it (owner ruling 1 of
+    /// #416 milestone 2).
+    [[nodiscard]] std::expected<Stored, Abrupt> outcomeThrough(
+        HostContext& context, std::tuple<Args...> const& arguments) const noexcept
+    {
+        if constexpr (Kind == TypedHostKind::Context)
+            return outcomeOf(&context, arguments);
+        else
+        {
+            auto const closed = CallsInScope { context, CallsIn::Closed };
+            if constexpr (Kind == TypedHostKind::Reentry)
+                return outcomeThroughChecked(context, arguments);
+            else
+                return outcomeOf(&context, arguments);
+        }
+    }
+
+    /// outcomeThrough() of a re-entry callable, a dependent call: ReentryContext is complete only where the
+    /// call is made.
+    template <typename Context = execution::ReentryContext>
+    [[nodiscard]] std::expected<Stored, Abrupt> outcomeThroughChecked(
+        HostContext& context, std::tuple<Args...> const& arguments) const noexcept
+    {
+        auto reentry = Context { context };
+        return outcomeOf(&reentry, arguments);
+    }
+
+    /// Calls the callable with @p arguments, @p context first for a context or re-entry callable: its
+    /// results, or how it ended abruptly.
+    /// @param context What a context callable takes (HostContext), or a re-entry callable
+    ///                (execution::ReentryContext); null for a leaf.
+    template <typename Context>
+    [[nodiscard]] std::expected<Stored, Abrupt> outcomeOf(Context* context,
                                                           std::tuple<Args...> const& arguments) const noexcept
     {
         auto const invoke = [&]() -> Returned {
             return std::apply(
                 [&](Args const&... values) -> Returned {
-                    if constexpr (Kind == TypedHostKind::Context)
-                        return std::invoke(_function, *context, values...);
-                    else
+                    if constexpr (Kind == TypedHostKind::Leaf)
                         return std::invoke(_function, values...);
+                    else
+                        return std::invoke(_function, *context, values...);
                 },
                 arguments);
         };
@@ -339,7 +409,7 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
         auto const& self = *static_cast<TypedHostFunction const*>(callable);
         if constexpr (Kind == TypedHostKind::Leaf)
         {
-            auto const outcome = self.outcomeOf(nullptr, arguments);
+            auto const outcome = self.outcomeOf(static_cast<HostContext*>(nullptr), arguments);
             if (!outcome)
             {
                 *frame->abrupt = outcome.error();
@@ -347,6 +417,13 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
             }
             return encoded(*outcome, *frame, TypedHostSucceeded);
         }
+        else if constexpr (Kind == TypedHostKind::Reentry)
+            return execution::ReentryBracket<TypedHostFunction>::run(
+                frame,
+                Cost,
+                [&](execution::ReentryContext& context) { return self.outcomeOf(&context, arguments); },
+                [frame](Stored const& value, uint64_t status) { return encoded(value, *frame, status); },
+                [frame](uint64_t status) { return failed(*frame, status); });
         else
         {
             auto context = ContextCall { .self = &self, .arguments = &arguments, .results = std::nullopt };

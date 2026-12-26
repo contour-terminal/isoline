@@ -172,6 +172,8 @@ std::string describe(api::CallError const& error)
                         return "a host function's results are not of its type";
                     case api::HostFailureKind::ArgumentMismatch:
                         return "a host function passed values not of their types";
+                    case api::HostFailureKind::LeafReentry:
+                        return "a host function called back into its store, which its kind does not allow";
                 }
                 return "a host function failed";
             },

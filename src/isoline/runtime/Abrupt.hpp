@@ -58,7 +58,16 @@ enum class HostFailureKind : uint8_t
     ResultMismatch,   ///< A host function's results, or the exception it threw, are not of its type.
     ArgumentMismatch, ///< A host passed a call or an exception values not of their types, or an address
                       ///< the store does not hold.
+    /// A typed host function whose call settles nothing (a leaf, or a re-entry callable outside its
+    /// ReentryContext) called into its store, which captured it, while the budget was lent to the
+    /// generated code that called it: refused before anything ran (docs/embedding.md, "Calling back from a
+    /// host function"). A re-entry callable calls back through its ReentryContext instead.
+    LeafReentry,
 };
+
+/// The last HostFailureKind enumerator; it must name whichever enumerator is listed last above. The C API's
+/// texts (c/detail/TrapRows.hpp) hold one per enumerator up to it.
+inline constexpr auto LastHostFailureKind = HostFailureKind::LeafReentry;
 
 /// A host function's failure: one it reported, or one the host boundary found in what it handed over.
 /// It ends the invocation, as a trap does, and no handler catches it.

@@ -256,4 +256,33 @@ std::expected<BranchLayout, CompileError> layoutBranches(machine::MachineFunctio
         });
 }
 
+std::pmr::vector<BranchForm> layoutStubBranches(StubEmitter const& emit, std::pmr::memory_resource& memory)
+{
+    auto farForms = std::pmr::vector<BranchForm> { &memory };
+    // A stub has no blocks and no relaxable branch but its far ones.
+    auto observer = PassObserver { 0, 0, memory };
+    for ([[maybe_unused]] auto const pass: std::views::iota(uint8_t { 0 }, MaximumRelaxationPasses))
+    {
+        observer.clear();
+        auto sizing = SizingAssembler {};
+        auto far = FarBranchAssembler { sizing, farForms, &observer };
+        emit(far, far.label());
+        // A pass counts the same far branches whatever their forms.
+        Require(farForms.empty() || farForms.size() == observer.farBranches.size());
+        farForms.resize(observer.farBranches.size(), BranchForm::Short);
+        auto relaxed = false;
+        for (auto const [index, site]: core::views::enumerate(observer.farBranches))
+        {
+            auto const displacement =
+                static_cast<int64_t>(observer.offsetOf(site.target)) - static_cast<int64_t>(site.offset);
+            relaxed |= relaxIfOutOfReach(farForms[index], site.mnemonic, displacement);
+        }
+        if (!relaxed)
+            return farForms;
+    }
+    // No fixed point within the cap: every far branch relaxed reaches (b's ±128 MiB).
+    std::ranges::fill(farForms, BranchForm::Relaxed);
+    return farForms;
+}
+
 } // namespace isoline::compiler::arm64

@@ -260,7 +260,8 @@ either fails, so that the generic path then charges and polls in the reference's
 record's thunk under the host's convention (each number a 64-bit word; each `v128` a native vector in a vector register
 on arm64 and x86-64 System V, two words on Microsoft x64); calls it; takes the HostReturn poll; and puts the result
 where the internal convention wants it. A *leaf* (a callable without a `HostContext&`) needs nothing more. A *context*
-callable's record is tagged in its low bit: the adapter writes the caller's instance context to the execution state's
+callable's record is tagged in its low bit: out of line, the adapter takes the FunctionEntry poll's step alone, the
+HostReturn poll being the thunk's frame's, writes the caller's instance context to the execution state's
 `TypedHostFrame`, and the thunk runs the callable inside the executor's frame (`execution::runTypedContext()`), which
 settles the budget, keeps the stack's state for a switch below it and takes the polls through the store, as `CallHost`
 does. Where the function records exception sites, the call site records the exit frame before a context callable's
@@ -1663,7 +1664,10 @@ pool's range limit.
 branch layout sizes every instruction by the encoder's own expansion and relaxes a short branch whose block
 is out of reach into its inverse over a `b` (±128 MiB), until a fixed point. The encoder `Require`s that it
 emitted the bytes the layout sized. A function whose end would pass `codeLimit()` is refused with
-`ArtifactTooLarge` before it is encoded, so every `b` and `bl` of a module reaches its target.
+`ArtifactTooLarge` before it is encoded, so every `b` and `bl` of a module reaches its target. A host adapter is
+laid out the same way (`layoutStubBranches()`): its out-of-line paths lie past the moves of its arguments and
+results, so a large signature's tag test, a `tbnz` to the context entry, becomes a `tbz` over a `b`, and a small
+one keeps its bytes.
 
 <!-- arm64-relaxation:begin -->
 - `BCond`: relaxed to its inverted condition over a `b`.
