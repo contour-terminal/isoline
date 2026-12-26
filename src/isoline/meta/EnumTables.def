@@ -463,6 +463,7 @@ ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFact, "Fact indexes no table: a F
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastExpansionFact, "ExpansionFact indexes no table: it sizes ExpansionFacts, one bit per enumerator (ExpansionFactCount)")
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastSpreadRule, "SpreadRule indexes no table: isWellFormed() range-checks a spread's or a ForEach's rule against it")
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastContractRecord, "ContractRecord indexes no table: it sizes ContractRecords, one bit per enumerator")
+ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastOperationContext, "OperationContext indexes no table: operationResultVariable() is the variable past its last")
 ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastContractEffect, "ContractEffect indexes no table: it sizes ContractEffects, one bit per enumerator")
 ISOLINE_KEYED_TABLE(compiler::intermediate::ExtremumChoices, "relaxed min and max's choices 1 to 3, at index choice - 1: its first member is the pick for a NaN, which neither indexes nor keys it")
 ISOLINE_KEYED_TABLE(compiler::intermediate::AtomicOperationMeaningTable, "one row per read-modify-write, in AtomicOperation order from Add: a subset of AtomicOperation")

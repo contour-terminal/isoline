@@ -230,6 +230,9 @@ enum class OperationContext : uint8_t
     TypeDepth,
 };
 
+/// The last OperationContext enumerator, which operationResultVariable() follows.
+inline constexpr auto LastOperationContext = OperationContext::TypeDepth;
+
 /// The variable of an operation's meaning that holds the address @p context names, 64 bits: after the
 /// operands' types.
 /// @param context The record.
@@ -245,8 +248,17 @@ enum class OperationContext : uint8_t
 /// @return Its index.
 [[nodiscard]] constexpr uint16_t operationResultVariable() noexcept
 {
-    return static_cast<uint16_t>(operationVariableOf(OperationContext::ExecutionState) + 1);
+    return static_cast<uint16_t>(operationVariableOf(LastOperationContext) + 1);
 }
+
+// Each kind of variable follows the one before it, so that operationResultVariable() is no variable that a
+// meaning reads for anything else.
+static_assert(operationVariableOf(OperationOperandVariables - 1U)
+              < operationVariableOf(ImmediateField::Value));
+static_assert(operationVariableOf(LastImmediateField) < operationTypeVariableOf(0));
+static_assert(operationTypeVariableOf(OperationOperandVariables - 1U)
+              < operationVariableOf(OperationContext::InstanceContext));
+static_assert(operationVariableOf(LastOperationContext) < operationResultVariable());
 
 /// What a row of OperationMeanings.def builds: its result and, where it traps, its trap condition.
 /// @tparam N The builder's capacity.

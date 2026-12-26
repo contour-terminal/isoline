@@ -981,6 +981,35 @@ TEST_CASE("OperationMeanings.everyClampStatesWhatItGives")
     }
 }
 
+TEST_CASE("OperationMeanings.resultVariableIsNoOtherVariable")
+{
+    // The variable a NanRule::AnyNan row's accepts reads (a lowering's result) is none that a meaning reads
+    // for anything else: no operand, immediate, operand type or context. One shared variable would equate a
+    // lowering's result with, say, the memory's minimum in every query that names both.
+    using isoline::compiler::intermediate::OperationContext;
+    using isoline::compiler::intermediate::OperationOperandVariables;
+    using isoline::compiler::intermediate::operationResultVariable;
+    using isoline::compiler::intermediate::operationTypeVariableOf;
+    auto others = std::vector<uint16_t> {};
+    for (auto const operand: std::views::iota(0U, unsigned { OperationOperandVariables }))
+    {
+        others.push_back(operationVariableOf(operand));
+        others.push_back(operationTypeVariableOf(operand));
+    }
+    for (auto const field:
+         std::views::iota(0U, unsigned { isoline::compiler::intermediate::OperationImmediateVariables }))
+        others.push_back(operationVariableOf(static_cast<ImmediateField>(field)));
+    for (auto const context: { OperationContext::InstanceContext,
+                               OperationContext::ExecutionState,
+                               OperationContext::MemoryMinimum,
+                               OperationContext::TypeKind,
+                               OperationContext::TypeDepth })
+        others.push_back(operationVariableOf(context));
+    for (auto const other: others)
+        CHECK(other != operationResultVariable());
+    CHECK(operationResultVariable() < std::tuple_size_v<Variables>);
+}
+
 TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
 {
     // Every operation whose effect is a call and that has a meaning states it by its contract (#541's E19):
