@@ -2,7 +2,6 @@
 // arm64's step interpreter (#535): the rows converted to steps emit what the C++ they replaced emitted,
 // operand for operand and register for register, under every combination of their facts. The expected texts
 // were printed from the tree before the conversion.
-#include <core/Environment.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -12,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <memory_resource>
 #include <optional>
@@ -20155,19 +20153,20 @@ constexpr auto ProviderCases = std::to_array<ProviderCase>({
 using StageSevenRecord = std::pair<std::string_view, std::string_view>;
 
 /// What the old emitters of a jump, a switch and the FunctionEntry poll selected for ControlCases, captured
-/// from the tree before their rows were converted (Arm64Steps.captureOldStageSevenEmissions).
+/// from the tree before their rows were converted (Arm64Steps.captureOldStageSevenEmissions at f35f397e6,
+/// since removed).
 constexpr auto OldControlEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldControlEmissions.inc>
 });
 
 /// What the old emitter of array.copy's inline path selected for ArrayCopyCases, captured from the tree
-/// before its row was converted (Arm64Steps.captureOldStageSevenEmissions).
+/// before its row was converted (Arm64Steps.captureOldStageSevenEmissions at f35f397e6, since removed).
 constexpr auto OldArrayCopyEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldArrayCopyEmissions.inc>
 });
 
 /// What the rows that derive a code-emitting provider selected for ProviderCases, captured from the tree
-/// before the providers were made steps (Arm64Steps.captureOldProviderEmissions).
+/// before the providers were made steps (Arm64Steps.captureOldProviderEmissions at 774eeed6e, since removed).
 constexpr auto OldProviderEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldProviderEmissions.inc>
 });
@@ -20236,51 +20235,6 @@ void checkStageSevenCases(std::span<StageSevenCase const> cases,
 }
 
 } // namespace
-
-TEST_CASE("Arm64Steps.captureOldStageSevenEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldControlEmissions, and to the one
-    // ISOLINE_CAPTURE_COPY names those of OldArrayCopyEmissions: run on the tree before their rows are
-    // converted (#541's F3), and committed as testing/OldControlEmissions.inc and
-    // testing/OldArrayCopyEmissions.inc.
-    auto const environment = core::LiveEnvironment {};
-    auto const control = environment.get("ISOLINE_CAPTURE");
-    auto const copy = environment.get("ISOLINE_CAPTURE_COPY");
-    if (!control || !copy)
-        SKIP("ISOLINE_CAPTURE or ISOLINE_CAPTURE_COPY names no file");
-    for (auto const& [path, cases]: { std::pair { *control, std::span<StageSevenCase const>(ControlCases) },
-                                      std::pair { *copy, std::span<StageSevenCase const>(ArrayCopyCases) } })
-    {
-        auto out = std::ofstream { path };
-        for (auto const& stageSeven: cases)
-        {
-            INFO(stageSeven.name);
-            auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
-            CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
-            out << "    { \"" << stageSeven.name << "\",\n      R\"text("
-                << labelledTextOf(*selected->function) << ")text\" },\n";
-        }
-    }
-}
-
-TEST_CASE("Arm64Steps.captureOldProviderEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldProviderEmissions: run on the tree before
-    // the code-emitting providers are converted (#541's L9), and committed as
-    // testing/OldProviderEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& provider: ProviderCases)
-    {
-        INFO(provider.name);
-        auto const selected = testing::selectOf(testing::bytesOf(provider.wat), optionsOf(provider));
-        CHECK(selected->statistics.hitsOf(provider.row) >= 1);
-        out << "    { \"" << provider.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
 
 TEST_CASE("Arm64Steps.boundLessEmitsTheOldCode")
 {
@@ -20412,30 +20366,11 @@ std::vector<StageSevenCase> const& castCases()
 
 } // namespace
 
-TEST_CASE("Arm64Steps.captureOldCastEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldCastEmissions: run on the tree before
-    // TestCast's row is converted (#541's L0), and committed as testing/OldCastEmissions.inc.
-    auto const environment = core::LiveEnvironment {};
-    auto const path = environment.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& stageSeven: castCases())
-    {
-        INFO(stageSeven.name);
-        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
-        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
-        out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
 namespace
 {
 
 /// What the old emitter of ref.test and ref.cast's test selected for castCases(), captured from the tree
-/// before TestCast's row was converted (Arm64Steps.captureOldCastEmissions).
+/// before TestCast's row was converted (Arm64Steps.captureOldCastEmissions at 1448f9ae8, since removed).
 constexpr auto OldCastEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldCastEmissions.inc>
 });
@@ -20541,30 +20476,12 @@ constexpr auto BranchTrapCases = std::to_array<StageSevenCase>({
 
 } // namespace
 
-TEST_CASE("Arm64Steps.captureOldControlFamilyEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldBranchTrapEmissions: run on the tree
-    // before the branch and trap rows are converted (#541's L1), and committed as
-    // testing/OldBranchTrapEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& stageSeven: BranchTrapCases)
-    {
-        INFO(stageSeven.name);
-        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
-        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
-        out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
 namespace
 {
 
 /// What the old emitters of the branches and traps selected for BranchTrapCases, captured from the tree
-/// before their rows were converted (Arm64Steps.captureOldControlFamilyEmissions).
+/// before their rows were converted (Arm64Steps.captureOldControlFamilyEmissions at 5e00982f3, since
+/// removed).
 constexpr auto OldBranchTrapEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldBranchTrapEmissions.inc>
 });
@@ -20634,29 +20551,11 @@ constexpr auto PollCases = std::to_array<StageSevenCase>({
 
 } // namespace
 
-TEST_CASE("Arm64Steps.captureOldPollFamilyEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldPollEmissions: run on the tree before the
-    // context and poll rows are converted (#541's L2), and committed as testing/OldPollEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& stageSeven: PollCases)
-    {
-        INFO(stageSeven.name);
-        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
-        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
-        out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
 namespace
 {
 
 /// What the old emitters of the context values and polls selected for PollCases, captured from the tree
-/// before their rows were converted (Arm64Steps.captureOldPollFamilyEmissions).
+/// before their rows were converted (Arm64Steps.captureOldPollFamilyEmissions at 977d365fc, since removed).
 constexpr auto OldPollEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldPollEmissions.inc>
 });
@@ -20742,28 +20641,10 @@ constexpr auto FrameCases = std::to_array<FrameCase>({
 }
 } // namespace
 
-TEST_CASE("Arm64Steps.captureOldFrameFamilyEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldFrameEmissions: run on the tree before the
-    // frame rows are converted (#541's L3), and committed as testing/OldFrameEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& frame: FrameCases)
-    {
-        INFO(frame.name);
-        auto const selected = selectedOf(frame);
-        CHECK(selected->statistics.hitsOf(frame.row) >= 1);
-        out << "    { \"" << frame.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
 namespace
 {
 /// What the old emitters of the frame's rows selected for FrameCases, captured from the tree before their
-/// rows were converted (Arm64Steps.captureOldFrameFamilyEmissions).
+/// rows were converted (Arm64Steps.captureOldFrameFamilyEmissions at 716eb284b, since removed).
 constexpr auto OldFrameEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldFrameEmissions.inc>
 });
@@ -20925,28 +20806,10 @@ struct CallCase
 }
 } // namespace
 
-TEST_CASE("Arm64Steps.captureOldCallFamilyEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldCallEmissions: run on the tree before the
-    // call rows are converted (#541's L4), and committed as testing/OldCallEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& call: callCases())
-    {
-        INFO(call.name << ": " << call.wat);
-        auto const selected = selectedOf(call);
-        CHECK(selected->statistics.hitsOf(call.row) >= 1);
-        out << "    { \"" << call.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
 namespace
 {
 /// What the old emitters of the calls and returns selected for callCases(), captured from the tree before
-/// their rows were converted (Arm64Steps.captureOldCallFamilyEmissions).
+/// their rows were converted (Arm64Steps.captureOldCallFamilyEmissions at 3b5b03e7c, since removed).
 constexpr auto OldCallEmissions = std::to_array<StageSevenRecord>({
 #include <isoline/compiler/arm64/testing/OldCallEmissions.inc>
 });

@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <iterator>
 #include <memory_resource>
 #include <optional>
@@ -740,32 +739,6 @@ constexpr auto CatchCallModule = std::string_view { R"((module
 
 } // namespace
 
-TEST_CASE("Arm64Expansion.captureOldCallBytes", "[.capture]")
-{
-    for (auto const operations: { uint32_t { 1000 }, uint32_t { 280'000 } })
-        std::cout << std::format("far exit {}: {}\n", operations, farExitTextOf(operations));
-    for (auto const& [name, text]: callTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
-
-TEST_CASE("Arm64Expansion.captureOldTrapSiteBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: trapSubjectTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
-
-TEST_CASE("Arm64Expansion.captureOldBranchTrapBytes", "[.capture]")
-{
-    for (auto const& [name, text]: branchTrapTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
-
-TEST_CASE("Arm64Expansion.captureOldPollBytes", "[.capture]")
-{
-    for (auto const& [name, text]: pollTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
-
 TEST_CASE("Arm64Expansion.trapSubjectEmitsTheOldBytes")
 {
     // Both subject traps are rows of ExpansionRows.def, well formed, their sites out-of-line sections with
@@ -919,8 +892,8 @@ TEST_CASE("Arm64Expansion.farExitsEmitTheOldCode")
 {
     // A host path records its dispatched call's return address as its exit: within adr's 1 MiB by one adr,
     // past it by an adr of its own address less the distance, made in x16. Both as the C++ before the rows
-    // emitted them, by size and hash (Arm64Expansion.captureOldCallBytes, run on the tree before
-    // HostCallBody).
+    // emitted them, by size and hash (Arm64Expansion.captureOldCallBytes at 3b5b03e7c, since removed, run on
+    // the tree before HostCallBody).
     CHECK(farExitTextOf(1000) == "6588 17861fdd36a2bf6c");
     CHECK(farExitTextOf(280'000) == "1122652 325239cd12ffece2");
 }

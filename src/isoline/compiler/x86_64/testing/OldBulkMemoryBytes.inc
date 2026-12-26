@@ -2,7 +2,7 @@
 // x86-64's bulk memory operations and their out-of-line paths (Pseudo::CopyMemory, SharedCopyMemory, FillMemory,
 // SharedFillMemory) as their C++ (copyMemory(), fillMemory(), copyMemorySlowPath(), fillMemorySlowPath())
 // emitted them before they became post-allocation steps (#541's L7), printed by
-// X86_64Expansion.captureOldBulkMemoryBytes: each function of the test's BulkMemoryModule under each OS ABI and
+// X86_64Expansion.captureOldBulkMemoryBytes at 30df33bba, since removed: each function of the test's BulkMemoryModule under each OS ABI and
 // execution mode, then under SystemV without the Spectre guard and with the observer polls. Its name, then its
 // bytes as hex.
 // clang-format off

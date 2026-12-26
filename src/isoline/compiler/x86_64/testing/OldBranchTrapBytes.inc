@@ -2,7 +2,7 @@
 // x86-64's branches, switches and traps (Pseudo::Branch, CompareBranch, FloatCompareBranch, Switch, Trap, TrapIf,
 // TrapIfPending and the trap sites trapSite() made) as their C++ (FunctionEmitter::expand(), switchTable(),
 // trapSite()) emitted them before they became post-allocation steps (#541's L1), printed by
-// X86_64Expansion.captureOldBranchTrapBytes: each function of the test's BranchTrapModule under each OS ABI and
+// X86_64Expansion.captureOldBranchTrapBytes at 7bf942a6b, since removed: each function of the test's BranchTrapModule under each OS ABI and
 // execution mode, then under SystemV without the Spectre guard and with the observer polls. Its name, then its
 // bytes as hex.
 // clang-format off

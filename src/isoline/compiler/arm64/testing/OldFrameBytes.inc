@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's frames (#541's L3) as their C++ (FunctionLowering::prologue(), leaveFrame(), entrySlowPath(), loadIncoming(),
 // expandMoveConstant(), expandAllocateStack()) emitted them before they became post-allocation steps, printed by
-// Arm64Frames.captureOldFrameBytes, each text its bytes in hex, then its frame descriptions and unwind records: each
+// Arm64Frames.captureOldFrameBytes at 7dc176994, since removed, each text its bytes in hex, then its frame descriptions and unwind records: each
 // prologue with its out-of-line paths, by layout and Entry pseudo-instruction, by hardening with its far branches
 // relaxed, and with the tail entries that go on in it; each epilogue by hardening, layout and popped bytes; the
 // frame's other pseudo-instructions; then each function of two modules under each OS ABI and execution mode.

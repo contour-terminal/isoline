@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's polls and their slow paths (Pseudo::Poll, PollCountdown, PollStored, the entry poll) as their C++
 // (poll(), pollSlowPath(), entrySlowPath()) emitted them before they became post-allocation steps (#541's L2),
-// printed by X86_64Expansion.captureOldPollBytes: each function of the test's PollModule under each OS ABI and
+// printed by X86_64Expansion.captureOldPollBytes at 1e025dc13, since removed: each function of the test's PollModule under each OS ABI and
 // execution mode, then under SystemV without the Spectre guard and with the observer polls. Its name, then its
 // bytes as hex.
 // clang-format off

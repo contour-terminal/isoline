@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's bulk memory rows (memory.copy and memory.fill, shared and not) as their C++ emitters (copyMemory(),
 // fillMemory()) selected them before they became steps (#541's L7), written by
-// X86_64Steps.captureOldBulkMemoryEmissions: each text case of bulkMemoryTextCases(), its name, then textOf() of
+// X86_64Steps.captureOldBulkMemoryEmissions at 30df33bba, since removed: each text case of bulkMemoryTextCases(), its name, then textOf() of
 // its selected function.
 // clang-format off
     { "copy one page",

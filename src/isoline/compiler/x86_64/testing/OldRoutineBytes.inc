@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's generated routines as their C++ (Trampoline.cpp's emitEntryTrampoline(), emitEntryAdapter(),
 // emitTypedEntry(), Lowering.cpp's emitHostAdapter()) emitted them before they became rows of Routines.def
-// (#541's Task L8), printed by X86_64Routines.captureOldRoutineBytes: under each OS ABI, the entry trampoline
+// (#541's Task L8), printed by X86_64Routines.captureOldRoutineBytes at 2b3cd5944, since removed: under each OS ABI, the entry trampoline
 // with its trap exit, then each signature of the corpus's entry adapter and typed entry (where it has one), then
 // each typed leaf signature's host adapter. Its name, then its bytes as hex and each frame's records
 // (F<offset>+<bytes>/<prologue bytes>s<signing>, then u<offset>:<operation>:<register>:<size> per unwind record).

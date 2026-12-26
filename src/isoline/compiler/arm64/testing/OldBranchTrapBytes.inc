@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's branches and traps (#541's L1) as their C++ (FunctionLowering::expand(), trapSite(), switchTable())
-// emitted them before they became post-allocation steps, printed by Arm64Expansion.captureOldBranchTrapBytes:
+// emitted them before they became post-allocation steps, printed by Arm64Expansion.captureOldBranchTrapBytes at 5e00982f3, since removed:
 // each pseudo expanded alone through a FunctionLowering (Trap, TrapIf, TrapIfZero, TrapIfPending with and
 // without a countdown to store, Switch of counts of one and two halfwords with and without its barrier), as the
 // calls it made of the assembler (a far branch apart from a short one, a jump table's entries as their count and

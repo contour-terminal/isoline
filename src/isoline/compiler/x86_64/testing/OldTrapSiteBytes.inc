@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's trap sites that name their subject (Pseudo::TrapIfSubject) as its C++ (FunctionEmitter::expand(),
 // trapSite()) emitted them before they became post-allocation steps (#541's F6), printed by
-// X86_64Expansion.captureOldTrapSiteBytes: each expanded alone through a FunctionEmitter (its jcc, its out-of-line
+// X86_64Expansion.captureOldTrapSiteBytes at ce16bd05c, since removed: each expanded alone through a FunctionEmitter (its jcc, its out-of-line
 // site, the body's pending exit), with and without a countdown to store; then each function of the test's
 // TrapSiteModule under each OS ABI and execution mode. Its name, then its bytes as hex.
 // clang-format off

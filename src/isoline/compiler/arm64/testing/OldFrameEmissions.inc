@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What arm64's C++ emitters of the frame's rows (FunctionSelection::adjustFrameCounts(), emitRow()'s EntryCharge)
 // selected for FrameCases, captured before their rows were converted to steps (#541's L3) by
-// Arm64Steps.captureOldFrameFamilyEmissions: each case's function as text, its frame charged or only checked, by the
+// Arm64Steps.captureOldFrameFamilyEmissions at 716eb284b, since removed: each case's function as text, its frame charged or only checked, by the
 // prologue or away from the entry, and given back, at costs of each form of the arithmetic's operand.
 // clang-format off
     { "charge at entry",

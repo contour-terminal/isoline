@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <memory_resource>
 #include <ranges>
 #include <span>
@@ -220,12 +219,6 @@ constexpr auto Abis = std::to_array<std::pair<OperatingSystemAbi, std::string_vi
 }
 
 } // namespace
-
-TEST_CASE("X86_64Routines.captureOldRoutineBytes", "[.capture]")
-{
-    for (auto const& [name, text]: routineTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
 
 TEST_CASE("X86_64Routines.everyRoutineEmitsTheOldBytes")
 {

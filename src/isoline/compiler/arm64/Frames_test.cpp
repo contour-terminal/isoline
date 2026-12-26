@@ -10,7 +10,6 @@
 #include <array>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <iterator>
 #include <limits>
 #include <memory_resource>
@@ -550,14 +549,6 @@ constexpr auto Abis = std::to_array({ machine::OperatingSystemAbi::SystemV,
                                       machine::OperatingSystemAbi::Apple });
 
 } // namespace
-
-TEST_CASE("Arm64Frames.captureOldFrameBytes", "[.capture]")
-{
-    for (auto const& texts:
-         { prologueTexts(), epilogueTexts(), loweredPseudoTexts(), frameFreeTexts(), moduleTexts() })
-        for (auto const& [name, hex]: texts)
-            std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
 
 TEST_CASE("Arm64Frames.prologueRowsEmitTheOldBytes")
 {

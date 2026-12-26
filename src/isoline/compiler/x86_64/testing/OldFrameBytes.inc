@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's frames as their C++ (enterFrame(), leaveFrame(), entrySlowPath(), the pre-frame range's records in
 // finish()) emitted them before they became post-allocation steps (#541's L3), printed by
-// X86_64Frames.captureOldFrameBytes: each prologue of the harness cases (by host convention, layout and Entry
+// X86_64Frames.captureOldFrameBytes at 9c135cb9c, since removed: each prologue of the harness cases (by host convention, layout and Entry
 // pseudo-instruction) with its out-of-line paths and exits, each epilogue (by layout and the bytes its ret pops),
 // then each function of the test's modules under each OS ABI and execution mode and each compile's frame
 // descriptions. Its name, then its bytes as hex, and the harness cases' frame records after them.

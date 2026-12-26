@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's trap sites that name their subject (Pseudo::TrapIfSubject, Pseudo::TrapIfZeroSubject) as its C++
 // (FunctionLowering::expand(), trapSite()) emitted them before they became post-allocation steps (#541's F6),
-// printed by Arm64Expansion.captureOldTrapSiteBytes: each expanded alone through a FunctionLowering (its branch, its
+// printed by Arm64Expansion.captureOldTrapSiteBytes at ce16bd05c, since removed: each expanded alone through a FunctionLowering (its branch, its
 // out-of-line site), with and without a countdown to store; then each function of the test's TrapSiteModule under
 // each OS ABI and execution mode. Its name, then its bytes as hex.
 // clang-format off

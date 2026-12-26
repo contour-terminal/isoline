@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's atomic loop (Pseudo::AtomicLoop) as its C++ (atomicLoop()) emitted it before it became post-allocation
-// steps (#541's F5), printed by X86_64Expansion.captureOldAtomicLoopBytes: per assignment, per width (1, 2, 4, 8),
+// steps (#541's F5), printed by X86_64Expansion.captureOldAtomicLoopBytes at 24e55057a, since removed: per assignment, per width (1, 2, 4, 8),
 // and, or and xor. Its operation, width and assignment, then its bytes as hex.
 // clang-format off
     { "and 1 rcx rdx [rbx]", "4889c221caf00fb0130f85f1ffffff" },

@@ -9,7 +9,6 @@
 #include <array>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -353,13 +352,6 @@ constexpr auto Old = std::to_array<OldBytes>({
 });
 
 } // namespace
-
-TEST_CASE("X86_64Frames.captureOldFrameBytes", "[.capture]")
-{
-    for (auto const& texts: { prologueTexts(), epilogueTexts(), moduleTexts() })
-        for (auto const& [name, hex]: texts)
-            std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
 
 TEST_CASE("X86_64Frames.prologueRowsEmitTheOldBytes")
 {

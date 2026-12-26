@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What arm64's C++ emitters of the calls and returns (FunctionSelection::emitCall(), callThroughRow(), emitReturn(),
 // emitRow()'s CallStub) selected for callCases(), captured before their rows were converted to steps (#541's L4) by
-// Arm64Steps.captureOldCallFamilyEmissions: each case's name, then labelledTextOf() its function.
+// Arm64Steps.captureOldCallFamilyEmissions at 3b5b03e7c, since removed: each case's name, then labelledTextOf() its function.
 // clang-format off
     { "direct i32 x0 -> i64",
       R"text(Entry #1 #1 #3

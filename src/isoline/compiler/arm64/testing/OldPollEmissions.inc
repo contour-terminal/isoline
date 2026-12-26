@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What arm64's old emitters of the context values and polls (Selector.cpp's emitRow() cases, emitLoadContext() and
 // emitPoll()) selected for PollCases, captured before their rows were converted to steps (#541's L2) by
-// Arm64Steps.captureOldPollFamilyEmissions: each case's name, then labelledTextOf() its function.
+// Arm64Steps.captureOldPollFamilyEmissions at 977d365fc, since removed: each case's name, then labelledTextOf() its function.
 // clang-format off
     { "load countdown",
       R"text(Entry #1 #1 #5

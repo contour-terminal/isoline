@@ -2013,19 +2013,21 @@ constexpr auto OldAccessEmissions = std::to_array<OldEmission>({
 
 /// What the old emitters of a jump, a switch and the FunctionEntry poll selected for their text cases
 /// (controlTextCases()), captured from the tree before their rows were converted
-/// (X86_64Steps.captureOldStageSevenEmissions).
+/// (X86_64Steps.captureOldStageSevenEmissions at f35f397e6, since removed).
 constexpr auto OldControlEmissions = std::to_array<OldEmission>({
 #include "testing/OldControlEmissions.inc"
 });
 
 /// What the old emitter of array.copy's inline path selected for its text cases (arrayCopyTextCases()),
-/// captured from the tree before its row was converted (X86_64Steps.captureOldStageSevenEmissions).
+/// captured from the tree before its row was converted (X86_64Steps.captureOldStageSevenEmissions at
+/// f35f397e6, since removed).
 constexpr auto OldArrayCopyEmissions = std::to_array<OldEmission>({
 #include "testing/OldArrayCopyEmissions.inc"
 });
 
 /// What the rows that derive a code-emitting provider selected for their text cases (providerTextCases()),
-/// captured from the tree before the providers were made steps (X86_64Steps.captureOldProviderEmissions).
+/// captured from the tree before the providers were made steps (X86_64Steps.captureOldProviderEmissions at
+/// 7b3bc9b39, since removed).
 constexpr auto OldProviderEmissions = std::to_array<OldEmission>({
 #include "testing/OldProviderEmissions.inc"
 });
@@ -2060,19 +2062,22 @@ void checkProviderFamily(std::string_view family, std::string_view provider)
 }
 
 /// What the old emitters of the branches and traps selected for their text cases (branchTrapTextCases()),
-/// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions).
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions at
+/// 7bf942a6b, since removed).
 constexpr auto OldBranchTrapEmissions = std::to_array<OldEmission>({
 #include "testing/OldBranchTrapEmissions.inc"
 });
 
 /// What the old emitters of the context values and polls selected for their text cases (pollTextCases()),
-/// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions).
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions at
+/// 1e025dc13, since removed).
 constexpr auto OldPollEmissions = std::to_array<OldEmission>({
 #include "testing/OldPollEmissions.inc"
 });
 
 /// What the old emitters of bulk memory selected for their text cases (bulkMemoryTextCases()), captured from
-/// the tree before their rows were converted (X86_64Steps.captureOldBulkMemoryEmissions).
+/// the tree before their rows were converted (X86_64Steps.captureOldBulkMemoryEmissions at 30df33bba, since
+/// removed).
 constexpr auto OldBulkMemoryEmissions = std::to_array<OldEmission>({
 #include "testing/OldBulkMemoryEmissions.inc"
 });
@@ -3950,77 +3955,6 @@ TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
     }
 }
 
-TEST_CASE("X86_64Steps.captureOldStageSevenEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldControlEmissions, and to the one
-    // ISOLINE_CAPTURE_COPY names those of OldArrayCopyEmissions: run on the tree before their rows are
-    // converted (#541's F3), and committed as testing/OldControlEmissions.inc and
-    // testing/OldArrayCopyEmissions.inc.
-    auto const environment = core::LiveEnvironment {};
-    auto const control = environment.get("ISOLINE_CAPTURE");
-    auto const copy = environment.get("ISOLINE_CAPTURE_COPY");
-    if (!control || !copy)
-        SKIP("ISOLINE_CAPTURE or ISOLINE_CAPTURE_COPY names no file");
-    for (auto const& [path, cases]:
-         { std::pair { *control, controlTextCases() }, std::pair { *copy, arrayCopyTextCases() } })
-    {
-        auto out = std::ofstream { path };
-        for (auto const& text: cases)
-        {
-            INFO(text.name);
-            auto const selected = selectedOf(text);
-            CHECK(selected->statistics.hitsOf(text.row) >= 1);
-            out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-                << ")text\" },\n";
-        }
-    }
-}
-
-TEST_CASE("X86_64Steps.captureOldProviderEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldProviderEmissions: run on the tree before
-    // the code-emitting providers are converted (#541's L9), and committed as
-    // testing/OldProviderEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& text: providerTextCases())
-    {
-        INFO(text.name);
-        auto const selected = selectedOf(text);
-        CHECK(selected->statistics.hitsOf(text.row) >= 1);
-        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
-TEST_CASE("X86_64Steps.captureOldControlFamilyEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldBranchTrapEmissions, and to the one
-    // ISOLINE_CAPTURE_COPY names those of OldPollEmissions: run on the tree before their rows are converted
-    // (#541's L1 and L2), and committed as testing/OldBranchTrapEmissions.inc and
-    // testing/OldPollEmissions.inc.
-    auto const environment = core::LiveEnvironment {};
-    auto const control = environment.get("ISOLINE_CAPTURE");
-    auto const polls = environment.get("ISOLINE_CAPTURE_COPY");
-    if (!control || !polls)
-        SKIP("ISOLINE_CAPTURE or ISOLINE_CAPTURE_COPY names no file");
-    for (auto const& [path, cases]:
-         { std::pair { *control, branchTrapTextCases() }, std::pair { *polls, pollTextCases() } })
-    {
-        auto out = std::ofstream { path };
-        for (auto const& text: cases)
-        {
-            INFO(text.name);
-            auto const selected = selectedOf(text);
-            CHECK(selected->statistics.hitsOf(text.row) >= 1);
-            out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-                << ")text\" },\n";
-        }
-    }
-}
-
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of OldVectorEmissions for every vector case it
@@ -4514,25 +4448,6 @@ TEST_CASE("X86_64Steps.pollFamiliesEmitTheOldCode")
     // flag's address), its site and the registers its slow path keeps, a call site of one stub word.
     auto const cases = pollTextCases();
     checkStageSevenCases(cases, OldPollEmissions);
-}
-
-TEST_CASE("X86_64Steps.captureOldBulkMemoryEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldBulkMemoryEmissions: run on the tree
-    // before their rows are converted (#541's L7), and committed as testing/OldBulkMemoryEmissions.inc.
-    auto const environment = core::LiveEnvironment {};
-    auto const path = environment.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& text: bulkMemoryTextCases())
-    {
-        INFO(text.name);
-        auto const selected = selectedOf(text);
-        CHECK(selected->statistics.hitsOf(text.row) >= 1);
-        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-            << ")text\" },\n";
-    }
 }
 
 TEST_CASE("X86_64Steps.bulkMemoryEmitsTheOldCode")

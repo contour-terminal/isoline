@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's calls (#541's L4) as their C++ (FunctionLowering::callDispatched(), hostCallPath(), typedLeafSite(),
 // callUnwindingStub(), expand()'s CallDirect and CallStub) emitted them before they became post-allocation steps,
-// printed by Arm64Expansion.captureOldCallBytes: each function of CallModule and CatchCallModule under each OS ABI and
+// printed by Arm64Expansion.captureOldCallBytes at 3b5b03e7c, since removed: each function of CallModule and CatchCallModule under each OS ABI and
 // execution mode, as its bytes in hex.
 // clang-format off
     { "calls SystemV Production f0", "3f2303d5900340f910024039500200358f0740f90f0200b4ef0500d18f0700f9904741a911010034100e00f1c3000054fd7bbfa9fd030091fd7bc1a8bf2303d5c0035fd630608152904300b9350a0014340a0014fd7bb6a9fd030091e00701a9e20f02a9e41703a9e61f04a9e82b00f9e087056de28f066de497076de69f086de0031caae1031baa020080d2901b40f9100240f900023fd6c0fdff35e00741a9e20f42a9e41743a9e61f44a9e82b40f9e087456de28f466de497476de69f486dfd7bcaa88f0740f9d6ffff17900340f93f2303d510024039b00100358e0100b48c3741a98c010f8b8c0d0091ad050011f0030caa100e00f1a30000548c3701a9cf0500d18f0700f9caffff176e0080d2ce010f8b8c3741a98c010e8bad0500118c3701a9b8ffff17900340f93f2303d510024039b00100358e0100b48c3741a98c010fcb8c0d0091ad050011f0030caa100e00f1a30000548c3701a9cf0500d18f0700f9b3ffff176e0080d2ce010fcb8c3741a98c010e8bad0500118c3701a9a1ffff17900340f93f2303d510024039900100356e0100b48c3741a98c0d0091ad050011f0030caa100e00f1a30000548c3701a9cf0500d18f0700f99dffff176e0080d28c3741a98c010e8bad0500118c3701a98cffff17" },

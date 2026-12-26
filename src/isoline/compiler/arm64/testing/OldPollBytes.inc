@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's polls (#541's L2) as their C++ (FunctionLowering::poll(), pollSlowPath()) emitted them before they became
-// post-allocation steps, printed by Arm64Expansion.captureOldPollBytes: each poll pseudo expanded alone through a
+// post-allocation steps, printed by Arm64Expansion.captureOldPollBytes at 977d365fc, since removed: each poll pseudo expanded alone through a
 // FunctionLowering (Poll, PollCountdown and PollStored at a site that charges a step and at one that does not, in
 // a function with and without vectors), as the calls it made of the assembler; then each function of PollModule
 // and PollGuardModule under each OS ABI and execution mode, without the Spectre guard and with the observer polls,

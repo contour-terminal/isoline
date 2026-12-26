@@ -7,7 +7,6 @@
 #include <array>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -379,12 +378,6 @@ constexpr auto BulkMemoryModule = std::string_view { R"((module
 
 } // namespace
 
-TEST_CASE("X86_64Expansion.captureOldAtomicLoopBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: atomicLoopTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
-
 TEST_CASE("X86_64Expansion.atomicLoopBodyEmitsTheOldBytes")
 {
     // The loop is its row of ExpansionRows.def, well formed, and emits what atomicLoop() emitted.
@@ -401,12 +394,6 @@ TEST_CASE("X86_64Expansion.atomicLoopBodyEmitsTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
-}
-
-TEST_CASE("X86_64Expansion.captureOldTrapSiteBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: trapSubjectTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
 }
 
 TEST_CASE("X86_64Expansion.trapSubjectEmitsTheOldBytes")
@@ -430,18 +417,6 @@ TEST_CASE("X86_64Expansion.trapSubjectEmitsTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
-}
-
-TEST_CASE("X86_64Expansion.captureOldBranchTrapBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: familyTextsOf(BranchTrapModule))
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
-
-TEST_CASE("X86_64Expansion.captureOldPollBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: familyTextsOf(PollModule))
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
 }
 
 TEST_CASE("X86_64Expansion.branchesAndTrapsEmitTheOldBytes")
@@ -504,12 +479,6 @@ TEST_CASE("X86_64Expansion.pollsEmitTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
-}
-
-TEST_CASE("X86_64Expansion.captureOldBulkMemoryBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: familyTextsOf(BulkMemoryModule))
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
 }
 
 TEST_CASE("X86_64Expansion.bulkMemoryEmitsTheOldBytes")

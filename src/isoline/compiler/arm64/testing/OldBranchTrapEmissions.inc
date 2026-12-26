@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What arm64's old emitters of a branch on a register, a bit, a zero test, a comparison and a float ordering, a
 // trap and a trap_if (Selector.cpp's emitRow() cases and emitTrapIf()) selected for BranchTrapCases, captured
-// before their rows were converted to steps (#541's L1) by Arm64Steps.captureOldControlFamilyEmissions: each
+// before their rows were converted to steps (#541's L1) by Arm64Steps.captureOldControlFamilyEmissions at 5e00982f3, since removed: each
 // case's name, then labelledTextOf() its function.
 // clang-format off
     { "branch on a register",
