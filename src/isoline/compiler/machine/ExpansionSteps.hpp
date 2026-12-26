@@ -323,9 +323,15 @@ inline constexpr auto LastExpansionFact = ExpansionFact::TypedLeaf;
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
 
-static_assert(ExpansionFactCount <= 64, "ExpansionFacts holds the facts in one 64-bit word");
+/// The most ExpansionFacts a set of them holds: one bit of its 128 each (#541's L5, widened from 64).
+inline constexpr auto ExpansionFactCapacity = std::size_t { 128 };
 
-/// A set of ExpansionFacts.
+static_assert(ExpansionFactCount <= ExpansionFactCapacity, "ExpansionFacts holds a bit per fact in 128 bits");
+
+/// The bits of an ExpansionFacts, in words of 64: bit k of word w for the fact of value 64 × w + k.
+using ExpansionFactBits = std::array<uint64_t, 2>;
+
+/// A set of ExpansionFacts: one bit per fact, in two words, as machine::Facts is.
 class ExpansionFacts
 {
   public:
@@ -335,64 +341,86 @@ class ExpansionFacts
     /// @param facts The facts it holds.
     template <std::same_as<ExpansionFact>... Members>
     constexpr explicit ExpansionFacts(Members... facts) noexcept:
-        _bits { (uint64_t { 0 } | ... | bitOf(facts)) }
+        _low { (uint64_t { 0 } | ... | lowBitOf(facts)) }, _high { (uint64_t { 0 } | ... | highBitOf(facts)) }
     {
     }
 
     /// @return This set and @p fact.
     [[nodiscard]] constexpr ExpansionFacts with(ExpansionFact fact) const noexcept
     {
-        return fromBits(_bits | bitOf(fact));
-    }
-
-    /// @return This set and every fact of @p facts.
-    [[nodiscard]] constexpr ExpansionFacts unitedWith(ExpansionFacts facts) const noexcept
-    {
-        return fromBits(_bits | facts._bits);
+        return fromWords(_low | lowBitOf(fact), _high | highBitOf(fact));
     }
 
     /// @return Whether the set holds @p fact.
     [[nodiscard]] constexpr bool contains(ExpansionFact fact) const noexcept
     {
-        return (_bits & bitOf(fact)) != 0;
+        return ((_low & lowBitOf(fact)) | (_high & highBitOf(fact))) != 0;
     }
 
     /// @return Whether the set holds every fact of @p facts.
     [[nodiscard]] constexpr bool containsAll(ExpansionFacts facts) const noexcept
     {
-        return (_bits & facts._bits) == facts._bits;
+        return (_low & facts._low) == facts._low && (_high & facts._high) == facts._high;
     }
 
-    /// @return Whether the set holds any fact of @p facts.
+    /// @return Whether the set holds some fact of @p facts.
     [[nodiscard]] constexpr bool intersects(ExpansionFacts facts) const noexcept
     {
-        return (_bits & facts._bits) != 0;
+        return ((_low & facts._low) | (_high & facts._high)) != 0;
     }
 
     /// @return Whether the set holds no fact.
-    [[nodiscard]] constexpr bool empty() const noexcept { return _bits == 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return (_low | _high) == 0; }
 
-    /// @return The set's bits, fact k at bit k.
-    [[nodiscard]] constexpr uint64_t bits() const noexcept { return _bits; }
-
-    /// @return The set of @p bits, fact k at bit k.
-    [[nodiscard]] static constexpr ExpansionFacts fromBits(uint64_t bits) noexcept
+    /// @return This set and every fact of @p facts.
+    [[nodiscard]] constexpr ExpansionFacts unitedWith(ExpansionFacts facts) const noexcept
     {
-        auto facts = ExpansionFacts {};
-        facts._bits = bits;
-        return facts;
+        return fromWords(_low | facts._low, _high | facts._high);
     }
 
-    /// Whether both hold the same facts.
+    /// @return The facts both this set and @p facts hold.
+    [[nodiscard]] constexpr ExpansionFacts intersectedWith(ExpansionFacts facts) const noexcept
+    {
+        return fromWords(_low & facts._low, _high & facts._high);
+    }
+
+    /// @return The set's bits, bit k of word w for the ExpansionFact of value 64 × w + k.
+    [[nodiscard]] constexpr ExpansionFactBits bits() const noexcept { return { _low, _high }; }
+
+    /// @return The set whose bits are @p bits.
+    [[nodiscard]] static constexpr ExpansionFacts fromBits(ExpansionFactBits bits) noexcept
+    {
+        return fromWords(bits[0], bits[1]);
+    }
+
     [[nodiscard]] constexpr bool operator==(ExpansionFacts const&) const noexcept = default;
 
   private:
-    [[nodiscard]] static constexpr uint64_t bitOf(ExpansionFact fact) noexcept
+    /// @return The set of the words @p low (facts 0 to 63) and @p high (64 to 127).
+    [[nodiscard]] static constexpr ExpansionFacts fromWords(uint64_t low, uint64_t high) noexcept
     {
-        return uint64_t { 1 } << std::to_underlying(fact);
+        auto facts = ExpansionFacts {};
+        facts._low = low;
+        facts._high = high;
+        return facts;
     }
 
-    uint64_t _bits = 0;
+    /// @return @p fact's bit in the low word, 0 for a fact of the high one.
+    [[nodiscard]] static constexpr uint64_t lowBitOf(ExpansionFact fact) noexcept
+    {
+        auto const value = std::to_underlying(fact);
+        return value < 64U ? uint64_t { 1 } << value : 0;
+    }
+
+    /// @return @p fact's bit in the high word, 0 for a fact of the low one.
+    [[nodiscard]] static constexpr uint64_t highBitOf(ExpansionFact fact) noexcept
+    {
+        auto const value = std::to_underlying(fact);
+        return value < 64U ? 0 : uint64_t { 1 } << (value - 64U);
+    }
+
+    uint64_t _low = 0;  ///< Facts 0 to 63.
+    uint64_t _high = 0; ///< Facts 64 to 127.
 };
 
 /// What a ForEach iterates over: a list its target computes for the function or the pseudo-instruction.
@@ -1140,14 +1168,14 @@ namespace expansion
     /// @p step, emitted only where every fact of @p facts holds (and its own `when`).
     constexpr ExpansionStep when(ExpansionFacts facts, ExpansionStep step) noexcept
     {
-        step.when = ExpansionFacts::fromBits(step.when.bits() | facts.bits());
+        step.when = step.when.unitedWith(facts);
         return step;
     }
 
     /// @p step, emitted only where no fact of @p facts holds (nor of its own `unless`).
     constexpr ExpansionStep unless(ExpansionFacts facts, ExpansionStep step) noexcept
     {
-        step.unless = ExpansionFacts::fromBits(step.unless.bits() | facts.bits());
+        step.unless = step.unless.unitedWith(facts);
         return step;
     }
 } // namespace expansion

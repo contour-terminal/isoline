@@ -1566,7 +1566,7 @@ target or instruction form is a matter of rows.
   execution state, the instance context, the countdown, the stack and frame pointers, the link register, scratch
   registers, a stub's arguments, results), frame quantities and execution-state fields that C++ computes
   (`FrameQuantity`), physical registers, immediates and table forms its operands choose, and up to sixteen local
-  labels, in at most 64 steps. A step may hold only under expansion facts (`ExpansionFact`, a 64-bit space of its
+  labels, in at most 64 steps. A step may hold only under expansion facts (`ExpansionFact`, a 128-bit space of its
   own: `when`, `unless`), and `ForEach`/`EndForEach` repeat a body over a list (`ExpansionIteration`: saved and
   kept registers, stack argument and tail words, parameters, result cells), checked once since every iteration
   begins as the first. `isWellFormedExpansion()` refuses at build time memory inside an exclusive pair, a label
