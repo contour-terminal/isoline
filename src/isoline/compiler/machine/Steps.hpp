@@ -243,10 +243,13 @@ enum class Fact : uint8_t
     // Facts of one iteration of a ForEach over a spread (IterationFacts), of an element on the stack.
     LocationPastReach,   ///< Its offset is past an access's reach: its address is made in a register first.
     LocationPastAddress, ///< It is past what that address' two parts reach too: the offset is a constant.
+    // A frame's enter_frame or leave_frame cost (#541's L3, x86-64's).
+    FrameCostFitsByte, ///< The frame's cost (its immediate 0) fits a signed 8-bit immediate.
+    FrameCostFitsWord, ///< It fits a signed 32-bit immediate.
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::LocationPastAddress;
+inline constexpr auto LastFact = Fact::FrameCostFitsWord;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -377,6 +380,8 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
     { .fact = Fact::ResultAreaPastReach, .implied = Fact::PassesResultArea },
     { .fact = Fact::LocationPastAddress, .implied = Fact::LocationPastReach },
     { .fact = Fact::LocationPastReach, .implied = Fact::OnStack },
+    /// A cost of an 8-bit immediate fits a 32-bit one (#541's L3).
+    { .fact = Fact::FrameCostFitsByte, .implied = Fact::FrameCostFitsWord },
 });
 
 /// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew
@@ -568,6 +573,13 @@ enum class Slot : uint8_t
     /// The registers a call of the convention `value` (a machine::Convention) clobbers, as one operand: what
     /// a poll's slow path keeps (#541's L2).
     Clobber,
+    // A return's (#541's L3).
+    /// The value a return passes in result register `a` of the internal convention (its integer results, then
+    /// its float ones, by position), read; the immediate 0 where it passes none there.
+    ResultRegister,
+    /// The bytes of the function's stack parameters, which its ret pops (a callee-cleanup convention's), as
+    /// an immediate.
+    PoppedBytes,
     None, ///< No value: an unused operand, or a Memory operand without an index.
 };
 
@@ -674,6 +686,8 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::General37, .kind = SlotKind::General },
     { .slot = Slot::General38, .kind = SlotKind::General },
     { .slot = Slot::Clobber, .kind = SlotKind::Value },
+    { .slot = Slot::ResultRegister, .kind = SlotKind::Value },
+    { .slot = Slot::PoppedBytes, .kind = SlotKind::Value },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 
@@ -718,10 +732,13 @@ enum class SpreadRule : uint8_t
     /// The bytes of a call's stack arguments: one element where it passes any, none where it passes none
     /// (#541's L4).
     StackBytes,
+    /// A return's values the internal convention returns past its result registers, in the caller's area, in
+    /// order (#541's L3).
+    ReturnedInArea,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::StackBytes;
+inline constexpr auto LastSpreadRule = SpreadRule::ReturnedInArea;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };
@@ -1146,6 +1163,21 @@ inline constexpr auto SpreadBound = uint8_t { 1 };
 [[nodiscard]] constexpr bool iteratesOverSpread(Step const& step) noexcept
 {
     return step.kind == StepKind::ForEach && step.count >= 1 && step.operands[0].slot == Slot::Spread;
+}
+
+/// The value a return passes in result register @p position of the internal convention, or the immediate 0
+/// (Slot::ResultRegister).
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand resultRegister(uint8_t position) noexcept
+{
+    return { .slot = Slot::ResultRegister, .role = Role::Value, .a = position };
+}
+
+/// The bytes of the function's stack parameters its ret pops, as an immediate (Slot::PoppedBytes).
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand poppedBytes() noexcept
+{
+    return { .slot = Slot::PoppedBytes, .role = Role::Value };
 }
 
 /// The element of the ForEach iteration over a spread that runs the step, in @p role.

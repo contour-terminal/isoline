@@ -1485,10 +1485,6 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                       .nullness = isoline::compiler::intermediate::Nullness::NonNull });
           },
           { "Mov64RM", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
-        { "chargeFrame",
-          [&](Writer const& w) { x64::chargeFrame(w, 5); },
-          { "Sub32MI8", "trap-if", "Sub64MI8", "trap-if" } },
-        { "releaseFrame", [&](Writer const& w) { x64::releaseFrame(w, 5); }, { "Add32MI8", "Add64MI8" } },
         { "refWordFromCell",
           [&](Writer const& w) {
               auto const registers = std::array { general(w), general(w), general(w) };
@@ -1503,15 +1499,6 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                   refEmit(w), refRegister(w, registers), w.at(registers[0]), w.at(registers[0], 8));
           },
           { "Movzx32R16", "Mov64MR", "Mov64RR", "Shr64RI8", "Mov64MR" } },
-        { "chargeFrame past INT32_MAX",
-          [&](Writer const& w) { x64::chargeFrame(w, uint64_t { 1 } << 33U); },
-          { "Sub32MI8", "trap-if", "Mov64RI", "Sub64MR", "trap-if" } },
-        { "chargeFrame past an 8-bit immediate",
-          [&](Writer const& w) { x64::chargeFrame(w, 128); },
-          { "Sub32MI8", "trap-if", "Sub64MI", "trap-if" } },
-        { "releaseFrame past INT32_MAX",
-          [&](Writer const& w) { x64::releaseFrame(w, uint64_t { 1 } << 33U); },
-          { "Add32MI8", "Mov64RI", "Add64MR" } },
     };
     for (auto const& entry: cases)
     {

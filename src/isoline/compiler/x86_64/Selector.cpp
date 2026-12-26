@@ -57,6 +57,13 @@ namespace
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
 
+    /// The internal convention's result registers: rax and rdx, then xmm0 and xmm1, which Pseudo::Return
+    /// reads by position (Slot::ResultRegister, #541's L3).
+    constexpr auto ReturnRegisterCount = std::size_t { 4 };
+
+    /// No result: what a result register a return passes nothing in takes.
+    constexpr auto NoReturnedValue = std::numeric_limits<uint32_t>::max();
+
     /// What a vector sequence's steps reach beyond the instruction's operands: the access Mem names, and the
     /// lane its lane() immediates are made of.
     struct SequenceContext
@@ -1858,6 +1865,51 @@ namespace
             }
         }
 
+        /// Notes where the function's returns pass its results, by @p results, the internal convention's
+        /// assignment of them (#541's L3): which value each result register takes (Slot::ResultRegister), the
+        /// row's integer results, then its float ones, by position; and each value past them, its stack
+        /// offset in the caller's area and its type's facts (SpreadRule::ReturnedInArea).
+        void noteReturnedValues(machine::Assignment const& results)
+        {
+            // The internal convention splits its results (SplitAcrossRegisters): no pointer to them comes
+            // back.
+            Require(results.area != machine::ResultArea::HiddenPointer);
+            auto const& row = _conventions.internal;
+            Require(row.integerResults.size() + row.floatResults.size() == ReturnRegisterCount);
+            for (auto const [index, location]: core::views::enumerate(results.locations))
+            {
+                using machine::Fact;
+                if (auto const* const reg = std::get_if<PhysicalRegister>(&location))
+                {
+                    auto position = std::size_t { 0 };
+                    if (auto const general = std::ranges::find(row.integerResults, *reg);
+                        general != row.integerResults.end())
+                        position = static_cast<std::size_t>(general - row.integerResults.begin());
+                    else
+                    {
+                        auto const vector = std::ranges::find(row.floatResults, *reg);
+                        Require(vector != row.floatResults.end()); // a result register is one of the row's
+                        position = row.integerResults.size()
+                                   + static_cast<std::size_t>(vector - row.floatResults.begin());
+                    }
+                    _resultRegisterValues[position] = static_cast<uint32_t>(index);
+                    continue;
+                }
+                auto const type = _resultTypes[static_cast<std::size_t>(index)];
+                auto facts = machine::Facts { Fact::OnStack };
+                if (type == Type::F32 || type == Type::F64)
+                    facts = facts.with(Fact::IsFloat);
+                if (type == Type::V128)
+                    facts = facts.with(Fact::IsVector);
+                if (type == Type::Ref)
+                    facts = facts.with(Fact::IsReference);
+                _returnedInArea.push_back(ReturnedValue {
+                    .value = static_cast<uint32_t>(index),
+                    .offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
+                    .facts = facts });
+            }
+        }
+
         /// The entry block: each argument copied out of its register, or loaded from its stack slot, then a
         /// jump into the function's first block with them.
         void emitEntry()
@@ -1890,6 +1942,7 @@ namespace
             // What ret pops of the caller's stack arguments (callee-pop, P5b Decision D7), and what a tail
             // call passes on.
             _incomingBytes = poppedBytesOf(_conventions.internal, _parameterTypes, _resultTypes, _memory);
+            noteReturnedValues(assignment.results);
             if (hidden != 0)
                 _resultArea = copyIn(*assignment.resultPointer, Type::Pointer);
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
@@ -2710,6 +2763,22 @@ namespace
                    && guardedAddressOf(operandsOf(index)[0]).has_value();
         }
 
+        /// What holds of the frame enter_frame or leave_frame at @p index accounts for (FactSource::Frame,
+        /// #541's L3): the function's accounting, and whether its cost fits an 8-bit or a 32-bit immediate.
+        [[nodiscard]] machine::Facts frameFactsOf(uint32_t index) const
+        {
+            using machine::Fact;
+            auto facts = machine::Facts {};
+            if (_frameAccounting == intermediate::FrameAccounting::Charged)
+                facts = facts.with(Fact::FrameCharged);
+            auto const cost = immediatesOf(index)[0];
+            if (cost <= static_cast<uint64_t>(std::numeric_limits<int8_t>::max()))
+                facts = facts.with(Fact::FrameCostFitsByte);
+            if (cost <= Int32Maximum)
+                facts = facts.with(Fact::FrameCostFitsWord);
+            return facts;
+        }
+
         /// What holds of the instruction at @p index of @p named, its row's facts, its operands in
         /// @p registers of which its row reads @p read (bit k for operand k; an operand it does not read has
         /// no register), as its row's steps test it: read once, before the first step, so that a step's write
@@ -3244,6 +3313,40 @@ namespace
                                     stubOutgoingBytes(_selection._conventions.host, 1, _selection._memory));
             }
 
+            [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) override
+            {
+                Require(rule
+                        == machine::SpreadRule::ReturnedInArea); // the one list a ForEach of x86-64's takes
+                return _selection._returnedInArea.size();
+            }
+
+            [[nodiscard]] SpreadElement spreadElementOf(machine::SpreadRule rule,
+                                                        std::size_t element) override
+            {
+                Require(rule == machine::SpreadRule::ReturnedInArea);
+                auto const& returned = _selection._returnedInArea[element];
+                return SpreadElement { .reg = _selection.registerOf(
+                                           _selection.operandsOf(_index)[returned.value]),
+                                       .location = returned.offset,
+                                       .facts = returned.facts };
+            }
+
+            [[nodiscard]] MachineOperand resultRegisterOperand(std::size_t position) override
+            {
+                auto const value = _selection._resultRegisterValues[position];
+                if (value == NoReturnedValue)
+                    return immediate(0);
+                return _selection._writer.use(_selection.registerOf(_selection.operandsOf(_index)[value]));
+            }
+
+            [[nodiscard]] uint32_t poppedBytes() override { return _selection._incomingBytes; }
+
+            [[nodiscard]] VirtualRegister resultArea() override
+            {
+                Require(_selection._resultArea.has_value()); // the caller passed its area
+                return *_selection._resultArea;
+            }
+
           private:
             FunctionSelection& _selection;
             uint32_t _index;
@@ -3348,13 +3451,20 @@ namespace
             // A memory check's bound - span, where the bound's definition made it (BoundLess).
             auto const isMemoryCheck =
                 std::ranges::contains(MemoryCheckOperations, _function.instruction(index).operation);
-            // The facts a row's steps test, computed only for a row that names one (most name none).
-            auto facts = StepRowTable[std::to_underlying(row)].named.empty()
-                             ? machine::Facts {}
-                             : factsOf(index,
-                                       StepRowTable[std::to_underlying(row)].named,
-                                       static_cast<uint8_t>(read),
-                                       used);
+            // The facts a row's steps test, computed only for a row that names one (most name none): the
+            // instruction's, or a frame's alone (#541's L3).
+            auto facts = machine::Facts {};
+            switch (StepRowTable[std::to_underlying(row)].factSource)
+            {
+                case FactSource::None: break;
+                case FactSource::Instruction:
+                    facts = factsOf(index,
+                                    StepRowTable[std::to_underlying(row)].named,
+                                    static_cast<uint8_t>(read),
+                                    used);
+                    break;
+                case FactSource::Frame: facts = frameFactsOf(index); break;
+            }
             if (constant && fitsByte(*constant))
                 facts = facts.with(machine::Fact::ImmediateEncodes);
             if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))
@@ -3630,7 +3740,6 @@ namespace
         /// The stub row the instruction at @p index chooses from @p row on (StubChoiceTable): @p row itself
         /// where none is chosen.
         [[nodiscard]] StubRowId chosenStubRow(StubRowId row, uint32_t index) const;
-        void emitReturn(uint32_t index);
 
         intermediate::Function const& _function;
         machine::SelectionContext const& _context;
@@ -3675,6 +3784,18 @@ namespace
         intermediate::FrameAccounting _frameAccounting;
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
         uint32_t _incomingBytes = 0; ///< The function's own stack-argument bytes, which its ret pops.
+        /// A result a return of the function passes past its result registers (noteReturnedValues()).
+        struct ReturnedValue
+        {
+            uint32_t value;       ///< Its position among the return's values.
+            int64_t offset;       ///< Its offset in the caller's area.
+            machine::Facts facts; ///< OnStack, and its type's IsFloat, IsVector, IsReference.
+        };
+        std::pmr::vector<ReturnedValue> _returnedInArea { &_memory }; ///< Each, in order.
+        /// The result each of the internal convention's result registers takes, NoReturnedValue for none.
+        std::array<uint32_t, ReturnRegisterCount> _resultRegisterValues {
+            NoReturnedValue, NoReturnedValue, NoReturnedValue, NoReturnedValue
+        };
         /// Memory 0's view, loaded by the context load just emitted: the loads of one loadContext run (the
         /// IR's loadContext() emits memory 0's base and bound in a row) share it. Kept only from one
         /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
@@ -3885,14 +4006,6 @@ namespace
         auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::EnterFrame:
-                chargeFrame(_writer, immediates[0]);
-                // Its leaveFrame gives nothing back (LeaveCheckedFrame): the charge's traps alone were asked
-                // for.
-                if (_frameAccounting == intermediate::FrameAccounting::CheckedOnly)
-                    releaseFrame(_writer, immediates[0]);
-                return;
-            case EmitterKind::LeaveFrame: releaseFrame(_writer, immediates[0]); return;
             case EmitterKind::Call: {
                 Require(immediates[0] >= _context.importedFunctions);
                 auto const codeIndex = static_cast<uint32_t>(immediates[0] - _context.importedFunctions);
@@ -3975,64 +4088,12 @@ namespace
                     define(index, value);
             }
                 return;
-            case EmitterKind::Return: emitReturn(index); return;
-            case EmitterKind::EntryCharge: {
-                auto entry = _machine.operands(_entryInstruction);
-                entry[1] = immediate(std::to_underlying(
-                    _frameAccounting == intermediate::FrameAccounting::Charged ? EntryFrame::Charge
-                                                                               : EntryFrame::Check));
-                entry[2] = immediate(static_cast<int64_t>(immediates[0]));
-            }
-                return;
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
-    void FunctionSelection::emitReturn(uint32_t index)
-    {
-        auto const values = operandsOf(index);
-        auto types = std::pmr::vector<Type> { &_memory };
-        for (auto const value: values)
-            types.push_back(_function.typeOf(value));
-        auto const assignment = machine::assignResults(_conventions.internal, types, _memory);
-        // The Return pseudo-instruction reads the internal result registers by position: rax, rdx, xmm0,
-        // xmm1.
-        auto operands =
-            std::array { immediate(0), immediate(0), immediate(0), immediate(0), immediate(_incomingBytes) };
-        auto const positionOf = [&](PhysicalRegister reg) -> std::size_t {
-            auto const& row = _conventions.internal;
-            for (auto const [position, candidate]: core::views::enumerate(row.integerResults))
-                if (candidate == reg)
-                    return static_cast<std::size_t>(position);
-            for (auto const [position, candidate]: core::views::enumerate(row.floatResults))
-                if (candidate == reg)
-                    return 2 + static_cast<std::size_t>(position);
-            Require(false); // a result register is one of the row's
-            return 0;       // uncovered(result-register-of-another-row)
-        };
-        for (auto const [position, location]: core::views::enumerate(assignment.locations))
-        {
-            auto const value = registerOf(values[static_cast<std::size_t>(position)]);
-            if (auto const* reg = std::get_if<PhysicalRegister>(&location))
-            {
-                operands[positionOf(*reg)] = _writer.use(value);
-                continue;
-            }
-            Require(_resultArea.has_value()); // the caller passed its area
-            auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
-            // A stack result takes its slot whole: a word, or a V128's 16 bytes.
-            auto const form =
-                slotMoveOf(slotClassOf(_machine.width(value), _machine.registerClass(value))).store;
-            _writer.emit(form, { _writer.at(*_resultArea, offset), _writer.use(value) });
-        }
-        // The internal convention splits its results (SplitAcrossRegisters): no pointer to them comes back.
-        Require(assignment.area != machine::ResultArea::HiddenPointer);
-        _machine.setEdges(_writer.block(), {});
-        _writer.emit(Pseudo::Return, operands);
-    }
-
     /// The vector sequence @p row of the instruction at @p index, in @p encoding (VectorSequences.hpp):
     /// each step's form of its operands, the result and each temporary a register of its own, created as a
     /// step first names it: a temporary vector V128-wide, a General temporary a word, the result of the

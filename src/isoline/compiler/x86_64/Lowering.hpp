@@ -741,16 +741,6 @@ struct CounterStep
                                         CounterAdjustment adjustment,
                                         uint64_t amount) noexcept;
 
-/// The IR's enterFrame: the call depth (`sub [depth], 1; jb trap`) then the stack values (`sub [values],
-/// cost; jb trap`), each in place and trapping CallStackExhausted (a trap's exit restores both, so the
-/// wrapped count is never read), after the FunctionEntry poll as the reference orders them. The native stack
-/// was checked by the prologue (enterFrame()), which must precede the poll: the poll's slow path is a call,
-/// which leaves from the frame's bottom.
-void chargeFrame(Writer const& writer, uint64_t frameCost);
-
-/// The IR's leaveFrame: the depth and the stack values given back, each in place.
-void releaseFrame(Writer const& writer, uint64_t frameCost);
-
 /// The bytes of stack arguments a callee of @p row with @p arguments and @p results takes off the stack as
 /// it returns (P5b Decision D7): its stack-argument area under a callee-pop row (StackArgumentCleanup), none
 /// under a caller-pop one. A caller re-subtracts them after the call.

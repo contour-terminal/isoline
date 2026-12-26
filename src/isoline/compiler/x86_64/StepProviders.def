@@ -76,3 +76,6 @@ ISOLINE_X86_64_STEP_PROVIDER(NarrowedOperand, EmitsNothing,
     "The register of the I32 the instruction's operand its Immediate operand names holds below 2^32 "
     "(IStepSelection::narrowedRegisterOf()): the operand itself, or what its zero-extension widened, which a "
     "bulk memory operation copies (#541's L7).")
+ISOLINE_X86_64_STEP_PROVIDER(ResultArea, EmitsNothing,
+    "The register of the caller's result area, which the function's caller passed it (IStepSelection::"
+    "resultArea()): its Def operand, where a return stores a value past its result registers (#541's L3).")

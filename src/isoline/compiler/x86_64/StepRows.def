@@ -1835,3 +1835,64 @@ ISOLINE_X86_64_STEP_ROW(PollCountdown,
 ISOLINE_X86_64_STEP_ROW(PollStored,
     pseudo(Pseudo::PollStored, { immediateOf(0), clobber(machine::Convention::Safepoint) }),
     derive(PollCallSite, {}))
+
+// Frames (#541's L3). enter_frame [frame_cost] at the function's entry, which the prologue runs: its Entry
+// pseudo-instruction's charge (a frame charged) or check (one only checked) and its cost (E17).
+ISOLINE_X86_64_STEP_ROW(EntryFrame,
+    entryOperand(1, immediateValue(std::to_underlying(EntryFrame::Charge)), Facts { FrameCharged }),
+    entryOperand(1, immediateValue(std::to_underlying(EntryFrame::Check)), {}, Facts { FrameCharged }),
+    entryOperand(2, immediateOf(0)))
+
+// enter_frame [frame_cost] where the prologue cannot run it: the call depth's sub 1 and the stack values' sub of
+// the cost (its 8-bit or 32-bit immediate form, or a register past INT32_MAX), each a trap site on a borrow
+// (CallStackExhausted); a frame only checked gives both back at once (leave_frame's add), which its exits then do
+// not (LeaveCheckedFrame).
+ISOLINE_X86_64_STEP_ROW(EnterFrame,
+    instruction(Mnemonic::Sub32MI8, { executionStateAt(fixedDisplacement(FixedOffset::CallDepthLeft)), immediateValue(1) }),
+    trapIf(Below, TrapCode::CallStackExhausted),
+    instruction(Mnemonic::Sub64MI8, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsByte }),
+    instruction(Mnemonic::Sub64MI, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsWord }, Facts { FrameCostFitsByte }),
+    constant(General0, 0, ImmediateTransform::Itself, {}, Facts { FrameCostFitsWord }),
+    instruction(Mnemonic::Sub64MR, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), use(General0) },
+                {}, Facts { FrameCostFitsWord }),
+    trapIf(Below, TrapCode::CallStackExhausted),
+    instruction(Mnemonic::Add32MI8, { executionStateAt(fixedDisplacement(FixedOffset::CallDepthLeft)), immediateValue(1) },
+                {}, Facts { FrameCharged }),
+    instruction(Mnemonic::Add64MI8, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsByte }, Facts { FrameCharged }),
+    instruction(Mnemonic::Add64MI, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsWord }, Facts { FrameCharged, FrameCostFitsByte }),
+    constant(General1, 0, ImmediateTransform::Itself, {}, Facts { FrameCharged, FrameCostFitsWord }),
+    instruction(Mnemonic::Add64MR, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), use(General1) },
+                {}, Facts { FrameCharged, FrameCostFitsWord }))
+
+// leave_frame [frame_cost] of a frame charged: the call depth's add 1 and the stack values' add of the cost, which
+// never carries, by enter_frame's forms.
+ISOLINE_X86_64_STEP_ROW(LeaveFrame,
+    instruction(Mnemonic::Add32MI8, { executionStateAt(fixedDisplacement(FixedOffset::CallDepthLeft)), immediateValue(1) }),
+    instruction(Mnemonic::Add64MI8, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsByte }),
+    instruction(Mnemonic::Add64MI, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsWord }, Facts { FrameCostFitsByte }),
+    constant(General0, 0, ImmediateTransform::Itself, {}, Facts { FrameCostFitsWord }),
+    instruction(Mnemonic::Add64MR, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), use(General0) },
+                {}, Facts { FrameCostFitsWord }))
+
+// return(values...): each value the internal convention returns past its result registers (ReturnedInArea)
+// stored to its slot of the caller's area (ResultArea), whole: a word (mov), a float's 8 bytes (movsd) or a v128's 16 (movups); then
+// no successors, and Pseudo::Return of the values in rax, rdx, xmm0 and xmm1 (or 0 where none is) and the bytes
+// its ret pops.
+ISOLINE_X86_64_STEP_ROW(Return,
+    forEachOperand(SpreadRule::ReturnedInArea),
+    derive(ResultArea, { def(General0) }),
+    instruction(Mnemonic::Mov64MR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                {}, Facts { IsFloat, IsVector }),
+    instruction(Mnemonic::MovsdMR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { IsFloat }),
+    instruction(Mnemonic::MovupsMR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { IsVector }),
+    endForEach(),
+    setEdges(),
+    pseudo(Pseudo::Return, { resultRegister(0), resultRegister(1), resultRegister(2), resultRegister(3), poppedBytes() }))

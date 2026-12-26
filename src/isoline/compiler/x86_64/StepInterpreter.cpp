@@ -119,6 +119,11 @@ namespace
         /// then the register its next one holds where the iteration defined it.
         void loop(Step const& step, std::span<Step const> body)
         {
+            if (machine::iteratesOverSpread(step))
+            {
+                loopOverSpread(step, body);
+                return;
+            }
             auto const source = static_cast<IterationSource>(step.form);
             auto const count = iterationCountOf(source);
             Require(step.count >= 1 && count <= step.operands[0].value);
@@ -138,6 +143,35 @@ namespace
                 if (carries && _bindings.registers.contains(next))
                     _bindings.registers.bind(carry, _bindings.registers[std::to_underlying(next)]);
             }
+        }
+
+        /// Runs the ForEach @p step over a spread (machine::forEachOperand()) over @p body: each element of
+        /// its list from its first on the body's steps that apply under the instruction's facts and the
+        /// element's, its register Slot::IterationOperand's and its stack offset Slot::IterationLocation's.
+        void loopOverSpread(Step const& step, std::span<Step const> body)
+        {
+            Require(_inputs.selection != nullptr);
+            auto const rule = machine::spreadRuleOf(step.operands[0]);
+            auto const size = _inputs.selection->spreadSizeOf(rule);
+            auto const carries = step.count == 3;
+            auto const carry = step.operands[1].slot;
+            auto const next = step.operands[2].slot;
+            for (auto const element: std::views::iota(std::size_t { step.operands[0].a }, size))
+            {
+                auto const taken = _inputs.selection->spreadElementOf(rule, element);
+                _iteration = element;
+                _location = taken.location;
+                _bindings.registers.bind(Slot::IterationOperand, taken.reg);
+                auto const facts = _inputs.facts.unitedWith(taken.facts);
+                if (carries)
+                    _bindings.registers.unbind(next);
+                for (auto const& inner: body)
+                    if (machine::appliesUnder(inner, facts))
+                        run(inner);
+                if (carries && _bindings.registers.contains(next))
+                    _bindings.registers.bind(carry, _bindings.registers[std::to_underlying(next)]);
+            }
+            _bindings.registers.unbind(Slot::IterationOperand);
         }
 
       private:
@@ -352,7 +386,9 @@ namespace
         {
             auto const displacement = rowSteps::displacementOfValue(value);
             if (displacement.fixed != FixedOffset::None)
-                return FixedOffsetValues[std::to_underlying(displacement.fixed)];
+                return displacement.fixed == FixedOffset::IterationLocation
+                           ? _location
+                           : FixedOffsetValues[std::to_underlying(displacement.fixed)];
             if (displacement.source == 0)
                 return 0;
             auto const which = static_cast<uint8_t>(displacement.source - 1U);
@@ -439,6 +475,13 @@ namespace
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
                 case Slot::Iteration: return immediate(static_cast<int64_t>(_iteration));
+                case Slot::IterationLocation: return immediate(_location);
+                case Slot::ResultRegister:
+                    Require(_inputs.selection != nullptr);
+                    return _inputs.selection->resultRegisterOperand(operand.a);
+                case Slot::PoppedBytes:
+                    Require(_inputs.selection != nullptr);
+                    return immediate(_inputs.selection->poppedBytes());
                 case Slot::Edge: return labelOf(operand.a);
                 case Slot::SpreadCount: {
                     auto const size = spreadSizeOf(machine::spreadRuleOf(operand));
@@ -666,6 +709,10 @@ namespace
                     Require(operands.size() == 1 && _inputs.selection != nullptr);
                     bindTo(operands[0], _inputs.selection->memoryView());
                     return;
+                case StepProvider::ResultArea:
+                    Require(operands.size() == 1 && _inputs.selection != nullptr);
+                    bindTo(operands[0], _inputs.selection->resultArea());
+                    return;
                 case StepProvider::PollCallSite:
                     Require(operands.empty() && _inputs.selection != nullptr);
                     _inputs.selection->addPollCallSite();
@@ -813,6 +860,8 @@ namespace
         std::optional<ConditionCode>
             _foldedCondition {};    ///< The folded comparison's condition, once emitted.
         std::size_t _iteration = 0; ///< The index of the ForEach iteration that runs, in a loop's body.
+        int64_t _location =
+            0; ///< The stack offset of the element a ForEach over a spread takes, in its body.
     };
 } // namespace
 

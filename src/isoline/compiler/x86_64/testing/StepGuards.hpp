@@ -287,6 +287,26 @@ class GivenSelection final: public IStepSelection
     /// System V's: no guard row calls the host.
     [[nodiscard]] machine::Convention hostConvention() override { return machine::Convention::SystemV; }
 
+    [[nodiscard]] std::size_t spreadSizeOf(isoline::compiler::machine::SpreadRule /*rule*/) override
+    {
+        return 0;
+    }
+
+    [[nodiscard]] SpreadElement spreadElementOf(isoline::compiler::machine::SpreadRule /*rule*/,
+                                                std::size_t /*element*/) override
+    {
+        return SpreadElement { .reg = _operand };
+    }
+
+    [[nodiscard]] machine::MachineOperand resultRegisterOperand(std::size_t /*position*/) override
+    {
+        return machine::Immediate { .value = 0 };
+    }
+
+    [[nodiscard]] uint32_t poppedBytes() override { return 0; }
+
+    [[nodiscard]] machine::VirtualRegister resultArea() override { return _operand; }
+
   private:
     machine::VirtualRegister _operand;
     CheckedArrayRegisters _array;

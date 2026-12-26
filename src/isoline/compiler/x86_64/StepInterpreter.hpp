@@ -131,6 +131,12 @@ enum class FixedOffset : uint8_t
     DispatchRows,   ///< ExecutionState::dispatchRows: the store's dispatch rows.
     ArrayLength,    ///< garbagecollection::ArrayLengthOffset: an array's length in its header.
     ContextMemory0, ///< InstanceContext::memory0: memory 0's view (#541's L2).
+    // A frame's accounting and a return's stores (#541's L3).
+    CallDepthLeft,   ///< ExecutionState::callDepthLeft: the calls the stack has room for.
+    StackValuesLeft, ///< ExecutionState::stackValuesLeft: the stack values it has room for.
+    /// Where the convention passes the element the ForEach iteration over a spread takes
+    /// (Slot::IterationLocation): its stack offset, which the interpreter reads.
+    IterationLocation,
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -168,9 +174,12 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(ExecutionStateField::DispatchRows).offset),
     static_cast<int64_t>(garbagecollection::ArrayLengthOffset),
     static_cast<int64_t>(layoutOf(InstanceContextField::Memory0).offset),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::CallDepthLeft).offset),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::StackValuesLeft).offset),
+    0,
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::ContextMemory0) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::IterationLocation) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -471,6 +480,11 @@ namespace rowSteps
     using machine::entryOperand;
     using machine::spreadCount;
     using machine::SpreadRule;
+    // A return's (#541's L3).
+    using machine::forEachOperand;
+    using machine::iterationOperand;
+    using machine::poppedBytes;
+    using machine::resultRegister;
 
     /// A step of @p kind with @p operands, applying under @p when and none of @p unless
     /// (machine::makeStep()).
@@ -1094,7 +1108,39 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::CopyMemory,
                                StepRowId::SharedCopyMemory,
                                StepRowId::FillMemory,
-                               StepRowId::SharedFillMemory });
+                               StepRowId::SharedFillMemory,
+                               StepRowId::EntryFrame,
+                               StepRowId::EnterFrame,
+                               StepRowId::LeaveFrame,
+                               StepRowId::Return });
+
+/// Which facts the selector computes for a row before its first step (#541's L3).
+enum class FactSource : uint8_t
+{
+    None,        ///< None: its steps name no fact but an iteration's (machine::IterationFacts).
+    Instruction, ///< The instruction's (the selector's factsOf()).
+    Frame,       ///< Only a frame's accounting and cost (FrameFacts), which the selector computes alone.
+};
+
+/// The facts of a frame's accounting and cost: a row naming them names no other but an iteration's.
+inline constexpr auto FrameFacts = machine::Facts { machine::Fact::FrameCharged,
+                                                    machine::Fact::FrameCostFitsByte,
+                                                    machine::Fact::FrameCostFitsWord };
+
+/// @return The FactSource of a row whose steps name @p named.
+[[nodiscard]] constexpr FactSource factSourceOf(machine::Facts named) noexcept
+{
+    auto const [low, high] = named.bits();
+    auto const [iterationLow, iterationHigh] = machine::IterationFacts.bits();
+    auto const own = machine::Facts::fromBits({ low & ~iterationLow, high & ~iterationHigh });
+    if (own.empty())
+        return FactSource::None;
+    auto const [frameLow, frameHigh] = FrameFacts.bits();
+    auto const [ownLow, ownHigh] = own.bits();
+    if ((ownLow & ~frameLow) == 0 && (ownHigh & ~frameHigh) == 0)
+        return FactSource::Frame;
+    return own.intersects(FrameFacts) ? FactSource::None : FactSource::Instruction;
+}
 
 /// One row of StepRowTable.
 struct StepRow
@@ -1109,6 +1155,7 @@ struct StepRow
     bool namesEdges = false; ///< namesEdges() of its steps: the selector makes its instruction's edges.
     /// readsGuardedAddresses() of its steps: the selector looks up its operands' guarded addresses.
     bool readsAddresses = false;
+    FactSource factSource = FactSource::None; ///< factSourceOf() its named facts.
 };
 
 /// Every row that is steps, at the index of its StepRowId.
@@ -1122,10 +1169,18 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
                                                                            : machine::RowResult::Defined, \
       .named = machine::namedFactsOf(rowSteps::Name##Steps),                                              \
       .namesEdges = machine::namesEdges(rowSteps::Name##Steps),                                           \
-      .readsAddresses = readsGuardedAddresses(rowSteps::Name##Steps) },
+      .readsAddresses = readsGuardedAddresses(rowSteps::Name##Steps),                                     \
+      .factSource = factSourceOf(machine::namedFactsOf(rowSteps::Name##Steps)) },
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });
+
+static_assert(std::ranges::none_of(StepRowTable,
+                                   [](StepRow const& row) {
+                                       return row.named.intersects(FrameFacts)
+                                              && row.factSource != FactSource::Frame;
+                                   }),
+              "a row naming a frame's facts names no other fact but an iteration's");
 
 /// The last StepRowId enumerator.
 inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size() - 1);
@@ -1164,6 +1219,9 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::AccessIsNa
                                                        machine::Fact::FoldedFloat,
                                                        machine::Fact::FoldedImmediate,
                                                        machine::Fact::FoldedMemory,
+                                                       machine::Fact::FrameCharged,
+                                                       machine::Fact::FrameCostFitsByte,
+                                                       machine::Fact::FrameCostFitsWord,
                                                        machine::Fact::HighHalfZero,
                                                        machine::Fact::ImmediateEncodes,
                                                        machine::Fact::ImmediateIsZero,
@@ -1337,6 +1395,14 @@ static_assert(stepRowsAreWellFormed(StepRowCheckBounds[15], StepRowCheckBounds[1
                                          uint8_t operandsRead,
                                          std::span<machine::VirtualRegister const> registers);
 
+/// One element of an instruction's spread list (IStepSelection::spreadElementOf()).
+struct SpreadElement
+{
+    machine::VirtualRegister reg; ///< Its register.
+    int64_t location = 0;         ///< Where the convention passes it: its stack offset, if on the stack.
+    machine::Facts facts {};      ///< Its iteration facts (machine::IterationFacts).
+};
+
 /// What a row's steps reach of the selection beyond the instruction's operands: the loads and comparisons
 /// its pattern folds into it.
 class IStepSelection
@@ -1396,6 +1462,24 @@ class IStepSelection
 
     /// The host's calling convention, whose clobbers a host call names (HostClobber, #541's L7).
     [[nodiscard]] virtual machine::Convention hostConvention() = 0;
+
+    /// How many elements the instruction's list of @p rule has (a ForEach over a spread, #541's E15).
+    [[nodiscard]] virtual std::size_t spreadSizeOf(machine::SpreadRule rule) = 0;
+
+    /// Element @p element of the instruction's list of @p rule: its register, where the convention passes it
+    /// and its facts (machine::IterationFacts).
+    [[nodiscard]] virtual SpreadElement spreadElementOf(machine::SpreadRule rule, std::size_t element) = 0;
+
+    /// The operand of a return's result register @p position (Slot::ResultRegister, #541's L3): its value's
+    /// register, read, or the immediate 0.
+    [[nodiscard]] virtual machine::MachineOperand resultRegisterOperand(std::size_t position) = 0;
+
+    /// The bytes of the function's stack parameters its ret pops (Slot::PoppedBytes).
+    [[nodiscard]] virtual uint32_t poppedBytes() = 0;
+
+    /// The register of the caller's result area, where the function's caller passes one
+    /// (StepProvider::ResultArea).
+    [[nodiscard]] virtual machine::VirtualRegister resultArea() = 0;
 
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
     /// as a memory operand (rowSteps::floatConstantOperand()).

@@ -312,15 +312,12 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    EnterFrame,       ///< chargeFrame().
-    LeaveFrame,       ///< releaseFrame().
     Call,             ///< callDirect().
     CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
     CallImport,       ///< callImport().
     CallStub,         ///< callStub().
     TailCall,         ///< tailCallDirect() or tailCallImport(): return_call, by its callee (P5b Decision D7).
     TailCallIndirect, ///< tailCallIndirect(): return_call_indirect's and return_call_reference's.
-    Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,
@@ -329,7 +326,6 @@ enum class EmitterKind : uint8_t
     Throw,
     /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
     ThrowReference,
-    EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row is one today (the tail-call terminators'
     /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a

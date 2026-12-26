@@ -377,6 +377,15 @@ enum class GuardLayout : uint8_t
             ///< guard.
 };
 
+/// Where a text case's enter_frame stands (#541's L3).
+enum class FramePlacement : uint8_t
+{
+    AsTranslated, ///< Where translation put it: after the entry poll, which the prologue runs.
+    /// One instruction later, past the context's load: the prologue cannot run it, and its row emits it (no
+    /// translation does; the rewrite moves it).
+    Late,
+};
+
 /// One function, written as WebAssembly text, whose rows a case selects: the guards (the tables', the
 /// function references', the arrays' and the atomics' alignment check), and the accesses of memories, tables,
 /// globals and the GC heap, the atomics and the references (#539, #540).
@@ -394,6 +403,11 @@ struct TextCase
     /// The host ABI it selects for: a stub's call follows its convention.
     isoline::compiler::machine::OperatingSystemAbi abi =
         isoline::compiler::machine::OperatingSystemAbi::SystemV;
+    /// The frame cost every enter_frame and leave_frame of the function is given in place of its own; 0 keeps
+    /// the translation's (#541's L3).
+    uint64_t frameCost = 0;
+    /// Where the function's enter_frame stands (#541's L3).
+    FramePlacement framePlacement = FramePlacement::AsTranslated;
 };
 
 /// The memory layout of @p layout, as the x64-zen5-guard-* goldens configure it.
@@ -434,6 +448,27 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(TextCas
         isoline::compiler::translatedFeatures().with(isoline::Feature::GarbageCollection);
     options.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)
                           .with(isoline::Feature::GarbageCollection);
+    if (text.frameCost != 0 || text.framePlacement != FramePlacement::AsTranslated)
+        options.rewrite = [cost = text.frameCost, placement = text.framePlacement](
+                              isoline::compiler::intermediate::Function& function) {
+            using isoline::compiler::intermediate::Operation;
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            {
+                auto& instruction = function.instruction(index);
+                if (cost != 0
+                    && (instruction.operation == Operation::EnterFrame
+                        || instruction.operation == Operation::LeaveFrame))
+                    function.immediates(instruction.immediates)[0] = cost;
+            }
+            if (placement != FramePlacement::Late)
+                return;
+            auto& entry = function.block(isoline::compiler::intermediate::BlockId { 0 }).instructions;
+            auto const frame = std::ranges::find_if(entry, [&function](uint32_t index) {
+                return function.instruction(index).operation == Operation::EnterFrame;
+            });
+            REQUIRE((frame != entry.end() && std::next(frame) != entry.end()));
+            std::iter_swap(frame, std::next(frame));
+        };
     return selectOf(*bytes, options);
 }
 
@@ -1217,6 +1252,55 @@ std::vector<TextCase> bulkMemoryTextCases()
         { "bulk", "fill no span", FillMemory, on, FillNoSpanText },
         { "bulk", "shared fill", SharedFillMemory, on, SharedFillText },
         { "bulk", "shared fill unguarded", SharedFillMemory, off, SharedFillText },
+    };
+}
+
+/// The text cases of the frames' selection rows (#541's L3): enter_frame at the entry, which the prologue
+/// runs (its Entry pseudo-instruction's charge or check and cost), of a frame charged (a caller's) and only
+/// checked (a leaf's); enter_frame where the prologue cannot run it, charged and only checked, of a cost of
+/// an 8-bit immediate, a 32-bit one and past INT32_MAX; leave_frame of each; and return of no value, of
+/// values in each result register, and of values past them in the caller's result area, of each slot class.
+std::vector<TextCase> frameTextCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    constexpr auto Large = uint64_t { 1 } << 33U;
+    // clang-format off
+    constexpr auto LeafText = std::string_view { R"((module
+        (func (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))))" };
+    constexpr auto CallerText = std::string_view { R"((module
+        (func (param i32) (result i32) (i32.add (call 1 (local.get 0)) (i32.const 1)))
+        (func (param i32) (result i32) (local.get 0))))" };
+    constexpr auto NothingText = std::string_view { R"((module (func)))" };
+    constexpr auto RegistersText = std::string_view { R"((module
+        (func (param i32 i64 f32 f64) (result i32 i64 f32 f64)
+            (local.get 0) (local.get 1) (local.get 2) (local.get 3))))" };
+    constexpr auto AreaText = std::string_view { R"((module
+        (func (param i32 f64 externref v128) (result i32 f64 externref i32 f64 i32 v128 f32 v128 i64)
+            (local.get 0) (local.get 1) (local.get 2) (local.get 0) (local.get 1) (local.get 0) (local.get 3)
+            (f32.const 1.5) (local.get 3) (i64.const 7))))" };
+    // clang-format on
+    auto const late = FramePlacement::Late;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    auto const systemV = OperatingSystemAbi::SystemV;
+    return {
+        { "frame", "enter at entry charged", EnterFrameAtEntry, on, CallerText },
+        { "frame", "enter at entry checked", EnterFrameAtEntry, on, LeafText },
+        { "frame", "enter at entry charged imm32", EnterFrameAtEntry, on, CallerText, {}, {}, systemV, 128 },
+        { "frame", "enter charged", EnterFrame, on, CallerText, {}, {}, systemV, 0, late },
+        { "frame", "enter charged imm32", EnterFrame, on, CallerText, {}, {}, systemV, 128, late },
+        { "frame", "enter charged register", EnterFrame, on, CallerText, {}, {}, systemV, Large, late },
+        { "frame", "enter checked", EnterFrame, on, LeafText, {}, {}, systemV, 0, late },
+        { "frame", "enter checked imm32", EnterFrame, on, LeafText, {}, {}, systemV, 128, late },
+        { "frame", "enter checked register", EnterFrame, on, LeafText, {}, {}, systemV, Large, late },
+        { "frame", "leave", LeaveFrame, on, CallerText },
+        { "frame", "leave imm32", LeaveFrame, on, CallerText, {}, {}, systemV, 200 },
+        { "frame", "leave register", LeaveFrame, on, CallerText, {}, {}, systemV, Large },
+        { "frame", "return one", Return, on, LeafText },
+        { "frame", "return nothing", Return, on, NothingText },
+        { "frame", "return registers", Return, on, RegistersText },
+        { "frame", "return area", Return, on, AreaText },
+        { "frame", "return area windows", Return, on, AreaText, {}, {}, OperatingSystemAbi::Windows },
     };
 }
 
@@ -2080,6 +2164,13 @@ constexpr auto OldPollEmissions = std::to_array<OldEmission>({
 /// removed).
 constexpr auto OldBulkMemoryEmissions = std::to_array<OldEmission>({
 #include "testing/OldBulkMemoryEmissions.inc"
+});
+
+/// What the old emitters of the frames' selection rows selected for their text cases (frameTextCases()),
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldFrameEmissions, removed
+/// with their conversion).
+constexpr auto OldFrameEmissions = std::to_array<OldEmission>({
+#include "testing/OldFrameEmissions.inc"
 });
 
 /// Whether a stage 7 case's row is steps yet.
@@ -4459,6 +4550,18 @@ TEST_CASE("X86_64Steps.bulkMemoryEmitsTheOldCode")
     // site of one stub word.
     auto const cases = bulkMemoryTextCases();
     checkStageSevenCases(cases, OldBulkMemoryEmissions);
+}
+
+TEST_CASE("X86_64Steps.frameFamiliesEmitTheOldCode")
+{
+    // The frames' selection rows are steps (#541's L3): enter_frame at the entry its Entry
+    // pseudo-instruction's charge or check and cost (EntryOperand steps), elsewhere the call depth's and the
+    // stack values' sub, each trapping on a borrow, by the cost's 8-bit or 32-bit immediate form or a
+    // register, and a frame only checked giving both back at once; leave_frame their add; and return its
+    // values in their result registers and the rest stored to the caller's area, of each slot class, then no
+    // successors and Pseudo::Return of the registers and the bytes its ret pops.
+    auto const cases = frameTextCases();
+    checkStageSevenCases(cases, OldFrameEmissions);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")

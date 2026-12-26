@@ -115,14 +115,6 @@ namespace
             Mnemonic::Cmovcc64RM,
             { conditionOperand(condition), writer.useDef(into), MachineOperand { writer.clampZero() } });
     }
-
-    /// A branch to a trap site of @p code on @p condition.
-    void trapIf(Writer const& writer, ConditionCode condition, TrapCode code)
-    {
-        writer.emitTrap(
-            Pseudo::TrapIf,
-            { conditionOperand(condition), immediate(static_cast<int64_t>(std::to_underlying(code))) });
-    }
 } // namespace
 
 // --- Writer -----------------------------------------------------------------------------------------------
@@ -474,13 +466,6 @@ VirtualRegister slotRowOf(Writer const& writer,
 
 namespace
 {
-    /// What a borrow out of an execution-state count means.
-    enum class Borrow : uint8_t
-    {
-        Impossible, ///< Nothing: the count only grows.
-        Traps,      ///< The count ran out: CallStackExhausted.
-    };
-
     /// A counter adjustment's read-modify-write forms in memory, by the amount's encoding.
     struct CounterForms
     {
@@ -516,26 +501,6 @@ namespace
     });
 
     constexpr auto Int8Maximum = uint64_t { std::numeric_limits<int8_t>::max() };
-
-    /// The execution state's @p field at @p width adjusted in place by @p amount, trapped on a borrow when
-    /// @p borrow traps. A trap's exit restores the counts it charges (CompiledExecutor), so the wrapped count
-    /// is never read.
-    void adjustState(Writer const& writer,
-                     ExecutionStateField field,
-                     IntegerWidth width,
-                     CounterAdjustment adjustment,
-                     uint64_t amount,
-                     Borrow borrow)
-    {
-        auto const step = counterStepOf(width, adjustment, amount);
-        auto const counter = at(Gpr::R15, offsetOf(field));
-        if (step.immediate)
-            writer.emit(step.mnemonic, { counter, immediate(*step.immediate) });
-        else
-            writer.emit(step.mnemonic, { counter, writer.use(materializeInteger(writer, width, amount)) });
-        if (borrow == Borrow::Traps)
-            trapIf(writer, ConditionCode::Below, TrapCode::CallStackExhausted);
-    }
 } // namespace
 
 CounterStep counterStepOf(IntegerWidth width, CounterAdjustment adjustment, uint64_t amount) noexcept
@@ -549,38 +514,6 @@ CounterStep counterStepOf(IntegerWidth width, CounterAdjustment adjustment, uint
     if (amount <= Int32Maximum)
         return { .mnemonic = forms->immediate32, .immediate = static_cast<int64_t>(amount) };
     return { .mnemonic = forms->reg, .immediate = std::nullopt };
-}
-
-void chargeFrame(Writer const& writer, uint64_t frameCost)
-{
-    adjustState(writer,
-                ExecutionStateField::CallDepthLeft,
-                IntegerWidth::Bits32,
-                CounterAdjustment::Subtract,
-                1,
-                Borrow::Traps);
-    adjustState(writer,
-                ExecutionStateField::StackValuesLeft,
-                IntegerWidth::Bits64,
-                CounterAdjustment::Subtract,
-                frameCost,
-                Borrow::Traps);
-}
-
-void releaseFrame(Writer const& writer, uint64_t frameCost)
-{
-    adjustState(writer,
-                ExecutionStateField::CallDepthLeft,
-                IntegerWidth::Bits32,
-                CounterAdjustment::Add,
-                1,
-                Borrow::Impossible);
-    adjustState(writer,
-                ExecutionStateField::StackValuesLeft,
-                IntegerWidth::Bits64,
-                CounterAdjustment::Add,
-                frameCost,
-                Borrow::Impossible);
 }
 
 // --- Calls ------------------------------------------------------------------------------------------------
