@@ -19,10 +19,10 @@
 
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
-#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 
 namespace isoline::compiler::arm64
 {

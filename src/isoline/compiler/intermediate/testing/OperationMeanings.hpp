@@ -24,9 +24,9 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
-#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/GcHeapView.hpp>

@@ -15,11 +15,11 @@
 
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
-#include <isoline/compiler/machine/FloatMeaning.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
 #include <isoline/compiler/translation/RelaxedTranslation.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>

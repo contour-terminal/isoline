@@ -38,10 +38,8 @@ target_sources(isoline_core
             FrameRows.hpp
             Hardening.hpp
             Immediates.hpp
-            InstructionMeanings.hpp
             Instructions.hpp
             LogicalImmediates.def
-            Meanings.def
             Lowering.hpp
             PseudoContracts.def
             Registers.hpp

@@ -16,8 +16,8 @@
 
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>

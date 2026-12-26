@@ -16,7 +16,7 @@
 #include <isoline/compiler/arm64/StubRows.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/arm64/testing/OldPseudoTable.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/Steps.hpp>

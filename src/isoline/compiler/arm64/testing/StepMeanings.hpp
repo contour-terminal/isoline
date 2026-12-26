@@ -21,10 +21,10 @@
 #include <vector>
 
 #include <isoline/compiler/arm64/Encoder.hpp>
-#include <isoline/compiler/arm64/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
+#include <isoline/compiler/arm64/testing/InstructionMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>

@@ -7,7 +7,7 @@
 #include <span>
 #include <utility>
 
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/Steps.hpp>

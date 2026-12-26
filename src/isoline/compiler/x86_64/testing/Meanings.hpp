@@ -3,8 +3,9 @@
 
 // What x86-64's instructions compute, as meanings (machine/Meaning.hpp): Meanings.def's rows, keyed by their
 // Mnemonic. A row's steps compose its instructions' meanings in order, which the verifier (#531) proves equal
-// to its operation's meaning (intermediate/OperationMeanings.hpp); the unit tests evaluate both on chosen
-// values. An instruction's variables are its explicit operands' values by position, then the flags it reads.
+// to its operation's meaning (intermediate/testing/OperationMeanings.hpp); the unit tests evaluate both on
+// chosen values. An instruction's variables are its explicit operands' values by position, then the flags it
+// reads.
 
 #include <core/Assert.hpp>
 
@@ -20,9 +21,9 @@
 
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
-#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 

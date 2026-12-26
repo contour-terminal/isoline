@@ -18,7 +18,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 

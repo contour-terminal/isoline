@@ -20,7 +20,7 @@
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/GcSelection.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/AtomicKernels.hpp>

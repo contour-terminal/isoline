@@ -20,12 +20,12 @@
 
 #include <isoline/HostArchitecture.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
-#include <isoline/compiler/arm64/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/testing/InstructionMeanings.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
-#include <isoline/compiler/machine/FloatMeaning.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
 #include <isoline/compiler/machine/testing/NanAgreement.hpp>
 

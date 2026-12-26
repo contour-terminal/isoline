@@ -1245,8 +1245,8 @@ static_assert(
 // VectorSequences.def stays the step form's vector dialect (#537's ruling): three-address, each step its
 // legacy form. sequenceStepView() presents a step as machine::Step does a row's: the form its encoding emits,
 // its explicit operands in that form's order with what the form does with each, and the slot it defines, so
-// that composing the forms' meanings (x86_64/Meanings.hpp: variable i is explicit operand i's value) reads
-// this data, not the emitter.
+// that composing the forms' meanings (x86_64/testing/Meanings.hpp: variable i is explicit operand i's value)
+// reads this data, not the emitter.
 
 /// One explicit operand of a sequence step's form, as the form's meaning reads it.
 struct SequenceStepOperand

@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <ranges>
 
-#include <isoline/compiler/machine/FloatMeaning.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/Value.hpp>
 

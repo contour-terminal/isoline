@@ -17,7 +17,7 @@
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/testing/SmtLib.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>

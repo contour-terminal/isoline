@@ -301,7 +301,6 @@ ISOLINE_ENUM_TABLE(compiler::arm64::DerivationTable, compiler::arm64::Derivation
 ISOLINE_KEYED_TABLE(compiler::arm64::FoldableShiftTable, "one row per shift a shifted-register operand folds, keyed by its Operation, a subset of Operation")
 ISOLINE_ENUM_TABLE(compiler::arm64::VectorLoadFormTable, compiler::intermediate::LastVectorLoad, compiler::arm64::VectorLoadForm::load)
 ISOLINE_ENUM_TABLE(compiler::arm64::ShuffleShapeTable, compiler::arm64::ShuffleShape::TableTwo, compiler::arm64::ShuffleShapeRow::shape)
-ISOLINE_KEYED_TABLE(compiler::arm64::InstructionMeaningTable, "one row per Mnemonic with a meaning (Meanings.def), a subset of Mnemonic")
 ISOLINE_KEYED_TABLE(compiler::arm64::ExpansionRowTable, "one row per pseudo-instruction whose body is steps (ExpansionRows.def), keyed by its Pseudo and variant, a subset of Pseudo")
 ISOLINE_ENUM_TABLE(compiler::arm64::ExclusiveLoopTable, compiler::arm64::ExclusiveLoop::NarrowCompare, compiler::arm64::ExclusiveLoopRow::loop)
 ISOLINE_KEYED_TABLE(compiler::arm64::HardeningTable, "one row per hardening sequence (FrameRows.def), keyed by its HardeningSite in site order: a site repeats under other facts")
@@ -376,7 +375,6 @@ ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastExtension, "Extension indexe
 ISOLINE_KEYED_TABLE(compiler::intermediate::CountdownRuleTable, "the operations whose countdown rule is not their effect's, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::GuardTable, "one row per operation that returns a guarded Pointer, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::GuardedUseTable, "one row per operation that uses a guarded Pointer, a subset of Operation")
-ISOLINE_KEYED_TABLE(compiler::intermediate::OperationMeaningTable, "one row per operation with a meaning (OperationMeanings.def), a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::MemoryClampTable, "the clamps in the order they are tried, the first whose reach holds taken")
 ISOLINE_KEYED_TABLE(compiler::intermediate::HeapAddressTable, "the operations whose result is a GC heap address, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::HeapAccessTable, "the operations that reach the GC heap through a pointer operand, a subset of Operation")
@@ -406,7 +404,6 @@ ISOLINE_ENUM_TABLE(compiler::x86_64::EncodingTable, compiler::x86_64::LastMnemon
 ISOLINE_ENUM_TABLE(compiler::x86_64::ValueFormTable, compiler::intermediate::LastType, compiler::x86_64::ValueFormRow::type)
 ISOLINE_ENUM_TABLE(compiler::x86_64::SelectionTable, compiler::x86_64::LastSelectionRowId, compiler::x86_64::SelectionRow::row)
 ISOLINE_ENUM_TABLE(compiler::x86_64::StepRowTable, compiler::x86_64::LastStepRowId, compiler::x86_64::StepRow::row)
-ISOLINE_KEYED_TABLE(compiler::x86_64::InstructionMeaningTable, "one row per Mnemonic with a meaning (Meanings.def), a subset of Mnemonic")
 ISOLINE_ENUM_TABLE(compiler::x86_64::VectorEncodingTable, compiler::x86_64::LastVectorEncoding, compiler::x86_64::VectorEncodingRow::encoding)
 ISOLINE_KEYED_TABLE(compiler::x86_64::BulkMemoryTable, "one row per bulk memory Pseudo (memory.copy and memory.fill, shared and not), keyed by it, a subset of Pseudo")
 ISOLINE_KEYED_TABLE(compiler::x86_64::VexFormTable, "one row per legacy SSE form that has a VEX form, keyed by its legacy Mnemonic, a subset of it")
@@ -461,7 +458,6 @@ ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastOperationContext, "Operation
 ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastContractEffect, "ContractEffect indexes no table: it sizes ContractEffects, one bit per enumerator")
 ISOLINE_ENUM_TABLE(compiler::intermediate::CalleeKindTable, compiler::intermediate::LastCalleeKind, compiler::intermediate::CalleeKindRow::kind)
 ISOLINE_KEYED_TABLE(compiler::intermediate::ExtremumChoices, "relaxed min and max's choices 1 to 3, at index choice - 1: its first member is the pick for a NaN, which neither indexes nor keys it")
-ISOLINE_KEYED_TABLE(compiler::intermediate::AtomicOperationMeaningTable, "one row per read-modify-write, in AtomicOperation order from Add: a subset of AtomicOperation")
 
 // isoline::execution
 ISOLINE_ENUM_TABLE(execution::RuntimeStubTable, compiler::LastRuntimeStub, execution::RuntimeStubRow::stub)

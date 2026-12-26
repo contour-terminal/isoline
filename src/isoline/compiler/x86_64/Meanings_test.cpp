@@ -26,9 +26,9 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
-#include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
+#include <isoline/compiler/x86_64/testing/Meanings.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::compiler::machine::Architecture;

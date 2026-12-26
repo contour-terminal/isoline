@@ -21,8 +21,8 @@
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
-#include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
+#include <isoline/compiler/x86_64/testing/Meanings.hpp>
 
 namespace isoline::compiler::x86_64::testing
 {

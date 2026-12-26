@@ -19,14 +19,14 @@
 #include <span>
 #include <utility>
 
-#include <isoline/compiler/arm64/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/RelaxedChoices.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/testing/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/testing/StepMeanings.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
-#include <isoline/compiler/machine/FloatMeaning.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/FloatMeaning.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
 #include <isoline/compiler/translation/RelaxedTranslation.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>

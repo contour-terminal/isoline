@@ -31,14 +31,14 @@
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
-#include <isoline/compiler/arm64/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/StepInterpreter.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
+#include <isoline/compiler/arm64/testing/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
-#include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>

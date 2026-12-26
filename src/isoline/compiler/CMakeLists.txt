@@ -11,6 +11,11 @@
 # and (arm64/) arm64's register file, conventions, frame rule and immediates.
 # Its sources take the target policy's floating-point contraction row (cmake/IsolinePedantic.cmake), so
 # that constant folding is exact.
+# The meanings of the operations and of each target's instructions (intermediate/OperationMeanings*.def,
+# x86_64/Meanings.def, arm64/Meanings.def, and the testing/ headers that build them: OperationMeanings.hpp,
+# FloatMeaning.hpp and each target's) are the unit tests' oracle: no source of the library includes them, so
+# they are in no header set. They are not installed, and lie outside the module's surface, whose export lint
+# would otherwise dump their constexpr builders: 1.49 of the 2.53 GB of its AST dump (#541).
 target_sources(isoline_core
     PRIVATE
         CodeDump.cpp
@@ -98,13 +103,6 @@ target_sources(isoline_core
             intermediate/KnownBits.hpp
             intermediate/MemoryStretches.hpp
             intermediate/Operation.hpp
-            intermediate/OperationMeanings.def
-            intermediate/OperationMeaningsAtomic.def
-            intermediate/OperationMeaningsControl.def
-            intermediate/OperationMeaningsFloat.def
-            intermediate/OperationMeaningsMemory.def
-            intermediate/OperationMeaningsSimd.def
-            intermediate/OperationMeanings.hpp
             intermediate/Operations.def
             intermediate/PolledGrowth.hpp
             intermediate/Printer.hpp
@@ -121,7 +119,6 @@ target_sources(isoline_core
             machine/ExpansionInterpreter.hpp
             machine/ExpansionSteps.hpp
             machine/FaultSiteLocation.hpp
-            machine/FloatMeaning.hpp
             machine/FoldRules.hpp
             machine/FrameRule.hpp
             machine/Frames.hpp
@@ -172,8 +169,6 @@ target_sources(isoline_core
             x86_64/InstructionText.hpp
             x86_64/Lowering.hpp
             x86_64/LoweringVector.hpp
-            x86_64/Meanings.def
-            x86_64/Meanings.hpp
             x86_64/PseudoContracts.def
             x86_64/Registers.hpp
             x86_64/RelaxedChoices.hpp
