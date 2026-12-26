@@ -473,8 +473,7 @@ ISOLINE_ARM64_STEP_ROW(CheckAlignment,
     instruction(AddImmediateW, { def(General0), use(Operand0), immediateOf(1, ImmediateTransform::AlignmentRemainder), imm(0) }).unless(SpanIsOne, OffsetAlignedToSpan),
     instruction(AndsImmediateW, { def(Zero), use(General0), immediateOf(2, ImmediateTransform::AlignmentMask) }).unless(SpanIsOne, OffsetAlignedToSpan),
     instruction(AndsImmediateW, { def(Zero), use(Operand0), immediateOf(2, ImmediateTransform::AlignmentMask) }).when(OffsetAlignedToSpan).unless(SpanIsOne),
-    trap(Pseudo::TrapIf, UnalignedAtomic, { cond(NotEqual) }).unless(SpanIsOne),
-    noResult())
+    trap(Pseudo::TrapIf, UnalignedAtomic, { cond(NotEqual) }).unless(SpanIsOne))
 
 // loadTableRow: the dispatch row a table slot holds (operand 0, checkTable's guarded address) at the slot's row
 // offset (immediate 1), by one ldur, then cbz of the row to the trap the instruction carries (immediate 2,
@@ -575,7 +574,7 @@ ISOLINE_ARM64_STEP_ROW(CheckMemory,
     instruction(AddX, { def(General2), use(General5), use(General1) }).unless(IndexClamp, Index64, EndIsAWordAdd, SpanEncodes),
     instruction(SubsX, { def(Zero), use(General2), use(Operand2) }).unless(IndexClamp),
     trap(Pseudo::TrapIf, OutOfBoundsMemoryAccess, { cond(Higher) }).unless(IndexClamp),
-    noResult().when(AddressFolded).unless(IndexClamp),
+    resultInNoRegister().when(AddressFolded).unless(IndexClamp),
     instruction(AddX, { def(General3), use(Operand1), use(General2) }).unless(IndexClamp, AddressFolded),
     bind({ def(Result), use(General3) }).unless(IndexClamp, AddressFolded, SpectreGuard),
     instruction(CselX, { def(General4), use(General3), use(Zero), cond(LowerOrSame) }).when(SpectreGuard).unless(IndexClamp, AddressFolded),
@@ -1234,8 +1233,7 @@ ISOLINE_ARM64_STEP_ROW(AtomicLoad,
 ISOLINE_ARM64_STEP_ROW(AtomicStore,
     ISOLINE_ARM64_ATOMIC_ADDRESS,
     rowForm({ use(Operand1), faultSiteAt(General4) }).when(OperandGuarded),
-    rowForm({ use(Operand1), memoryAtOffset(General4, 0) }).unless(OperandGuarded),
-    noResult())
+    rowForm({ use(Operand1), memoryAtOffset(General4, 0) }).unless(OperandGuarded))
 
 // atomic_read_modify_write under FEAT_LSE: the operation's form of the width (FormTable::AtomicReadModifyWrite), of
 // the operand (operand 1), or of what its transform makes of it from the zero register where it has one
@@ -1274,7 +1272,7 @@ ISOLINE_ARM64_STEP_ROW(AtomicCompareExchange,
 #undef ISOLINE_ARM64_ATOMIC_ADDRESS
 
 // atomic.fence: dmb ish.
-ISOLINE_ARM64_STEP_ROW(Fence, instruction(DmbIsh, {}), noResult())
+ISOLINE_ARM64_STEP_ROW(Fence, instruction(DmbIsh, {}))
 
 // References (#540). A Ref is one word: kind | heap kind << 8 | address << 32 (runtime::RefWord… shifts).
 // ref.null: the word of a null Ref of the heap kind immediate 0 (NullReference), a constant.
@@ -1366,9 +1364,9 @@ ISOLINE_ARM64_STEP_ROW(LoadDispatchType,
 ISOLINE_ARM64_STEP_ROW(Load, ISOLINE_ARM64_UNSCALED_ACCESS(ISOLINE_ARM64_LOAD))
 ISOLINE_ARM64_STEP_ROW(LoadRegisterOffset, ISOLINE_ARM64_REGISTER_OFFSET_ACCESS(ISOLINE_ARM64_LOAD))
 ISOLINE_ARM64_STEP_ROW(LoadGuardPage, ISOLINE_ARM64_GUARD_PAGE_ACCESS(ISOLINE_ARM64_LOAD))
-ISOLINE_ARM64_STEP_ROW(Store, ISOLINE_ARM64_UNSCALED_ACCESS(ISOLINE_ARM64_ACCESS_VALUE), noResult())
-ISOLINE_ARM64_STEP_ROW(StoreRegisterOffset, ISOLINE_ARM64_REGISTER_OFFSET_ACCESS(ISOLINE_ARM64_ACCESS_VALUE), noResult())
-ISOLINE_ARM64_STEP_ROW(StoreGuardPage, ISOLINE_ARM64_GUARD_PAGE_ACCESS(ISOLINE_ARM64_ACCESS_VALUE), noResult())
+ISOLINE_ARM64_STEP_ROW(Store, ISOLINE_ARM64_UNSCALED_ACCESS(ISOLINE_ARM64_ACCESS_VALUE))
+ISOLINE_ARM64_STEP_ROW(StoreRegisterOffset, ISOLINE_ARM64_REGISTER_OFFSET_ACCESS(ISOLINE_ARM64_ACCESS_VALUE))
+ISOLINE_ARM64_STEP_ROW(StoreGuardPage, ISOLINE_ARM64_GUARD_PAGE_ACCESS(ISOLINE_ARM64_ACCESS_VALUE))
 
 #undef ISOLINE_ARM64_LOAD
 #undef ISOLINE_ARM64_GUARD_PAGE_ACCESS
@@ -1401,8 +1399,7 @@ ISOLINE_ARM64_STEP_ROW(StoreTableElement,
     instruction(SubsImmediateX, { def(Zero), use(General5), imm(FunctionKind), imm(0) }),
     instruction(CselX, { def(General6), use(General4), use(Zero), cond(Equal) }),
     instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
-    instruction(SturX, { use(General6), memoryAt(Operand0, 2) }),
-    noResult())
+    instruction(SturX, { use(General6), memoryAt(Operand0, 2) }))
 
 // Globals (#540). global.get and global.set [global]: the global's RawValue cell from the instance context's
 // globals; a value at its own width in word 0 (the row's form, its type's load or store: FormTable::GlobalLoad,
@@ -1421,8 +1418,7 @@ ISOLINE_ARM64_STEP_ROW(StoreGlobal,
     instruction(UbfmX, { def(General3), use(Operand0), imm(0), imm(RefKindsTopBit) }).when(ReferenceValue),
     instruction(StrX, { use(General3), memoryAtOffset(General1, 0) }).when(ReferenceValue),
     instruction(UbfmX, { def(General4), use(Operand0), imm(RefAddressShift), imm(63) }).when(ReferenceValue),
-    instruction(StrX, { use(General4), memoryAtOffset(General1, CellHighWord) }).when(ReferenceValue),
-    noResult())
+    instruction(StrX, { use(General4), memoryAtOffset(General1, CellHighWord) }).when(ReferenceValue))
 
 // memory_base and memory_bound [memory]: the memory's view, then its base or its length in bytes.
 ISOLINE_ARM64_STEP_ROW(MemoryBase,
@@ -1522,7 +1518,7 @@ ISOLINE_ARM64_STEP_ROW(LoadVectorExtend,
 // The vector copied into the result (orr) once its address is made, then ld1 of the lane into it.
 ISOLINE_ARM64_STEP_ROW(LoadLane, ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64_LANE_LOAD))
 // st1 of the lane.
-ISOLINE_ARM64_STEP_ROW(StoreLane, ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64_LANE_STORE), noResult())
+ISOLINE_ARM64_STEP_ROW(StoreLane, ISOLINE_ARM64_VECTOR_BASE_ACCESS(ISOLINE_ARM64_LANE_STORE))
 
 #undef ISOLINE_ARM64_LANE_STORE
 #undef ISOLINE_ARM64_LANE_LOAD
@@ -1583,7 +1579,7 @@ ISOLINE_ARM64_STEP_ROW(HeapBase,
 #define ISOLINE_ARM64_FIELD_STORE(Address, ...) rowForm({ use(Operand2), Address }) __VA_ARGS__
 
 ISOLINE_ARM64_STEP_ROW(LoadField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIELD_LOAD))
-ISOLINE_ARM64_STEP_ROW(StoreField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIELD_STORE), noResult())
+ISOLINE_ARM64_STEP_ROW(StoreField, ISOLINE_ARM64_FIELD_ACCESS(ISOLINE_ARM64_FIELD_STORE))
 
 #undef ISOLINE_ARM64_FIELD_STORE
 #undef ISOLINE_ARM64_FIELD_LOAD
@@ -1671,7 +1667,7 @@ ISOLINE_ARM64_STEP_ROW(ReserveArray,
     instruction(StrX, { use(General19), stateAt(ExecutionStateField::StepsLeft) }))
 
 // Control (#541's F3). A jump: b to its edge's label (E14).
-ISOLINE_ARM64_STEP_ROW(Jump, instruction(B, { edge(0) }), noResult())
+ISOLINE_ARM64_STEP_ROW(Jump, instruction(B, { edge(0) }))
 
 // A switch (E14, E15): Pseudo::Switch of its index, its count of targets (the edges past the fallback), the
 // barrier after its clamp (the configured one under the Spectre guard, none without it), and every edge's label.
@@ -1684,12 +1680,11 @@ ISOLINE_ARM64_STEP_ROW(Switch,
         .unless(SpectreGuard),
     pseudo(Pseudo::Switch, { use(Operand0), spreadCount(SpreadRule::Edges, 1),
                              imm(std::to_underlying(SpeculationBarrier::None)), edgeList() })
-        .when(SpectreGuard).unless(SpeculationBarrier),
-    noResult())
+        .when(SpectreGuard).unless(SpeculationBarrier))
 
 // A branch on a register (#541's L1): cbnz w of the condition to its first edge, b to its second; the layout
 // relaxes each where its block is out of reach or next (BranchLayout).
-ISOLINE_ARM64_STEP_ROW(Branch, instruction(CbnzW, { use(Operand0), edge(0) }), instruction(B, { edge(1) }), noResult())
+ISOLINE_ARM64_STEP_ROW(Branch, instruction(CbnzW, { use(Operand0), edge(0) }), instruction(B, { edge(1) }))
 
 // A branch on a single bit an and keeps (under an i32.wrap_i64 or a zero test of it, which fold too): tbnz of the
 // and's operand at the bit, or tbz where the test is of zero (the row's form, FormTable::BitTestBranch), to the
@@ -1697,36 +1692,33 @@ ISOLINE_ARM64_STEP_ROW(Branch, instruction(CbnzW, { use(Operand0), edge(0) }), i
 ISOLINE_ARM64_STEP_ROW(BranchBitTest,
     derive(Derivation::BitTested, { def(General0) }),
     rowForm({ use(General0), selectedOf(SelectedValue::TestedBit), edge(0) }),
-    instruction(B, { edge(1) }),
-    noResult())
+    instruction(B, { edge(1) }))
 
 // A branch on a zero test it folds (eqz, eq or ne of 0): cbz or cbnz at the tested register's width (the row's
 // form, FormTable::ZeroTestBranch) to the first edge, b to the second.
-ISOLINE_ARM64_STEP_ROW(BranchZeroTest, rowForm({ use(Folded0), edge(0) }), instruction(B, { edge(1) }), noResult())
+ISOLINE_ARM64_STEP_ROW(BranchZeroTest, rowForm({ use(Folded0), edge(0) }), instruction(B, { edge(1) }))
 
 // A branch on a comparison or a float ordering it folds: the comparison's flags (set before the steps), b.cond on
 // its condition to the first edge, b to the second.
 ISOLINE_ARM64_STEP_ROW(CompareBranch,
     instruction(BCond, { foldedCondition(), edge(0) }),
-    instruction(B, { edge(1) }),
-    noResult())
+    instruction(B, { edge(1) }))
 
 // trap [trap]: the block has no successors, then Pseudo::Trap of its code, a trap site.
-ISOLINE_ARM64_STEP_ROW(Trap, setEdges(), trap(Pseudo::Trap, { trapCodeOf(0) }), noResult())
+ISOLINE_ARM64_STEP_ROW(Trap, setEdges(), trap(Pseudo::Trap, { trapCodeOf(0) }))
 
 // trap_if(condition) [trap] of a condition in a register: subs of it from #0, then a trap site of its code on
 // not-equal.
 ISOLINE_ARM64_STEP_ROW(TrapIf,
     instruction(SubsImmediateW, { def(Zero), use(Operand0), imm(0), imm(0) }),
-    trap(Pseudo::TrapIf, { cond(NotEqual), trapCodeOf(0) }),
-    noResult())
+    trap(Pseudo::TrapIf, { cond(NotEqual), trapCodeOf(0) }))
 
 // trap_if of a comparison it folds: the comparison's flags (set before the steps), then a trap site of its code on
 // its condition.
-ISOLINE_ARM64_STEP_ROW(TrapIfCompare, trap(Pseudo::TrapIf, { foldedCondition(), trapCodeOf(0) }), noResult())
+ISOLINE_ARM64_STEP_ROW(TrapIfCompare, trap(Pseudo::TrapIf, { foldedCondition(), trapCodeOf(0) }))
 
 // The FunctionEntry poll, which the prologue runs: its Entry pseudo-instruction's operand 0 set to 1 (E17).
-ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)), noResult())
+ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)))
 
 // The rows the selector emits before another row of the same instruction (#541's L9, the selector's
 // StepRowPreludes), each making what a Derive step of that row then names:
@@ -1746,8 +1738,7 @@ ISOLINE_ARM64_STEP_ROW(EntryPoll, entryOperandOf(0, imm(1)), noResult())
 //   its operand 3's array (array.copy's source, #541's L0) alike.
 ISOLINE_ARM64_STEP_ROW(MemoryCheckShares,
     instruction(SubImmediateX, { def(General0), use(Operand2), immediateOf(2, ImmediateTransform::ArithmeticImmediate12), immediateOf(2, ImmediateTransform::ArithmeticImmediateShift) }).when(IndexClamp).unless(LimitKnown),
-    instruction(OrrW, { def(General1), use(Zero), use(Operand0) }).when(IndexWidened).unless(WideningKnown),
-    noResult())
+    instruction(OrrW, { def(General1), use(Zero), use(Operand0) }).when(IndexWidened).unless(WideningKnown))
 #define ISOLINE_ARM64_CHECKED_ARRAY(Position) \
     derive(Derivation::HeapOf, { def(General0), def(General1), def(General2), def(General3) }).unless(ArrayLengthRead), \
     derive(Derivation::CheckedObject, { def(General4), def(General5), def(General7) }).when(ArrayChecked).unless(ArrayLengthRead), \
@@ -1757,8 +1748,7 @@ ISOLINE_ARM64_STEP_ROW(MemoryCheckShares,
     instruction(SubsX, { def(Zero), use(General6), use(General3) }).when(ArrayReachGrows).unless(ArrayLengthRead), \
     trap(Pseudo::TrapIf, HeapCorrupted, { cond(Higher) }).when(ArrayReachGrows).unless(ArrayLengthRead), \
     instruction(AddExtendedX, { def(General7), use(General1), use(General4), imm(UnsignedExtendWord) }).unless(ArrayChecked), \
-    instruction(LdrW, { def(General8), memoryAtOffset(General7, static_cast<int32_t>(garbagecollection::ArrayLengthOffset)) }).unless(ArrayLengthRead), \
-    noResult()
+    instruction(LdrW, { def(General8), memoryAtOffset(General7, static_cast<int32_t>(garbagecollection::ArrayLengthOffset)) }).unless(ArrayLengthRead)
 ISOLINE_ARM64_STEP_ROW(ArrayCheck, ISOLINE_ARM64_CHECKED_ARRAY(1))
 ISOLINE_ARM64_STEP_ROW(SourceArrayCheck, ISOLINE_ARM64_CHECKED_ARRAY(3))
 #undef ISOLINE_ARM64_CHECKED_ARRAY
@@ -1916,16 +1906,15 @@ ISOLINE_ARM64_STEP_ROW(LoadContext,
     instruction(LdpX, { def(Result), def(General1), memoryAtOffset(General0, MemoryViewBase) }).when(ContextViewPaired).unless(ContextCountdown, ContextMemoryBound, ContextValueBound),
     instruction(LdrX, { def(Result), memoryAtOffset(General0, MemoryViewBase) }).unless(ContextCountdown, ContextMemoryBound, ContextViewPaired, ContextValueBound),
     instruction(LdrX, { def(Result), memoryAtOffset(General0, MemoryViewBytes) }).when(ContextMemoryBound).unless(ContextCountdown, ContextValueBound),
-    noResult().when(ContextValueBound))
+    resultInNoRegister().when(ContextValueBound))
 
 // store_context(countdown) [field]: the step countdown into the execution state (the one field it stores).
 ISOLINE_ARM64_STEP_ROW(StoreContext,
-    instruction(StrX, { use(Operand0), stateAt(ExecutionStateField::StepsLeft) }),
-    noResult())
+    instruction(StrX, { use(Operand0), stateAt(ExecutionStateField::StepsLeft) }))
 
 // trap_countdown(countdown): named to the block's trap sites after it, each of which stores it on its trap path, so
 // that no store runs on the path that does not trap; no code.
-ISOLINE_ARM64_STEP_ROW(TrapCountdown, derive(Derivation::TrapsStore, { use(Operand0) }), noResult())
+ISOLINE_ARM64_STEP_ROW(TrapCountdown, derive(Derivation::TrapsStore, { use(Operand0) }))
 
 // countdown_past_entry(countdown): subs #1, which carries unless it borrows, as only a countdown of 0 does, then csel
 // of it where it carried, else that 0.
@@ -1955,16 +1944,14 @@ ISOLINE_ARM64_STEP_ROW(PollCountdown,
 // poll_stored [site] past the function's entry: Pseudo::PollStored of its site, the stored countdown its own.
 ISOLINE_ARM64_STEP_ROW(PollStored,
     pseudo(Pseudo::PollStored, { immediateOf(0), clobber(machine::Convention::Safepoint) }),
-    derive(Derivation::PollCallSite, {}),
-    noResult())
+    derive(Derivation::PollCallSite, {}))
 
 // enter_frame [cost] at the function's entry (#541's L3): the prologue charges the frame (FrameRows.def), or only
 // checks it, by its Entry pseudo-instruction's operands 1 (EntryFrame) and 2 (the cost).
 ISOLINE_ARM64_STEP_ROW(EnterFrameAtEntry,
     entryOperandOf(1, imm(std::to_underlying(EntryFrame::Charge))).when(FrameCharged),
     entryOperandOf(1, imm(std::to_underlying(EntryFrame::Check))).unless(FrameCharged),
-    entryOperandOf(2, immediateOf(0)),
-    noResult())
+    entryOperandOf(2, immediateOf(0)))
 
 // enter_frame [cost] anywhere else: the two counts one pair of words (FrameCountPair), the stack values and the call
 // depth, by one ldp; in the reference's order the depth charged by one, then the stack values by the cost, an
@@ -1979,8 +1966,7 @@ ISOLINE_ARM64_STEP_ROW(EnterFrame,
     pseudo(Pseudo::MoveConstant, { def(General4), immediateOf(0), imm(X64) }).unless(ImmediateEncodes),
     instruction(SubsX, { def(General3), use(General0), use(General4) }).unless(ImmediateEncodes),
     trap(Pseudo::TrapIf, runtime::TrapCode::CallStackExhausted, { cond(CarryClear) }),
-    instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }).when(FrameCharged),
-    noResult())
+    instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }).when(FrameCharged))
 
 // leave_frame [cost] of a charged frame: both counts given back, by adds that cannot overflow what was charged. A
 // frame only checked selects LeaveCheckedFrame, which gives nothing back.
@@ -1991,8 +1977,7 @@ ISOLINE_ARM64_STEP_ROW(LeaveFrame,
     reserve(General3).unless(ImmediateEncodes),
     pseudo(Pseudo::MoveConstant, { def(General4), immediateOf(0), imm(X64) }).unless(ImmediateEncodes),
     instruction(AddX, { def(General3), use(General0), use(General4) }).unless(ImmediateEncodes),
-    instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }),
-    noResult())
+    instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }))
 
 // A call (#541's L4) is a sequence of rows, each over the call's lists (CallSpreads) the selector makes once
 // (Selector.cpp's StepRowPreludes and StepRowPostludes): for an import its dispatch row (ImportRow), for a dispatched
@@ -2006,13 +1991,11 @@ ISOLINE_ARM64_STEP_ROW(ImportRow,
     instruction(LdrX, { def(General0), contextAt(InstanceContextField::Functions) }),
     instruction(LdrW, { def(General1), memoryAt(General0, 0, ImmediateTransform::TimesFunctionAddress) }),
     instruction(LdrX, { def(General2), stateAt(ExecutionStateField::DispatchRows) }),
-    instruction(AddShiftedX, { def(General3), use(General2), use(General1), imm(0), imm(DispatchRowShift) }),
-    noResult())
+    instruction(AddShiftedX, { def(General3), use(General2), use(General1), imm(0), imm(DispatchRowShift) }))
 
 // x27 kept across a dispatched call, whose callee may set its own instance's.
 ISOLINE_ARM64_STEP_ROW(SaveContext,
-    instruction(OrrX, { def(General0), use(Zero), physicalUse(InstanceContextRegister) }),
-    noResult())
+    instruction(OrrX, { def(General0), use(Zero), physicalUse(InstanceContextRegister) }))
 
 // Each argument the convention passes on the stack stored to the outgoing area, an 8-byte word for every type but a
 // v128, whose 16 bytes are a q register's: [sp, #offset] within the scaled reach, else [address], the slot's address
@@ -2031,8 +2014,7 @@ ISOLINE_ARM64_STEP_ROW(PassArguments,
     instruction(StrD, { machine::iterationOperand(), memoryAtOffset(General0, 0) }).when(OnStack, IsFloat, LocationPastReach),
     instruction(StrQ, { machine::iterationOperand(), memoryAtLocation() }).when(OnStack, IsVector).unless(IsFloat, LocationPastReach),
     instruction(StrQ, { machine::iterationOperand(), memoryAtOffset(General0, 0) }).when(OnStack, IsVector, LocationPastReach).unless(IsFloat),
-    endForEach(),
-    noResult())
+    endForEach())
 
 // The address of the area the call's results in memory lie in, past its stack arguments, for the pointer it passes
 // (x8, beside the arguments).
@@ -2043,16 +2025,14 @@ ISOLINE_ARM64_STEP_ROW(PassResultArea,
     instruction(AddImmediateX, { def(General0), use(General1), selectedOf(SelectedValue::ResultAreaOffset, ImmediateTransform::LowTwelveBits), imm(0) }).when(ResultAreaPastReach).unless(ResultAreaPastAddress),
     instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), imm(0), imm(0) }).when(ResultAreaPastAddress),
     pseudo(Pseudo::MoveConstant, { def(General2), selectedOf(SelectedValue::ResultAreaOffset), imm(X64) }).when(ResultAreaPastAddress),
-    instruction(AddX, { def(General0), use(General1), use(General2) }).when(ResultAreaPastAddress),
-    noResult())
+    instruction(AddX, { def(General0), use(General1), use(General2) }).when(ResultAreaPastAddress))
 
 // call [function]: Pseudo::CallDirect of its code index, every register the internal convention does not preserve
 // clobbered (every register for a call with exception edges, P5b Decision D15), the bytes of its stack arguments last
 // where it passes any, which it subtracts again after the callee popped them.
 ISOLINE_ARM64_STEP_ROW(Call,
     pseudo(Pseudo::CallDirect, { selectedOf(SelectedValue::CodeIndex), machine::spread(machine::SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal), machine::spread(machine::SpreadRule::Results), machine::spread(machine::SpreadRule::StackBytes) }),
-    derive(Derivation::CallSite, {}),
-    noResult())
+    derive(Derivation::CallSite, {}))
 
 // call of an import, and call_indirect and call_ref through the row a check gave (operand 0): Pseudo::CallDispatched of
 // the row, its signature's types last for its host path (the parameters' count, each one's, then each result's).
@@ -2062,8 +2042,7 @@ ISOLINE_ARM64_STEP_ROW(Call,
                                      machine::spread(machine::SpreadRule::Results),                                   \
                                      machine::spreadCount(machine::SpreadRule::WasmArguments),                        \
                                      machine::spread(machine::SpreadRule::TrailingTypes) }),                          \
-    derive(Derivation::CallSite, {}),                                                                                \
-    noResult()
+    derive(Derivation::CallSite, {})
 ISOLINE_ARM64_STEP_ROW(CallImport,
     derive(Derivation::CallRow, { def(General0) }),
     ISOLINE_ARM64_CALL_DISPATCHED(General0))
@@ -2086,13 +2065,11 @@ ISOLINE_ARM64_STEP_ROW(LoadResults,
     instruction(LdrD, { machine::iterationOperand(machine::Role::Def), memoryAtOffset(General0, 0) }).when(OnStack, IsFloat, LocationPastReach),
     instruction(LdrQ, { machine::iterationOperand(machine::Role::Def), memoryAtLocation() }).when(OnStack, IsVector).unless(IsFloat, LocationPastReach),
     instruction(LdrQ, { machine::iterationOperand(machine::Role::Def), memoryAtOffset(General0, 0) }).when(OnStack, IsVector, LocationPastReach).unless(IsFloat),
-    endForEach(),
-    noResult())
+    endForEach())
 
 ISOLINE_ARM64_STEP_ROW(RestoreContext,
     derive(Derivation::CallContext, { def(General0) }),
-    pseudo(Pseudo::RestoreInstanceContext, { use(General0) }),
-    noResult())
+    pseudo(Pseudo::RestoreInstanceContext, { use(General0) }))
 
 // call_stub [stub]: Pseudo::CallStub of the execution state, the instance context and the operands, each one 64-bit
 // word (an I32's register holds it zero-extended), under the host convention; its status, a uint32_t whose whole W
@@ -2105,7 +2082,7 @@ ISOLINE_ARM64_STEP_ROW(CallStub,
     derive(Derivation::StubResult, { def(General2), def(General3) }),
     pseudo(Pseudo::TrapIfPending, { use(General2) }),
     bind({ def(Result), use(General3) }).when(HasResult),
-    noResult().unless(HasResult))
+    resultInNoRegister().unless(HasResult))
 
 // return: each result to its register's position of Pseudo::Return, or, in memory, to the caller's area at its offset,
 // and the block without a successor.
@@ -2117,5 +2094,4 @@ ISOLINE_ARM64_STEP_ROW(Return,
     instruction(StrQ, { machine::iterationOperand(), memoryAtLocation(General0) }).when(OnStack, IsVector).unless(IsFloat),
     endForEach(),
     setEdges(),
-    pseudo(Pseudo::Return, { machine::spread(machine::SpreadRule::Results) }),
-    noResult())
+    pseudo(Pseudo::Return, { machine::spread(machine::SpreadRule::Results) }))

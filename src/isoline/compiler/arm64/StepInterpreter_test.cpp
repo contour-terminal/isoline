@@ -625,7 +625,8 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
     // instruction step takes its encoding row's operands, each register in the role the row gives it.
     // At run time: the table is too large for one constant evaluation, which StepRows.hpp splits in four.
     CHECK(std::ranges::all_of(isoline::compiler::arm64::StepRowTable, [](auto const& row) {
-        return machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
+        return isoline::compiler::arm64::stepRowWellFormednessOf(row.used(), row.result)
+               == machine::WellFormedness::Ok;
     }));
     for (auto const& row: isoline::compiler::arm64::StepRowTable)
         for (auto const& step: row.used())
@@ -698,6 +699,36 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
     STATIC_CHECK(machine::isWellFormed(Looping) == machine::WellFormedness::Ok);
     STATIC_CHECK_FALSE(isoline::compiler::arm64::appliesEveryStepOf(Looping));
     STATIC_CHECK(isoline::compiler::arm64::appliesEveryStepOf(Broken));
+}
+
+TEST_CASE("Arm64Steps.rowsAreCheckedAsX86sAre")
+{
+    // A row's instruction has a result or none (ResultlessStepRows), and a Reserve's register must be defined
+    // under its facts: arm64's check holds its rows to both, as x86-64's does.
+    using namespace isoline::compiler::arm64::stepRows;
+    using isoline::compiler::arm64::stepRowWellFormednessOf;
+    using machine::RowResult;
+    using machine::WellFormedness;
+    // A store whose row defines a result after all.
+    constexpr auto StoreWithResult = std::array {
+        instruction(SturX, { use(Operand1), memoryAt(Operand0, 2) }).step,
+        instruction(OrrW, { def(Result), use(Zero), use(Operand1) }).step,
+    };
+    STATIC_CHECK(stepRowWellFormednessOf(StoreWithResult, RowResult::None) == WellFormedness::ResultDefined);
+    // A register reserved under facts its defining step does not run under.
+    constexpr auto Unconsumed = std::array {
+        reserve(General0).when(Fact::SpectreGuard).step,
+        instruction(OrrW, { def(General0), use(Zero), use(Operand0) }).unless(Fact::SpectreGuard).step,
+        instruction(OrrW, { def(Result), use(Zero), use(Operand0) }).step,
+    };
+    STATIC_CHECK(stepRowWellFormednessOf(Unconsumed) == WellFormedness::ReserveUnconsumed);
+    // No result is said by the row's RowResult; a Bind of the result alone only under a fact.
+    constexpr auto Unbound = std::array { instruction(DmbIsh, {}).step, resultInNoRegister().step };
+    STATIC_CHECK_FALSE(isoline::compiler::arm64::bindsNoRegisterOnlyUnderFacts(Unbound));
+    STATIC_CHECK(isoline::compiler::arm64::stepRow(isoline::compiler::arm64::StepRowId::Store).result
+                 == RowResult::None);
+    STATIC_CHECK(isoline::compiler::arm64::stepRow(isoline::compiler::arm64::StepRowId::CheckMemory).result
+                 == RowResult::Defined);
 }
 
 TEST_CASE("Arm64Steps.i32AddRowHasItsMeaning")

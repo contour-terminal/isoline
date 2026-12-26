@@ -1377,8 +1377,12 @@ namespace stepRows
         return stepOf(machine::StepKind::Bind, 0, operands);
     }
 
-    /// The result of an instruction that has none: bound to no register (a row must bind its result).
-    constexpr RowStep noResult() noexcept
+    /// The result bound to no register of its own, under the facts the step is conditioned on: the accesses
+    /// fold its address (CheckMemory's AddressFolded), a load before holds it (LoadContext's
+    /// ContextValueBound), or a stub call has none (CallStub's unless HasResult). Only such a condition may
+    /// say so (stepRowsAreWellFormed()): a row of an instruction that never has a result is listed in
+    /// ResultlessStepRows instead, and defines none.
+    constexpr RowStep resultInNoRegister() noexcept
     {
         return bind({ def(Result) });
     }
@@ -1449,6 +1453,51 @@ enum class StepRowId : uint16_t
 static_assert(MnemonicCount < machine::RowFormFirstValue && PseudoCount < machine::RowFormFirstValue,
               "a Mnemonic or Pseudo must not take the values that name a selection row's forms");
 
+/// The rows of instructions without a result (machine::RowResult::None), and the rows of a call's, whose
+/// results a spread names (SpreadRule::Results): no step of theirs defines Slot::Result, which
+/// machine::isWellFormed() checks, as x86-64's StepInterpreter.hpp does.
+inline constexpr auto ResultlessStepRows = std::to_array<StepRowId>({
+    StepRowId::CheckAlignment,
+    StepRowId::AtomicStore,
+    StepRowId::Fence,
+    StepRowId::Store,
+    StepRowId::StoreRegisterOffset,
+    StepRowId::StoreGuardPage,
+    StepRowId::StoreTableElement,
+    StepRowId::StoreGlobal,
+    StepRowId::StoreLane,
+    StepRowId::StoreField,
+    StepRowId::Jump,
+    StepRowId::Switch,
+    StepRowId::Branch,
+    StepRowId::BranchBitTest,
+    StepRowId::BranchZeroTest,
+    StepRowId::CompareBranch,
+    StepRowId::Trap,
+    StepRowId::TrapIf,
+    StepRowId::TrapIfCompare,
+    StepRowId::EntryPoll,
+    StepRowId::MemoryCheckShares,
+    StepRowId::ArrayCheck,
+    StepRowId::SourceArrayCheck,
+    StepRowId::StoreContext,
+    StepRowId::TrapCountdown,
+    StepRowId::PollStored,
+    StepRowId::EnterFrameAtEntry,
+    StepRowId::EnterFrame,
+    StepRowId::LeaveFrame,
+    StepRowId::ImportRow,
+    StepRowId::SaveContext,
+    StepRowId::PassArguments,
+    StepRowId::PassResultArea,
+    StepRowId::Call,
+    StepRowId::CallImport,
+    StepRowId::CallThroughRow,
+    StepRowId::LoadResults,
+    StepRowId::RestoreContext,
+    StepRowId::Return,
+});
+
 /// The most steps one arm64 row has: machine::MaxSteps, which a cast's (TestCast) and array.copy's inline
 /// path reach (#541's L0).
 inline constexpr auto MaxRowSteps = machine::MaxSteps;
@@ -1486,6 +1535,7 @@ struct StepRow
     /// HeapAndSource where one names operand 3's array too (StepInputs::sourceChecked); else None.
     SelectorInputs inputs = SelectorInputs::None;
     bool namesEdges = false; ///< machine::namesEdges() of its steps: the selector makes the edges (#541).
+    machine::RowResult result = machine::RowResult::Defined; ///< Whether its instruction has a result.
     /// Bit k for each SelectedValue k a step reads (an InstructionImmediate of ImmediateSource::Selected):
     /// the selector computes those of TypeSectionSelectedValues only for a row that reads them (#541's L0).
     uint16_t selected = 0;
@@ -1511,7 +1561,11 @@ inline constexpr auto HeapDerivations = std::to_array<uint16_t>({
 /// The row @p name of @p steps.
 constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps) noexcept
 {
-    auto row = StepRow { .row = name, .count = static_cast<uint8_t>(steps.size()) };
+    auto row =
+        StepRow { .row = name,
+                  .count = static_cast<uint8_t>(steps.size()),
+                  .result = std::ranges::contains(ResultlessStepRows, name) ? machine::RowResult::None
+                                                                            : machine::RowResult::Defined };
     // Copied in this loop, not by std::ranges::copy() through a transform: StepRowTable makes every row in
     // one constant evaluation, within the build's constexpr budget, where each call through a standard
     // algorithm or view costs steps (libstdc++'s more than libc++'s).
@@ -1679,9 +1733,33 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
     });
 }
 
+/// Whether @p steps bind the result to no register only under a condition (resultInNoRegister()): a Bind of
+/// Slot::Result alone under no fact would say a row has no result, which ResultlessStepRows says instead.
+/// @param steps A row's steps.
+/// @return Whether every such Bind is conditioned on a fact.
+[[nodiscard]] constexpr bool bindsNoRegisterOnlyUnderFacts(std::span<machine::Step const> steps) noexcept
+{
+    return std::ranges::none_of(steps, [](machine::Step const& step) {
+        return step.kind == machine::StepKind::Bind && step.count == 1 && step.when.empty()
+               && step.unless.empty();
+    });
+}
+
+/// The well-formedness of a row of @p steps whose instruction's result is @p result: machine::isWellFormed()
+/// with Derivation::Reserved as its reserving provider, whose register a later step must define.
+/// @param steps A row's steps.
+/// @param result Whether its instruction has a result.
+/// @return What isWellFormed() finds.
+[[nodiscard]] constexpr machine::WellFormedness stepRowWellFormednessOf(
+    std::span<machine::Step const> steps, machine::RowResult result = machine::RowResult::Defined) noexcept
+{
+    return machine::isWellFormed(steps, result, std::to_underlying(Derivation::Reserved));
+}
+
 /// Whether StepRowTable's rows from index @p first, below @p last, are well formed under every combination of
-/// their facts, of no more steps than a row holds, name only facts the selector computes, and have only steps
-/// the interpreter applies (appliesEveryStepOf()).
+/// their facts (with their RowResult and the Reserve steps' provider, as x86-64's are), of no more steps than
+/// a row holds, name only facts the selector computes, bind no register only under a fact, and have only
+/// steps the interpreter applies (appliesEveryStepOf()).
 /// @param first The first row's index.
 /// @param last The index past the last row's (clamped to the table's size).
 /// @return Whether every row checked is.
@@ -1692,8 +1770,8 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
             auto const& row = StepRowTable[index];
             return row.count <= MaxRowSteps
                    && ComputedFacts.unitedWith(machine::IterationFacts).containsAll(row.named)
-                   && appliesEveryStepOf(row.used())
-                   && machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
+                   && appliesEveryStepOf(row.used()) && bindsNoRegisterOnlyUnderFacts(row.used())
+                   && stepRowWellFormednessOf(row.used(), row.result) == machine::WellFormedness::Ok;
         });
 }
 

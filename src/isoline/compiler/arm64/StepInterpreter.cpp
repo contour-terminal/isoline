@@ -733,7 +733,7 @@ namespace
         {
             Require(step.count >= 1 && step.operands[0].slot == Slot::Result);
             if (step.count == 1)
-                return; // noResult(): an instruction without one
+                return; // resultInNoRegister(): bound to no register of its own
             if (!bindsGuardedAddress(step))
             {
                 Require(step.count - 1U <= MaxStepResults);
