@@ -20607,3 +20607,89 @@ TEST_CASE("Arm64Steps.pollFamiliesEmitTheOldCode")
     // site of one stub word.
     checkStageSevenCases(PollCases, OldPollEmissions);
 }
+
+namespace
+{
+/// Whether a frame case's function calls, and so charges its frame rather than only checks it.
+enum class CallsAnother : uint8_t
+{
+    No,  ///< A leaf: its frame only checked (FrameAccounting::CheckedOnly).
+    Yes, ///< It calls a leaf: its frame charged, and given back.
+};
+
+/// Whether a frame case keeps its FunctionEntry poll, with which its charge is the prologue's.
+enum class EntryPollKept : uint8_t
+{
+    No,  ///< Taken out, its operation left before the charge: the charge is the function's own (EnterFrame).
+    Yes, ///< The charge is the prologue's (EnterFrameAtEntry).
+};
+
+/// One frame case (#541's L3): its name, the row it selects, its locals, which its frame's cost counts,
+/// whether it calls and whether it keeps its entry poll.
+struct FrameCase
+{
+    std::string_view name; ///< What it is, unique.
+    SelectionRowId row;    ///< The row it selects.
+    uint32_t locals;       ///< Its i32 locals.
+    CallsAnother calls;    ///< Whether it calls.
+    EntryPollKept poll;    ///< Whether it keeps its entry poll.
+};
+
+/// The frames charged, checked and given back, at the entry and away from it, at a cost an arithmetic
+/// immediate holds as it is, one it holds shifted by 12, and one that takes a constant.
+constexpr auto FrameCases = std::to_array<FrameCase>({
+    { "charge at entry", SelectionRowId::EnterFrameAtEntry, 3, CallsAnother::Yes, EntryPollKept::Yes },
+    { "check at entry", SelectionRowId::EnterFrameAtEntry, 3, CallsAnother::No, EntryPollKept::Yes },
+    { "charge at entry of a constant",
+      SelectionRowId::EnterFrameAtEntry,
+      5000,
+      CallsAnother::Yes,
+      EntryPollKept::Yes },
+    { "charge", SelectionRowId::EnterFrame, 3, CallsAnother::Yes, EntryPollKept::No },
+    { "check", SelectionRowId::EnterFrame, 3, CallsAnother::No, EntryPollKept::No },
+    { "charge shifted", SelectionRowId::EnterFrame, 8189, CallsAnother::Yes, EntryPollKept::No },
+    { "check shifted", SelectionRowId::EnterFrame, 8189, CallsAnother::No, EntryPollKept::No },
+    { "charge constant", SelectionRowId::EnterFrame, 5000, CallsAnother::Yes, EntryPollKept::No },
+    { "check constant", SelectionRowId::EnterFrame, 5000, CallsAnother::No, EntryPollKept::No },
+    { "release", SelectionRowId::LeaveFrame, 3, CallsAnother::Yes, EntryPollKept::Yes },
+    { "release shifted", SelectionRowId::LeaveFrame, 8189, CallsAnother::Yes, EntryPollKept::Yes },
+    { "release constant", SelectionRowId::LeaveFrame, 5000, CallsAnother::Yes, EntryPollKept::Yes },
+});
+
+/// The function of @p frame selected, its frame's operations kept.
+[[nodiscard]] std::unique_ptr<testing::Selected> selectedOf(FrameCase const& frame)
+{
+    auto wat = std::string { "(module (func (param i32) (result i32) (local" };
+    for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, frame.locals))
+        wat += " i32";
+    wat += frame.calls == CallsAnother::Yes ? ") (call 1 (local.get 0)))" : ") (local.get 0))";
+    wat += " (func (param i32) (result i32) (local.get 0)))";
+    auto options = testing::SelectionOptions { .frame = testing::FrameRewrite::None };
+    if (frame.poll == EntryPollKept::No)
+        options.rewrite = [](isoline::compiler::intermediate::Function& function) {
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (function.instruction(index).operation
+                    == isoline::compiler::intermediate::Operation::PollStored)
+                    function.remove(index);
+        };
+    return testing::selectOf(testing::bytesOf(wat), options);
+}
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldFrameFamilyEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldFrameEmissions: run on the tree before the
+    // frame rows are converted (#541's L3), and committed as testing/OldFrameEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& frame: FrameCases)
+    {
+        INFO(frame.name);
+        auto const selected = selectedOf(frame);
+        CHECK(selected->statistics.hitsOf(frame.row) >= 1);
+        out << "    { \"" << frame.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
