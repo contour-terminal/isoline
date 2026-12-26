@@ -845,10 +845,6 @@ TEST_CASE("Steps.spreadExpandsInOperandOrder")
           == std::vector<Visited> { { .slot = Slot::Operand1, .element = std::nullopt } });
     CHECK(expandedOf(Arguments, SpreadRule::Results, 5)
           == std::vector<Visited> { { .slot = Slot::Operand1, .element = std::nullopt } });
-    CHECK(isoline::compiler::machine::expandedCountOf(
-              std::span<StepOperand const>(Operands),
-              [](SpreadRule rule) { return rule == SpreadRule::Edges ? 4U : 0U; })
-          == 8);
     // A spread is a value: in any other role it is refused.
     auto defined = std::array { step(StepKind::Pseudo, { spread(SpreadRule::Results) }) };
     defined[0].operands[0].role = Role::Def;

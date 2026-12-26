@@ -809,8 +809,9 @@ namespace
             {
                 // The fresh Defs past the host's clobbers (#541's L7).
                 Require(count + operand.b <= machineOperands.size());
-                for ([[maybe_unused]] auto const extra: std::views::iota(uint8_t { 0 }, operand.b))
-                    machineOperands[count++] = _writer.def(_writer.general());
+                for (auto& fresh: machineOperands.subspan(count, operand.b))
+                    fresh = _writer.def(_writer.general());
+                count += operand.b;
             }
         }
 

@@ -134,11 +134,6 @@ namespace
     constexpr auto TailBranchWord = wordOf(Mnemonic::Br) | (ScratchNumber << 5);
 } // namespace
 
-std::optional<Mnemonic> returnAddressSigningOf(OsHardeningRow const& row) noexcept
-{
-    return signingFormAt(row.signing, HardeningSite::CallTarget);
-}
-
 std::optional<Mnemonic> placementOf(OsHardeningRow const& row, HardeningSite site) noexcept
 {
     if (auto const signedForm = signingFormAt(row.signing, site))

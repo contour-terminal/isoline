@@ -354,18 +354,6 @@ namespace emitters
         return Emission { .kind = EmitterKind::Nothing };
     }
 
-    /// An emitter of @p kind with nothing but its kind.
-    constexpr Emission special(EmitterKind kind) noexcept
-    {
-        return Emission { .kind = kind };
-    }
-
-    /// An emitter of @p kind with the form @p form.
-    constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
-    {
-        return Emission { .kind = kind, .form = form };
-    }
-
     /// Unlowered: a refusal naming @p feature.
     constexpr Emission unlowered(Feature feature) noexcept
     {

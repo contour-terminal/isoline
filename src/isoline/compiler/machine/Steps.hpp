@@ -857,8 +857,8 @@ class SlotSet
 
 /// The register each slot of a row's steps is bound to, by the slot's index, and the set of those bound: what
 /// a target's interpreter keeps of a row per instruction. A slot is unbound until bound, and a new one has
-/// none bound; its words are written once, at its making, a slot's only when it is bound, and unbinding all
-/// of them clears the set alone (#541: a std::optional per slot is twice the bytes to clear and copy).
+/// none bound; a slot's word is read only while it is bound, and unbinding a slot clears its bit in the set
+/// alone, its word left as it was (#541: a std::optional per slot is twice the bytes to clear and copy).
 /// @tparam Register The target's register (machine::VirtualRegister).
 template <typename Register>
 class SlotRegisters
@@ -1287,16 +1287,6 @@ constexpr void forEachExpandedOperand(std::span<StepOperand const> operands, Siz
         for (auto const element: std::views::iota(std::min(std::size_t { operand.a }, size), size))
             visit(operand, std::optional<std::size_t> { element });
     }
-}
-
-/// @return How many operands @p operands expand into (forEachExpandedOperand()).
-template <typename SizeOf>
-[[nodiscard]] constexpr std::size_t expandedCountOf(std::span<StepOperand const> operands, SizeOf sizeOf)
-{
-    auto count = std::size_t { 0 };
-    forEachExpandedOperand(
-        operands, sizeOf, [&count](StepOperand const&, std::optional<std::size_t>) { ++count; });
-    return count;
 }
 
 /// @return Whether @p steps name the instruction's edges (an edge, a list of them, their count, or a

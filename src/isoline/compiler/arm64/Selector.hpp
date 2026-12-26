@@ -334,12 +334,6 @@ namespace emitters
         return Emission { .kind = kind, .form = form };
     }
 
-    /// An emitter of @p kind with the forms @p form and @p alternate.
-    constexpr Emission pair(EmitterKind kind, Mnemonic form, Mnemonic alternate) noexcept
-    {
-        return Emission { .kind = kind, .form = form, .alternate = alternate };
-    }
-
     /// The stub call of StubRows.def's row @p row.
     constexpr Emission stubCall(StubRowId row) noexcept
     {

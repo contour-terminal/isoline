@@ -762,7 +762,7 @@ static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::Expansion
 /// resume sequence, as after CallHost (StubResumed in rax).
 ///
 /// Then the arguments to their cells, as machine::HostCellTable's row of each type says: a Ref's word split
-/// (refWordToCell()); a v128's 16 bytes at once; any other's bits in word 0, zero-extended, and 0 in word 1.
+/// in two; a v128's 16 bytes at once; any other's bits in word 0, zero-extended, and 0 in word 1.
 /// CallHost of the address, its exit the dispatched call's site (P5b Decision D15), a failed status to the
 /// unwound exit, or, where the function records none, the pending exit. The results from their cells to
 /// their registers, or through one to the outgoing result area.

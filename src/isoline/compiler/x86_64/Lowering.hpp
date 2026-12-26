@@ -224,8 +224,7 @@ inline constexpr auto TruncationTable = std::to_array<TruncationRow>({
 }
 
 /// How a value of one IR type moves between its register and memory, at its own width: a row of
-/// ValueFormTable. A Ref is one word in a register but two in a RawValue cell (refWordFromCell(),
-/// refWordToCell()).
+/// ValueFormTable. A Ref is one word in a register but two in a RawValue cell (machine::HostCellTable).
 struct ValueFormRow
 {
     intermediate::Type type; ///< The type; equal to the row's index.
@@ -258,54 +257,6 @@ static_assert(
 [[nodiscard]] constexpr ValueFormRow const& valueFormOf(intermediate::Type type) noexcept
 {
     return ValueFormTable[static_cast<std::size_t>(type)];
-}
-
-/// The registers a Ref conversion names: the Ref's word and two temporaries (which may be one register at
-/// encode time, where nothing but the conversion is live in them).
-enum class RefRegister : uint8_t
-{
-    Word,   ///< The Ref's word: kind | heap.kind << 8 | address << 32.
-    First,  ///< A temporary.
-    Second, ///< A temporary.
-};
-
-/// The Ref word of a RawValue cell, {kind | heap.kind << 8, address}, whose words are at @p low and @p high:
-/// one routine for selection (over virtual registers) and encoding (over physical ones). @p emit takes a form
-/// and its operands; @p reg names a RefRegister in a role.
-template <typename Emit, typename Reg>
-void refWordFromCell(Emit const& emit,
-                     Reg const& reg,
-                     machine::MachineOperand low,
-                     machine::MachineOperand high)
-{
-    using machine::OperandRole;
-    emit(Mnemonic::Movzx32M16, { reg(RefRegister::Word, OperandRole::Def), low });
-    emit(Mnemonic::Mov32RM, { reg(RefRegister::First, OperandRole::Def), high });
-    emit(Mnemonic::Shl64RI8,
-         { reg(RefRegister::First, OperandRole::UseDef),
-           machine::Immediate { .value = intermediate::RefWordAddressShift } });
-    emit(Mnemonic::Or64RR,
-         { reg(RefRegister::Word, OperandRole::UseDef), reg(RefRegister::First, OperandRole::Use) });
-}
-
-/// A Ref word written into a RawValue cell whose words are at @p low and @p high: refWordFromCell()'s
-/// inverse.
-template <typename Emit, typename Reg>
-void refWordToCell(Emit const& emit,
-                   Reg const& reg,
-                   machine::MachineOperand low,
-                   machine::MachineOperand high)
-{
-    using machine::OperandRole;
-    emit(Mnemonic::Movzx32R16,
-         { reg(RefRegister::First, OperandRole::Def), reg(RefRegister::Word, OperandRole::Use) });
-    emit(Mnemonic::Mov64MR, { low, reg(RefRegister::First, OperandRole::Use) });
-    emit(Mnemonic::Mov64RR,
-         { reg(RefRegister::Second, OperandRole::Def), reg(RefRegister::Word, OperandRole::Use) });
-    emit(Mnemonic::Shr64RI8,
-         { reg(RefRegister::Second, OperandRole::UseDef),
-           machine::Immediate { .value = intermediate::RefWordAddressShift } });
-    emit(Mnemonic::Mov64MR, { high, reg(RefRegister::Second, OperandRole::Use) });
 }
 
 /// A register operand naming physical register @p reg, read.
@@ -1031,8 +982,6 @@ struct OutOfLinePath
     /// HostCall, where the function records exception sites: the dispatched call's in-line return address,
     /// its site, which the host path's CallHost records as its exit (P5b Decision D15).
     std::optional<machine::CodeLabel> site {};
-    /// CopyMemory and FillMemory: where an exhausted countdown enters, its borrow undone, before label.
-    machine::CodeLabel exhausted {};
     /// Section: the body's labels it rejoins (machine::FunctionLabel::Rejoin, #541's L7).
     std::array<std::optional<machine::CodeLabel>, machine::MaxSectionRejoins> rejoins {};
     uint32_t instruction = 0; ///< The instruction it belongs to.

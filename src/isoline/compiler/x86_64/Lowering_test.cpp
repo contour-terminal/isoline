@@ -1126,24 +1126,6 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
         std::function<void(Writer const&)> write;
         Names shape;
     };
-    // A Ref conversion's emit and registers over a Writer.
-    auto const refEmit = [](Writer const& w) {
-        return [&w](Mnemonic mnemonic,
-                    std::initializer_list<isoline::compiler::machine::MachineOperand> operands) {
-            w.emit(mnemonic, operands);
-        };
-    };
-    auto const refRegister = [](Writer const& w, std::array<VirtualRegister, 3> const& registers) {
-        return [&w, registers](x64::RefRegister which, isoline::compiler::machine::OperandRole role) {
-            auto const reg = registers[static_cast<std::size_t>(which)];
-            switch (role)
-            {
-                case isoline::compiler::machine::OperandRole::Def: return w.def(reg);
-                case isoline::compiler::machine::OperandRole::UseDef: return w.useDef(reg);
-                default: return w.use(reg);
-            }
-        };
-    };
     auto const general = [](Writer const& w) {
         return w.general();
     };
@@ -1485,20 +1467,6 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                       .nullness = isoline::compiler::intermediate::Nullness::NonNull });
           },
           { "Mov64RM", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
-        { "refWordFromCell",
-          [&](Writer const& w) {
-              auto const registers = std::array { general(w), general(w), general(w) };
-              x64::refWordFromCell(
-                  refEmit(w), refRegister(w, registers), w.at(registers[0]), w.at(registers[0], 8));
-          },
-          { "Movzx32M16", "Mov32RM", "Shl64RI8", "Or64RR" } },
-        { "refWordToCell",
-          [&](Writer const& w) {
-              auto const registers = std::array { general(w), general(w), general(w) };
-              x64::refWordToCell(
-                  refEmit(w), refRegister(w, registers), w.at(registers[0]), w.at(registers[0], 8));
-          },
-          { "Movzx32R16", "Mov64MR", "Mov64RR", "Shr64RI8", "Mov64MR" } },
     };
     for (auto const& entry: cases)
     {

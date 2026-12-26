@@ -317,19 +317,6 @@ namespace
     /// The farthest one add immediate reaches from the stack pointer.
     constexpr auto AddImmediateReach = uint64_t { 0xFFF };
 
-    /// The memory operand [@p base, #@p displacement] of a pinned register.
-    [[nodiscard]] MachineOperand pinnedAt(GeneralRegister base, uint64_t displacement) noexcept
-    {
-        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(base)),
-                                        .displacement = static_cast<int64_t>(displacement) };
-    }
-
-    /// The execution state's @p field: [x28, #offset].
-    [[nodiscard]] MachineOperand stateAt(ExecutionStateField field) noexcept
-    {
-        return pinnedAt(ExecutionStateRegister, layoutOf(field).offset);
-    }
-
     /// Where a context value lives: a field of the execution state, or of memory 0's view in the context.
     struct ContextValueRow
     {
@@ -1426,16 +1413,6 @@ namespace
             return _function.immediates(_function.instruction(index).immediates);
         }
 
-        /// The register of the instruction at @p index's first result: a new one, bound to it.
-        [[nodiscard]] VirtualRegister resultOf(uint32_t index)
-        {
-            auto const& instruction = _function.instruction(index);
-            auto const reg = _machine.createVirtualRegister(machine::registerClassOf(instruction.type),
-                                                            machine::valueWidthOf(instruction.type));
-            bind(_function.operands(instruction.results)[0], reg);
-            return reg;
-        }
-
         /// The use of @p value's register.
         [[nodiscard]] MachineOperand use(ValueId value) { return _writer.use(registerOf(value)); }
 
@@ -2248,14 +2225,6 @@ namespace
             for (auto const [position, value]:
                  core::views::enumerate(_function.operands(_function.instruction(index).results)))
                 bind(value, registers[static_cast<std::size_t>(position)]);
-        }
-
-        /// The store's dispatch rows, through the execution state: fixed for the store's life.
-        [[nodiscard]] VirtualRegister dispatchRows()
-        {
-            auto const rows = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(rows), stateAt(ExecutionStateField::DispatchRows) });
-            return rows;
         }
 
         // --- Memories, tables, references and globals (P6 Task 11)
@@ -3669,7 +3638,7 @@ namespace
 
         /// Whether the 32-bit memory check at @p index, @p check, reads its index widened (index-clamped, or
         /// an end that is an add of it: takesAWidenedIndex()) where another check reads that index too: the
-        /// widening its block's checks of it share (widenedFor()).
+        /// widening its block's checks of it share (widenedOf()).
         [[nodiscard]] bool sharesItsWidening(uint32_t index, MemoryCheck const& check) const noexcept
         {
             return (isIndexClamped(index) || takesAWidenedIndex(check))
@@ -3739,10 +3708,10 @@ namespace
         /// none for every other value.
         std::pmr::vector<std::optional<IndexedAddress>> _indexed;
         std::pmr::vector<uint32_t> _checkedIndexUses; ///< Per value, the memory checks it is the index of.
-        /// Per value, its widening (widenedFor()) and the IR block it was made in; none before it is
+        /// Per value, its widening (widenedOf()) and the IR block it was made in; none before it is
         /// made.
         std::pmr::vector<std::optional<std::pair<uint32_t, VirtualRegister>>> _widened;
-        /// A block's bound − size register (clampedFor()): the block and size it was made for.
+        /// A block's bound − size register (knownLimitOf()): the block and size it was made for.
         struct BoundLess
         {
             uint32_t block = 0;     ///< The IR block it was made in.

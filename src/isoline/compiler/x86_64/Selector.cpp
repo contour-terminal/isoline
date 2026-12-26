@@ -2155,17 +2155,6 @@ namespace
             return value >= std::numeric_limits<int8_t>::min() && value <= std::numeric_limits<int8_t>::max();
         }
 
-        /// A General copy of @p value at @p width, for a two-address form.
-        /// A two-address operation's copy of its first operand, which the operation then rewrites whole: a
-        /// 32-bit form writes all 64 bits (zero-extended), so the copy moves the whole register (mov r64),
-        /// and one the allocator puts onto its source is left out (encodeFunction()).
-        [[nodiscard]] VirtualRegister twoAddressCopyOf(ValueId value)
-        {
-            auto const copy = _writer.general();
-            _writer.emit(Mnemonic::Mov64RR, { _writer.def(copy), _writer.use(registerOf(value)) });
-            return copy;
-        }
-
         /// A copy of @p value of @p type in a register of its own: an I32's low 32 bits zero-extended (mov
         /// r32), for a reader of the whole register.
         [[nodiscard]] VirtualRegister copyOf(ValueId value, Type type)
@@ -2176,17 +2165,6 @@ namespace
             return copy;
         }
 
-        /// setcc of @p condition into a fresh register, zero-extended.
-        [[nodiscard]] VirtualRegister flagOf(ConditionCode condition)
-        {
-            auto const flag = _writer.general();
-            _writer.emit(Mnemonic::Setcc8R, { conditionOperand(condition), _writer.def(flag) });
-            auto const value = _writer.general();
-            _writer.emit(Mnemonic::Movzx32R8, { _writer.def(value), _writer.use(flag) });
-            return value;
-        }
-
-        /// The comparison at @p compare emitted as its cmp or test: its condition.
         /// A comparison folded into its user: the form, the condition its result is, and its two operands.
         struct FoldedComparison
         {
@@ -2316,20 +2294,6 @@ namespace
                 std::min(memoryMinimumOf(destination).value_or(0), memoryMinimumOf(source).value_or(0))));
         }
 
-        /// The MemoryView of memory @p memory of the instance.
-        [[nodiscard]] VirtualRegister memoryViewOf(uint64_t memory)
-        {
-            auto const memories = _writer.general();
-            _writer.emit(
-                Mnemonic::Mov64RM,
-                { _writer.def(memories), at(Gpr::R14, layoutOf(InstanceContextField::Memories).offset) });
-            auto const view = _writer.general();
-            _writer.emit(
-                Mnemonic::Mov64RM,
-                { _writer.def(view), _writer.at(memories, static_cast<int64_t>(memory * sizeof(void*))) });
-            return view;
-        }
-
         /// The field @p field of a record @p record points at, at 64 or 32 bits.
         [[nodiscard]] VirtualRegister fieldOf(VirtualRegister record, std::size_t offset, IntegerWidth width)
         {
@@ -2337,16 +2301,6 @@ namespace
             _writer.emit(width == IntegerWidth::Bits32 ? Mnemonic::Mov32RM : Mnemonic::Mov64RM,
                          { _writer.def(value), _writer.at(record, static_cast<int64_t>(offset)) });
             return value;
-        }
-
-        /// The cell of global @p global.
-        [[nodiscard]] VirtualRegister globalCellOf(uint64_t global)
-        {
-            auto const cells = _writer.general();
-            _writer.emit(
-                Mnemonic::Mov64RM,
-                { _writer.def(cells), at(Gpr::R14, layoutOf(InstanceContextField::Globals).offset) });
-            return fieldOf(cells, global * sizeof(void*), IntegerWidth::Bits64);
         }
 
         [[nodiscard]] std::pmr::vector<Type> resultTypesOf(uint32_t index) const

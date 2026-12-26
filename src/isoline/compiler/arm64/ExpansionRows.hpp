@@ -1186,12 +1186,6 @@ static_assert(
         }),
     "every arm64 expansion row must be well formed, and a pseudo of one body must have one row, Only");
 
-/// The loop @p loop.
-[[nodiscard]] constexpr ExclusiveLoopRow const& exclusiveLoop(ExclusiveLoop loop) noexcept
-{
-    return ExclusiveLoopTable[std::to_underlying(loop)];
-}
-
 /// The steps of ExclusiveLoopTable's row @p Row, a source of a compiled walk (machine::compiledExpansion()).
 template <std::size_t Row>
 struct ExclusiveLoopSteps
