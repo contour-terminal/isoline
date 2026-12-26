@@ -180,7 +180,10 @@ TEST_CASE("OperationMeanings.checkMemoryIndexAgreesWithGuards")
 
 TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
 {
-    CHECK_FALSE(meaningOf(Operation::Throw).has_value());
+    // A relaxed operation's meanings are its choices' (RelaxedOperationMeaningTable), no row of its own;
+    // every other operation has one since the exceptions' (#541's L6).
+    CHECK_FALSE(meaningOf(Operation::F32x4RelaxedMadd).has_value());
+    CHECK(meaningOf(Operation::Throw).has_value());
 }
 
 TEST_CASE("OperationMeanings.relaxedRowsAreKeptApart")
@@ -1057,14 +1060,17 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
     // The stub-call rows' contracts name the stubs their selection rows call, and collect exactly where that
     // stub records its exit frame (an allocation's); a call's callee its operands name (#541's L4). A tail
     // call's effect is a terminator's (Effect::Control), but it leaves by a call of its callee: it states
-    // that call by its contract too (#541's L5).
+    // that call by its contract too (#541's L5), and so does a throw, which leaves by its stub's (#541's L6).
     using isoline::compiler::RuntimeStub;
     using isoline::compiler::intermediate::ContractEffect;
     using isoline::compiler::intermediate::Effect;
     using isoline::compiler::intermediate::effectOf;
     using isoline::compiler::machine::MeaningOp;
-    constexpr auto TailCalls = std::to_array(
-        { Operation::ReturnCall, Operation::ReturnCallIndirect, Operation::ReturnCallReference });
+    constexpr auto TailCalls = std::to_array({ Operation::ReturnCall,
+                                               Operation::ReturnCallIndirect,
+                                               Operation::ReturnCallReference,
+                                               Operation::Throw,
+                                               Operation::ThrowReference });
     auto contracted = std::vector<Operation> {};
     for (auto const& row: isoline::compiler::intermediate::OperationMeaningTable)
     {
@@ -1186,6 +1192,62 @@ TEST_CASE("OperationMeanings.callsStateTheirCallee")
     CHECK(calleeLiteralOf(isoline::compiler::intermediate::contractOf(
               CalleeKind::Function, isoline::compiler::intermediate::CallEffects, CallOperands::Omitted))
           > std::to_underlying(isoline::compiler::LastRuntimeStub));
+}
+
+TEST_CASE("OperationMeanings.exceptionsStateTheirStubs")
+{
+    // A throw's meaning is its stub's call (#541's L6): the Throw stub of its tag, whose values cross the
+    // host scratch (CallOperands::Omitted), or the ThrowReference stub of its exnref (Stated); each may write
+    // memory, trap and throw, and collects nowhere (a throwing stub's exit frame is no collection's site). A
+    // caught value is no call: its value is the host-scratch cell its immediate names, read as load_global
+    // reads a global's.
+    using isoline::compiler::RuntimeStub;
+    using isoline::compiler::intermediate::CallOperands;
+    using isoline::compiler::intermediate::ContractEffect;
+    using isoline::compiler::machine::testing::smtLibOf;
+    struct Thrower
+    {
+        Operation operation;
+        RuntimeStub stub;
+        CallOperands operands;
+        uint16_t identity; ///< The variable its call reads: the tag, or the exnref.
+    };
+    auto const throwers = std::to_array<Thrower>({
+        { Operation::Throw,
+          RuntimeStub::Throw,
+          CallOperands::Omitted,
+          operationVariableOf(ImmediateField::Tag) },
+        { Operation::ThrowReference,
+          RuntimeStub::ThrowReference,
+          CallOperands::Stated,
+          operationVariableOf(0U) },
+    });
+    for (auto const& [operation, stub, operands, identity]: throwers)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        auto const meaning = meaningOf(operation);
+        REQUIRE(meaning.has_value());
+        REQUIRE(meaning->contract.has_value());
+        CHECK(meaning->contract->callee == stub);
+        CHECK(meaning->contract->operands == operands);
+        CHECK_FALSE(meaning->result.has_value());
+        REQUIRE(meaning->call.has_value());
+        CHECK(smtLibOf(meaning->nodes, *meaning->call).contains(std::format(" v{}", identity)));
+        CHECK(meaning->contract->effects.contains(ContractEffect::Throws));
+        CHECK(meaning->contract->effects.contains(ContractEffect::Traps));
+        CHECK(meaning->contract->effects.contains(ContractEffect::ClobbersMemory));
+        CHECK_FALSE(meaning->contract->effects.contains(ContractEffect::Collects));
+        CHECK_FALSE(meaning->contract->effects.contains(ContractEffect::Countdown));
+    }
+    auto const caught = meaningOf(Operation::CaughtValue);
+    REQUIRE(caught.has_value());
+    CHECK_FALSE(caught->contract.has_value());
+    REQUIRE(caught->result.has_value());
+    auto const text = smtLibOf(caught->nodes, *caught->result);
+    for (auto const variable: { operationVariableOf(OperationContext::ExecutionState),
+                                operationVariableOf(ImmediateField::Cell),
+                                operationVariableOf(ImmediateField::Type) })
+        CHECK(text.contains(std::format(" v{}", variable)));
 }
 
 TEST_CASE("OperationMeanings.tailCallsStateTheirCallee")

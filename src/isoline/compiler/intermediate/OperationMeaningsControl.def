@@ -147,6 +147,49 @@ ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallReference,
                                   build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
 }))
 
+// The exceptions (#541's L6, P5b Decision D15). A throw is a terminator that leaves by its stub's call, which makes
+// the exception, or takes the one its operand is, and unwinds to the handler that catches it: a contract meaning
+// whose root is that call; the stub never returns StubSucceeded. It writes the host scratch's cells and the exception
+// it makes (ClobbersMemory), traps where no handler catches it or its exnref is null (Traps), and unwinds (Throws);
+// a throwing stub's exit frame is no collection's site.
+// throw(values...) [tag]: the Throw stub of its tag; its values cross the host scratch's cells, one each, a variadic
+// list no fixed variable names (CallOperands::Omitted).
+ISOLINE_CONTRACT_OPERATION_MEANING(Throw,
+    contractOf(RuntimeStub::Throw, { ContractEffect::ClobbersMemory, ContractEffect::Traps, ContractEffect::Throws },
+               CallOperands::Omitted),
+    2, ([](auto& build) {
+    return transitionTerms(callOf(RuntimeStub::Throw, 64, build.variable(operationVariableOf(ImmediateField::Tag), 64)));
+}))
+
+// throw_ref(exnref): the ThrowReference stub of its exnref, its one operand (CallOperands::Stated).
+ISOLINE_CONTRACT_OPERATION_MEANING(ThrowReference,
+    contractOf(RuntimeStub::ThrowReference, { ContractEffect::ClobbersMemory, ContractEffect::Traps,
+                                              ContractEffect::Throws }, CallOperands::Stated),
+    2, ([](auto& build) {
+    return transitionTerms(callOf(RuntimeStub::ThrowReference, 64, build.variable(operationVariableOf(0), 64)));
+}))
+
+// caught_value [cell, type]: a landing pad's value of the exception it caught, from the ExecutionState::hostScratch
+// cell its `cell` immediate names, where the unwinder wrote it: as load_global reads a global's cell, a value at its
+// type's width in word 0, zero-extended, a Ref split in both words, its kind and view (16 bits) in word 0 and its
+// address (32 bits) in word 1.
+ISOLINE_OPERATION_MEANING(CaughtValue, 96, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const cells = wordAt(state, layoutOf(ExecutionStateField::HostScratch).offset);
+    auto const cell = meaning::add(cells, meaning::mul(build.variable(operationVariableOf(ImmediateField::Cell), 64),
+                                                       build.constant(sizeof(runtime::RawValue), 64)));
+    auto const type = build.variable(operationVariableOf(ImmediateField::Type), 8);
+    auto const refWord = meaning::bitOr(
+        meaning::zeroExtend(meaning::load(cell, 2), 64),
+        meaning::shl(meaning::zeroExtend(fieldAt(cell, 8, 4), 64), build.constant(RefWordAddressShift, 64)));
+    auto value = meaning::zeroExtend(refWord, 128);
+    for (auto const& row: TypeTable)
+        if (row.type != intermediate::Type::Ref)
+            value = meaning::ifThenElse(meaning::equal(type, build.constant(std::to_underlying(row.type), 8)),
+                                        meaning::zeroExtend(meaning::load(cell, row.bytes), 128), value);
+    return operationTerms(value);
+}))
+
 // Control flow and traps (#541's L1). A terminator's meaning is which of its successors it takes, where it
 // takes more than one; its edges' arguments are moves the edges make, no terms of its own.
 

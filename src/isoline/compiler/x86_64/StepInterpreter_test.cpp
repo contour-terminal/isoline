@@ -3976,7 +3976,8 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::CallSite:
                 case StepProvider::DiscardedSite:
                 case StepProvider::ExceptionEdges: return derive(provider.provider, {});
-                case StepProvider::StubWord: return derive(provider.provider, { use(Operand0) });
+                case StepProvider::StubWord:
+                    return derive(provider.provider, { use(Operand0), immediateValue(0) });
                 case StepProvider::ElementReserved: return derive(provider.provider, {});
                 case StepProvider::NarrowedOperand: return narrowedOperand(General0, 0);
                 case StepProvider::CallRow:

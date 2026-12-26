@@ -911,9 +911,10 @@ namespace
                         _inputs.call->pointers[position].reg = registerOf(operands[position].slot);
                     return;
                 case StepProvider::StubWord:
-                    Require(operands.size() == 1 && _inputs.call != nullptr
-                            && _inputs.call->arguments.size() == 1);
+                    Require(operands.size() == 2 && operands[1].slot == Slot::Immediate
+                            && _inputs.call != nullptr && _inputs.call->arguments.size() == 1);
                     _inputs.call->arguments[0].reg = registerOf(operands[0].slot);
+                    _inputs.call->stub = static_cast<RuntimeStub>(operands[1].value);
                     return;
                 case StepProvider::ExceptionEdges:
                     Require(operands.empty() && _inputs.selection != nullptr);

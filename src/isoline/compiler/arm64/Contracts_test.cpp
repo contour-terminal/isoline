@@ -78,7 +78,8 @@ TEST_CASE("Arm64Contracts.callsNameTheirConventions")
 TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
 {
     // Every selection row of an operation whose meaning is a contract's (#541's E19) calls that contract's
-    // callee: a stub row's stub, or a StubCall step of its step row (CopyArrayInline's, #541's L0).
+    // callee: a stub row's stub, a StubCall step of its step row (CopyArrayInline's, #541's L0), or a throw's
+    // Pseudo::CallStub of its stub (#541's L6).
     auto checked = std::size_t { 0 };
     auto calls = std::size_t { 0 };
     for (auto const& row: arm64::SelectionTable)
@@ -103,14 +104,18 @@ TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
             auto const& stepRow = arm64::StepRowTable[row.emitter.parameter];
             CHECK(std::ranges::any_of(
                 std::span { stepRow.steps }.first(stepRow.count), [callee](machine::Step const& step) {
-                    return step.kind == machine::StepKind::StubCall && step.form == callee;
+                    auto const callsStub = step.kind == machine::StepKind::Pseudo
+                                           && step.form == std::to_underlying(arm64::Pseudo::CallStub)
+                                           && step.operands[0].slot == machine::Slot::Immediate
+                                           && step.operands[0].value == callee;
+                    return callsStub || (step.kind == machine::StepKind::StubCall && step.form == callee);
                 }));
         }
         else
             FAIL_CHECK("a contract meaning's row is a stub row or steps");
         ++checked;
     }
-    CHECK(checked == 4);
+    CHECK(checked == 6); // the four stub rows' and the two throws'
     // call, call_indirect, call_reference, call_import, call_stub and the three tail calls
     CHECK(calls == 8);
 }

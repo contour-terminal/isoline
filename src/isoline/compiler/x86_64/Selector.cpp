@@ -3196,7 +3196,7 @@ namespace
 
         /// The lists of the throw or caught value at @p index, of row @p row (#541's L6): the values it
         /// passes through the host scratch's cells, one cell each, and of a throw its stub's call of one
-        /// word, which its row names (StepProvider::StubWord).
+        /// word, which its row names with the stub (StepProvider::StubWord).
         [[nodiscard]] CallSpreads exceptionSpreadsOf(StepRowId row, uint32_t index)
         {
             constexpr auto CellBytes = static_cast<int64_t>(sizeof(runtime::RawValue));
@@ -3214,9 +3214,9 @@ namespace
             }
             if (row == StepRowId::Throw)
                 payload = payloadOf(ownOperandsOf(index));
+            // Its stub is the one its row's StubWord step names.
             auto const word = std::array { StubWordValue {} };
-            auto spreads = stubSpreadsOf(
-                row == StepRowId::Throw ? RuntimeStub::Throw : RuntimeStub::ThrowReference, word);
+            auto spreads = stubSpreadsOf(RuntimeStub::Throw, word);
             spreads.payload = std::move(payload);
             return spreads;
         }

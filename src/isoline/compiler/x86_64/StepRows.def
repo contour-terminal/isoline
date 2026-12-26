@@ -2073,13 +2073,15 @@ ISOLINE_X86_64_STEP_ROW(PassPayload,
                 Facts { HasPayload, IsVector }),
     endForEach())
 
-// throw [tag]: its payload passed (PassPayload, before it), then the tag, the Throw stub's word.
+// throw [tag]: its payload passed (PassPayload, before it), then the tag, the Throw stub's word (StubWord, which names
+// the stub its call calls).
 ISOLINE_X86_64_STEP_ROW(Throw,
     constantOfWidth(Bits64, General0, 0),
-    derive(StubWord, { use(General0) }))
+    derive(StubWord, { use(General0), immediateValue(std::to_underlying(RuntimeStub::Throw)) }))
 
 // throw_ref of an exnref (operand 0), the ThrowReference stub's word, whose null the stub refuses.
-ISOLINE_X86_64_STEP_ROW(ThrowReference, derive(StubWord, { use(Operand0) }))
+ISOLINE_X86_64_STEP_ROW(ThrowReference,
+    derive(StubWord, { use(Operand0), immediateValue(std::to_underlying(RuntimeStub::ThrowReference)) }))
 
 // A throw's end, past its stub's call: the block's successors its exception edges, and Pseudo::ThrowExit of its
 // status, never StubSucceeded (the resume sequence's or the trap exit's).

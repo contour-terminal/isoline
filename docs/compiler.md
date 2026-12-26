@@ -1571,7 +1571,10 @@ target or instruction form is a matter of rows.
   (`CalleeKindTable`); their arguments are variadic (`CallOperands::Omitted`) and their effects any call's
   (`CallEffects`: memory, countdown, traps, collections, throws). The tail calls (#541's L5), terminators, state
   the same of the callee they leave by: `return_call`'s a function, `return_call_indirect`'s a table's row,
-  `return_call_reference`'s a reference's row.
+  `return_call_reference`'s a reference's row. So do the throws (#541's L6), terminators that leave by their stub's
+  call: `throw`'s the `Throw` stub of its tag, its values through the host scratch (`CallOperands::Omitted`),
+  `throw_ref`'s the `ThrowReference` stub of its exnref; each may write memory, trap and throw, and collects
+  nowhere. A landing pad's `caught_value` is no call: its value is the host-scratch cell its immediate names.
 - **Post-allocation steps** (#528's E8, grown by #541's E20; `machine/ExpansionSteps.hpp`). A pseudo-instruction
   the allocator sees as one instruction expands into a row of its target's `ExpansionRows.def`: instructions over
   its allocated operands (six named, and a variadic tail's by position), role registers (`ExpansionRole`: the
