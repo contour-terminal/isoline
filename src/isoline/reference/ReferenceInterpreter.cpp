@@ -111,12 +111,17 @@ namespace
 
     // --- Values -------------------------------------------------------------------------------
 
+    /// Whether a value of @p T is a number with its bits (a named concept, not `if constexpr (requires ...)`
+    /// in the lambda that visits it, which MSVC 19.52 mis-evaluates).
+    template <typename T>
+    concept HasBits = requires(T const& value) { value.bits; };
+
     /// The bits of a number value, zero-extended. Precondition (checked): @p value is a number.
     [[nodiscard]] uint64_t rawBits(Value const& value)
     {
         return std::visit(
             [](auto const& number) -> uint64_t {
-                if constexpr (requires { number.bits; })
+                if constexpr (HasBits<decltype(number)>)
                     return number.bits;
                 else
                     core::todo("rawBits of a value that is no number"); // uncovered(raw-bits)

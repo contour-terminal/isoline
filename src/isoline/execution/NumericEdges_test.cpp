@@ -242,6 +242,11 @@ class ReferenceInstance
     return compiledTrap != nullptr && referenceTrap != nullptr && compiledTrap->code == referenceTrap->code;
 }
 
+/// Whether a value of @p T is a number with its bits (a named concept, not `if constexpr (requires ...)` in
+/// the lambda that visits it, which MSVC 19.52 mis-evaluates).
+template <typename T>
+concept HasBits = requires(T const& value) { value.bits; };
+
 /// @p values' bits, for a failure's report.
 [[nodiscard]] std::string describe(std::span<Value const> values)
 {
@@ -249,7 +254,7 @@ class ReferenceInstance
     for (auto const& value: values)
         text += std::visit(
             [](auto const& number) -> std::string {
-                if constexpr (requires { number.bits; })
+                if constexpr (HasBits<decltype(number)>)
                     return std::format("{:#x} ", number.bits);
                 else
                     return "? ";

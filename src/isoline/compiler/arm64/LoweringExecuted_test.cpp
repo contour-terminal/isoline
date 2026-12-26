@@ -1374,6 +1374,11 @@ namespace
 constexpr auto SpectreModes =
     std::to_array({ isoline::compiler::SpectreGuard::Enabled, isoline::compiler::SpectreGuard::Disabled });
 
+/// Whether a value of @p T is a number with its bits (a named concept, not `if constexpr (requires ...)` in
+/// the lambda that visits it, which MSVC 19.52 mis-evaluates).
+template <typename T>
+concept HasBits = requires(T const& value) { value.bits; };
+
 /// @p outcome as text, for a failure's message: its results' bits, or its trap's code and subject.
 std::string textOf(std::expected<std::vector<Value>, Abrupt> const& outcome)
 {
@@ -1390,7 +1395,7 @@ std::string textOf(std::expected<std::vector<Value>, Abrupt> const& outcome)
     for (auto const& value: *outcome)
         std::visit(
             [&](auto const& alternative) {
-                if constexpr (requires { alternative.bits; })
+                if constexpr (HasBits<decltype(alternative)>)
                     text += std::format("{:#x} ", static_cast<uint64_t>(alternative.bits));
                 else
                     text += "value ";
