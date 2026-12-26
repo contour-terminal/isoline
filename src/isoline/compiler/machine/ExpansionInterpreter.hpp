@@ -10,8 +10,10 @@
 //     std::span<MachineOperand const> operands() const;        Operand0 to Operand5, OperandList
 //     ExpansionFacts facts() const;                            `when`, `unless` (none without the member)
 //     std::size_t countOf(ExpansionIteration) const;           ForEach
-//     MachineOperand element(ExpansionElement) const;          Element
+//     MachineOperand element(ExpansionElement) const;          Element (its part the operand's value)
 //     MachineOperand elementAddress(ExpansionElement) const;   ElementAddress
+//     ExpansionFacts elementFacts(ExpansionElement) const;     a ForEach body's facts, united with facts()
+//     uint16_t elementForm(uint16_t, ExpansionElement) const;  a table form inside a ForEach, per element
 //     MachineOperand role(ExpansionRole, uint8_t) const;       Role, Scratch0 and Scratch1, StateAddress's
 //     and
 //                                                              FrameAddress's base
@@ -20,7 +22,8 @@
 //     MachineOperand tableOperand(int32_t) const;              TableOperand
 //     int64_t frameValue(FrameQuantity) const;                 FrameValue, FrameAddress's displacement
 //     MachineOperand physical(int32_t) const;                  Physical
-//     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's FunctionLabel (but Resume)
+//     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's or Bind's FunctionLabel
+//                                                              (but Resume)
 //     void defer(DeferredSection<Label> const&) const;         Defer: the section, for the target to place
 //     uint32_t instruction() const;                            Record ReturnAddress: the pseudo's instruction
 //     void record(ExpansionRecord, std::span<MachineOperand const>) const;
@@ -70,6 +73,15 @@ inline constexpr auto StateFieldTable = std::to_array<StateFieldRow>({
       .state = ExecutionStateField::Pending,
       .pending = PendingAbruptField::SubjectBits },
     { .field = StateField::InterruptFlag, .state = ExecutionStateField::InterruptFlag },
+    { .field = StateField::FaultResume, .state = ExecutionStateField::FaultResume },
+    { .field = StateField::EntryStackPointer, .state = ExecutionStateField::EntryStackPointer },
+    { .field = StateField::PendingKind,
+      .state = ExecutionStateField::Pending,
+      .pending = PendingAbruptField::Kind },
+    { .field = StateField::ShadowStackSave, .state = ExecutionStateField::ShadowStackSave },
+    { .field = StateField::StackValuesLeft, .state = ExecutionStateField::StackValuesLeft },
+    { .field = StateField::Stubs, .state = ExecutionStateField::Stubs },
+    { .field = StateField::TypedHostFrame, .state = ExecutionStateField::TypedHostFrame },
 });
 
 static_assert(
@@ -78,7 +90,7 @@ static_assert(
         for (auto const& row: StateFieldTable)
             if (std::to_underlying(row.field) != index++)
                 return false;
-        return index == std::size_t { std::to_underlying(StateField::InterruptFlag) } + 1;
+        return index == std::size_t { std::to_underlying(StateField::TypedHostFrame) } + 1;
     }(),
     "StateFieldTable holds one row per StateField, at its index");
 
@@ -259,9 +271,8 @@ template <typename Trait>
             if constexpr (requires { trait.element(ExpansionElement {}); })
             {
                 Require(element.has_value()); // isWellFormedExpansion(): only inside a ForEach
-                return trait.element(ExpansionElement { .iteration = element->iteration,
-                                                        .index = element->index,
-                                                        .part = static_cast<uint8_t>(operand.value) });
+                return trait.element(ExpansionElement {
+                    .iteration = element->iteration, .index = element->index, .part = operand.value });
             }
             break;
         case ExpansionSlot::None: break;
@@ -370,6 +381,13 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
     auto resumes = std::array<Label, MaxExpansionSections> {};
     auto resumeCount = std::size_t { 0 };
     auto operandArray = std::array<MachineOperand, MaxExpansionOperands> {};
+    // An element's facts, where the trait gives them.
+    auto const elementFactsOf = [&](ExpansionElement const& element) {
+        if constexpr (requires { trait.elementFacts(element); })
+            return trait.elementFacts(element);
+        else
+            return ExpansionFacts {};
+    };
     runExpansion(
         steps,
         expansionFactsOf(trait),
@@ -380,8 +398,30 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
             auto const operandsOfStep = std::span<MachineOperand const> { operandArray }.first(step.count);
             switch (step.kind)
             {
-                case ExpansionStepKind::Instruction: sink.instruction(step.form, operandsOfStep); return;
-                case ExpansionStepKind::Bind: sink.bind(labelOf(step.label)); return;
+                case ExpansionStepKind::Instruction:
+                    // A table form inside a ForEach is the element's, where the trait gives it.
+                    if constexpr (requires { trait.elementForm(step.form, ExpansionElement {}); })
+                        if (element.has_value() && isExpansionTableForm(step.form))
+                        {
+                            sink.instruction(trait.elementForm(step.form, *element), operandsOfStep);
+                            return;
+                        }
+                    sink.instruction(step.form, operandsOfStep);
+                    return;
+                case ExpansionStepKind::Bind: {
+                    auto const named = functionLabelOf(step);
+                    if (!named)
+                    {
+                        sink.bind(labelOf(step.label));
+                        return;
+                    }
+                    if constexpr (requires { trait.functionLabel(FunctionLabel {}, uint8_t {}); })
+                        sink.bind(
+                            trait.functionLabel(static_cast<FunctionLabel>(named->value), named->index));
+                    else
+                        Require(false); // a trait of a body binding a function label provides it
+                    return;
+                }
                 case ExpansionStepKind::BranchTo: {
                     auto const named = functionLabelOf(step);
                     if (!named)
@@ -439,7 +479,8 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                 case ExpansionStepKind::EndDefer: break;
             }
             Require(false); // runExpansion() visits no loop's ends and no section's end
-        });
+        },
+        elementFactsOf);
     for (auto const& resume: std::span { resumes }.first(resumeCount))
         sink.bind(resume);
 }

@@ -738,3 +738,76 @@ TEST_CASE("ExpansionSteps.frameAndRoutineRowsAreChecked")
         std::to_array<Routine>({ { .kind = SampleRoutine::Adapter, .steps = SampleMalformed } });
     STATIC_CHECK_FALSE(machine::isWellFormedRoutineTable<SampleRoutine>(Broken));
 }
+
+TEST_CASE("ExpansionSteps.elementsSelectTheirSteps")
+{
+    // #541's Task L8: a ForEach's element has facts of its own, united with the walk's for its body's steps
+    // (a routine's parameter in a register or on the stack), and parts, each an operand of it (its register,
+    // its cell).
+    constexpr auto InRegister = ExpansionFacts { ExpansionFact::ElementInRegister };
+    constexpr auto Moves = std::to_array({
+        forEach(ExpansionIteration::Parameters),
+        when(InRegister, instruction(Load, { element(0), element(1) })),
+        unless(InRegister, instruction(Operation, { element(2) })),
+        when(ExpansionFacts { ExpansionFact::HasFrame }, instruction(BranchIfNonZero, {})),
+        endForEach(),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Moves) == ExpansionWellFormedness::Ok);
+    auto visited = std::vector<std::pair<uint16_t, std::string>> {};
+    machine::runExpansion(
+        Moves,
+        ExpansionFacts { ExpansionFact::HasFrame },
+        [](ExpansionIteration) { return std::size_t { 3 }; },
+        [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> element) {
+            REQUIRE(element.has_value());
+            auto parts = std::format("{}:", element->index);
+            for (auto const& operand: std::span { step.operands }.first(step.count))
+                parts += std::format("{}", operand.value);
+            visited.emplace_back(step.form, parts);
+        },
+        [](machine::ExpansionElement const& element) {
+            return element.index == 1 ? ExpansionFacts {}
+                                      : ExpansionFacts { ExpansionFact::ElementInRegister };
+        });
+    using Visited = std::vector<std::pair<uint16_t, std::string>>;
+    CHECK(visited
+          == Visited { { Load, "0:01" },
+                       { BranchIfNonZero, "0:" },
+                       { Operation, "1:2" },
+                       { BranchIfNonZero, "1:" },
+                       { Load, "2:01" },
+                       { BranchIfNonZero, "2:" } });
+}
+
+TEST_CASE("ExpansionSteps.functionLabelsAreBoundAndRoutinesAreLonger")
+{
+    // A body may bind a function label its target hands it (the trampoline's return, which its trap exit
+    // resumes at), unconditionally: it names no local label.
+    constexpr auto Binds = std::to_array({
+        bind(0),
+        bindFunction(machine::FunctionLabel::TrampolineReturn),
+        branchTo(BranchIfNonZero, { label() }, 0),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Binds) == ExpansionWellFormedness::Ok);
+    constexpr auto Conditional = std::to_array(
+        { when(ExpansionFacts { ExpansionFact::HasFrame }, bindFunction(machine::FunctionLabel::TrapExit)) });
+    STATIC_CHECK(isWellFormedExpansion(Conditional) == ExpansionWellFormedness::LabelConditionsDiffer);
+    // A routine is a whole function: its body may run past MaxExpansionSteps, up to MaxRoutineSteps.
+    constexpr auto Long = [] {
+        auto steps = std::array<machine::ExpansionStep, machine::MaxExpansionSteps + 1> {};
+        for (auto& step: steps)
+            step = instruction(Operation, {});
+        return steps;
+    }();
+    STATIC_CHECK(isWellFormedExpansion(Long) == ExpansionWellFormedness::TooManySteps);
+    STATIC_CHECK(isWellFormedExpansion(Long, machine::MaxRoutineSteps) == ExpansionWellFormedness::Ok);
+    // Each StateField a routine names is the runtime layout's field.
+    STATIC_CHECK(
+        machine::stateFieldDisplacement(machine::StateField::FaultResume)
+        == static_cast<int64_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::FaultResume).offset));
+    STATIC_CHECK(machine::stateFieldDisplacement(machine::StateField::PendingKind)
+                 == static_cast<int64_t>(
+                     isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
+                     + isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::Kind).offset));
+}

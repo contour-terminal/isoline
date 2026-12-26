@@ -16,6 +16,10 @@
 namespace isoline::compiler::machine
 {
 
+/// The most steps one routine's body has, a ForEach's body counted once: a routine is a whole function (a
+/// host adapter's frame, checks, moves, call, polls and exits), where a pseudo's body is one instruction's.
+inline constexpr auto MaxRoutineSteps = std::size_t { 192 };
+
 /// One routine: its kind (the target's RoutineKind) and its body.
 template <typename Kind>
 struct RoutineRow
@@ -25,13 +29,13 @@ struct RoutineRow
 };
 
 /// @return Whether @p rows are a target's routine rows: each kind at most once, each body well formed
-///         (isWellFormedExpansion()).
+///         (isWellFormedExpansion()) of at most MaxRoutineSteps steps.
 template <typename Kind>
 [[nodiscard]] constexpr bool isWellFormedRoutineTable(std::span<RoutineRow<Kind> const> rows) noexcept
 {
     return std::ranges::all_of(rows, [rows](RoutineRow<Kind> const& row) {
         return std::ranges::count(rows, row.kind, &RoutineRow<Kind>::kind) == 1
-               && isWellFormedExpansion(row.steps) == ExpansionWellFormedness::Ok;
+               && isWellFormedExpansion(row.steps, MaxRoutineSteps) == ExpansionWellFormedness::Ok;
     });
 }
 

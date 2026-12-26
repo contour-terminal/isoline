@@ -83,6 +83,9 @@ enum class FunctionLabel : uint8_t
     TrapExit,    ///< The module's trap exit, which every trap site leaves through.
     /// Where an out-of-line section returns to: just past the in-line steps of the body that deferred it.
     Resume,
+    /// The entry trampoline's return sequence, which its trap exit resumes at (#541's Task L8: a routine
+    /// binds it, machine::expansion::bindFunction()).
+    TrampolineReturn,
 };
 
 /// A record an ExpansionStepKind::Record step makes of the code where it stands.
@@ -115,6 +118,14 @@ enum class StateField : uint8_t
     Pending,        ///< The pending abrupt's first word: kind, code and subject presence (one 32-bit store).
     PendingSubject, ///< The pending abrupt's subject bits (PendingAbruptField::SubjectBits).
     InterruptFlag,  ///< The interrupt flag's address (ExecutionStateField::InterruptFlag, #541's L2).
+    FaultResume,    ///< Where a guard-page fault resumes (ExecutionStateField::FaultResume).
+    EntryStackPointer, ///< The entry's frame bottom the trap exit resets rsp to (EntryStackPointer).
+    PendingKind,       ///< The pending abrupt's kind byte (PendingAbruptField::Kind).
+    ShadowStackSave,   ///< Whether an entry reads the shadow-stack pointer
+                       ///< (ExecutionStateField::ShadowStackSave).
+    StackValuesLeft,   ///< The stack values left (ExecutionStateField::StackValuesLeft).
+    Stubs,             ///< The runtime stubs' table (ExecutionStateField::Stubs).
+    TypedHostFrame,    ///< The typed host call's frame (ExecutionStateField::TypedHostFrame).
 };
 
 /// A value an ExpansionStep's operand names.
@@ -231,10 +242,31 @@ enum class ExpansionFact : uint8_t
     /// The function holds vectors, so that a slow path keeps a Float register's 16 bytes whole (arm64's
     /// machine::WideValues::Yes; #541's L2).
     KeepsVectors,
+    /// Its allocation past a page leaves a rest that, with what lies below it, reaches past a page: the new
+    /// stack pointer is touched too.
+    TouchesBottom,
+    HiddenResult,     ///< Its call passes the result area's pointer first (the convention's resultPointer).
+    PopsArguments,    ///< Its callee popped stack arguments (a callee-cleanup convention's, non-zero).
+    MovesInRegisters, ///< A typed entry that moves every argument from register to register.
+    KeepsRecord,      ///< A typed entry that keeps its record in a preserved register across the call.
+    ResultsInCells,   ///< Its results are stored into cells.
+    AllocatesStack,   ///< Its frame allocates below its pushes (a non-zero size).
+    VectorResult,     ///< Its one result is a v128.
+    NativeVectors,    ///< Its host convention passes and returns a v128 in a vector register (System V's).
+    // The facts of a ForEach's element (a trait's elementFacts()), united with the walk's for its body's
+    // steps.
+    ElementInRegister,       ///< The element's source place is a register.
+    ElementTargetInRegister, ///< Its target place is a register.
+    ElementVector,           ///< It is a v128.
+    ElementReference,        ///< It is a reference.
+    ElementMoves,            ///< Its source and target registers differ.
+    ElementClobbered,        ///< Its register is one the call clobbers: restored after it.
+    ElementGeneral,          ///< Its source place is a General register.
+    ElementHighHalf,         ///< It is a v128's high word.
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::KeepsVectors;
+inline constexpr auto LastExpansionFact = ExpansionFact::ElementHighHalf;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -317,6 +349,8 @@ enum class ExpansionIteration : uint8_t
     /// The Float registers a slow path keeps across its call, kept first, each slot 16 bytes (#541's L2).
     KeptFloatRegisters,
     KeptGeneralRegisters, ///< The General registers it keeps, after the Float ones, each slot 8 bytes.
+    SavedFloatRegisters, ///< The Float registers a frame saves apart from its General ones (a routine's).
+    RegisterMoves,       ///< A parallel move's register moves, in the order they are made.
 };
 
 /// What an ExpansionStep does to memory: what isWellFormedExpansion() judges a body by.
@@ -548,7 +582,12 @@ namespace detail
                     if (namesFunctionLabel(step))
                         return std::nullopt;
                     return labelOf(step);
-                case ExpansionStepKind::Bind: return labelOf(step);
+                case ExpansionStepKind::Bind:
+                    if (namesFunctionLabel(step))
+                        return isConditional
+                                   ? std::optional { ExpansionWellFormedness::LabelConditionsDiffer }
+                                   : std::nullopt;
+                    return labelOf(step);
             }
             return std::nullopt;
         }
@@ -629,10 +668,10 @@ namespace detail
 /// element named only inside a loop; each Defer closed, none inside another or a loop, neither end under
 /// facts nor inside an exclusive pair, a section naming of the body's labels only its own entry and the body
 /// none of a section's labels but its entry, named after its Defer.
-[[nodiscard]] constexpr ExpansionWellFormedness isWellFormedExpansion(
-    std::span<ExpansionStep const> steps) noexcept
+[[nodiscard]] constexpr ExpansionWellFormedness isWellFormedExpansion(std::span<ExpansionStep const> steps,
+                                                                      std::size_t mostSteps) noexcept
 {
-    if (steps.size() > MaxExpansionSteps)
+    if (steps.size() > mostSteps)
         return ExpansionWellFormedness::TooManySteps;
     auto check = detail::ExpansionCheck {};
     for (auto const& step: steps)
@@ -641,14 +680,22 @@ namespace detail
     return check.finish().value_or(ExpansionWellFormedness::Ok);
 }
 
+/// @return Whether @p steps are a well-formed body of at most MaxExpansionSteps steps (the overload above).
+[[nodiscard]] constexpr ExpansionWellFormedness isWellFormedExpansion(
+    std::span<ExpansionStep const> steps) noexcept
+{
+    return isWellFormedExpansion(steps, MaxExpansionSteps);
+}
+
 /// The element of a ForEach's iteration a step of its body is emitted for.
 struct ExpansionElement
 {
     ExpansionIteration iteration; ///< The list.
     std::size_t index = 0;        ///< Which of its elements.
-    /// Which register of the element an Element operand names, its `value`: 0 its first, 1 the second of an
-    /// element that is a pair of registers (arm64's stp and ldp of the kept registers, #541's L2).
-    uint8_t part = 0;
+    /// Which part of the element the step names: its ExpansionSlot::Element operand's `value`. The trait gives
+    /// each part's operand: the first or second register of a pair (arm64's stp and ldp of kept registers), or
+    /// a routine's parameter's register, cell or stack slot.
+    int32_t part = 0;
 };
 
 /// Walks a well-formed body (isWellFormedExpansion()) as a target's expandSteps() emits it: each step that
@@ -661,11 +708,14 @@ struct ExpansionElement
 /// @param countOf How many elements an ExpansionIteration has: `std::size_t(ExpansionIteration)`.
 /// @param visit What emits a step: `void(ExpansionStep const&, std::optional<ExpansionElement>)`, the
 ///        element only inside a ForEach's body.
-template <typename CountOf, typename Visit>
+/// @param elementFactsOf The facts of each element, united with @p facts for its ForEach's body:
+///        `ExpansionFacts(ExpansionElement)`.
+template <typename CountOf, typename Visit, typename ElementFactsOf>
 constexpr void runExpansion(std::span<ExpansionStep const> steps,
                             ExpansionFacts facts,
                             CountOf const& countOf,
-                            Visit const& visit)
+                            Visit const& visit,
+                            ElementFactsOf const& elementFactsOf)
 {
     // Past a ForEach's EndForEach, where the walk resumes; its body runs at the ForEach.
     auto resume = std::size_t { 0 };
@@ -696,11 +746,24 @@ constexpr void runExpansion(std::span<ExpansionStep const> steps,
         resume = position + body.size() + 2;
         for (auto const index:
              std::views::iota(std::size_t { 0 }, static_cast<std::size_t>(countOf(step.iteration))))
+        {
+            auto const element = ExpansionElement { .iteration = step.iteration, .index = index };
+            auto const elementFacts = ExpansionFacts::fromBits(facts.bits() | elementFactsOf(element).bits());
             for (auto const& inner: body)
-                if (inner.holdsUnder(facts))
-                    visit(inner,
-                          std::optional { ExpansionElement { .iteration = step.iteration, .index = index } });
+                if (inner.holdsUnder(elementFacts))
+                    visit(inner, std::optional { element });
+        }
     }
+}
+
+/// runExpansion() of elements with no facts of their own.
+template <typename CountOf, typename Visit>
+constexpr void runExpansion(std::span<ExpansionStep const> steps,
+                            ExpansionFacts facts,
+                            CountOf const& countOf,
+                            Visit const& visit)
+{
+    runExpansion(steps, facts, countOf, visit, [](ExpansionElement const&) { return ExpansionFacts {}; });
 }
 
 /// @return The steps of the out-of-line section of @p steps (a well-formed body) whose Defer's label is
@@ -803,16 +866,17 @@ namespace expansion
         return { .slot = ExpansionSlot::Physical, .value = number };
     }
 
-    /// The enclosing ForEach's element: its register @p part, the second of a pair's for 1.
-    constexpr ExpansionOperand element(uint8_t part = 0) noexcept
-    {
-        return { .slot = ExpansionSlot::Element, .value = part };
-    }
-
     /// The memory operand where the enclosing ForEach's element is kept.
     constexpr ExpansionOperand elementAddress() noexcept
     {
         return { .slot = ExpansionSlot::ElementAddress };
+    }
+
+    /// The part @p part of the enclosing ForEach's element (ExpansionElement::part): a pair's second register
+    /// for 1, a routine parameter's register, cell or stack slot.
+    constexpr ExpansionOperand element(int32_t part = 0) noexcept
+    {
+        return { .slot = ExpansionSlot::Element, .value = part };
     }
 
     /// The function label @p label, of argument @p index: a branch's target.
@@ -917,6 +981,14 @@ namespace expansion
     {
         auto step = instruction(stub, operands, ExpansionAccess::Memory);
         step.kind = ExpansionStepKind::StubCall;
+        return step;
+    }
+
+    /// The function label @p label (FunctionLabel) bound here: one the target hands its body, which binds it.
+    constexpr ExpansionStep bindFunction(FunctionLabel label, uint8_t index = 0) noexcept
+    {
+        auto step = ExpansionStep { .kind = ExpansionStepKind::Bind, .count = 1 };
+        step.operands[0] = functionLabel(label, index);
         return step;
     }
 
