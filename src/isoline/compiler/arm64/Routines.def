@@ -333,12 +333,12 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(ThunkCalled,
     ISOLINE_ARM64_ROUTINE_RETURN
 #define ISOLINE_ARM64_STATUS(Status)                                                                                  \
     instruction(form(Mnemonic::MovzX), { CountScratch, imm(static_cast<int32_t>(std::to_underlying(machine::HostAdapterStatus::Status))), imm(0) })
-// A runtime stub called with the state and the context, @p Operand a step that makes its third argument, if any; a failed
-// one to @p Failed.
-#define ISOLINE_ARM64_CALL_STUB(Entry, Failed, ...)                                                                   \
+// A runtime stub called with the state and the context: its first two arguments, then, after the step that makes a third if
+// any, the call, a failed one to @p Failed. Two macros, since MSVC's preprocessor drops the comma that ends a step passed to one.
+#define ISOLINE_ARM64_STUB_ARGUMENTS                                                                                  \
     instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X0), Zero, StateRegister }),                         \
-    instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X1), Zero, ContextRegister }),                       \
-    __VA_ARGS__                                                                                                       \
+    instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X1), Zero, ContextRegister })
+#define ISOLINE_ARM64_CALL_STUB(Entry, Failed)                                                                        \
     instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::Stubs) }, ExpansionAccess::Memory),  \
     instruction(form(Mnemonic::LdrX), { AddressScratch, Entry }, ExpansionAccess::Memory),                            \
     instruction(form(Mnemonic::Blr), { AddressScratch }),                                                             \
@@ -375,8 +375,9 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(OutcomePending,
     ISOLINE_ARM64_GIVE_BACK_STEP,
     instruction(form(Mnemonic::StpXPreIndex), { general(GeneralRegister::X0), general(GeneralRegister::X1), PushOutcome }, ExpansionAccess::Memory),
     when(ReturnsVector, instruction(form(Mnemonic::StrQ), { VectorZero, KeptVector }, ExpansionAccess::Memory)),
-    ISOLINE_ARM64_CALL_STUB(PollSlowEntry, PollFailed,
-        instruction(form(Mnemonic::MovzX), { general(GeneralRegister::X2), imm(std::to_underlying(runtime::PollSite::HostReturn)), imm(0) }),),
+    ISOLINE_ARM64_STUB_ARGUMENTS,
+    instruction(form(Mnemonic::MovzX), { general(GeneralRegister::X2), imm(std::to_underlying(runtime::PollSite::HostReturn)), imm(0) }),
+    ISOLINE_ARM64_CALL_STUB(PollSlowEntry, PollFailed),
     when(ReturnsVector, instruction(form(Mnemonic::LdrQ), { VectorZero, KeptVector }, ExpansionAccess::Memory)),
     instruction(form(Mnemonic::LdpXPostIndex), { general(GeneralRegister::X0), general(GeneralRegister::X1), PoppedOutcome }, ExpansionAccess::Memory),
     branchTo(form(Mnemonic::B), { label() }, Polled),
@@ -386,7 +387,8 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(OutcomePending,
     branchTo(form(Mnemonic::B), { label() }, Pending),
     bind(Failed),
     ISOLINE_ARM64_CLEAR_STATUS,
-    ISOLINE_ARM64_CALL_STUB(TypedHostFailedEntry, Pending, ),
+    ISOLINE_ARM64_STUB_ARGUMENTS,
+    ISOLINE_ARM64_CALL_STUB(TypedHostFailedEntry, Pending),
     bind(Pending),
     ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Pending)),
     bind(Resumed),
@@ -398,6 +400,7 @@ ISOLINE_ARM64_ROUTINE(HostAdapter, CallTargetSequence, FrameRecordPushSteps, Hos
                       OutcomeDeliveredSteps, OutcomePendingSteps)
 
 #undef ISOLINE_ARM64_CALL_STUB
+#undef ISOLINE_ARM64_STUB_ARGUMENTS
 #undef ISOLINE_ARM64_STATUS
 #undef ISOLINE_ARM64_LEAVE_ADAPTER
 #undef ISOLINE_ARM64_CLEAR_STATUS
