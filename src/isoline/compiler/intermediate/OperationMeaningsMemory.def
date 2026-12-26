@@ -263,8 +263,8 @@ ISOLINE_TRAPPING_OPERATION_MEANING(TestCast, 768, HeapCorrupted, ([](auto& build
     for (auto const& row: validate::HeapTable)
         if (row.rank != validate::HeapRank::Defined)
             kinds = meaning::ifThenElse(meaning::equal(heap, build.constant(std::to_underlying(row.kind), 64)),
-                                        meaning::ifThenElse(nullable, build.constant(kindsPassingCastTo(row.kind, true), 64),
-                                                            build.constant(kindsPassingCastTo(row.kind, false), 64)),
+                                        meaning::ifThenElse(nullable, build.constant(kindsPassingCastTo(row.kind, binary::Nullable::Yes), 64),
+                                                            build.constant(kindsPassingCastTo(row.kind, binary::Nullable::No), 64)),
                                         kinds);
     auto const abstractPasses = meaning::extract(meaning::lshr(kinds, kind), 0, 0);
     // To a defined type: the referent's TypeId and its display.

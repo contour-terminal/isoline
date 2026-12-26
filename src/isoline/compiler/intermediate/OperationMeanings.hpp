@@ -1114,12 +1114,13 @@ template <std::size_t N>
 /// The reference kinds a cast to the abstract heap @p heap passes, bit k for runtime::RefKind k, a null's
 /// where @p nullable: its hierarchy's top every non-null kind, a bottom none, a heap between them the kinds
 /// runtime::CastTable lists for it (D2). 0 for a defined heap, whose cast reads the referent's type.
-[[nodiscard]] constexpr uint64_t kindsPassingCastTo(binary::AbstractHeapType heap, bool nullable) noexcept
+[[nodiscard]] constexpr uint64_t kindsPassingCastTo(binary::AbstractHeapType heap,
+                                                    binary::Nullable nullable) noexcept
 {
     auto const bitOf = [](runtime::RefKind kind) {
         return uint64_t { 1 } << std::to_underlying(kind);
     };
-    auto kinds = nullable ? bitOf(runtime::RefKind::Null) : uint64_t { 0 };
+    auto kinds = nullable == binary::Nullable::Yes ? bitOf(runtime::RefKind::Null) : uint64_t { 0 };
     switch (validate::HeapTable[static_cast<std::size_t>(heap)].rank)
     {
         case validate::HeapRank::Top:

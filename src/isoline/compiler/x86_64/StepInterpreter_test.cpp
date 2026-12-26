@@ -4577,9 +4577,12 @@ TEST_CASE("X86_64Steps.secondFieldAccessReusesTheCheck")
     CHECK(text == oldEmissionOf("two fields"));
     auto const count = [&text](std::string_view needle) {
         auto found = 0;
-        for (auto position = text.find(needle); position != std::string::npos;
-             position = text.find(needle, position + 1))
+        auto position = text.find(needle);
+        while (position != std::string::npos)
+        {
             ++found;
+            position = text.find(needle, position + 1);
+        }
         return found;
     };
     CHECK(count("Shr64RI8") == 1);
