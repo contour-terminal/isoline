@@ -55,6 +55,8 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Changed
 
+- **`isoline run` and `isoline debug` take components with threads of their own** (`thread.new-indirect` and the other
+  thread built-ins of the component model). `isoline serve` does not: it refuses such a component as before.
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
   run so.

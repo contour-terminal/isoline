@@ -252,7 +252,8 @@ int failed(std::string_view text)
     auto componentLimits = isoline::component::ComponentLimits {};
     isoline::cli::applyServeLimits(componentLimits, engineConfig);
     auto const engine = isoline::api::Engine { engineConfig };
-    auto const config = componentApi::ComponentConfig { .features = isoline::cli::componentRunFeatures(),
+    auto const config = componentApi::ComponentConfig { .features = isoline::cli::componentFeaturesFor(
+                                                            isoline::cli::ComponentHosting::Service),
                                                         .limits = componentLimits };
     auto loader = componentApi::EngineCoreModuleLoader { engine };
     auto validator = componentApi::EngineCoreModuleValidator { engine };

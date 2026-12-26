@@ -360,7 +360,8 @@ namespace
             co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
         auto const engine = api::Engine { engineConfig };
         auto const config =
-            componentApi::ComponentConfig { .features = componentRunFeatures(), .limits = componentLimits };
+            componentApi::ComponentConfig { .features = componentFeaturesFor(ComponentHosting::Service),
+                                            .limits = componentLimits };
         auto loader = componentApi::EngineCoreModuleLoader { engine };
         auto validator = componentApi::EngineCoreModuleValidator { engine };
         auto component = componentApi::Component::load(engine, *read, config, loader, validator);

@@ -136,6 +136,10 @@ found), and runs nothing; as components are not cached yet, it warms nothing for
 `--wasi-call-log FILE` writes every WASI function the component reached to FILE, one `<path> import|export`
 per line.
 
+A component may have threads of its own, the component model's threading built-ins (`thread.new-indirect` and
+the others): `run` and `debug` take it. `serve` refuses it, as it refuses every proposal it does not admit: its
+instances answer the network and are kept alive.
+
 The component's exit status passes through: `exit(ok)` is 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
 returning `ok` 0 and `err` 1, unchanged even in the tool's band of 125 to 127 (see [Exit status](#exit-status)). A
 trap is 134 on every OS, and a failure of the host (not the guest) 125 with an `isoline: host failure: …` line.

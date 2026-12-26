@@ -28,6 +28,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/cli/ComponentFeatures.hpp>
 #include <isoline/cli/Reactor.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
@@ -447,10 +448,8 @@ namespace
             _row { &row },
             _isSleepOver { &isSleepOver },
             _engine { debugEngine() },
-            _config { .features = isoline::component::runtime::testing::asyncOptions(
-                                      api::ExecutionEngine::Interpreter)
-                                      .features.with(isoline::component::ComponentFeature::Threading)
-                                      .with(isoline::component::ComponentFeature::MoreAsyncBuiltins),
+            // What `isoline debug` loads a command with.
+            _config { .features = cli::componentFeaturesFor(cli::ComponentHosting::Command),
                       .debugger = &debugger },
             _component { loaded(row) },
             _output { _wasi.eventLoop(), output, _rooms }
