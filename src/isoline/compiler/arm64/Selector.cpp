@@ -207,12 +207,6 @@ namespace
         return machine::Immediate { .value = value };
     }
 
-    /// The condition operand of @p condition.
-    [[nodiscard]] MachineOperand conditionOperand(ConditionCode condition) noexcept
-    {
-        return immediate(std::to_underlying(condition));
-    }
-
     /// A label operand of @p block.
     [[nodiscard]] MachineOperand labelOf(machine::BlockId block) noexcept
     {
@@ -323,57 +317,6 @@ namespace
             return true;
         }(),
         "ContextValueTable must hold one row per ContextValue, at the index of its enumerator");
-
-    /// What a frame's charge or release does to one execution-state count.
-    struct FrameCountRow
-    {
-        ExecutionStateField field; ///< The count.
-        OperandWidth width;        ///< Its width.
-        /// Whether it is charged by one (the call depth) or by the frame's cost (the stack values).
-        enum class Amount : uint8_t
-        {
-            One,
-            FrameCost,
-        } amount;
-    };
-
-    /// The counts an enterFrame charges, in the reference's order: the call depth, then the stack values. A
-    /// leaveFrame gives each back.
-    constexpr auto FrameCountTable = std::to_array<FrameCountRow>({
-        { .field = ExecutionStateField::CallDepthLeft,
-          .width = OperandWidth::W32,
-          .amount = FrameCountRow::Amount::One },
-        { .field = ExecutionStateField::StackValuesLeft,
-          .width = OperandWidth::X64,
-          .amount = FrameCountRow::Amount::FrameCost },
-    });
-
-    /// The forms of a count's arithmetic, by its width (FrameCountPair's ldp and stp move it).
-    struct CountForms
-    {
-        OperandWidth width;         ///< The width; equal to the row's index.
-        Mnemonic subtract;          ///< subs, register.
-        Mnemonic add;               ///< add, register.
-        Mnemonic subtractImmediate; ///< subs, immediate.
-        Mnemonic addImmediate;      ///< add, immediate.
-    };
-
-    constexpr auto CountFormTable = std::to_array<CountForms>({
-        { .width = OperandWidth::W32,
-          .subtract = Mnemonic::SubsW,
-          .add = Mnemonic::AddW,
-          .subtractImmediate = Mnemonic::SubsImmediateW,
-          .addImmediate = Mnemonic::AddImmediateW },
-        { .width = OperandWidth::X64,
-          .subtract = Mnemonic::SubsX,
-          .add = Mnemonic::AddX,
-          .subtractImmediate = Mnemonic::SubsImmediateX,
-          .addImmediate = Mnemonic::AddImmediateX },
-    });
-
-    static_assert(std::to_underlying(CountFormTable[0].width) == 0
-                      && std::to_underlying(CountFormTable[1].width) == 1,
-                  "CountFormTable must hold W32's forms, then X64's");
 
     /// A value passed to or returned from a call.
     struct CallValue
@@ -1668,6 +1611,16 @@ namespace
             }
         }
 
+        /// Whether the function's frame is charged (FrameCharged), or only checked: what its charge's steps
+        /// store
+        /// (#541's L3).
+        [[nodiscard]] machine::Facts frameFactsOf(uint32_t /*index*/) const
+        {
+            return _frameAccounting == intermediate::FrameAccounting::Charged
+                       ? machine::Facts { machine::Fact::FrameCharged }
+                       : machine::Facts {};
+        }
+
         /// What a context value's load is (LoadContext's row, #541's L2): the step countdown, an
         /// execution-state field (ContextCountdown), or memory 0's bound (ContextMemoryBound) or base; its
         /// value bound already (ContextValueBound: the entry block's load of the countdown emitEntry() bound
@@ -2054,9 +2007,6 @@ namespace
                 }
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::EnterFrame:
-                case EmitterKind::EntryCharge:
-                case EmitterKind::LeaveFrame:
                 case EmitterKind::Call:
                 case EmitterKind::CallImport:
                 case EmitterKind::CallStub:
@@ -2127,64 +2077,6 @@ namespace
             for (auto const [position, value]:
                  core::views::enumerate(_function.operands(_function.instruction(index).results)))
                 bind(value, registers[static_cast<std::size_t>(position)]);
-        }
-
-        /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow),
-        /// only checked (Check: the charge's subs and traps, its stp left out), or given back, by @p
-        /// frameCost for the stack values.
-        enum class FrameSign : uint8_t
-        {
-            Release, ///< Given back: an add, which cannot overflow what was charged.
-            Charge,  ///< Charged: a subs, trapping on a borrow.
-            Check,   ///< Checked: Charge's subs and traps, stored nowhere (FrameAccounting::CheckedOnly).
-        };
-
-        void adjustFrameCounts(uint64_t frameCost, FrameSign sign)
-        {
-            // Both counts are one pair of words (FrameCountPair): one ldp, each adjusted, one stp.
-            auto const loaded =
-                std::array { _writer.create(RegisterClass::General), _writer.create(RegisterClass::General) };
-            _writer.emit(Mnemonic::LdpX,
-                         { _writer.def(loaded[0]), _writer.def(loaded[1]), stateAt(FrameCountPair[0]) });
-            auto adjustedPair = loaded;
-            for (auto const& count: FrameCountTable)
-            {
-                auto const& forms = CountFormTable[std::to_underlying(count.width)];
-                auto const slot = framePairSlotOf(count.field);
-                auto const value = loaded[slot];
-                auto const amount = count.amount == FrameCountRow::Amount::One ? uint64_t { 1 } : frameCost;
-                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(amount));
-                auto const adjusted = _writer.create(RegisterClass::General);
-                auto const discardedFlags = sign != FrameSign::Release;
-                if (amount <= Int64Maximum && encoded && encoded->sign == ImmediateSign::AsIs)
-                    _writer.emit(discardedFlags ? forms.subtractImmediate : forms.addImmediate,
-                                 { _writer.def(adjusted),
-                                   _writer.use(value),
-                                   immediate(encoded->immediate12),
-                                   immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-                else
-                {
-                    auto const constant = _writer.create(RegisterClass::General);
-                    _writer.emit(Pseudo::MoveConstant,
-                                 { _writer.def(constant),
-                                   immediate(static_cast<int64_t>(amount)),
-                                   immediate(std::to_underlying(count.width)) });
-                    _writer.emit(discardedFlags ? forms.subtract : forms.add,
-                                 { _writer.def(adjusted), _writer.use(value), _writer.use(constant) });
-                }
-                // A borrow clears C: lo.
-                if (sign != FrameSign::Release)
-                    _writer.emitTrap(
-                        Pseudo::TrapIf,
-                        { conditionOperand(ConditionCode::CarryClear),
-                          immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
-                adjustedPair[slot] = adjusted;
-            }
-            if (sign == FrameSign::Check)
-                return;
-            _writer.emit(
-                Mnemonic::StpX,
-                { _writer.use(adjustedPair[0]), _writer.use(adjustedPair[1]), stateAt(FrameCountPair[0]) });
         }
 
         /// @p shape's arguments at their places of @p assignment: each register argument's Use at its
@@ -2554,10 +2446,13 @@ namespace
         /// v128.const's constant as a vector modified immediate; or a float constant as fmov's immediate.
         [[nodiscard]] machine::Facts immediateFactsOf(uint32_t index) const
         {
-            // reserveObject's bytes (immediate 1): an add immediate as they are.
-            if (_function.instruction(index).operation == Operation::ReserveObject)
+            // reserveObject's bytes (immediate 1) and a frame's cost (immediate 0): an add or sub immediate
+            // as they are.
+            auto const operationAt = _function.instruction(index).operation;
+            auto const isFrame = operationAt == Operation::EnterFrame || operationAt == Operation::LeaveFrame;
+            if (operationAt == Operation::ReserveObject || isFrame)
             {
-                auto const bytes = immediatesOf(index)[1];
+                auto const bytes = immediatesOf(index)[isFrame ? 0 : 1];
                 auto const encoded = bytes <= Int64Maximum
                                          ? encodeArithmeticImmediate(static_cast<int64_t>(bytes))
                                          : std::nullopt;
@@ -3103,6 +2998,8 @@ namespace
                                             machine::Fact::ContextValueBound,
                                             machine::Fact::ContextViewPaired },
                   .holds = &FunctionSelection::contextFactsOf },
+                { .facts = machine::Facts { machine::Fact::FrameCharged },
+                  .holds = &FunctionSelection::frameFactsOf },
                 { .facts = machine::Facts { machine::Fact::CastToConcreteType,
                                             machine::Fact::CastToFunction,
                                             machine::Fact::CastAcceptsNull },
@@ -4056,24 +3953,6 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::EnterFrame:
-                adjustFrameCounts(immediatesOf(index)[0],
-                                  _frameAccounting == intermediate::FrameAccounting::Charged
-                                      ? FrameSign::Charge
-                                      : FrameSign::Check);
-                return;
-            case EmitterKind::EntryCharge: {
-                auto entry = _machine.operands(_entryInstruction);
-                entry[1] = immediate(std::to_underlying(entryFrameOf(_frameAccounting)));
-                entry[2] = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
-            }
-                return;
-            case EmitterKind::LeaveFrame:
-                // A frame only checked was never charged, and selects LeaveCheckedFrame: nothing to give
-                // back.
-                Require(_frameAccounting == intermediate::FrameAccounting::Charged);
-                adjustFrameCounts(immediatesOf(index)[0], FrameSign::Release);
-                return;
             case EmitterKind::Call: {
                 auto const function = immediatesOf(index)[0];
                 Require(function >= _context.importedFunctions);

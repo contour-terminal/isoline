@@ -277,6 +277,11 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
                          == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
 
+static_assert(
+    FrameCountPair[0] == ExecutionStateField::StackValuesLeft
+        && FrameCountPair[1] == ExecutionStateField::CallDepthLeft,
+    "the pair's first word is the stack values, its second the call depth, as every row that loads it says");
+
 /// What Pseudo::Entry's prologue does with the frame counts (its second operand): nothing, the charge, or
 /// the charge's check alone, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
 enum class EntryFrame : uint8_t
@@ -285,25 +290,6 @@ enum class EntryFrame : uint8_t
     Charge, ///< The prologue charges the frame: an ldp, the subs and traps, an stp.
     Check,  ///< The prologue checks the frame: the ldp, the subs and traps, no stp.
 };
-
-/// The EntryFrame of a function whose frame is accounted for as @p accounting says.
-[[nodiscard]] constexpr EntryFrame entryFrameOf(intermediate::FrameAccounting accounting) noexcept
-{
-    switch (accounting)
-    {
-        case intermediate::FrameAccounting::Charged: return EntryFrame::Charge;
-        case intermediate::FrameAccounting::CheckedOnly: break;
-    }
-    return EntryFrame::Check;
-}
-
-/// The position of @p field in FrameCountPair (Require: one of it).
-[[nodiscard]] constexpr std::size_t framePairSlotOf(ExecutionStateField field) noexcept
-{
-    auto const found = std::ranges::find(FrameCountPair, field);
-    Require(found != FrameCountPair.end());
-    return static_cast<std::size_t>(found - FrameCountPair.begin());
-}
 
 /// The registers a poll's slow path keeps around its host call: every allocatable register the host
 /// convention clobbers, which the Safepoint convention preserves (x0–x15, then v0–v7 and v16–v31), General

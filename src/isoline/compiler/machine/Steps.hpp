@@ -231,10 +231,13 @@ enum class Fact : uint8_t
     /// A load of a word of memory 0's view reads the next instruction's word, right above its own, by the
     /// same ldp (arm64's viewLoadPairedWith()).
     ContextViewPaired,
+    /// The function's frame is charged (intermediate::FrameAccounting::Charged), its counts stored, rather
+    /// than only checked (#541's L3).
+    FrameCharged,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ContextViewPaired;
+inline constexpr auto LastFact = Fact::FrameCharged;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).

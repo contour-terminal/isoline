@@ -20693,3 +20693,32 @@ TEST_CASE("Arm64Steps.captureOldFrameFamilyEmissions", "[.capture]")
             << ")text\" },\n";
     }
 }
+
+namespace
+{
+/// What the old emitters of the frame's rows selected for FrameCases, captured from the tree before their
+/// rows were converted (Arm64Steps.captureOldFrameFamilyEmissions).
+constexpr auto OldFrameEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldFrameEmissions.inc>
+});
+} // namespace
+
+TEST_CASE("Arm64Steps.frameFamiliesEmitTheOldCode")
+{
+    // A frame's charge is steps (#541's L3): the entry's, written into the Entry pseudo-instruction's
+    // operands for the prologue; the function's own, the counts loaded as a pair, the call depth charged by
+    // one and the stack values by the frame's cost, an immediate where it encodes, else a constant, each
+    // trapping on a borrow, and stored where the frame is charged; and its release, both given back and
+    // stored.
+    REQUIRE(FrameCases.size() == OldFrameEmissions.size());
+    for (auto const& [frame, record]: std::views::zip(FrameCases, OldFrameEmissions))
+    {
+        INFO(frame.name);
+        CHECK(record.first == frame.name);
+        auto const selected = selectedOf(frame);
+        CHECK(selected->statistics.hitsOf(frame.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record.second);
+        CHECK(isoline::compiler::arm64::SelectionTable[std::to_underlying(frame.row)].emitter.kind
+              == isoline::compiler::arm64::EmitterKind::Steps);
+    }
+}

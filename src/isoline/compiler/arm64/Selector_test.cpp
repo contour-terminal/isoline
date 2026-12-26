@@ -503,10 +503,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return names;
         }
         case EmitterKind::Shuffle: return {};
-        case EmitterKind::EntryCharge: return { { "Entry" } };
-        case EmitterKind::EnterFrame:
-            return { { "SubsImmediateW" }, { "SubsImmediateX", "SubsX" }, { "TrapIf" } };
-        case EmitterKind::LeaveFrame: return { { "AddImmediateW" }, { "AddImmediateX", "AddX" } };
         case EmitterKind::Call: return { { "CallDirect" } };
         case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
@@ -528,9 +524,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::EnterFrame:
-        case EmitterKind::EntryCharge:
-        case EmitterKind::LeaveFrame:
         case EmitterKind::Call:
         case EmitterKind::CallImport:
         case EmitterKind::CallStub:
