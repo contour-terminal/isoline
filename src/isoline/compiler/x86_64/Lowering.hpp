@@ -987,10 +987,67 @@ class Assembler
     std::optional<EncodeError> _failure {};
 };
 
-/// Emits the post-allocation steps @p steps (#541's E20, machine/ExpansionSteps.hpp): each that holds under
-/// the trait's facts, in order, a ForEach's body once per element (machine::runExpansion()), its labels made
-/// where a step first names them. A branch step's form is Jmp, or Jcc with its condition as its first
-/// operand.
+/// The sink x86-64's expansion interpreter emits through (machine::interpretExpansion()): its forms the
+/// trait's Mnemonics, a branch step's form Jmp, or Jcc with its condition as its first operand.
+template <typename Trait>
+class ExpansionSink
+{
+  public:
+    /// A sink emitting into @p assembler, its forms resolved by @p trait.
+    ExpansionSink(Assembler& assembler, Trait const& trait) noexcept:
+        _assembler { &assembler }, _trait { &trait }
+    {
+    }
+
+    [[nodiscard]] machine::CodeLabel label() { return _assembler->label(); }
+
+    void bind(machine::CodeLabel label) { _assembler->bind(label); }
+
+    void instruction(uint16_t form, std::span<machine::MachineOperand const> operands)
+    {
+        _assembler->emit(_trait->formOf(form), operands);
+    }
+
+    void branch(uint16_t form,
+                std::span<machine::MachineOperand const> operands,
+                machine::CodeLabel target,
+                machine::ExpansionReach /*reach*/)
+    {
+        auto const mnemonic = _trait->formOf(form);
+        Require(mnemonic == Mnemonic::Jmp || (mnemonic == Mnemonic::Jcc && operands.size() == 2));
+        auto const condition = mnemonic == Mnemonic::Jcc
+                                   ? std::optional { static_cast<ConditionCode>(
+                                         std::get<machine::Immediate>(operands[0]).value) }
+                                   : std::nullopt;
+        _assembler->jumpTo(target, condition);
+    }
+
+    void emitCode(std::span<std::byte const> code)
+    {
+        for (auto const byte: code)
+            _assembler->buffer().emitLittleEndian(std::to_integer<uint64_t>(byte), 1);
+    }
+
+    [[nodiscard]] machine::Architecture architecture() const noexcept { return machine::Architecture::X64; }
+
+    void recordReturnAddress(uint32_t instruction) { _assembler->buffer().recordReturnAddress(instruction); }
+
+    void recordFrame(ReturnAddressSigning signing) { _assembler->buffer().recordFrame(signing); }
+
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)
+    {
+        _assembler->buffer().recordUnwind(operation, registerNumber, size);
+    }
+
+  private:
+    Assembler* _assembler;
+    Trait const* _trait;
+};
+
+/// Emits the post-allocation steps @p steps (#541's E20, E21, machine/ExpansionSteps.hpp) through
+/// machine::interpretExpansion(): each that holds under the trait's facts, in order, a ForEach's body once
+/// per element, its labels made where a step first names them, each out-of-line section handed to the trait's
+/// defer(). A branch step's form is Jmp, or Jcc with its condition as its first operand.
 /// @param assembler Where they are emitted.
 /// @param steps A well-formed body (machine::isWellFormedExpansion()).
 /// @param trait What the slots are for the pseudo at hand (machine/ExpansionInterpreter.hpp's members), and
@@ -998,44 +1055,21 @@ class Assembler
 template <typename Trait>
 void expandSteps(Assembler& assembler, std::span<machine::ExpansionStep const> steps, Trait const& trait)
 {
-    // Its labels, each made where a step first names it.
-    auto labels = std::array<std::optional<machine::CodeLabel>, machine::MaxExpansionLabels> {};
-    auto const labelOf = [&](uint8_t which) {
-        if (!labels[which].has_value())
-            labels[which] = assembler.label();
-        return *labels[which];
-    };
-    auto operandArray = std::array<machine::MachineOperand, machine::MaxExpansionOperands> {};
-    machine::runExpansion(
-        steps,
-        machine::expansionFactsOf(trait),
-        [&](machine::ExpansionIteration iteration) { return machine::expansionCountOf(trait, iteration); },
-        [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> element) {
-            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-                operandArray[position] = machine::expansionOperandOf(step.operands[position], trait, element);
-            auto const operandsOfStep =
-                std::span<machine::MachineOperand const> { operandArray }.first(step.count);
-            switch (step.kind)
-            {
-                case machine::ExpansionStepKind::Instruction:
-                    assembler.emit(trait.formOf(step.form), operandsOfStep);
-                    return;
-                case machine::ExpansionStepKind::Bind: assembler.bind(labelOf(step.label)); return;
-                case machine::ExpansionStepKind::BranchTo: {
-                    auto const form = trait.formOf(step.form);
-                    Require(form == Mnemonic::Jmp || (form == Mnemonic::Jcc && step.count == 2));
-                    auto const condition = form == Mnemonic::Jcc
-                                               ? std::optional { static_cast<ConditionCode>(
-                                                     std::get<machine::Immediate>(operandsOfStep[0]).value) }
-                                               : std::nullopt;
-                    assembler.jumpTo(labelOf(step.label), condition);
-                    return;
-                }
-                case machine::ExpansionStepKind::ForEach:
-                case machine::ExpansionStepKind::EndForEach: break;
-            }
-            Require(false); // runExpansion() visits no loop's ends
-        });
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::interpretExpansion<machine::CodeLabel>(steps, trait, sink);
+}
+
+/// Emits the out-of-line section @p section of the body @p steps, where its order placed it: bound at its
+/// label, its steps through machine::interpretExpansion(), as expandSteps() emits a body's.
+template <typename Trait>
+void expandSection(Assembler& assembler,
+                   std::span<machine::ExpansionStep const> steps,
+                   machine::DeferredSection<machine::CodeLabel> const& section,
+                   Trait const& trait)
+{
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::interpretExpansion<machine::CodeLabel>(
+        machine::deferredSectionOf(steps, section.entry), trait, sink, std::optional { section });
 }
 
 /// A path the encoder places after a function's body: its label and what it does.
@@ -1044,7 +1078,10 @@ struct OutOfLinePath
     /// What kind of path.
     enum class Kind : uint8_t
     {
-        TrapSubject,  ///< A trap site that also stores a subject register.
+        /// An out-of-line section of an expansion row's steps (machine::ExpansionStepKind::Defer): the row of
+        /// the instruction's pseudo, the section its Defer's label `section` names, placed where `order`
+        /// says.
+        Section,
         PollSlow,     ///< A poll's slow path.
         CopyMemory,   ///< memory.copy's out-of-line path: the stub on the stored operands.
         FillMemory,   ///< memory.fill's out-of-line path: the stub on the stored operands.
@@ -1055,9 +1092,11 @@ struct OutOfLinePath
         EntryPoll,    ///< The FunctionEntry poll's slow path, before the frame.
     };
 
-    Kind kind = Kind::TrapSubject; ///< Which.
-    machine::CodeLabel label {};   ///< Where it starts.
-    machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
+    Kind kind = Kind::Section;                                   ///< Which.
+    uint8_t section = 0;                                         ///< Section: its Defer's label.
+    machine::DeferredOrder order = machine::DeferredOrder::Body; ///< Section: where it is placed.
+    machine::CodeLabel label {};                                 ///< Where it starts.
+    machine::CodeLabel resume {}; ///< Where it returns to (PollSlow, HostCall, a Section that does).
     /// HostCall, where the function records exception sites: the dispatched call's in-line return address,
     /// its site, which the host path's CallHost records as its exit (P5b Decision D15).
     std::optional<machine::CodeLabel> site {};
@@ -1068,10 +1107,8 @@ struct OutOfLinePath
     /// returns to; none where it checks them inline.
     std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
-    runtime::TrapCode code {};                       ///< TrapSubject: its trap.
     runtime::PollSite pollSite {};                   ///< PollSlow: the poll's site.
-    std::optional<machine::PhysicalRegister> reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
-    std::optional<machine::PhysicalRegister> countdown {}; ///< TrapSubject: the countdown it stores first.
+    std::optional<machine::PhysicalRegister> reg {}; ///< PollSlow: the countdown.
 };
 
 /// How much of a function's frame is built where code runs, which decides the frame description, and so the
@@ -1214,6 +1251,10 @@ class FunctionEmitter
 
     /// Emits the trap sites of @p phase and, unless @p pending omits it, its pending exit.
     void emitExits(FramePhase phase, PendingExit pending);
+
+    /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
+    /// row, where its order placed it.
+    void emitSection(OutOfLinePath const& path);
 
     /// The resume sequence, at unwoundExit() (P5b Decision D15).
     void resumeSequence();

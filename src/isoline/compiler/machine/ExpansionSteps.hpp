@@ -15,6 +15,14 @@
 // registers, a variadic operand tail, steps present only under expansion facts (ExpansionFact: `when`,
 // `unless`), and loops over a list (ExpansionIteration: ForEach, EndForEach), each body checked once, since
 // every iteration begins as the first.
+//
+// #541's E21 adds what a body places out of line and what it records: out-of-line sections (Defer, EndDefer),
+// emitted after the body where their DeferredOrder places them, entered at their local label and returning to
+// FunctionLabel::Resume; branches to the function's labels (FunctionLabel: a trap site, the pending and
+// unwound exits, a block, the trap exit); records made where the step stands (ExpansionRecord); runtime stub
+// calls after allocation (StubCall); and verbatim code rows (EmitCode, ExpansionCode). Memory operands
+// compose a base register with a displacement C++ computes: an execution-state field (StateAddress,
+// StateField) or a frame quantity (FrameAddress).
 
 #include <algorithm>
 #include <array>
@@ -40,6 +48,72 @@ enum class ExpansionStepKind : uint8_t
     /// with ExpansionSlot::Element that element. Emits nothing itself.
     ForEach,
     EndForEach, ///< Closes the open ForEach.
+    /// Opens an out-of-line section: the steps up to its EndDefer, emitted after the body where `order`
+    /// places them (DeferredOrder), each section in the order its Defer was emitted, entered at the local
+    /// label `label`, bound at its start. Emits nothing in line.
+    Defer,
+    EndDefer, ///< Closes the open Defer.
+    /// Makes the record `form` (ExpansionRecord) of the code here, its operands what that record reads; emits
+    /// nothing.
+    Record,
+    /// Calls the runtime stub `form` (a RuntimeStub) as the target's callStubNow() does: its exit frame where
+    /// the function records exits, the stub's entry, the call; its operands the stub's words.
+    StubCall,
+    EmitCode, ///< Emits the code row `form` (ExpansionCode) of the target's architecture, as it is.
+};
+
+/// Where an out-of-line section (ExpansionStepKind::Defer) is placed after the function's body: the order
+/// today's encoders place their out-of-line paths in.
+enum class DeferredOrder : uint8_t
+{
+    Body,       ///< With the body's paths, in body order: a subject trap, a slow path, a host call.
+    AfterExits, ///< After the body's exits, in a range of its own: a tail call's shuffle.
+    Last,       ///< Last, before the frame: the entry poll's slow path.
+};
+
+/// A label of the function a branch may name (ExpansionSlot::FunctionLabel), rather than one of its body's:
+/// the target says where it is, by the function's out-of-line paths and the module's labels.
+enum class FunctionLabel : uint8_t
+{
+    TrapSite,    ///< The shared trap site of the trap whose code is the pseudo's operand `index`.
+    PendingExit, ///< The pending exit every failed stub of the function branches to.
+    UnwoundExit, ///< The unwound exit a stub's status that may be Resume branches to.
+    Block,       ///< The label of the pseudo's successor `index`.
+    JumpTable,   ///< The pseudo's jump table.
+    TrapExit,    ///< The module's trap exit, which every trap site leaves through.
+    /// Where an out-of-line section returns to: just past the in-line steps of the body that deferred it.
+    Resume,
+};
+
+/// A record an ExpansionStepKind::Record step makes of the code where it stands.
+enum class ExpansionRecord : uint8_t
+{
+    ReturnAddress, ///< The return address of the call just emitted, the pseudo's instruction's.
+    FaultSite,     ///< A guard-page fault site of the next instruction.
+    Safepoint,     ///< A safepoint of the pseudo's instruction.
+    ExceptionSite, ///< An exception site: a landing pad of the pseudo's instruction.
+    /// An unwind step of the open frame: operand 0 its UnwindOperation, operand 1 the register it saves or
+    /// establishes, operand 2 its bytes.
+    UnwindStep,
+    FrameRecord, ///< Opens a frame description here: operand 0 its ReturnAddressSigning.
+};
+
+/// A code row an ExpansionStepKind::EmitCode step emits: whole instruction words its target's table carries
+/// encoded (machine::ShadowStackRow's), empty where the target's encoder renders the sequence instead.
+enum class ExpansionCode : uint8_t
+{
+    ShadowStackSave,   ///< The trampoline's read of the shadow-stack pointer (ShadowStackRow::saveCode).
+    ShadowStackUnwind, ///< The trap exit's pop back to it (ShadowStackRow::unwindCode).
+    ShadowStackPop,    ///< An exception's resume's pop (ShadowStackRow::popCode).
+};
+
+/// An execution-state field a memory operand's displacement names (ExpansionSlot::StateField, StateAddress):
+/// its offset is the runtime's layout's, the same on every target.
+enum class StateField : uint8_t
+{
+    StepsLeft,      ///< The step countdown (ExecutionStateField::StepsLeft).
+    Pending,        ///< The pending abrupt's first word: kind, code and subject presence (one 32-bit store).
+    PendingSubject, ///< The pending abrupt's subject bits (PendingAbruptField::SubjectBits).
 };
 
 /// A value an ExpansionStep's operand names.
@@ -64,10 +138,19 @@ enum class ExpansionSlot : uint8_t
     OperandList,
     Role,       ///< The register of the role `value` (ExpansionRole), its `index`th (a stub's argument k).
     FrameValue, ///< The frame quantity `value` (FrameQuantity), an immediate the target computes.
-    StateField, ///< The displacement of the execution-state or context field `value`, the target's own.
+    StateField, ///< The displacement of the execution-state field `value` (StateField).
     Physical,   ///< The physical register numbered `value` in the target's General register file.
     Element,    ///< The element of the enclosing ForEach's iteration (only inside one).
-    None,       ///< No value: an unused operand.
+    /// The function label `value` (FunctionLabel), its argument `index`: a branch's target, which the step's
+    /// `label` then does not name.
+    FunctionLabel,
+    /// The memory operand at the execution state's register (ExpansionRole::ExecutionState) and the
+    /// displacement of the field `value` (StateField).
+    StateAddress,
+    /// The memory operand at the register of role `index` (ExpansionRole) and the displacement of the frame
+    /// quantity `value` (FrameQuantity).
+    FrameAddress,
+    None, ///< No value: an unused operand.
 };
 
 /// A register a role names (ExpansionSlot::Role): the target says which it is, by its RegisterRoles, its
@@ -114,10 +197,15 @@ enum class ExpansionFact : uint8_t
     Charged,       ///< It charges the step countdown at its entry.
     CalleeCleanup, ///< Its convention pops its stack arguments in the callee.
     WindowsAbi,    ///< Its OS ABI is Windows x64's or Arm64's.
+    /// The pseudo names the step countdown's register as its last operand: its trap site stores it first.
+    CountdownOperand,
 };
 
+/// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastExpansionFact = ExpansionFact::CountdownOperand;
+
 /// How many ExpansionFacts there are.
-inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(ExpansionFact::WindowsAbi) + 1 };
+inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
 
 static_assert(ExpansionFactCount <= 64, "ExpansionFacts holds the facts in one 64-bit word");
 
@@ -253,6 +341,7 @@ struct ExpansionStep
     ExpansionFacts when {};   ///< The facts that must all hold for the step to be emitted.
     ExpansionFacts unless {}; ///< The facts none of which may hold for it to be emitted.
     ExpansionIteration iteration = ExpansionIteration::SavedRegisters; ///< ForEach's list.
+    DeferredOrder order = DeferredOrder::Body;                         ///< Defer's placement.
 
     /// @return Whether the step is emitted under @p facts: all its `when`, none of its `unless`.
     [[nodiscard]] constexpr bool holdsUnder(ExpansionFacts facts) const noexcept
@@ -279,7 +368,17 @@ enum class ExpansionWellFormedness : uint8_t
     /// A ForEach inside another, one never closed, an EndForEach without one, or either under facts.
     MalformedForEach,
     ElementOutsideForEach, ///< An ExpansionSlot::Element outside a ForEach's body.
+    /// A Defer inside another or inside a ForEach, one never closed, an EndDefer without one, either under
+    /// facts, an exclusive pair open at either, or more than MaxExpansionSections sections.
+    MalformedDefer,
+    /// A label named across a section's bounds: a branch to a label bound in another section or in the body
+    /// (but to the section's own entry, which its Defer binds), or a branch to a section's entry before its
+    /// Defer.
+    LabelCrossesSection,
 };
+
+/// The most out-of-line sections (Defer) one body has.
+inline constexpr auto MaxExpansionSections = std::size_t { 7 };
 
 namespace detail
 {
@@ -310,12 +409,20 @@ namespace detail
                 return ExpansionWellFormedness::UnpairedExclusive;
             if (_loopOpenedPair.has_value())
                 return ExpansionWellFormedness::MalformedForEach;
+            if (_section != 0)
+                return ExpansionWellFormedness::MalformedDefer;
             for (auto const label: std::views::iota(std::size_t { 0 }, MaxExpansionLabels))
             {
                 if (!_branched[label].has_value())
                     continue;
                 if (!_bound[label].has_value())
                     return ExpansionWellFormedness::LabelNeverBound;
+                // A section is emitted apart from the body: what it names of the body's labels is its own
+                // entry alone, and the body names none of its labels but that entry.
+                auto const entry = _entryOf[label] != 0 ? sectionBit(_entryOf[label]) : uint8_t { 0 };
+                auto const allowed = static_cast<uint8_t>(sectionBit(_boundIn[label]) | entry);
+                if ((_branchedFrom[label] & static_cast<uint8_t>(~allowed)) != 0U)
+                    return ExpansionWellFormedness::LabelCrossesSection;
                 if (!sameFacts(*_bound[label], *_branched[label]))
                     return ExpansionWellFormedness::LabelConditionsDiffer;
             }
@@ -330,14 +437,64 @@ namespace detail
             return first.when == second.when && first.unless == second.unless;
         }
 
-        /// @return What is wrong with @p step's loop or label.
+        /// @return The bit of section @p section (0 the body) in a label's set of sections.
+        [[nodiscard]] static constexpr uint8_t sectionBit(uint8_t section) noexcept
+        {
+            return static_cast<uint8_t>(1U << section);
+        }
+
+        /// @return Whether @p step names a function label (ExpansionSlot::FunctionLabel), which it branches
+        /// to
+        ///         instead of a local one.
+        [[nodiscard]] static constexpr bool namesFunctionLabel(ExpansionStep const& step) noexcept
+        {
+            return std::ranges::any_of(
+                std::span { step.operands }.first(std::min<std::size_t>(step.count, MaxExpansionOperands)),
+                [](ExpansionOperand const& operand) { return operand.slot == ExpansionSlot::FunctionLabel; });
+        }
+
+        /// @return What is wrong with @p step's out-of-line section: a Defer's or an EndDefer's.
+        [[nodiscard]] constexpr std::optional<ExpansionWellFormedness> sectionOf(
+            ExpansionStep const& step) noexcept
+        {
+            auto const isConditional = !step.when.empty() || !step.unless.empty();
+            if (isConditional || _loopOpenedPair.has_value() || _open.has_value())
+                return ExpansionWellFormedness::MalformedDefer;
+            if (step.kind == ExpansionStepKind::EndDefer)
+            {
+                if (_section == 0)
+                    return ExpansionWellFormedness::MalformedDefer;
+                _section = 0;
+                return std::nullopt;
+            }
+            if (_section != 0 || _sections >= MaxExpansionSections)
+                return ExpansionWellFormedness::MalformedDefer;
+            if (step.label >= MaxExpansionLabels)
+                return ExpansionWellFormedness::LabelOutOfRange;
+            if (_bound[step.label].has_value())
+                return ExpansionWellFormedness::LabelBoundTwice;
+            if (_branched[step.label].has_value())
+                return ExpansionWellFormedness::LabelCrossesSection;
+            _section = ++_sections;
+            _bound[step.label] = step;
+            _boundIn[step.label] = 0;
+            _entryOf[step.label] = _section;
+            return std::nullopt;
+        }
+
+        /// @return What is wrong with @p step's loop, section or label.
         [[nodiscard]] constexpr std::optional<ExpansionWellFormedness> structureOf(
             ExpansionStep const& step) noexcept
         {
             auto const isConditional = !step.when.empty() || !step.unless.empty();
             switch (step.kind)
             {
-                case ExpansionStepKind::Instruction: return std::nullopt;
+                case ExpansionStepKind::Instruction:
+                case ExpansionStepKind::Record:
+                case ExpansionStepKind::StubCall:
+                case ExpansionStepKind::EmitCode: return std::nullopt;
+                case ExpansionStepKind::Defer:
+                case ExpansionStepKind::EndDefer: return sectionOf(step);
                 case ExpansionStepKind::ForEach:
                     if (_loopOpenedPair.has_value() || isConditional)
                         return ExpansionWellFormedness::MalformedForEach;
@@ -350,8 +507,11 @@ namespace detail
                         return ExpansionWellFormedness::UnpairedExclusive;
                     _loopOpenedPair.reset();
                     return std::nullopt;
-                case ExpansionStepKind::Bind:
-                case ExpansionStepKind::BranchTo: return labelOf(step);
+                case ExpansionStepKind::BranchTo:
+                    if (namesFunctionLabel(step))
+                        return std::nullopt;
+                    return labelOf(step);
+                case ExpansionStepKind::Bind: return labelOf(step);
             }
             return std::nullopt;
         }
@@ -368,6 +528,8 @@ namespace detail
                 if (branched.has_value() && !sameFacts(*branched, step))
                     return ExpansionWellFormedness::LabelConditionsDiffer;
                 branched = step;
+                _branchedFrom[step.label] =
+                    static_cast<uint8_t>(_branchedFrom[step.label] | sectionBit(_section));
                 return std::nullopt;
             }
             if (_bound[step.label].has_value())
@@ -375,6 +537,7 @@ namespace detail
             if (_loopOpenedPair.has_value())
                 return ExpansionWellFormedness::LabelBoundInForEach;
             _bound[step.label] = step;
+            _boundIn[step.label] = _section;
             return std::nullopt;
         }
 
@@ -382,6 +545,9 @@ namespace detail
         [[nodiscard]] constexpr std::optional<ExpansionWellFormedness> accessOf(
             ExpansionStep const& step) noexcept
         {
+            // A stub call touches memory, whatever its step says.
+            if (step.kind == ExpansionStepKind::StubCall && _open.has_value())
+                return ExpansionWellFormedness::MemoryBetweenExclusivePair;
             switch (step.access)
             {
                 case ExpansionAccess::LoadExclusive:
@@ -410,6 +576,11 @@ namespace detail
         std::optional<bool> _loopOpenedPair {}; ///< In a ForEach: whether a pair was open at it.
         std::array<std::optional<ExpansionStep>, MaxExpansionLabels> _bound {};    ///< Each label's Bind.
         std::array<std::optional<ExpansionStep>, MaxExpansionLabels> _branched {}; ///< A BranchTo to it.
+        uint8_t _section = 0;  ///< The open section's number, from 1; 0 in the body.
+        uint8_t _sections = 0; ///< The sections opened so far.
+        std::array<uint8_t, MaxExpansionLabels> _boundIn {};      ///< Each label's section where bound.
+        std::array<uint8_t, MaxExpansionLabels> _entryOf {};      ///< The section a label enters; 0 for none.
+        std::array<uint8_t, MaxExpansionLabels> _branchedFrom {}; ///< The sections branching to it, by bit.
     };
 } // namespace detail
 
@@ -418,7 +589,9 @@ namespace detail
 /// facts; each label bound once, outside any loop, and bound where a branch names it, under the branch's
 /// facts; each ForEach closed, none inside another and neither end under facts, its body checked once (every
 /// iteration begins as the first: a pair open at its EndForEach that was not at its ForEach is unpaired); an
-/// element named only inside a loop.
+/// element named only inside a loop; each Defer closed, none inside another or a loop, neither end under
+/// facts nor inside an exclusive pair, a section naming of the body's labels only its own entry and the body
+/// none of a section's labels but its entry, named after its Defer.
 [[nodiscard]] constexpr ExpansionWellFormedness isWellFormedExpansion(
     std::span<ExpansionStep const> steps) noexcept
 {
@@ -440,7 +613,9 @@ struct ExpansionElement
 
 /// Walks a well-formed body (isWellFormedExpansion()) as a target's expandSteps() emits it: each step that
 /// holds under @p facts (ExpansionStep::holdsUnder()), in order, and each ForEach's body once per element of
-/// its list, @p countOf's count of them. ForEach and EndForEach themselves are not visited.
+/// its list, @p countOf's count of them. ForEach and EndForEach themselves are not visited. A Defer is
+/// visited itself, in line, and its section's steps are not: they are walked apart, where the section is
+/// placed (deferredSectionOf()).
 /// @param steps The body.
 /// @param facts The facts of the function, its target and its OS ABI.
 /// @param countOf How many elements an ExpansionIteration has: `std::size_t(ExpansionIteration)`.
@@ -459,6 +634,16 @@ constexpr void runExpansion(std::span<ExpansionStep const> steps,
         if (position < resume)
             continue;
         auto const& step = steps[position];
+        if (step.kind == ExpansionStepKind::Defer)
+        {
+            visit(step, std::optional<ExpansionElement> {});
+            auto const rest = steps.subspan(position + 1);
+            resume = position + 2
+                     + static_cast<std::size_t>(
+                         std::ranges::find(rest, ExpansionStepKind::EndDefer, &ExpansionStep::kind)
+                         - rest.begin());
+            continue;
+        }
         if (step.kind != ExpansionStepKind::ForEach)
         {
             if (step.holdsUnder(facts))
@@ -476,6 +661,43 @@ constexpr void runExpansion(std::span<ExpansionStep const> steps,
                     visit(inner,
                           std::optional { ExpansionElement { .iteration = step.iteration, .index = index } });
     }
+}
+
+/// @return The steps of the out-of-line section of @p steps (a well-formed body) whose Defer's label is
+///         @p entry: those between its Defer and its EndDefer; none where no Defer has that label.
+[[nodiscard]] constexpr std::span<ExpansionStep const> deferredSectionOf(std::span<ExpansionStep const> steps,
+                                                                         uint8_t entry) noexcept
+{
+    auto const defer = std::ranges::find_if(steps, [entry](ExpansionStep const& step) {
+        return step.kind == ExpansionStepKind::Defer && step.label == entry;
+    });
+    if (defer == steps.end())
+        return {};
+    auto const rest = steps.subspan(static_cast<std::size_t>(defer - steps.begin()) + 1);
+    return rest.first(static_cast<std::size_t>(
+        std::ranges::find(rest, ExpansionStepKind::EndDefer, &ExpansionStep::kind) - rest.begin()));
+}
+
+/// @return The function label @p step names (ExpansionSlot::FunctionLabel), its branch's target; none where
+/// it
+///         names none.
+[[nodiscard]] constexpr std::optional<ExpansionOperand> functionLabelOf(ExpansionStep const& step) noexcept
+{
+    for (auto const& operand:
+         std::span { step.operands }.first(std::min<std::size_t>(step.count, MaxExpansionOperands)))
+        if (operand.slot == ExpansionSlot::FunctionLabel)
+            return operand;
+    return std::nullopt;
+}
+
+/// @return Whether a step of @p steps names the function label @p label.
+[[nodiscard]] constexpr bool namesFunctionLabel(std::span<ExpansionStep const> steps,
+                                                FunctionLabel label) noexcept
+{
+    return std::ranges::any_of(steps, [label](ExpansionStep const& step) {
+        auto const named = functionLabelOf(step);
+        return named.has_value() && std::cmp_equal(named->value, std::to_underlying(label));
+    });
 }
 
 /// The spelling of a body's steps.
@@ -523,10 +745,10 @@ namespace expansion
         return { .slot = ExpansionSlot::FrameValue, .value = std::to_underlying(quantity) };
     }
 
-    /// The displacement of the target's execution-state or context field @p field.
-    constexpr ExpansionOperand stateField(int32_t field) noexcept
+    /// The displacement of the execution-state field @p field.
+    constexpr ExpansionOperand stateField(StateField field) noexcept
     {
-        return { .slot = ExpansionSlot::StateField, .value = field };
+        return { .slot = ExpansionSlot::StateField, .value = std::to_underlying(field) };
     }
 
     /// The physical General register numbered @p number.
@@ -539,6 +761,26 @@ namespace expansion
     constexpr ExpansionOperand element() noexcept
     {
         return { .slot = ExpansionSlot::Element };
+    }
+
+    /// The function label @p label, of argument @p index: a branch's target.
+    constexpr ExpansionOperand functionLabel(FunctionLabel label, uint8_t index = 0) noexcept
+    {
+        return { .slot = ExpansionSlot::FunctionLabel, .value = std::to_underlying(label), .index = index };
+    }
+
+    /// The memory operand at the execution state's register and the displacement of @p field.
+    constexpr ExpansionOperand stateAddress(StateField field) noexcept
+    {
+        return { .slot = ExpansionSlot::StateAddress, .value = std::to_underlying(field) };
+    }
+
+    /// The memory operand at the register of @p base and the displacement of @p quantity.
+    constexpr ExpansionOperand frameAddress(ExpansionRole base, FrameQuantity quantity) noexcept
+    {
+        return { .slot = ExpansionSlot::FrameAddress,
+                 .value = std::to_underlying(quantity),
+                 .index = std::to_underlying(base) };
     }
 
     /// The instruction @p form of @p operands, doing @p access to memory.
@@ -584,6 +826,52 @@ namespace expansion
     constexpr ExpansionStep endForEach() noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::EndForEach };
+    }
+
+    /// An out-of-line section placed in @p order, entered at the local label @p entry, up to the next
+    /// endDefer().
+    constexpr ExpansionStep defer(DeferredOrder order, uint8_t entry) noexcept
+    {
+        return ExpansionStep { .kind = ExpansionStepKind::Defer, .label = entry, .order = order };
+    }
+
+    /// The end of the open defer().
+    constexpr ExpansionStep endDefer() noexcept
+    {
+        return ExpansionStep { .kind = ExpansionStepKind::EndDefer };
+    }
+
+    /// The branch @p form of @p operands, a functionLabel() among them, to that function label.
+    constexpr ExpansionStep branchToFunction(uint16_t form,
+                                             std::initializer_list<ExpansionOperand> operands) noexcept
+    {
+        auto step = instruction(form, operands);
+        step.kind = ExpansionStepKind::BranchTo;
+        return step;
+    }
+
+    /// The record @p record of the code here, of @p operands.
+    constexpr ExpansionStep record(ExpansionRecord record,
+                                   std::initializer_list<ExpansionOperand> operands = {}) noexcept
+    {
+        auto step = instruction(std::to_underlying(record), operands);
+        step.kind = ExpansionStepKind::Record;
+        return step;
+    }
+
+    /// A call of the runtime stub numbered @p stub (a RuntimeStub), its words @p operands.
+    constexpr ExpansionStep stubCall(uint16_t stub,
+                                     std::initializer_list<ExpansionOperand> operands = {}) noexcept
+    {
+        auto step = instruction(stub, operands, ExpansionAccess::Memory);
+        step.kind = ExpansionStepKind::StubCall;
+        return step;
+    }
+
+    /// The code row @p code, emitted as it is.
+    constexpr ExpansionStep emitCode(ExpansionCode code) noexcept
+    {
+        return ExpansionStep { .kind = ExpansionStepKind::EmitCode, .form = std::to_underlying(code) };
     }
 
     /// @p step, emitted only where every fact of @p facts holds (and its own `when`).

@@ -187,9 +187,7 @@ arm64:ThrowExit
 arm64:Trap
 arm64:TrapIf
 arm64:TrapIfPending
-arm64:TrapIfSubject
 arm64:TrapIfZero
-arm64:TrapIfZeroSubject
 x86_64:Branch
 x86_64:CallDirect
 x86_64:CallDispatched
@@ -217,7 +215,6 @@ x86_64:ThrowExit
 x86_64:Trap
 x86_64:TrapIf
 x86_64:TrapIfPending
-x86_64:TrapIfSubject
 
 [routine]
 arm64:EntryAdapter

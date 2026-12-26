@@ -6,13 +6,25 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/machine/ExpansionInterpreter.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
+#include <isoline/compiler/machine/Frames.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Routines.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 
 namespace
 {
@@ -169,7 +181,10 @@ TEST_CASE("ExpansionSteps.forEachOverSavedRegistersIsCheckedOnce")
         forEach(ExpansionIteration::SavedRegisters),
         instruction(Body, { element(), frameValue(machine::FrameQuantity::SavesOffset) }),
         endForEach(),
-        instruction(After, { role(machine::ExpansionRole::FramePointer), physical(5), stateField(2) }),
+        instruction(After,
+                    { role(machine::ExpansionRole::FramePointer),
+                      physical(5),
+                      stateField(machine::StateField::Pending) }),
     });
     STATIC_CHECK(isWellFormedExpansion(Saves) == ExpansionWellFormedness::Ok);
     using Visited = std::vector<std::pair<uint16_t, int>>;
@@ -241,4 +256,485 @@ TEST_CASE("ExpansionSteps.sixteenLabels")
                                        operandList(6) });
     STATIC_CHECK(Six.count == 6);
     STATIC_CHECK(Six.operands[5].slot == ExpansionSlot::OperandList);
+}
+
+namespace
+{
+
+using machine::DeferredOrder;
+using machine::ExpansionRecord;
+using machine::FunctionLabel;
+using machine::MachineOperand;
+
+/// Labels of the recording sink: numbers, in the order made.
+using TestLabel = int;
+
+/// A sink that records what the interpreter asks of it, one line per call.
+class RecordingSink
+{
+  public:
+    explicit RecordingSink(machine::Architecture architecture): _architecture { architecture } {}
+
+    [[nodiscard]] TestLabel label() { return _labels++; }
+
+    void bind(TestLabel label) { _lines.push_back(std::format("bind {}", label)); }
+
+    void instruction(uint16_t form, std::span<MachineOperand const> operands)
+    {
+        _lines.push_back(std::format("instruction {} of {}", form, operands.size()));
+    }
+
+    void branch(uint16_t form,
+                std::span<MachineOperand const> /*operands*/,
+                TestLabel label,
+                machine::ExpansionReach reach)
+    {
+        _lines.push_back(std::format(
+            "branch {} to {}{}", form, label, reach == machine::ExpansionReach::Function ? " far" : ""));
+    }
+
+    void emitCode(std::span<std::byte const> code) { _code.insert(_code.end(), code.begin(), code.end()); }
+
+    [[nodiscard]] machine::Architecture architecture() const noexcept { return _architecture; }
+
+    void recordReturnAddress(uint32_t instruction)
+    {
+        _lines.push_back(std::format("return address of {}", instruction));
+    }
+
+    void recordFrame(isoline::compiler::ReturnAddressSigning signing)
+    {
+        _lines.push_back(std::format("frame {}", std::to_underlying(signing)));
+    }
+
+    void recordUnwind(isoline::compiler::UnwindOperation operation, uint8_t registerNumber, uint32_t size)
+    {
+        _lines.push_back(std::format("unwind {} {} {}", std::to_underlying(operation), registerNumber, size));
+    }
+
+    /// Records @p line, for the trait.
+    void note(std::string line) { _lines.push_back(std::move(line)); }
+
+    [[nodiscard]] std::vector<std::string> const& lines() const noexcept { return _lines; }
+    [[nodiscard]] std::vector<std::byte> const& code() const noexcept { return _code; }
+
+  private:
+    machine::Architecture _architecture;
+    TestLabel _labels = 100;
+    std::vector<std::string> _lines;
+    std::vector<std::byte> _code;
+};
+
+/// A trait of the members the tests' bodies read: sections kept, records and stub calls noted on the sink.
+class RecordingTrait
+{
+  public:
+    explicit RecordingTrait(RecordingSink& sink): _sink { &sink } {}
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) const noexcept
+    {
+        auto const number = role == machine::ExpansionRole::ExecutionState ? uint8_t { 15 } : uint8_t { 4 };
+        return machine::RegisterOperand { .name = machine::RegisterName::of(machine::PhysicalRegister {
+                                              .registerClass = machine::RegisterClass::General,
+                                              .number = number }) };
+    }
+
+    [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
+    {
+        return 8 * (int64_t { std::to_underlying(quantity) } + 1);
+    }
+
+    [[nodiscard]] TestLabel functionLabel(FunctionLabel label, uint8_t index) const noexcept
+    {
+        return 1000 + (10 * std::to_underlying(label)) + index;
+    }
+
+    void defer(machine::DeferredSection<TestLabel> const& section) const { _deferred->push_back(section); }
+
+    [[nodiscard]] uint32_t instruction() const noexcept { return 7; }
+
+    void record(ExpansionRecord record, std::span<MachineOperand const> operands) const
+    {
+        _sink->note(std::format("trait record {} of {}", std::to_underlying(record), operands.size()));
+    }
+
+    void stubCall(uint16_t stub, std::span<MachineOperand const> operands) const
+    {
+        _sink->note(std::format("stub call {} of {}", stub, operands.size()));
+    }
+
+    [[nodiscard]] std::vector<machine::DeferredSection<TestLabel>> const& deferred() const noexcept
+    {
+        return *_deferred;
+    }
+
+  private:
+    RecordingSink* _sink;
+    std::array<MachineOperand, 1> _operands { machine::Immediate { .value = 42 } };
+    std::shared_ptr<std::vector<machine::DeferredSection<TestLabel>>> _deferred =
+        std::make_shared<std::vector<machine::DeferredSection<TestLabel>>>();
+};
+
+constexpr auto Jump = uint16_t { 20 };
+
+} // namespace
+
+TEST_CASE("ExpansionSteps.deferredSectionsKeepTheirOrder")
+{
+    // Three sections, each of another order: in line, each Defer hands its section to the target, which
+    // places it where its order says, and its steps are not emitted; the body branches to their entries.
+    // Placed, each section starts at its entry, and one returns to the label past the body's in-line steps
+    // (Resume).
+    constexpr auto Steps = std::to_array({
+        instruction(First, {}),
+        defer(DeferredOrder::Last, 1),
+        instruction(Second, {}),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::Resume) }),
+        endDefer(),
+        defer(DeferredOrder::Body, 2),
+        instruction(Third, { slot(ExpansionSlot::Operand0) }),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::TrapExit) }),
+        endDefer(),
+        defer(DeferredOrder::AfterExits, 3),
+        bind(4),
+        instruction(Fourth, {}),
+        branchTo(BranchIfNonZero, { label() }, 4),
+        endDefer(),
+        branchTo(BranchIfNonZero, { label() }, 2),
+        branchTo(BranchIfNonZero, { label() }, 1),
+        branchTo(BranchIfNonZero, { label() }, 3),
+        instruction(After, {}),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+    STATIC_CHECK(machine::deferredSectionOf(Steps, 2).size() == 2);
+    STATIC_CHECK(machine::deferredSectionOf(Steps, 2).front().form == Third);
+    STATIC_CHECK(machine::deferredSectionOf(Steps, 5).empty());
+    STATIC_CHECK(std::to_underlying(DeferredOrder::Body) < std::to_underlying(DeferredOrder::AfterExits));
+    STATIC_CHECK(std::to_underlying(DeferredOrder::AfterExits) < std::to_underlying(DeferredOrder::Last));
+    auto sink = RecordingSink { machine::Architecture::X64 };
+    auto const trait = RecordingTrait { sink };
+    machine::interpretExpansion<TestLabel>(Steps, trait, sink);
+    using Lines = std::vector<std::string>;
+    // Labels 100 (section 1's entry), 101 (its Resume), 102 and 103 the other entries.
+    CHECK(sink.lines()
+          == Lines { "instruction 10 of 0",
+                     "branch 5 to 102 far",
+                     "branch 5 to 100 far",
+                     "branch 5 to 103 far",
+                     "instruction 15 of 0",
+                     "bind 101" });
+    auto const& deferred = trait.deferred();
+    REQUIRE(deferred.size() == 3);
+    CHECK(deferred[0].order == DeferredOrder::Last);
+    CHECK(deferred[0].entry == 1);
+    CHECK(deferred[0].label == 100);
+    CHECK(deferred[0].resume == std::optional { 101 });
+    CHECK(deferred[1].order == DeferredOrder::Body);
+    CHECK_FALSE(deferred[1].resume.has_value());
+    CHECK(deferred[2].order == DeferredOrder::AfterExits);
+    // Placed by order, each in the order its Defer was emitted within its own: Body, AfterExits, Last.
+    auto placed = RecordingSink { machine::Architecture::X64 };
+    auto const placedTrait = RecordingTrait { placed };
+    for (auto const order: { DeferredOrder::Body, DeferredOrder::AfterExits, DeferredOrder::Last })
+        for (auto const& section: deferred)
+            if (section.order == order)
+                machine::interpretExpansion<TestLabel>(machine::deferredSectionOf(Steps, section.entry),
+                                                       placedTrait,
+                                                       placed,
+                                                       std::optional { section });
+    CHECK(placed.lines()
+          == Lines { "bind 102",
+                     "instruction 12 of 1",
+                     "branch 20 to 1050 far",
+                     "bind 103",
+                     "bind 100",
+                     "instruction 13 of 0",
+                     "branch 5 to 100",
+                     "bind 100",
+                     "instruction 11 of 0",
+                     "branch 20 to 101 far" });
+    CHECK(placedTrait.deferred().empty());
+}
+
+TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
+{
+    // A section is closed, alone, unconditional, outside loops and exclusive pairs, and names of the body's
+    // labels only its own entry, after its Defer; the body names none of its labels but that entry.
+    constexpr auto Nested = std::to_array(
+        { defer(DeferredOrder::Body, 0), defer(DeferredOrder::Body, 1), endDefer(), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(Nested) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto Unclosed = std::to_array({ defer(DeferredOrder::Body, 0) });
+    STATIC_CHECK(isWellFormedExpansion(Unclosed) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto Stray = std::to_array({ endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(Stray) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto Conditional = std::to_array(
+        { when(ExpansionFacts { ExpansionFact::HasFrame }, defer(DeferredOrder::Body, 0)), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(Conditional) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto InLoop = std::to_array({ forEach(ExpansionIteration::SavedRegisters),
+                                            defer(DeferredOrder::Body, 0),
+                                            endDefer(),
+                                            endForEach() });
+    STATIC_CHECK(isWellFormedExpansion(InLoop) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto LoopInSection = std::to_array({ defer(DeferredOrder::Body, 0),
+                                                   forEach(ExpansionIteration::KeptRegisters),
+                                                   instruction(Body, { element() }),
+                                                   endForEach(),
+                                                   endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(LoopInSection) == ExpansionWellFormedness::Ok);
+    constexpr auto InPair = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        defer(DeferredOrder::Body, 0),
+        endDefer(),
+        instruction(StoreExclusive, { slot(ExpansionSlot::Scratch1) }, ExpansionAccess::StoreExclusive),
+    });
+    STATIC_CHECK(isWellFormedExpansion(InPair) == ExpansionWellFormedness::MalformedDefer);
+    constexpr auto IntoSection = std::to_array(
+        { defer(DeferredOrder::Body, 0), bind(1), endDefer(), branchTo(BranchIfNonZero, { label() }, 1) });
+    STATIC_CHECK(isWellFormedExpansion(IntoSection) == ExpansionWellFormedness::LabelCrossesSection);
+    constexpr auto OutOfSection = std::to_array(
+        { bind(1), defer(DeferredOrder::Body, 0), branchTo(BranchIfNonZero, { label() }, 1), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(OutOfSection) == ExpansionWellFormedness::LabelCrossesSection);
+    constexpr auto BeforeItsDefer = std::to_array(
+        { branchTo(BranchIfNonZero, { label() }, 0), defer(DeferredOrder::Body, 0), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(BeforeItsDefer) == ExpansionWellFormedness::LabelCrossesSection);
+    constexpr auto TooMany = [] {
+        auto steps = std::array<machine::ExpansionStep, 2 * (machine::MaxExpansionSections + 1)> {};
+        for (auto const which: std::views::iota(std::size_t { 0 }, machine::MaxExpansionSections + 1))
+        {
+            steps[2 * which] = defer(DeferredOrder::Body, static_cast<uint8_t>(which));
+            steps[(2 * which) + 1] = endDefer();
+        }
+        return steps;
+    }();
+    STATIC_CHECK(isWellFormedExpansion(TooMany) == ExpansionWellFormedness::MalformedDefer);
+    STATIC_CHECK(isWellFormedExpansion(std::span { TooMany }.first(2 * machine::MaxExpansionSections))
+                 == ExpansionWellFormedness::Ok);
+}
+
+TEST_CASE("ExpansionSteps.recordsAreMadeWhereTheStepIs")
+{
+    // A record is made between the instructions its step stands between: a return address of the trait's
+    // instruction, a frame and an unwind step by the sink, the others by the trait; a stub call likewise.
+    constexpr auto Steps = std::to_array({
+        instruction(First, {}),
+        record(ExpansionRecord::ReturnAddress),
+        instruction(Second, {}),
+        record(ExpansionRecord::FrameRecord, { imm(1) }),
+        record(ExpansionRecord::UnwindStep,
+               { imm(2), physical(5), frameValue(machine::FrameQuantity::PushedBytes) }),
+        record(ExpansionRecord::FaultSite, { imm(3) }),
+        stubCall(9, { slot(ExpansionSlot::Operand0) }),
+        instruction(Third, {}),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+    auto sink = RecordingSink { machine::Architecture::X64 };
+    auto const trait = RecordingTrait { sink };
+    // The physical register's number is the trait's: this one has none, so the record reads the immediate.
+    constexpr auto WithoutPhysical = std::to_array({
+        instruction(First, {}),
+        record(ExpansionRecord::ReturnAddress),
+        instruction(Second, {}),
+        record(ExpansionRecord::FrameRecord, { imm(1) }),
+        record(ExpansionRecord::UnwindStep,
+               { imm(2), imm(5), frameValue(machine::FrameQuantity::PushedBytes) }),
+        record(ExpansionRecord::FaultSite, { imm(3) }),
+        stubCall(9, { slot(ExpansionSlot::Operand0) }),
+        instruction(Third, {}),
+    });
+    machine::interpretExpansion<TestLabel>(WithoutPhysical, trait, sink);
+    using Lines = std::vector<std::string>;
+    CHECK(sink.lines()
+          == Lines { "instruction 10 of 0",
+                     "return address of 7",
+                     "instruction 11 of 0",
+                     "frame 1",
+                     "unwind 2 5 40",
+                     "trait record 1 of 1",
+                     "stub call 9 of 1",
+                     "instruction 12 of 0" });
+    // A stub call touches memory: none stands inside an exclusive pair.
+    constexpr auto CallInPair = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        stubCall(9),
+        instruction(StoreExclusive, { slot(ExpansionSlot::Scratch1) }, ExpansionAccess::StoreExclusive),
+    });
+    STATIC_CHECK(isWellFormedExpansion(CallInPair) == ExpansionWellFormedness::MemoryBetweenExclusivePair);
+}
+
+TEST_CASE("ExpansionSteps.emitCodeIsTheTableRow")
+{
+    // A code row is its architecture's ShadowStackTable sequence, as it is: arm64's words, nothing where
+    // x86-64's encoder renders it.
+    for (auto const architecture: { machine::Architecture::X64, machine::Architecture::Arm64 })
+    {
+        auto const& row = machine::shadowStackRow(architecture);
+        CHECK(machine::expansionCodeOf(architecture, machine::ExpansionCode::ShadowStackSave).data()
+              == row.saveCode.data());
+        CHECK(machine::expansionCodeOf(architecture, machine::ExpansionCode::ShadowStackUnwind).size()
+              == row.unwindCode.size());
+        CHECK(machine::expansionCodeOf(architecture, machine::ExpansionCode::ShadowStackPop).size()
+              == row.popCode.size());
+        constexpr auto Steps = std::to_array({
+            emitCode(machine::ExpansionCode::ShadowStackSave),
+            emitCode(machine::ExpansionCode::ShadowStackPop),
+        });
+        STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+        auto sink = RecordingSink { architecture };
+        auto const trait = RecordingTrait { sink };
+        machine::interpretExpansion<TestLabel>(Steps, trait, sink);
+        auto expected = std::vector<std::byte> { row.saveCode.begin(), row.saveCode.end() };
+        expected.insert(expected.end(), row.popCode.begin(), row.popCode.end());
+        CHECK(sink.code() == expected);
+        CHECK(sink.lines().empty());
+    }
+    CHECK(
+        machine::expansionCodeOf(machine::Architecture::Arm64, machine::ExpansionCode::ShadowStackSave).size()
+        == machine::ArmGcsSaveCode.size());
+    CHECK(machine::expansionCodeOf(machine::Architecture::X64, machine::ExpansionCode::ShadowStackSave)
+              .empty());
+}
+
+TEST_CASE("ExpansionSteps.addressesComposeStateFieldsAndFrameValues")
+{
+    // A state address is the execution state's register and the runtime layout's displacement of its field; a
+    // frame address a role's register and a frame quantity the target computes.
+    auto sink = RecordingSink { machine::Architecture::X64 };
+    auto const trait = RecordingTrait { sink };
+    auto const state =
+        machine::expansionOperandOf(stateAddress(machine::StateField::PendingSubject), trait, std::nullopt);
+    auto const* stateMemory = std::get_if<machine::MemoryOperand>(&state);
+    REQUIRE(stateMemory != nullptr);
+    CHECK(stateMemory->base.number == 15);
+    CHECK(stateMemory->displacement
+          == static_cast<int64_t>(
+              isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
+              + isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::SubjectBits).offset));
+    STATIC_CHECK(machine::stateFieldDisplacement(machine::StateField::StepsLeft)
+                 == static_cast<int64_t>(
+                     isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StepsLeft).offset));
+    auto const frame = machine::expansionOperandOf(
+        frameAddress(machine::ExpansionRole::StackPointer, machine::FrameQuantity::SavesOffset),
+        trait,
+        std::nullopt);
+    auto const* frameMemory = std::get_if<machine::MemoryOperand>(&frame);
+    REQUIRE(frameMemory != nullptr);
+    CHECK(frameMemory->base.number == 4);
+    CHECK(frameMemory->displacement == 16);
+    // The pending word of a subject trap: its kind, code and presence, one byte each.
+    constexpr auto Word = machine::pendingTrapWord(isoline::runtime::TrapCode::UndefinedElement,
+                                                   isoline::compiler::SubjectPresence::Present);
+    STATIC_CHECK(
+        ((Word >> (8 * isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::Code).offset))
+         & 0xFFU)
+        == std::to_underlying(isoline::runtime::TrapCode::UndefinedElement));
+}
+
+namespace
+{
+
+/// A frame sequence of a save per callee-saved register.
+constexpr auto SampleSaves = std::to_array({
+    forEach(ExpansionIteration::SavedRegisters),
+    instruction(Body,
+                { element(),
+                  frameAddress(machine::ExpansionRole::FramePointer, machine::FrameQuantity::SavesOffset) },
+                ExpansionAccess::Memory),
+    endForEach(),
+});
+
+/// A sequence that defers a section: no frame or hardening sequence's shape for hardening, a prologue's for
+/// frames.
+constexpr auto SampleDeferring =
+    std::to_array({ defer(DeferredOrder::Last, 0), instruction(First, {}), endDefer() });
+
+/// A malformed sequence: a branch to a label never bound.
+constexpr auto SampleMalformed = std::to_array({ branchTo(BranchIfNonZero, { label() }, 3) });
+
+/// Sites and kinds of no target.
+enum class SampleSite : uint8_t
+{
+    Entry,
+    Return,
+};
+enum class SampleRoutine : uint8_t
+{
+    Trampoline,
+    Adapter,
+};
+
+/// A frame table of @p prologue for every OS ABI, in order.
+constexpr auto frameTableOf(std::span<machine::ExpansionStep const> prologue)
+{
+    using machine::OperatingSystemAbi;
+    return std::to_array<machine::FrameRow>({
+        { .abi = OperatingSystemAbi::SystemV,
+          .prologue = prologue,
+          .bodyEntry = {},
+          .epilogue = SampleSaves,
+          .tailLeave = {} },
+        { .abi = OperatingSystemAbi::Windows,
+          .prologue = prologue,
+          .bodyEntry = {},
+          .epilogue = SampleSaves,
+          .tailLeave = {} },
+        { .abi = OperatingSystemAbi::Apple,
+          .prologue = prologue,
+          .bodyEntry = {},
+          .epilogue = SampleSaves,
+          .tailLeave = {} },
+    });
+}
+
+} // namespace
+
+TEST_CASE("ExpansionSteps.frameAndRoutineRowsAreChecked")
+{
+    // A target's frame rows: one per OS ABI at its index, each sequence well formed, a prologue's sections
+    // allowed (the entry poll's slow path is Last).
+    constexpr auto Frames = frameTableOf(SampleDeferring);
+    STATIC_CHECK(machine::isWellFormedFrameTable(Frames));
+    STATIC_CHECK_FALSE(machine::isWellFormedFrameTable(std::span { Frames }.first(2)));
+    constexpr auto Malformed = frameTableOf(SampleMalformed);
+    STATIC_CHECK_FALSE(machine::isWellFormedFrameTable(Malformed));
+    constexpr auto Swapped = [] {
+        auto rows = frameTableOf(SampleSaves);
+        std::swap(rows[0].abi, rows[1].abi);
+        return rows;
+    }();
+    STATIC_CHECK_FALSE(machine::isWellFormedFrameTable(Swapped));
+    // Hardening rows: in line, under a fact, well formed.
+    using Hardening = machine::HardeningRow<SampleSite>;
+    constexpr auto Hardened = std::to_array<Hardening>({
+        { .site = SampleSite::Entry,
+          .when = ExpansionFacts { ExpansionFact::IntelCet },
+          .steps = SampleSaves },
+        { .site = SampleSite::Return,
+          .when = ExpansionFacts { ExpansionFact::ArmPac },
+          .steps = SampleSaves },
+    });
+    STATIC_CHECK(machine::isWellFormedHardeningTable<SampleSite>(Hardened));
+    constexpr auto Unconditional = std::to_array<Hardening>(
+        { { .site = SampleSite::Entry, .when = ExpansionFacts {}, .steps = SampleSaves } });
+    STATIC_CHECK_FALSE(machine::isWellFormedHardeningTable<SampleSite>(Unconditional));
+    constexpr auto OutOfLine = std::to_array<Hardening>({ { .site = SampleSite::Entry,
+                                                            .when = ExpansionFacts { ExpansionFact::ArmBti },
+                                                            .steps = SampleDeferring } });
+    STATIC_CHECK_FALSE(machine::isWellFormedHardeningTable<SampleSite>(OutOfLine));
+    // Routine rows: each kind once, each body well formed.
+    using Routine = machine::RoutineRow<SampleRoutine>;
+    constexpr auto Routines = std::to_array<Routine>({
+        { .kind = SampleRoutine::Trampoline, .steps = SampleDeferring },
+        { .kind = SampleRoutine::Adapter, .steps = SampleSaves },
+    });
+    STATIC_CHECK(machine::isWellFormedRoutineTable<SampleRoutine>(Routines));
+    constexpr auto Twice = std::to_array<Routine>({
+        { .kind = SampleRoutine::Adapter, .steps = SampleSaves },
+        { .kind = SampleRoutine::Adapter, .steps = SampleSaves },
+    });
+    STATIC_CHECK_FALSE(machine::isWellFormedRoutineTable<SampleRoutine>(Twice));
+    constexpr auto Broken =
+        std::to_array<Routine>({ { .kind = SampleRoutine::Adapter, .steps = SampleMalformed } });
+    STATIC_CHECK_FALSE(machine::isWellFormedRoutineTable<SampleRoutine>(Broken));
 }

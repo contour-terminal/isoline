@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/arm64/ExpansionRows.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -24,6 +25,7 @@
 #include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/machine/ShadowStack.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/TypedHostFunction.hpp>
@@ -1280,38 +1282,119 @@ void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const&
     branch(assembler, Mnemonic::B, { label() }, path.resume);
 }
 
+/// What a subject trap's slots are (TrapIfSubject's and TrapIfZeroSubject's rows,
+/// machine/ExpansionInterpreter.hpp's trait): its operands (condition or tested register, code, subject and,
+/// where it stores one, countdown), the execution state's register and x16, its pending word's halves, the
+/// module's trap exit, and its site deferred with the body's paths.
+class FunctionLowering::TrapSubjectTrait
+{
+  public:
+    /// The trait of instruction @p instruction, of @p operands, lowered by @p lowering.
+    TrapSubjectTrait(FunctionLowering& lowering,
+                     uint32_t instruction,
+                     std::span<MachineOperand const> operands) noexcept:
+        _lowering { &lowering }, _instruction { instruction }, _operands { operands }
+    {
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    /// @return CountdownOperand where the pseudo names the step countdown, its fourth operand.
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+    {
+        return _operands.size() > 3 ? machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand }
+                                    : machine::ExpansionFacts {};
+    }
+
+    /// @return The Mnemonic of @p form: the rows name no table form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+        return static_cast<Mnemonic>(form);
+    }
+
+    /// @return The execution state's register, or x16, the pending word's (Scratch 0).
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::ExecutionState
+                             || (role == machine::ExpansionRole::Scratch && index == 0));
+        return reg(role == machine::ExpansionRole::ExecutionState ? ExecutionStateRegister : Scratch);
+    }
+
+    /// @return A halfword of the pending word of the trap's code, its subject present.
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        auto const word = machine::pendingTrapWord(static_cast<TrapCode>(immediateOf(_operands[1])),
+                                                   SubjectPresence::Present);
+        switch (static_cast<TrapSiteImmediate>(which))
+        {
+            case TrapSiteImmediate::PendingWordLow: return word & 0xFFFFU;
+            case TrapSiteImmediate::PendingWordHigh: return word >> 16U;
+        }
+        ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+        return 0;
+    }
+
+    /// @return The module's trap exit, the one function label the rows name.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
+    {
+        ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapExit);
+        return localOf(_lowering->_labels->trapExit);
+    }
+
+    /// Defers the site @p section, with the body's paths.
+    void defer(machine::DeferredSection<LocalLabel> const& section) const
+    {
+        _lowering->_deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::Section,
+                                                       .section = section.entry,
+                                                       .order = section.order,
+                                                       .label = section.label,
+                                                       .resume = section.resume.value_or(LocalLabel {}),
+                                                       .instruction = _instruction });
+    }
+
+  private:
+    FunctionLowering* _lowering;
+    uint32_t _instruction;
+    std::span<MachineOperand const> _operands;
+};
+
+void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& path)
+{
+    auto const pseudo = pseudoOf(_function->instruction(path.instruction).opcode);
+    Require(pseudo.has_value() && hasExpansionRow(*pseudo));
+    auto const steps = expansionRowOf(*pseudo).used();
+    auto const resume = machine::namesFunctionLabel(machine::deferredSectionOf(steps, path.section),
+                                                    machine::FunctionLabel::Resume)
+                            ? std::optional { path.resume }
+                            : std::nullopt;
+    auto const section = machine::DeferredSection<LocalLabel> {
+        .order = path.order, .entry = path.section, .label = path.label, .resume = resume
+    };
+    // every pseudo whose row defers a section has its trait here
+    Require(*pseudo == Pseudo::TrapIfSubject || *pseudo == Pseudo::TrapIfZeroSubject);
+    expandSection(assembler,
+                  steps,
+                  section,
+                  TrapSubjectTrait { *this, path.instruction, _function->operands(path.instruction) });
+}
+
 void FunctionLowering::trapSite(IAssembler& assembler,
                                 TrapCode code,
-                                std::optional<PhysicalRegister> subject,
                                 std::optional<PhysicalRegister> countdown)
 {
-    // kind, code and subject presence are one byte each within PendingAbrupt's first word: one store of w16.
-    // The step countdown is stored first when the site names it (the selection's TrapCountdown); otherwise
-    // the state holds it already: the IR stored it before the site, or a prologue's trap comes before the
-    // function changed it.
+    // kind, code and subject presence (absent: a subject trap's site is its row's section) are one byte each
+    // within PendingAbrupt's first word: one store of w16. The step countdown is stored first when the site
+    // names it (the selection's TrapCountdown); otherwise the state holds it already: the IR stored it before
+    // the site, or a prologue's trap comes before the function changed it.
     if (countdown)
         emit(assembler, Mnemonic::StrX, { operandOf(*countdown), stateAt(ExecutionStateField::StepsLeft) });
-    constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
-    constexpr auto CodeAt = layoutOf(PendingAbruptField::Code).offset;
-    constexpr auto SubjectAt = layoutOf(PendingAbruptField::Subject).offset;
-    static_assert(KindAt < 4 && CodeAt < 4 && SubjectAt < 4 && layoutOf(PendingAbruptField::Kind).size == 1
-                      && layoutOf(PendingAbruptField::Code).size == 1
-                      && layoutOf(PendingAbruptField::Subject).size == 1,
-                  "a trap site writes kind, code and subject in one 32-bit store");
-    auto const presence = subject ? SubjectPresence::Present : SubjectPresence::Absent;
-    auto const word = (uint64_t { std::to_underlying(PendingKind::Trap) } << (8 * KindAt))
-                      | (uint64_t { std::to_underlying(code) } << (8 * CodeAt))
-                      | (uint64_t { std::to_underlying(presence) } << (8 * SubjectAt));
-    expandConstant(assembler, Scratch, word, OperandWidth::W32, *_memory);
+    expandConstant(assembler,
+                   Scratch,
+                   machine::pendingTrapWord(code, SubjectPresence::Absent),
+                   OperandWidth::W32,
+                   *_memory);
     emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::Pending) });
-    if (subject)
-    {
-        emit(assembler,
-             Mnemonic::StrX,
-             { operandOf(*subject),
-               stateAt(ExecutionStateField::Pending,
-                       static_cast<int64_t>(layoutOf(PendingAbruptField::SubjectBits).offset)) });
-    }
     branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
 }
 
@@ -2314,27 +2397,10 @@ void FunctionLowering::expand(IAssembler& assembler,
                               static_cast<TrapCode>(immediateOf(operands[1])),
                               trapCountdownOf(operands, 2)));
             return;
-        case Pseudo::TrapIfSubject: {
-            auto const site = assembler.label();
-            _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
-                                                .label = site,
-                                                .instruction = instruction,
-                                                .code = static_cast<TrapCode>(immediateOf(operands[1])),
-                                                .reg = physicalOf(operands[2]),
-                                                .countdown = trapCountdownOf(operands, 3) });
-            branch(assembler, Mnemonic::BCond, { operands[0], label() }, site);
-        }
-            return;
-        case Pseudo::TrapIfZeroSubject: {
-            auto const site = assembler.label();
-            _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
-                                                .label = site,
-                                                .instruction = instruction,
-                                                .code = static_cast<TrapCode>(immediateOf(operands[1])),
-                                                .reg = physicalOf(operands[2]),
-                                                .countdown = trapCountdownOf(operands, 3) });
-            branch(assembler, Mnemonic::CbzX, { operands[0], label() }, site);
-        }
+        case Pseudo::TrapIfSubject:
+        case Pseudo::TrapIfZeroSubject:
+            expandSteps(
+                assembler, expansionRowOf(pseudo).used(), TrapSubjectTrait { *this, instruction, operands });
             return;
         case Pseudo::TrapIfPending:
             // The status is a uint32_t: its whole W register, never a narrower view.
@@ -2415,9 +2481,9 @@ void FunctionLowering::finish(IAssembler& assembler)
         auto const path = _deferred[index];
         switch (path.kind)
         {
-            case OutOfLinePath::Kind::TrapSubject:
-                assembler.bind(path.label);
-                trapSite(assembler, path.code, path.reg, path.countdown);
+            case OutOfLinePath::Kind::Section:
+                if (path.order == machine::DeferredOrder::Body)
+                    emitSection(assembler, path);
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
             case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
@@ -2430,7 +2496,7 @@ void FunctionLowering::finish(IAssembler& assembler)
     {
         auto const site = _trapSites[index];
         assembler.bind(site.label);
-        trapSite(assembler, site.code, std::nullopt, site.countdown);
+        trapSite(assembler, site.code, site.countdown);
     }
     if (_unwoundExit)
         resumeSequence(assembler); // which names the pending exit, emitted after it
@@ -2442,6 +2508,10 @@ void FunctionLowering::finish(IAssembler& assembler)
         assembler.bind(*_pendingExit);
         branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
     }
+    for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
+        if (_deferred[index].kind == OutOfLinePath::Kind::Section
+            && _deferred[index].order == machine::DeferredOrder::AfterExits)
+            emitSection(assembler, _deferred[index]);
     if (entryPoll != _deferred.end())
     {
         // The FunctionEntry poll's slow path runs before the function's frame is built, under a frame record
@@ -2453,6 +2523,10 @@ void FunctionLowering::finish(IAssembler& assembler)
         assembler.recordFrame(ReturnAddressSigning::None);
         entrySlowPath(assembler, *entryPoll);
     }
+    for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
+        if (_deferred[index].kind == OutOfLinePath::Kind::Section
+            && _deferred[index].order == machine::DeferredOrder::Last)
+            emitSection(assembler, _deferred[index]);
     tailEntry(assembler);
 }
 

@@ -9,6 +9,7 @@
 #include <format>
 #include <iostream>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -17,11 +18,15 @@
 #include <vector>
 
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/testing/OldModuleBytes.hpp>
 #include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/runtime/Trap.hpp>
 
 namespace
 {
@@ -111,6 +116,109 @@ struct LoopAssignment
     return texts;
 }
 
+/// A module whose functions trap naming their subject (Pseudo::TrapIfSubject): call_indirect past its table's
+/// end (UndefinedElement) and through a null slot (UninitializedElement), of an i32 index and of an i64 one,
+/// and in a loop after its poll, where a trap site may store the step countdown.
+constexpr auto TrapSiteModule = std::string_view { R"((module
+  (type $f (func (param i32) (result i32)))
+  (table $t 4 funcref)
+  (table $u i64 4 funcref)
+  (func $id (param i32) (result i32) (local.get 0))
+  (elem (table $t) (i32.const 0) func $id)
+  (func (param i32) (result i32) (call_indirect $t (type $f) (local.get 0) (local.get 0)))
+  (func (param i64) (result i32) (call_indirect $u (type $f) (i32.const 1) (local.get 0)))
+  (func (param i32 i32) (result i32) (local $s i32)
+    (loop $again
+      (local.set $s (i32.add (local.get $s) (call_indirect $t (type $f) (local.get 1) (local.get 0))))
+      (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (local.get $s))
+))" };
+
+/// One trap site expanded alone: its condition, code, subject and, where it stores one, countdown.
+struct TrapSubjectCase
+{
+    std::string_view name;           ///< How the record names it.
+    x64::ConditionCode condition;    ///< Its jcc's condition.
+    isoline::runtime::TrapCode code; ///< Its trap.
+    Gpr subject;                     ///< The subject's register.
+    std::optional<Gpr> countdown;    ///< The countdown's register, where the site stores it first.
+};
+
+/// The bytes of each TrapIfSubject expanded alone through a FunctionEmitter, its site after the body
+/// (finish()), the trap exit bound past them: its name and its bytes.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> trapSubjectUnitTexts()
+{
+    using isoline::runtime::TrapCode;
+    auto const cases = std::to_array<TrapSubjectCase>({
+        { .name = "ae UndefinedElement rcx",
+          .condition = x64::ConditionCode::AboveOrEqual,
+          .code = TrapCode::UndefinedElement,
+          .subject = Gpr::Rcx,
+          .countdown = std::nullopt },
+        { .name = "e UninitializedElement r9",
+          .condition = x64::ConditionCode::Equal,
+          .code = TrapCode::UninitializedElement,
+          .subject = Gpr::R9,
+          .countdown = std::nullopt },
+        { .name = "ae UndefinedElement rdx countdown rbx",
+          .condition = x64::ConditionCode::AboveOrEqual,
+          .code = TrapCode::UndefinedElement,
+          .subject = Gpr::Rdx,
+          .countdown = Gpr::Rbx },
+        { .name = "e UninitializedElement r11 countdown r13",
+          .condition = x64::ConditionCode::Equal,
+          .code = TrapCode::UninitializedElement,
+          .subject = Gpr::R11,
+          .countdown = Gpr::R13 },
+    });
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    for (auto const& trapCase: cases)
+    {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = machine::MachineFunction { memory };
+        auto const block = function.createBlock(machine::Hotness::Normal);
+        auto operands = std::vector<MachineOperand> {
+            machine::Immediate { .value = std::to_underlying(trapCase.condition) },
+            machine::Immediate { .value = std::to_underlying(trapCase.code) },
+            allocated(trapCase.subject, OperandRole::Use),
+        };
+        if (trapCase.countdown)
+            operands.push_back(allocated(*trapCase.countdown, OperandRole::Use));
+        auto const instruction = function.append(block, x64::opcodeOf(x64::Pseudo::TrapIfSubject), operands);
+        auto buffer = machine::CodeBuffer { memory };
+        auto const blockLabels = std::vector<machine::CodeLabel> { buffer.createLabel() };
+        auto const functions = std::vector<machine::CodeLabel> {};
+        auto const labels =
+            machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+        auto assembler = x64::Assembler { buffer, blockLabels, nullptr };
+        auto const frame = machine::FrameLayout { .totalBytes = 16 };
+        auto const conventions = x64::CallConventions { .internal = x64::WasmInternalConvention,
+                                                        .host = x64::SystemVConvention,
+                                                        .floats = x64::AllocatableFloat };
+        auto emitter = x64::FunctionEmitter { assembler, function, frame, conventions, labels, memory };
+        emitter.expand(instruction, std::nullopt, x64::ConditionFlags::Unknown);
+        auto const cancellation = isoline::compiler::CompileCancellation {};
+        auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+        auto poll = isoline::compiler::CancellationPoll { interruption };
+        REQUIRE(emitter.finish(poll).has_value());
+        buffer.bind(labels.trapExit);
+        REQUIRE_FALSE(assembler.failure().has_value());
+        REQUIRE(buffer.resolve().has_value());
+        texts.emplace_back(std::format("unit {}", trapCase.name), hexOf(buffer.bytes()));
+    }
+    return texts;
+}
+
+/// Every trap site the record covers: each expanded alone, then each function of TrapSiteModule under each OS
+/// ABI and execution mode.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> trapSubjectTexts()
+{
+    auto texts = trapSubjectUnitTexts();
+    for (auto& text: isoline::compiler::testing::functionTextsOf(TrapSiteModule, machine::Architecture::X64))
+        texts.push_back(std::move(text));
+    return texts;
+}
+
 } // namespace
 
 TEST_CASE("X86_64Expansion.captureOldAtomicLoopBytes", "[.capture]")
@@ -128,6 +236,35 @@ TEST_CASE("X86_64Expansion.atomicLoopBodyEmitsTheOldBytes")
 #include "testing/OldAtomicLoopBytes.inc"
     });
     auto const texts = atomicLoopTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("X86_64Expansion.captureOldTrapSiteBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: trapSubjectTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Expansion.trapSubjectEmitsTheOldBytes")
+{
+    // The subject trap is its row of ExpansionRows.def, well formed, its site an out-of-line section with the
+    // body's paths, and emits what FunctionEmitter::expand() and trapSite() emitted: alone, with and without
+    // a countdown to store, and within whole functions under every OS ABI and execution mode.
+    STATIC_CHECK(x64::hasExpansionRow(x64::Pseudo::TrapIfSubject));
+    STATIC_CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(x64::Pseudo::TrapIfSubject).used())
+                 == machine::ExpansionWellFormedness::Ok);
+    STATIC_CHECK(machine::deferredSectionOf(x64::expansionRowOf(x64::Pseudo::TrapIfSubject).used(), 0).size()
+                 == 4);
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldTrapSiteBytes.inc"
+    });
+    auto const texts = trapSubjectTexts();
     REQUIRE(texts.size() == Old.size());
     for (auto const& [old, text]: std::views::zip(Old, texts))
     {

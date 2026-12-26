@@ -369,10 +369,13 @@ class FunctionLowering final: public IPseudoExpander
         /// What kind of path.
         enum class Kind : uint8_t
         {
-            TrapSubject, ///< A trap site that also stores a subject register.
-            PollSlow,    ///< A poll's slow path.
-            EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
-            HostCall,    ///< A dispatched call's host-call path.
+            /// An out-of-line section of an expansion row's steps (machine::ExpansionStepKind::Defer): the
+            /// row of the instruction's pseudo, the section its Defer's label `section` names, placed where
+            /// `order` says.
+            Section,
+            PollSlow,  ///< A poll's slow path.
+            EntryPoll, ///< The FunctionEntry poll's slow path, before the frame.
+            HostCall,  ///< A dispatched call's host-call path.
             /// A dispatched tail call's host-call path: the host function called from this frame, then this
             /// function returns its results (P5b Decision D7: only a host row takes call-then-return).
             HostTailCall,
@@ -382,22 +385,23 @@ class FunctionLowering final: public IPseudoExpander
             UntailedRow,
         };
 
-        Kind kind = Kind::TrapSubject; ///< Which.
-        LocalLabel label {};           ///< Where it starts.
-        LocalLabel resume {};          ///< Where it returns to.
-        LocalLabel host {};            ///< UntailedRow: the tail call's host-call path.
+        Kind kind = Kind::Section;                                   ///< Which.
+        uint8_t section = 0;                                         ///< Section: its Defer's label.
+        machine::DeferredOrder order = machine::DeferredOrder::Body; ///< Section: where it is placed.
+        LocalLabel label {};                                         ///< Where it starts.
+        LocalLabel resume {}; ///< Where it returns to (a Section's only where it does).
+        LocalLabel host {};   ///< UntailedRow: the tail call's host-call path.
         /// HostCall, where the function records exception sites: the offset of the return address of the
         /// dispatched call's in-line call, its site, which the host path's CallHost records as its exit (P5b
         /// Decision D15), in the assembler that emitted it.
         std::optional<uint64_t> site {};
-        uint32_t instruction = 0;      ///< The instruction it belongs to.
-        runtime::TrapCode code {};     ///< TrapSubject: its trap.
-        runtime::PollSite pollSite {}; ///< PollSlow: the poll's site.
-        std::optional<machine::PhysicalRegister>
-            reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
-        /// TrapSubject: the step countdown it stores first; none when the state holds it.
-        std::optional<machine::PhysicalRegister> countdown {};
+        uint32_t instruction = 0;                        ///< The instruction it belongs to.
+        runtime::PollSite pollSite {};                   ///< PollSlow: the poll's site.
+        std::optional<machine::PhysicalRegister> reg {}; ///< PollSlow: the countdown.
     };
+
+    /// What a subject trap's slots are (TrapIfSubject's and TrapIfZeroSubject's rows): LoweringFrame.cpp's.
+    class TrapSubjectTrait;
 
     /// How a block is entered.
     enum class BlockEntry : uint8_t
@@ -464,8 +468,10 @@ class FunctionLowering final: public IPseudoExpander
                              machine::TailEntryKind kind);
     void trapSite(IAssembler& assembler,
                   runtime::TrapCode code,
-                  std::optional<machine::PhysicalRegister> subject,
                   std::optional<machine::PhysicalRegister> countdown);
+    /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
+    /// row, where its order placed it.
+    void emitSection(IAssembler& assembler, OutOfLinePath const& path);
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);

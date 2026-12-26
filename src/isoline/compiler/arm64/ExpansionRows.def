@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // arm64's pseudo-instruction bodies as post-allocation steps (#528's E8, machine/ExpansionSteps.hpp): one row per
-// loop a pseudo expands into, in ExclusiveLoop order. ExpansionRows.hpp generates ExclusiveLoopTable's rows from
-// them; scripts/check-lowering-data.py's [expansion] list names every Pseudo no row names, whose expansion is
-// still a C++ case (#541's E23).
+// body a pseudo expands into, the exclusive loops first, in ExclusiveLoop order. ExpansionRows.hpp generates
+// ExpansionRowTable's rows from them, and ExclusiveLoopTable's from the loops'; scripts/check-lowering-data.py's
+// [expansion] list names every Pseudo no row names, whose expansion is still a C++ case (#541's E23).
 //
-//     ISOLINE_ARM64_EXPANSION_ROW(Pseudo, Loop, Steps...)
+//     ISOLINE_ARM64_EXPANSION_ROW(Pseudo, Variant, Steps...)
 //
 // Pseudo   the Pseudo enumerator the row expands.
-// Loop     the ExclusiveLoop enumerator: which of the pseudo's loops its operands choose (exclusiveLoopOf()).
+// Variant  which of the pseudo's bodies its operands choose: an exclusive loop's ExclusiveLoop enumerator
+//          (exclusiveLoopOf()), Only for a pseudo of one body (expansionVariants).
 // Steps    its body, machine::ExpansionSteps over expansionRows' slots, labels and forms.
 //
 // The file has no include guard; each includer defines ISOLINE_ARM64_EXPANSION_ROW.
@@ -61,5 +62,36 @@ ISOLINE_ARM64_EXPANSION_ROW(ExclusiveCompareExchange, NarrowCompare,
     instruction(table(ExclusiveForm::Store), { LoopStatus, Replacement, Memory }, ExpansionAccess::StoreExclusive),
     branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop),
     bind(Exit))
+
+// A trap that names its subject, out of line with the body's paths: b.cond to its site (CheckTable's index past the
+// table's size, UndefinedElement), or cbz of the row to it (LoadTableRow's null slot, UninitializedElement). There
+// the step countdown stored first where the pseudo names it, PendingAbrupt's kind, code and subject presence in one
+// store of w16 (movz and movk of its two halves: Arm64Expansion.pendingWordsAreTwoHalfwords), the subject's bits,
+// and on to the trap exit.
+ISOLINE_ARM64_EXPANSION_ROW(TrapIfSubject, Only,
+    defer(DeferredOrder::Body, Site),
+        when(Counted, instruction(form(Mnemonic::StrX), { TrapCountdown, stateAddress(StateField::StepsLeft) },
+                                  ExpansionAccess::Memory)),
+        instruction(form(Mnemonic::MovzW), { PendingScratch, PendingWordLow, imm(0) }),
+        instruction(form(Mnemonic::MovkW), { PendingScratch, PendingWordHigh, imm(1) }),
+        instruction(form(Mnemonic::StrW), { PendingScratch, stateAddress(StateField::Pending) }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::StrX), { TrapSubject, stateAddress(StateField::PendingSubject) },
+                    ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrapExit) }),
+    endDefer(),
+    branchTo(form(Mnemonic::BCond), { TrapTested, label() }, Site))
+
+ISOLINE_ARM64_EXPANSION_ROW(TrapIfZeroSubject, Only,
+    defer(DeferredOrder::Body, Site),
+        when(Counted, instruction(form(Mnemonic::StrX), { TrapCountdown, stateAddress(StateField::StepsLeft) },
+                                  ExpansionAccess::Memory)),
+        instruction(form(Mnemonic::MovzW), { PendingScratch, PendingWordLow, imm(0) }),
+        instruction(form(Mnemonic::MovkW), { PendingScratch, PendingWordHigh, imm(1) }),
+        instruction(form(Mnemonic::StrW), { PendingScratch, stateAddress(StateField::Pending) }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::StrX), { TrapSubject, stateAddress(StateField::PendingSubject) },
+                    ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrapExit) }),
+    endDefer(),
+    branchTo(form(Mnemonic::CbzX), { TrapTested, label() }, Site))
 
 // clang-format on

@@ -312,9 +312,62 @@ void expandExclusiveLoop(IAssembler& assembler,
                          Pseudo pseudo,
                          std::span<machine::MachineOperand const> operands);
 
-/// Emits the post-allocation steps @p steps (#528's E8, machine/ExpansionSteps.hpp): each that holds under
-/// the trait's facts, in order, a ForEach's body once per element (machine::runExpansion()), its labels made
-/// where a step first names them.
+/// The sink arm64's expansion interpreter emits through (machine::interpretExpansion()): its forms the
+/// trait's Mnemonics; a branch to a label anywhere in the function (an out-of-line section's entry, a
+/// function label) relaxable where its row is (IAssembler::farBranchTo()), one within its run of steps short.
+template <typename Trait>
+class ExpansionSink
+{
+  public:
+    /// A sink emitting into @p assembler, its forms resolved by @p trait.
+    ExpansionSink(IAssembler& assembler, Trait const& trait) noexcept:
+        _assembler { &assembler }, _trait { &trait }
+    {
+    }
+
+    [[nodiscard]] LocalLabel label() { return _assembler->label(); }
+
+    void bind(LocalLabel label) { _assembler->bind(label); }
+
+    void instruction(uint16_t form, std::span<machine::MachineOperand const> operands)
+    {
+        _assembler->emit(_trait->formOf(form), operands);
+    }
+
+    void branch(uint16_t form,
+                std::span<machine::MachineOperand const> operands,
+                LocalLabel target,
+                machine::ExpansionReach reach)
+    {
+        auto const mnemonic = _trait->formOf(form);
+        if (reach == machine::ExpansionReach::Function && relaxationOf(mnemonic).has_value())
+            _assembler->farBranchTo(mnemonic, operands, target);
+        else
+            _assembler->branchTo(mnemonic, operands, target);
+    }
+
+    void emitCode(std::span<std::byte const> code) { _assembler->emitCode(code); }
+
+    [[nodiscard]] machine::Architecture architecture() const noexcept { return machine::Architecture::Arm64; }
+
+    void recordReturnAddress(uint32_t instruction) { _assembler->recordReturnAddress(instruction); }
+
+    void recordFrame(ReturnAddressSigning signing) { _assembler->recordFrame(signing); }
+
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)
+    {
+        _assembler->recordUnwind(operation, registerNumber, size);
+    }
+
+  private:
+    IAssembler* _assembler;
+    Trait const* _trait;
+};
+
+/// Emits the post-allocation steps @p steps (#528's E8, #541's E20 and E21, machine/ExpansionSteps.hpp)
+/// through machine::interpretExpansion(): each that holds under the trait's facts, in order, a ForEach's body
+/// once per element, its labels made where a step first names them, each out-of-line section handed to the
+/// trait's defer().
 /// @param assembler Where they are emitted.
 /// @param steps A well-formed body (machine::isWellFormedExpansion()).
 /// @param trait What the slots are for the pseudo at hand (machine/ExpansionInterpreter.hpp's members), and
@@ -322,37 +375,21 @@ void expandExclusiveLoop(IAssembler& assembler,
 template <typename Trait>
 void expandSteps(IAssembler& assembler, std::span<machine::ExpansionStep const> steps, Trait const& trait)
 {
-    // Its labels, each made where a step first names it.
-    auto labels = std::array<std::optional<LocalLabel>, machine::MaxExpansionLabels> {};
-    auto const labelOf = [&](uint8_t which) {
-        if (!labels[which].has_value())
-            labels[which] = assembler.label();
-        return *labels[which];
-    };
-    auto operandArray = std::array<machine::MachineOperand, machine::MaxExpansionOperands> {};
-    machine::runExpansion(
-        steps,
-        machine::expansionFactsOf(trait),
-        [&](machine::ExpansionIteration iteration) { return machine::expansionCountOf(trait, iteration); },
-        [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> element) {
-            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-                operandArray[position] = machine::expansionOperandOf(step.operands[position], trait, element);
-            auto const operandsOfStep =
-                std::span<machine::MachineOperand const> { operandArray }.first(step.count);
-            switch (step.kind)
-            {
-                case machine::ExpansionStepKind::Instruction:
-                    assembler.emit(trait.formOf(step.form), operandsOfStep);
-                    return;
-                case machine::ExpansionStepKind::Bind: assembler.bind(labelOf(step.label)); return;
-                case machine::ExpansionStepKind::BranchTo:
-                    assembler.branchTo(trait.formOf(step.form), operandsOfStep, labelOf(step.label));
-                    return;
-                case machine::ExpansionStepKind::ForEach:
-                case machine::ExpansionStepKind::EndForEach: break;
-            }
-            Require(false); // runExpansion() visits no loop's ends
-        });
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::interpretExpansion<LocalLabel>(steps, trait, sink);
+}
+
+/// Emits the out-of-line section @p section of the body @p steps, where its order placed it: bound at its
+/// label, its steps through machine::interpretExpansion(), as expandSteps() emits a body's.
+template <typename Trait>
+void expandSection(IAssembler& assembler,
+                   std::span<machine::ExpansionStep const> steps,
+                   machine::DeferredSection<LocalLabel> const& section,
+                   Trait const& trait)
+{
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::interpretExpansion<LocalLabel>(
+        machine::deferredSectionOf(steps, section.entry), trait, sink, std::optional { section });
 }
 
 /// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the

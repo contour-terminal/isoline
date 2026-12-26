@@ -1563,8 +1563,21 @@ target or instruction form is a matter of rows.
   begins as the first. `isWellFormedExpansion()` refuses at build time memory inside an exclusive pair, a label
   bound twice, inside a loop or under other facts than its branches, and a loop nested, unclosed or under facts.
   Each target interprets a row with `expandSteps(assembler, steps, trait)`, a template over a trait class
-  (`machine/ExpansionInterpreter.hpp`) that says what the slots are for the pseudo at hand. Rows so far: arm64's
-  exclusive loops, x86-64's atomic loop (`AtomicLoop`).
+  (`machine/ExpansionInterpreter.hpp`) that says what the slots are for the pseudo at hand, through the shared walk
+  `interpretExpansion()` and a sink of the target's assembler. #541's E21 adds what a body places out of line and
+  what it records: `Defer`/`EndDefer` open a section, emitted after the body where its `DeferredOrder` says (with
+  the body's paths, after its exits, or last) and entered at its local label, its way back `FunctionLabel::Resume`;
+  a branch may name a function label (`FunctionLabel`: a trap site, the pending and unwound exits, a block, the
+  jump table, the trap exit); `Record` makes a record where it stands (`ExpansionRecord`: return address, fault
+  site, safepoint, exception site, unwind step, frame), which its pseudo's contract must name; `StubCall` calls a
+  runtime stub as `callStubNow()` does; `EmitCode` emits a code row of `ShadowStackTable` (`ExpansionCode`). Memory
+  operands compose a role's register with a displacement: an execution-state field (`StateAddress`, `StateField`,
+  the runtime layout's offset) or a frame quantity (`FrameAddress`). A section names of its body's labels only its
+  own entry, and is checked with it. #541's E22 gives frames (`machine/Frames.hpp`: `FrameRow` per OS ABI, its
+  prologue, body entry, epilogue and tail leave; `HardeningRow` at a target's sites under facts) and routines
+  (`machine/Routines.hpp`: `RoutineRow` per `RoutineKind`) the same form. Rows so far: arm64's exclusive loops and
+  subject traps (`TrapIfSubject`, `TrapIfZeroSubject`), x86-64's atomic loop (`AtomicLoop`) and subject trap
+  (`TrapIfSubject`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

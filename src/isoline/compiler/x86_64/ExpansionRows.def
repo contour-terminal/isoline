@@ -24,4 +24,18 @@ ISOLINE_X86_64_EXPANSION_ROW(AtomicLoop,
     instruction(table(AtomicLoopForm::CompareExchange), { LoopAccess, LoopScratch }, ExpansionAccess::Memory),
     branchTo(form(Mnemonic::Jcc), { imm(std::to_underlying(ConditionCode::NotEqual)), label() }, Again))
 
+// A trap that names its subject (CheckTable's and LoadTableRow's UndefinedElement and UninitializedElement): jcc to
+// its site, out of line with the body's paths. There the step countdown stored first where the pseudo names it,
+// PendingAbrupt's kind, code and subject presence in one store, the subject's bits, and on to the trap exit.
+ISOLINE_X86_64_EXPANSION_ROW(TrapIfSubject,
+    defer(DeferredOrder::Body, Site),
+        when(Counted, instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::StepsLeft), TrapCountdown },
+                                  ExpansionAccess::Memory)),
+        instruction(form(Mnemonic::Mov32MI), { stateAddress(StateField::Pending), PendingWord }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::PendingSubject), TrapSubject },
+                    ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::TrapExit) }),
+    endDefer(),
+    branchTo(form(Mnemonic::Jcc), { TrapCondition, label() }, Site))
+
 // clang-format on

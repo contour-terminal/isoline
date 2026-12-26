@@ -2,7 +2,8 @@
 #pragma once
 
 // x86-64's pseudo-instruction bodies as post-allocation steps (#541's E20, machine/ExpansionSteps.hpp), rows
-// of ExpansionRows.def: the atomic and, or and xor's lock cmpxchg loop (Pseudo::AtomicLoop) so far. A row's
+// of ExpansionRows.def: the atomic and, or and xor's lock cmpxchg loop (Pseudo::AtomicLoop) and the trap that
+// names its subject (Pseudo::TrapIfSubject, #541's E21: its site an out-of-line section) so far. A row's
 // table forms come of its pseudo's operands (AtomicLoopForm: the operation and the width), so that no row
 // names a width; expandSteps() (Lowering.hpp) interprets them.
 
@@ -29,6 +30,14 @@ enum class AtomicLoopForm : uint8_t
     CompareExchange, ///< The width's lock cmpxchg (AtomicWidthRow::compareExchange).
 };
 
+/// An immediate of a trap site's table (machine::ExpansionSlot::TableImmediate), computed of its pseudo's
+/// code.
+enum class TrapSiteImmediate : uint8_t
+{
+    PendingWord, ///< PendingAbrupt's first word (machine::pendingTrapWord()) of its code, its subject
+                 ///< present.
+};
+
 /// One pseudo-instruction's body.
 struct ExpansionRow
 {
@@ -45,8 +54,11 @@ struct ExpansionRow
 
 namespace expansionRows
 {
+    using machine::DeferredOrder;
     using machine::ExpansionAccess;
     using machine::ExpansionSlot;
+    using machine::FunctionLabel;
+    using machine::StateField;
     using namespace machine::expansion;
 
     /// The atomic loop's table form @p form.
@@ -68,8 +80,19 @@ namespace expansionRows
     inline constexpr auto LoopOld = slot(ExpansionSlot::Operand4);     ///< rax: what the bytes held.
     inline constexpr auto LoopScratch = slot(ExpansionSlot::Operand5); ///< What the loop stores.
 
+    // A subject trap's operands: its condition, code, subject and, where it stores one, countdown.
+    inline constexpr auto TrapCondition =
+        slot(ExpansionSlot::Operand0);                                 ///< Its jcc's condition, an immediate.
+    inline constexpr auto TrapSubject = slot(ExpansionSlot::Operand2); ///< The subject's register.
+    inline constexpr auto TrapCountdown = slot(ExpansionSlot::Operand3); ///< The step countdown's, if named.
+    /// PendingAbrupt's first word of its code.
+    inline constexpr auto PendingWord = tableImmediate(std::to_underlying(TrapSiteImmediate::PendingWord));
+    /// Where the pseudo names the step countdown (its operand 3).
+    inline constexpr auto Counted = machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand };
+
     // A body's local labels.
     inline constexpr auto Again = uint8_t { 0 }; ///< The atomic loop's start: its copy of rax.
+    inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
 
     /// The row of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept

@@ -1,37 +1,148 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// What both targets' expansion interpreters share (#541's E20): the machine operand each ExpansionSlot names,
-// through the target's trait. A target's expandSteps(assembler, steps, trait) walks a body with
-// runExpansion() (ExpansionSteps.hpp) and emits each step with its own assembler; the trait says what the
-// slots are for the pseudo-instruction at hand. A trait is a class, not a set of std::functions, so that the
-// interpreter, a template over it, inlines it. It provides what its bodies read, each member optional:
+// What both targets' expansion interpreters share (#541's E20, E21): the machine operand each ExpansionSlot
+// names, through the target's trait, and the walk itself (interpretExpansion()): a target's expandSteps()
+// hands it its sink, which emits each step with its own assembler. The trait says what the slots are for the
+// pseudo-instruction at hand. A trait is a class, not a set of std::functions, so that the interpreter, a
+// template over it, inlines it. It provides what its bodies read, each member optional:
 //
-//     std::span<MachineOperand const> operands() const;     Operand0 to Operand5, OperandList
-//     ExpansionFacts facts() const;                         `when`, `unless` (none where it has no member)
-//     std::size_t countOf(ExpansionIteration) const;        ForEach
-//     MachineOperand element(ExpansionElement) const;       Element
-//     MachineOperand role(ExpansionRole, uint8_t) const;    Role, Scratch0 and Scratch1
-//     (ExpansionRole::Scratch) MachineOperand zero() const;                          Zero int64_t
-//     tableImmediate(int32_t) const;                TableImmediate int64_t frameValue(FrameQuantity) const;
-//     FrameValue int64_t stateField(int32_t) const;                    StateField MachineOperand
-//     physical(int32_t) const;               Physical
+//     std::span<MachineOperand const> operands() const;        Operand0 to Operand5, OperandList
+//     ExpansionFacts facts() const;                            `when`, `unless` (none without the member)
+//     std::size_t countOf(ExpansionIteration) const;           ForEach
+//     MachineOperand element(ExpansionElement) const;          Element
+//     MachineOperand role(ExpansionRole, uint8_t) const;       Role, Scratch0 and Scratch1, StateAddress's
+//     and
+//                                                              FrameAddress's base
+//     MachineOperand zero() const;                             Zero
+//     int64_t tableImmediate(int32_t) const;                   TableImmediate
+//     int64_t frameValue(FrameQuantity) const;                 FrameValue, FrameAddress's displacement
+//     MachineOperand physical(int32_t) const;                  Physical
+//     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's FunctionLabel (but Resume)
+//     void defer(DeferredSection<Label> const&) const;         Defer: the section, for the target to place
+//     uint32_t instruction() const;                            Record ReturnAddress: the pseudo's instruction
+//     void record(ExpansionRecord, std::span<MachineOperand const>) const;
+//                                                              Record FaultSite, Safepoint, ExceptionSite
+//     void stubCall(uint16_t, std::span<MachineOperand const>) const;
+//                                                              StubCall
 //
-// A slot whose member the trait lacks is one its pseudo's bodies do not name (Require).
+// A slot whose member the trait lacks is one its pseudo's bodies do not name (Require). A StateField's
+// displacement is the runtime layout's (stateFieldDisplacement()), the same on every target.
 
 #include <core/Assert.hpp>
 
+#include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 
+#include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/runtime/Trap.hpp>
 
 namespace isoline::compiler::machine
 {
+
+/// One execution-state field a step names (StateField): the ExecutionState field it lies in, and the
+/// PendingAbrupt field within that, where it is one.
+struct StateFieldRow
+{
+    StateField field;                             ///< The field; equal to the row's index.
+    ExecutionStateField state;                    ///< The ExecutionState field it lies in.
+    std::optional<PendingAbruptField> pending {}; ///< Within PendingAbrupt (state Pending): its field.
+};
+
+/// Every StateField, at its index.
+inline constexpr auto StateFieldTable = std::to_array<StateFieldRow>({
+    { .field = StateField::StepsLeft, .state = ExecutionStateField::StepsLeft },
+    { .field = StateField::Pending, .state = ExecutionStateField::Pending },
+    { .field = StateField::PendingSubject,
+      .state = ExecutionStateField::Pending,
+      .pending = PendingAbruptField::SubjectBits },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: StateFieldTable)
+            if (std::to_underlying(row.field) != index++)
+                return false;
+        return index == std::size_t { std::to_underlying(StateField::PendingSubject) } + 1;
+    }(),
+    "StateFieldTable holds one row per StateField, at its index");
+
+/// @return The displacement of @p field from the execution state's start.
+[[nodiscard]] constexpr int64_t stateFieldDisplacement(StateField field) noexcept
+{
+    auto const& row = StateFieldTable[std::to_underlying(field)];
+    auto displacement = static_cast<int64_t>(layoutOf(row.state).offset);
+    if (row.pending)
+        displacement += static_cast<int64_t>(layoutOf(*row.pending).offset);
+    return displacement;
+}
+
+/// @return The pending abrupt's first word a trap site of @p code stores (StateField::Pending): its kind, its
+///         code and whether it names a subject, one byte each, in one 32-bit store.
+[[nodiscard]] constexpr uint32_t pendingTrapWord(runtime::TrapCode code, SubjectPresence presence) noexcept
+{
+    constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
+    constexpr auto CodeAt = layoutOf(PendingAbruptField::Code).offset;
+    constexpr auto SubjectAt = layoutOf(PendingAbruptField::Subject).offset;
+    static_assert(KindAt < 4 && CodeAt < 4 && SubjectAt < 4 && layoutOf(PendingAbruptField::Kind).size == 1
+                      && layoutOf(PendingAbruptField::Code).size == 1
+                      && layoutOf(PendingAbruptField::Subject).size == 1,
+                  "a trap site writes kind, code and subject in one 32-bit store");
+    return (uint32_t { std::to_underlying(PendingKind::Trap) } << (8 * KindAt))
+           | (uint32_t { std::to_underlying(code) } << (8 * CodeAt))
+           | (uint32_t { std::to_underlying(presence) } << (8 * SubjectAt));
+}
+
+/// @return The code row @p code of @p architecture's table (ShadowStackTable): empty where its encoder
+/// renders
+///         the sequence instead.
+[[nodiscard]] constexpr std::span<std::byte const> expansionCodeOf(Architecture architecture,
+                                                                   ExpansionCode code) noexcept
+{
+    auto const& row = shadowStackRow(architecture);
+    switch (code)
+    {
+        case ExpansionCode::ShadowStackSave: return row.saveCode;
+        case ExpansionCode::ShadowStackUnwind: return row.unwindCode;
+        case ExpansionCode::ShadowStackPop: return row.popCode;
+    }
+    return {};
+}
+
+/// An out-of-line section a body deferred (ExpansionStepKind::Defer), for its target to place where its order
+/// says and emit there (interpretExpansion() of the section).
+template <typename Label>
+struct DeferredSection
+{
+    DeferredOrder order = DeferredOrder::Body; ///< Where it is placed.
+    uint8_t entry = 0;                         ///< Its Defer's label: which section of its body it is.
+    Label label {};                            ///< Where it starts.
+    /// Where it returns to (FunctionLabel::Resume), bound past the in-line steps of the body; none where the
+    /// section names none.
+    std::optional<Label> resume {};
+};
+
+/// How far a branch reaches, for a target whose short branches reach only so far (arm64's).
+enum class ExpansionReach : uint8_t
+{
+    Local, ///< A label of the same run of steps, nearby.
+    /// A label anywhere in the function: an out-of-line section's entry, a function label, a section's
+    /// branch back.
+    Function,
+};
 
 /// @return The facts @p trait gives its bodies' steps: its facts(), none where it has no such member.
 template <typename Trait>
@@ -82,6 +193,13 @@ template <typename Trait>
         Require(false);
         return {};
     };
+    // The memory operand at the register of a role and a displacement.
+    auto const addressOf = [&](ExpansionRole base, int64_t displacement) -> MachineOperand {
+        auto const reg = roleOf(base, 0);
+        auto const* named = std::get_if<RegisterOperand>(&reg);
+        Require(named != nullptr); // a role names a register
+        return MemoryOperand { .base = named->name, .displacement = displacement };
+    };
     switch (operand.slot)
     {
         case ExpansionSlot::Operand0:
@@ -96,7 +214,13 @@ template <typename Trait>
         case ExpansionSlot::Scratch1: return roleOf(ExpansionRole::Scratch, 1);
         case ExpansionSlot::Role: return roleOf(static_cast<ExpansionRole>(operand.value), operand.index);
         case ExpansionSlot::Immediate: return Immediate { .value = operand.value };
-        case ExpansionSlot::Label: return LabelOperand {};
+        case ExpansionSlot::Label:
+        case ExpansionSlot::FunctionLabel: return LabelOperand {};
+        case ExpansionSlot::StateField:
+            return Immediate { .value = stateFieldDisplacement(static_cast<StateField>(operand.value)) };
+        case ExpansionSlot::StateAddress:
+            return addressOf(ExpansionRole::ExecutionState,
+                             stateFieldDisplacement(static_cast<StateField>(operand.value)));
         case ExpansionSlot::Zero:
             if constexpr (requires { trait.zero(); })
                 return trait.zero();
@@ -109,9 +233,10 @@ template <typename Trait>
             if constexpr (requires { trait.frameValue(FrameQuantity {}); })
                 return Immediate { .value = trait.frameValue(static_cast<FrameQuantity>(operand.value)) };
             break;
-        case ExpansionSlot::StateField:
-            if constexpr (requires { trait.stateField(operand.value); })
-                return Immediate { .value = trait.stateField(operand.value) };
+        case ExpansionSlot::FrameAddress:
+            if constexpr (requires { trait.frameValue(FrameQuantity {}); })
+                return addressOf(static_cast<ExpansionRole>(operand.index),
+                                 trait.frameValue(static_cast<FrameQuantity>(operand.value)));
             break;
         case ExpansionSlot::Physical:
             if constexpr (requires { trait.physical(operand.value); })
@@ -128,6 +253,168 @@ template <typename Trait>
     }
     Require(false); // a slot the trait gives nothing for, which a well-formed body of its pseudo names not
     return {};
+}
+
+/// @return The integer @p operand holds: an Immediate's value, a register's number.
+[[nodiscard]] inline int64_t expansionIntegerOf(MachineOperand const& operand)
+{
+    if (auto const* value = std::get_if<Immediate>(&operand))
+        return value->value;
+    auto const* reg = std::get_if<RegisterOperand>(&operand);
+    Require(reg != nullptr); // a record's operand is an immediate or a register
+    return reg->name.number;
+}
+
+/// Makes the record of @p step (ExpansionStepKind::Record) with @p operands: the sink's where it keeps it (a
+/// return address, a frame, an unwind step), the trait's otherwise.
+template <typename Trait, typename Sink>
+void expansionRecordOf(ExpansionStep const& step,
+                       std::span<MachineOperand const> operands,
+                       Trait const& trait,
+                       Sink& sink)
+{
+    auto const record = static_cast<ExpansionRecord>(step.form);
+    switch (record)
+    {
+        case ExpansionRecord::ReturnAddress:
+            if constexpr (requires { trait.instruction(); })
+                sink.recordReturnAddress(trait.instruction());
+            else
+                Require(false); // a trait of a body recording a return address names its instruction
+            return;
+        case ExpansionRecord::FrameRecord:
+            Require(operands.size() == 1);
+            sink.recordFrame(static_cast<ReturnAddressSigning>(expansionIntegerOf(operands[0])));
+            return;
+        case ExpansionRecord::UnwindStep:
+            Require(operands.size() == 3);
+            sink.recordUnwind(static_cast<UnwindOperation>(expansionIntegerOf(operands[0])),
+                              static_cast<uint8_t>(expansionIntegerOf(operands[1])),
+                              static_cast<uint32_t>(expansionIntegerOf(operands[2])));
+            return;
+        case ExpansionRecord::FaultSite:
+        case ExpansionRecord::Safepoint:
+        case ExpansionRecord::ExceptionSite:
+            if constexpr (requires { trait.record(record, operands); })
+                trait.record(record, operands);
+            else
+                Require(false); // a trait of a body making such a record makes it
+            return;
+    }
+}
+
+/// Emits @p steps through @p sink, as @p trait says their slots are: a body, or one of its out-of-line
+/// sections
+/// (@p section, as its body deferred it). Each step that holds under the trait's facts, in order, a ForEach's
+/// body once per element (runExpansion()); labels made where a step first names them; a Defer handed to the
+/// trait (DeferredSection), its section's labels its own, its Resume bound past the body's last step; a
+/// record, a stub call and a code row where the step stands.
+/// @param steps A well-formed body (isWellFormedExpansion()), or a section's steps (deferredSectionOf()).
+/// @param trait What the slots are for the pseudo at hand (the members above).
+/// @param sink The target's emitter: `Label label()`, `void bind(Label)`, `void instruction(uint16_t form,
+///        std::span<MachineOperand const>)`, `void branch(uint16_t form, std::span<MachineOperand const>,
+///        Label, ExpansionReach)`, `void emitCode(std::span<std::byte const>)`, `Architecture architecture()
+///        const`, and for the records a body makes `void recordReturnAddress(uint32_t)`, `void
+///        recordFrame(ReturnAddressSigning)`, `void recordUnwind(UnwindOperation, uint8_t, uint32_t)`.
+/// @param section The section @p steps are, entered at its label, which the sink binds first; none for a
+/// body.
+template <typename Label, typename Trait, typename Sink>
+void interpretExpansion(std::span<ExpansionStep const> steps,
+                        Trait const& trait,
+                        Sink& sink,
+                        std::optional<DeferredSection<Label>> const& section = std::nullopt)
+{
+    // The labels of this run, each made where a step first names it; a section's entry is the one its body
+    // made, and the sections' entries are reached from anywhere in the function.
+    auto labels = std::array<std::optional<Label>, MaxExpansionLabels> {};
+    auto entries = std::bitset<MaxExpansionLabels> {};
+    if (section)
+    {
+        labels[section->entry] = section->label;
+        entries.set(section->entry);
+        sink.bind(section->label);
+    }
+    auto const labelOf = [&](uint8_t which) {
+        if (!labels[which].has_value())
+            labels[which] = sink.label();
+        return *labels[which];
+    };
+    // The Resume labels of the sections this body deferred, bound past its last step.
+    auto resumes = std::array<std::optional<Label>, MaxExpansionSections> {};
+    auto resumeCount = std::size_t { 0 };
+    auto operandArray = std::array<MachineOperand, MaxExpansionOperands> {};
+    runExpansion(
+        steps,
+        expansionFactsOf(trait),
+        [&](ExpansionIteration iteration) { return expansionCountOf(trait, iteration); },
+        [&](ExpansionStep const& step, std::optional<ExpansionElement> element) {
+            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                operandArray[position] = expansionOperandOf(step.operands[position], trait, element);
+            auto const operandsOfStep = std::span<MachineOperand const> { operandArray }.first(step.count);
+            switch (step.kind)
+            {
+                case ExpansionStepKind::Instruction: sink.instruction(step.form, operandsOfStep); return;
+                case ExpansionStepKind::Bind: sink.bind(labelOf(step.label)); return;
+                case ExpansionStepKind::BranchTo: {
+                    auto const named = functionLabelOf(step);
+                    if (!named)
+                    {
+                        auto const reach =
+                            entries.test(step.label) ? ExpansionReach::Function : ExpansionReach::Local;
+                        sink.branch(step.form, operandsOfStep, labelOf(step.label), reach);
+                        return;
+                    }
+                    auto const label = static_cast<FunctionLabel>(named->value);
+                    if (label == FunctionLabel::Resume)
+                    {
+                        Require(section.has_value() && section->resume.has_value()); // a section's way back
+                        sink.branch(step.form, operandsOfStep, *section->resume, ExpansionReach::Function);
+                        return;
+                    }
+                    if constexpr (requires { trait.functionLabel(label, named->index); })
+                        sink.branch(step.form,
+                                    operandsOfStep,
+                                    trait.functionLabel(label, named->index),
+                                    ExpansionReach::Function);
+                    else
+                        Require(false); // a trait of a body naming a function label provides it
+                    return;
+                }
+                case ExpansionStepKind::Defer: {
+                    auto deferred = DeferredSection<Label> { .order = step.order,
+                                                             .entry = step.label,
+                                                             .label = labelOf(step.label) };
+                    entries.set(step.label);
+                    if (namesFunctionLabel(deferredSectionOf(steps, step.label), FunctionLabel::Resume))
+                    {
+                        deferred.resume = sink.label();
+                        resumes[resumeCount++] = deferred.resume;
+                    }
+                    if constexpr (requires { trait.defer(deferred); })
+                        trait.defer(deferred);
+                    else
+                        Require(false); // a trait of a body with a section places it
+                    return;
+                }
+                case ExpansionStepKind::Record: expansionRecordOf(step, operandsOfStep, trait, sink); return;
+                case ExpansionStepKind::StubCall:
+                    if constexpr (requires { trait.stubCall(step.form, operandsOfStep); })
+                        trait.stubCall(step.form, operandsOfStep);
+                    else
+                        Require(false); // a trait of a body with a stub call makes it
+                    return;
+                case ExpansionStepKind::EmitCode:
+                    sink.emitCode(
+                        expansionCodeOf(sink.architecture(), static_cast<ExpansionCode>(step.form)));
+                    return;
+                case ExpansionStepKind::ForEach:
+                case ExpansionStepKind::EndForEach:
+                case ExpansionStepKind::EndDefer: break;
+            }
+            Require(false); // runExpansion() visits no loop's ends and no section's end
+        });
+    for (auto const& resume: std::span { resumes }.first(resumeCount))
+        sink.bind(*resume);
 }
 
 } // namespace isoline::compiler::machine

@@ -27,6 +27,7 @@
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/compiler/registerallocation/ParallelMoves.hpp>
+#include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -3434,7 +3435,92 @@ namespace
             return std::nullopt;
         return registerOf(operands[position]);
     }
+
+    /// What a subject trap's slots are (Pseudo::TrapIfSubject's row, machine/ExpansionInterpreter.hpp's
+    /// trait): its operands (condition, code, subject and, where it stores one, countdown), the execution
+    /// state's register, its pending word, the module's trap exit, and its site deferred to the emitter.
+    class TrapSubjectTrait
+    {
+      public:
+        /// The trait of instruction @p instruction, a TrapIfSubject, emitted by @p emitter.
+        TrapSubjectTrait(FunctionEmitter& emitter, uint32_t instruction) noexcept:
+            _emitter { &emitter },
+            _instruction { instruction },
+            _operands { emitter.function().operands(instruction) }
+        {
+        }
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        /// @return CountdownOperand where the pseudo names the step countdown, its fourth operand.
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+        {
+            return _operands.size() > 3 ? machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand }
+                                        : machine::ExpansionFacts {};
+        }
+
+        /// @return The Mnemonic of @p form: the row names no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The execution state's register, the one role the row names.
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) const noexcept
+        {
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::ExecutionState);
+            return physicalOperand(static_cast<Gpr>(X64RegisterRoles.executionState));
+        }
+
+        /// @return The pending word of the trap's code, its subject present.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(TrapSiteImmediate::PendingWord)));
+            return machine::pendingTrapWord(static_cast<TrapCode>(immediateOf(_operands[1])),
+                                            SubjectPresence::Present);
+        }
+
+        /// @return The module's trap exit, the one function label the row names.
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
+        {
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapExit);
+            return _emitter->labels().trapExit;
+        }
+
+        /// Defers the site @p section to the emitter, with the body's paths.
+        void defer(machine::DeferredSection<CodeLabel> const& section) const
+        {
+            _emitter->defer(OutOfLinePath { .kind = OutOfLinePath::Kind::Section,
+                                            .section = section.entry,
+                                            .order = section.order,
+                                            .label = section.label,
+                                            .resume = section.resume.value_or(CodeLabel {}),
+                                            .instruction = _instruction });
+        }
+
+      private:
+        FunctionEmitter* _emitter;
+        uint32_t _instruction;
+        std::span<MachineOperand const> _operands;
+    };
 } // namespace
+
+void FunctionEmitter::emitSection(OutOfLinePath const& path)
+{
+    auto const pseudo = pseudoOf(_function->instruction(path.instruction).opcode);
+    Require(pseudo.has_value() && hasExpansionRow(*pseudo));
+    auto const steps = expansionRowOf(*pseudo).used();
+    auto const resume = machine::namesFunctionLabel(machine::deferredSectionOf(steps, path.section),
+                                                    machine::FunctionLabel::Resume)
+                            ? std::optional { path.resume }
+                            : std::nullopt;
+    auto const section = machine::DeferredSection<CodeLabel> {
+        .order = path.order, .entry = path.section, .label = path.label, .resume = resume
+    };
+    Require(*pseudo == Pseudo::TrapIfSubject); // every pseudo whose row defers a section has its trait here
+    expandSection(*_assembler, steps, section, TrapSubjectTrait { *this, path.instruction });
+}
 
 void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags)
 {
@@ -3471,16 +3557,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
                 trapSiteOf(trapCodeOf(operands[1]), FramePhase::Body, trapCountdownOf(operands, 2)),
                 static_cast<ConditionCode>(immediateOf(operands[0])));
             return;
-        case Pseudo::TrapIfSubject: {
-            auto const site = assembler.label();
-            defer(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
-                                  .label = site,
-                                  .instruction = instruction,
-                                  .code = trapCodeOf(operands[1]),
-                                  .reg = registerOf(operands[2]),
-                                  .countdown = trapCountdownOf(operands, 3) });
-            assembler.jumpTo(site, static_cast<ConditionCode>(immediateOf(operands[0])));
-        }
+        case Pseudo::TrapIfSubject:
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), TrapSubjectTrait { *this, instruction });
             return;
         case Pseudo::TrapIfPending:
             assembler.jumpTo(pendingExit(FramePhase::Body),
@@ -3579,9 +3657,9 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             return polled;
         switch (path.kind)
         {
-            case OutOfLinePath::Kind::TrapSubject:
-                assembler.bind(path.label);
-                trapSite(*this, path.code, path.reg, path.countdown);
+            case OutOfLinePath::Kind::Section:
+                if (path.order == machine::DeferredOrder::Body)
+                    emitSection(path);
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
             case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
@@ -3623,6 +3701,11 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
     auto linkOnly = false;
     for (auto const& path: _deferred)
     {
+        if (path.kind == OutOfLinePath::Kind::Section && path.order == machine::DeferredOrder::AfterExits)
+        {
+            emitSection(path);
+            continue;
+        }
         if (path.kind != OutOfLinePath::Kind::TailShuffle)
             continue;
         if (!linkOnly)
@@ -3651,6 +3734,8 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             entrySlowPath(*this, path);
             pollsAtEntry = true;
         }
+        else if (path.kind == OutOfLinePath::Kind::Section && path.order == machine::DeferredOrder::Last)
+            emitSection(path);
     emitExits(FramePhase::PreFrame, pollsAtEntry ? PendingExit::Emitted : PendingExit::Omitted);
     return {};
 }

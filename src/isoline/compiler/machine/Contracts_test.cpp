@@ -18,11 +18,13 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/ExpansionRows.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/Contracts.hpp>
+#include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/VectorConstantPool.hpp>
@@ -31,6 +33,7 @@
 #include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
+#include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
@@ -311,6 +314,51 @@ TEST_CASE("Contracts.recordsMatchTheEmitter")
                      arm64Names,
                      config);
     }
+}
+
+namespace
+{
+/// The contract record a step's record is (a frame's description an unwind step, as recordFrame() opens it).
+constexpr ContractRecord contractRecordOf(machine::ExpansionRecord record) noexcept
+{
+    switch (record)
+    {
+        case machine::ExpansionRecord::ReturnAddress: return ContractRecord::ReturnAddress;
+        case machine::ExpansionRecord::FaultSite: return ContractRecord::FaultSite;
+        case machine::ExpansionRecord::Safepoint: return ContractRecord::Safepoint;
+        case machine::ExpansionRecord::ExceptionSite: return ContractRecord::ExceptionSite;
+        case machine::ExpansionRecord::UnwindStep:
+        case machine::ExpansionRecord::FrameRecord: return ContractRecord::UnwindStep;
+    }
+    return ContractRecord::UnwindStep;
+}
+
+/// Whether every record a step of each row of @p rows makes, its pseudo's contract of @p contracts names.
+template <typename Rows, typename Contracts>
+constexpr bool stepRecordsAreNamed(Rows const& rows, Contracts const& contracts)
+{
+    return std::ranges::all_of(rows, [&](auto const& row) {
+        return std::ranges::all_of(row.used(), [&](machine::ExpansionStep const& step) {
+            return step.kind != machine::ExpansionStepKind::Record
+                   || contracts[std::to_underlying(row.pseudo)].records.contains(
+                       contractRecordOf(static_cast<machine::ExpansionRecord>(step.form)));
+        });
+    });
+}
+} // namespace
+
+TEST_CASE("Contracts.stepRecordsAreContractRecords")
+{
+    // Where an expansion is steps, the records it makes are its Record steps: each one its pseudo's contract
+    // names (the encoders' records, Contracts.recordsMatchTheEmitter, hold the rest).
+    STATIC_CHECK(stepRecordsAreNamed(x64::ExpansionRowTable, x64::PseudoContractTable));
+    STATIC_CHECK(stepRecordsAreNamed(arm64::ExpansionRowTable, arm64::PseudoContractTable));
+    // A row whose step makes a record its contract does not name is caught.
+    constexpr auto Unnamed = std::to_array({ x64::ExpansionRow {
+        .pseudo = x64::Pseudo::TrapIfSubject,
+        .steps = { machine::expansion::record(machine::ExpansionRecord::ReturnAddress) },
+        .count = 1 } });
+    STATIC_CHECK_FALSE(stepRecordsAreNamed(Unnamed, x64::PseudoContractTable));
 }
 
 TEST_CASE("Contracts.constraintsOfDeriveEachEntry")
