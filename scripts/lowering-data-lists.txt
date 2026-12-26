@@ -59,11 +59,6 @@ x86_64:TrapCountdown
 x86_64:TrapIfCompare
 
 [meaning]
-arm64:Branch
-arm64:BranchBitTest
-arm64:BranchCompare
-arm64:BranchFloatCompare
-arm64:BranchZeroTest
 arm64:Call
 arm64:CallImport
 arm64:CallIndirect
@@ -74,30 +69,19 @@ arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
 arm64:InterruptFlagAddress
-arm64:Jump
-arm64:LeaveCheckedFrame
-arm64:LeaveFrame
-arm64:LeaveFrameIntoTailCall
 arm64:LoadContext
 arm64:Poll
 arm64:PollCountdown
 arm64:PollStored
 arm64:PollStoredAtEntry
-arm64:Removed
 arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:StoreContext
-arm64:Switch
 arm64:Throw
 arm64:ThrowReference
-arm64:Trap
 arm64:TrapCountdown
-arm64:TrapIf
-arm64:TrapIfCompare
-x86_64:Branch
-x86_64:BranchCompare
 x86_64:Call
 x86_64:CallImport
 x86_64:CallIndirect
@@ -110,15 +94,11 @@ x86_64:EnterFrame
 x86_64:EnterFrameAtEntry
 x86_64:FillMemory
 x86_64:InterruptFlagAddress
-x86_64:Jump
-x86_64:LeaveCheckedFrame
-x86_64:LeaveFrame
 x86_64:LoadContext
 x86_64:Poll
 x86_64:PollCountdown
 x86_64:PollStored
 x86_64:PollStoredAtEntry
-x86_64:Removed
 x86_64:Return
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect
@@ -126,13 +106,9 @@ x86_64:ReturnCallReference
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:StoreContext
-x86_64:Switch
 x86_64:Throw
 x86_64:ThrowReference
-x86_64:Trap
 x86_64:TrapCountdown
-x86_64:TrapIf
-x86_64:TrapIfCompare
 
 [provider]
 

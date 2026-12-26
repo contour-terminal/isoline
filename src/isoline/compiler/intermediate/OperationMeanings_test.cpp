@@ -178,7 +178,7 @@ TEST_CASE("OperationMeanings.checkMemoryIndexAgreesWithGuards")
 TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
 {
     CHECK_FALSE(meaningOf(Operation::Call).has_value());
-    CHECK_FALSE(meaningOf(Operation::Removed).has_value());
+    CHECK_FALSE(meaningOf(Operation::Throw).has_value());
 }
 
 TEST_CASE("OperationMeanings.relaxedRowsAreKeptApart")
@@ -982,15 +982,15 @@ TEST_CASE("OperationMeanings.everyClampStatesWhatItGives")
 
 TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
 {
-    // Every operation whose effect is a call and that has a meaning states it by its contract (#541's E19): its
-    // result, or where it has none its meaning's root, is the uninterpreted call of its contract's callee, and it
-    // states no trap condition and no write of its own, which its contract's effects state. The stub-call rows'
-    // contracts name the stubs their selection rows call, and collect exactly where that stub records its exit
-    // frame (an allocation's).
+    // Every operation whose effect is a call and that has a meaning states it by its contract (#541's E19):
+    // its result, or where it has none its meaning's root, is the uninterpreted call of its contract's
+    // callee, and it states no trap condition and no write of its own, which its contract's effects state.
+    // The stub-call rows' contracts name the stubs their selection rows call, and collect exactly where that
+    // stub records its exit frame (an allocation's).
     using isoline::compiler::RuntimeStub;
     using isoline::compiler::intermediate::ContractEffect;
-    using isoline::compiler::intermediate::effectOf;
     using isoline::compiler::intermediate::Effect;
+    using isoline::compiler::intermediate::effectOf;
     using isoline::compiler::machine::MeaningOp;
     auto contracted = std::vector<Operation> {};
     for (auto const& row: isoline::compiler::intermediate::OperationMeaningTable)
@@ -1036,4 +1036,53 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
     CHECK(std::ranges::count_if(isoline::compiler::intermediate::OperationMeaningTable,
                                 [](OperationMeaning const& row) { return row.contract.has_value(); })
           == static_cast<std::ptrdiff_t>(contracted.size()));
+}
+
+TEST_CASE("OperationMeanings.branchConditionIsOneBit")
+{
+    // branch(condition) takes its first target where its I32 condition is non-zero: its meaning is that one
+    // bit, of the condition's low 32 bits alone, and it never traps (#541's L1).
+    auto const row = meaningOf(Operation::Branch);
+    REQUIRE(row.has_value());
+    REQUIRE(row->result.has_value());
+    CHECK_FALSE(row->trapsWhen.has_value());
+    auto variables = Variables {};
+    for (auto const condition: { uint64_t { 0 },
+                                 uint64_t { 1 },
+                                 uint64_t { 0x8000'0000 },
+                                 uint64_t { 0xFFFF'FFFF },
+                                 uint64_t { 0xDEAD'BEEF'0000'0000 } })
+    {
+        CAPTURE(condition);
+        variables[operationVariableOf(0)] = word(condition);
+        auto const taken = resultOf(*row, variables);
+        CHECK(taken.width == 1);
+        CHECK(taken.low == (static_cast<uint32_t>(condition) != 0 ? 1U : 0U));
+    }
+}
+
+TEST_CASE("OperationMeanings.trapIfTrapsWhenItsOperandIsNonZero")
+{
+    // trap_if(condition) [trap] traps with its immediate's code exactly where its I32 condition is non-zero;
+    // trap [trap] always; neither has a result (#541's L1).
+    auto const trapIf = meaningOf(Operation::TrapIf);
+    REQUIRE(trapIf.has_value());
+    REQUIRE(trapIf->trapsWhen.has_value());
+    CHECK_FALSE(trapIf->result.has_value());
+    CHECK(trapIf->trapSource == isoline::compiler::intermediate::TrapCodeSource::TrapImmediate);
+    auto variables = Variables {};
+    for (auto const condition:
+         { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 0x8000'0000 }, uint64_t { 0x1'0000'0000 } })
+    {
+        CAPTURE(condition);
+        variables[operationVariableOf(0)] = word(condition);
+        CHECK(evaluate(trapIf->nodes, *trapIf->trapsWhen, variables).low
+              == (static_cast<uint32_t>(condition) != 0 ? 1U : 0U));
+    }
+    auto const trap = meaningOf(Operation::Trap);
+    REQUIRE(trap.has_value());
+    REQUIRE(trap->trapsWhen.has_value());
+    CHECK_FALSE(trap->result.has_value());
+    CHECK(trap->trapSource == isoline::compiler::intermediate::TrapCodeSource::TrapImmediate);
+    CHECK(evaluate(trap->nodes, *trap->trapsWhen, variables).low == 1);
 }

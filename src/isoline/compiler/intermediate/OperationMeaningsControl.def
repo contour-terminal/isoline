@@ -62,3 +62,56 @@ ISOLINE_CONTRACT_OPERATION_MEANING(CopyArrayInline,
                                  build.variable(operationVariableOf(2), 32),
                                  build.variable(operationVariableOf(3), 64)));
 }))
+
+// Control flow and traps (#541's L1). A terminator's meaning is which of its successors it takes, where it
+// takes more than one; its edges' arguments are moves the edges make, no terms of its own.
+
+// removed: what compact() drops, nothing (no instruction is selected for it).
+ISOLINE_OPERATION_MEANING(Removed, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// jump(arguments...) [target, count]: on to its one successor, computing nothing.
+ISOLINE_OPERATION_MEANING(Jump, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// branch(condition, arguments...) [targets...]: 1 where its I32 condition is non-zero, when it takes its first
+// target, else 0, its second.
+ISOLINE_OPERATION_MEANING(Branch, 4, ([](auto& build) {
+    return operationTerms(meaning::bitNot(isZero(build.variable(operationVariableOf(0), 32))));
+}))
+
+// switch(index, arguments...) [targets...]: the successor it takes past its fallback, its I32 index, where the
+// index is below the number of its other targets; the fallback where it is not, which the lowering's bound
+// check or clamp decides, a count no operand holds.
+ISOLINE_OPERATION_MEANING(Switch, 1, ([](auto& build) {
+    return operationTerms(build.variable(operationVariableOf(0), 32));
+}))
+
+// trap [trap]: traps with its `trap` code, always.
+ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Trap, 1, ([](auto& build) {
+    return resultlessTerms(build.constant(1, 1));
+}))
+
+// trap_if(condition) [trap]: traps with its `trap` code where its I32 condition is non-zero.
+ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(TrapIf, 4, ([](auto& build) {
+    return resultlessTerms(meaning::bitNot(isZero(build.variable(operationVariableOf(0), 32))));
+}))
+
+// leave_frame [frame_cost]: gives back what its function's enter_frame charged, the call depth's one and the
+// frame's stack values (ExecutionStateField::CallDepthLeft, StackValuesLeft), which no add borrows past. A frame
+// only checked (FrameAccounting::CheckedOnly) gave them back at its enter_frame, after the checks, so that its
+// leave_frame emits nothing (x86-64's LeaveCheckedFrame): the state is the same at the leave.
+ISOLINE_OPERATION_MEANING(LeaveFrame, 16, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const depth = meaning::add(state, build.constant(layoutOf(ExecutionStateField::CallDepthLeft).offset, 64));
+    auto const values =
+        meaning::add(state, build.constant(layoutOf(ExecutionStateField::StackValuesLeft).offset, 64));
+    auto terms = noTerms(build);
+    terms = withEffect(terms, meaning::store(depth, meaning::add(meaning::load(depth, 4), build.constant(1, 32))));
+    return withEffect(terms,
+                      meaning::store(values,
+                                     meaning::add(meaning::load(values, 8),
+                                                  build.variable(operationVariableOf(ImmediateField::FrameCost), 64))));
+}))
