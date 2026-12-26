@@ -477,6 +477,7 @@ compiler/x86_64/Lowering.cpp | CallTrait::CallTrait | 1 | calls a function that 
 compiler/x86_64/Lowering.cpp | CallTrait::functionLabel | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | HostCallTrait::functionLabel | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | HostCallTrait::stubCall | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | BulkMemoryTrait::functionLabel | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
