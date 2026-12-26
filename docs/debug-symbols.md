@@ -265,7 +265,7 @@ Some rules a client keeps:
 
 | Text | Meaning |
 |---|---|
-| `not available` | The compiler left the variable no place here, or none that is sure; or the function is still setting its variables up. |
+| `not available` | The compiler left the variable no place here, or none that is sure, as its local may have another value by now; or the function is still setting its variables up. |
 | `not yet declared` | The program has not come to the declaration. |
 | `outside of the memory`, `no memory` | The variable, or what a pointer leads to, is not in the guest's memory. |
 | `damaged, or not constructed` | A container whose members cannot be right: it is broken, or its constructor has not run. Its children are its plain members. |
@@ -446,11 +446,25 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 
 - **Values can be wrong.** At `-O1` and above clang describes some variables by a place that already holds something
   else, and in a loop some by the value of a neighbouring turn. No debugger can tell. Debug at `-O0` to be sure.
-- **An argument can show a stale or a foreign value**, in every language. LLVM may give it one place for the whole
-  function although it uses that local for something else further on. The debug information does not tell where that
-  begins.
+- **LLVM uses one WebAssembly local for several values**, one after the other, in every language, and its debug
+  information goes on to name the first one. A variable whose local was written since is `not available`; of a structure
+  or an array in pieces only the pieces are for which that holds. `Value::explanation()` tells two cases apart: "it was
+  overwritten" where the debug information goes on for the sake of the value that was written, and "it may have been
+  overwritten" everywhere else.
+- **Some values are hidden though they are right**, as nobody can tell. A write on another branch counts, too. So does
+  one of the variable's own next value: of `return fib2(n - 2) + fib2(n - 1);` in a function `fib2(n)` clang makes a loop
+  of the second call, and writes `n - 1` into the local that has `n`. From there on `n` is `not available`, though the
+  local has what `n` is by then. The same holds for every compiler that assigns to a variable in the local that it
+  keeps it in.
+- **How much is lost** depends on the program: some values in ordinary code, and many in cryptographic code, which
+  computes with many numbers at once and unrolls its loops.
+- Of a function with so many writes that `SymbolOptions::memoryBudget` does not hold them, no variable in a local is
+  available, and the explanation says that.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
+- A step over or out that comes back from the function it began in ends at a statement of the code that called it. It
+  passes what the optimiser put behind the call of other inlined calls. In a loop that it unrolled, that may be the next
+  turn of an inlined function: breakpoints on its lines and steps in still stop there.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
   in it.
 

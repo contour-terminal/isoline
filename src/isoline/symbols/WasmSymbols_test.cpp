@@ -243,13 +243,13 @@ TEST_CASE("WasmSymbols.stepsByAnInstruction")
         CHECK(plan.kind == kind);
         CHECK(plan.within.empty());
     }
-    auto const further = symbols.finishStep(where, ResumeKind::StepIn);
+    auto const further = symbols.finishStep(where, ResumeKind::StepIn, SteppedFrame::Stands);
     REQUIRE(further.has_value());
     CHECK(further->kind == ResumeKind::StepIn);
     CHECK(further->within == std::vector { map.bodyOf(0).value() });
-    CHECK_FALSE(symbols.finishStep(where, ResumeKind::StepOver).has_value());
-    CHECK_FALSE(symbols.finishStep(where, ResumeKind::StepOut).has_value());
-    CHECK_FALSE(symbols.finishStep({ .function = 7 }, ResumeKind::StepIn).has_value());
+    CHECK_FALSE(symbols.finishStep(where, ResumeKind::StepOver, SteppedFrame::Stands).has_value());
+    CHECK_FALSE(symbols.finishStep(where, ResumeKind::StepOut, SteppedFrame::Stands).has_value());
+    CHECK_FALSE(symbols.finishStep({ .function = 7 }, ResumeKind::StepIn, SteppedFrame::Stands).has_value());
 }
 
 TEST_CASE("WasmSymbols.boundsTheNamesOfAStack")

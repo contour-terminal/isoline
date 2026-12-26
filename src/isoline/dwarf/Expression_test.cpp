@@ -8,6 +8,7 @@
 #include <expected>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -18,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/dwarf/ByteReader.hpp>
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
@@ -25,6 +27,7 @@
 #include <isoline/dwarf/Expression.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/detail/Operators.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 
 using namespace isoline::dwarf;
@@ -82,8 +85,14 @@ class FakeTarget final: public ITarget
         return {};
     }
 
+    void beginPiece(uint64_t bit) override { _bit = bit; }
+
+    /// The piece that each Wasm value was read for, by where it begins.
+    [[nodiscard]] std::vector<uint64_t> const& readFor() const noexcept { return _readFor; }
+
     [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) override
     {
+        _readFor.push_back(_bit);
         auto const found = _values.find({ space, index });
         return found != _values.end() ? std::optional { found->second } : std::nullopt;
     }
@@ -115,6 +124,8 @@ class FakeTarget final: public ITarget
     std::map<std::pair<WasmSpace, uint32_t>, WasmBits> _values;
     std::map<uint64_t, RegisterBits> _registers;
     std::optional<uint64_t> _callFrame;
+    uint64_t _bit = 0;
+    std::vector<uint64_t> _readFor;
 };
 
 /// A target that says of registers what ITarget does.
@@ -812,6 +823,56 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
           join({ value({ local(1) }), op(Op::StackValue) }),
           nowhere({ Reason::Malformed }) },
     });
+}
+
+TEST_CASE("DwarfExpression.whichPieceAValueIsReadFor", "[dwarf]")
+{
+    auto const units = Units {};
+    auto const first = join({ value({ local(1) }), piece(4) });
+    auto const none = piece(4);
+    auto const third = join({ value({ local(2) }), op(Op::BitPiece).uleb(3).uleb(1) });
+    auto const last = join({ value({ local(1) }), piece(1) });
+    auto const all = join({ first, none, third, last });
+
+    auto target = FakeTarget {};
+    target.set(WasmSpace::Local, 1, 1, 4);
+    target.set(WasmSpace::Local, 2, 2, 4);
+    static_cast<void>(evaluate(all.view(), units.unitOf(4), std::nullopt, target, std::nullopt, {}));
+    CHECK(target.readFor() == std::vector<uint64_t> { 0, 64, 67 });
+
+    // piecesOf() counts the same.
+    struct Found
+    {
+        uint64_t bit;
+        uint64_t size;
+        uint64_t from;
+        std::vector<std::byte> operators;
+        [[nodiscard]] bool operator==(Found const&) const = default;
+    };
+    auto const bytesOf = [](std::span<std::byte const> bytes) {
+        return std::vector<std::byte> { bytes.begin(), bytes.end() };
+    };
+    auto const taken = [&](Bytes const& expression) {
+        auto result = std::vector<Found> {};
+        for (auto const& each: piecesOf(expression.view(), units.unitOf(4)))
+            result.push_back({ each.bit, each.size, each.from, bytesOf(each.operators) });
+        return result;
+    };
+    auto const one = bytesOf(value({ local(1) }).view());
+    auto const two = bytesOf(value({ local(2) }).view());
+    CHECK(
+        taken(all)
+        == std::vector<Found> { { 0, 32, 0, one }, { 32, 32, 0, {} }, { 64, 3, 1, two }, { 67, 8, 0, one } });
+    // What has no pieces, or nobody can take apart, is one.
+    for (auto const& whole: { Bytes {},
+                              value({ local(1) }),
+                              join({ first, local(1) }),
+                              join({ op(Op::Skip).u16(0), first }),
+                              join({ first, op(Op::Piece) }),
+                              op(Op::Piece).uleb(uint64_t { 1 } << 40U) })
+        CHECK(
+            taken(whole)
+            == std::vector<Found> { { 0, std::numeric_limits<uint64_t>::max(), 0, bytesOf(whole.view()) } });
 }
 
 TEST_CASE("DwarfExpression.jumps", "[dwarf]")
@@ -1834,4 +1895,32 @@ TEST_CASE("DwarfExpression.whatClangWritesGivesTheProgramsValueOrNothing", "[dwa
         CHECK(known > Programs / 2);
         CHECK(complete > Programs / 3);
     }
+}
+
+TEST_CASE("DwarfExpression.ofAUnitThatIsNotReadSaysWhy", "[dwarf]")
+{
+    // What a unit cannot be read for is what its values are missing for. Neither a version of long ago
+    // nor addresses of 2 bytes are supported.
+    auto builder = SectionBuilder {};
+    builder.abbreviation(1, Tag::CompileUnit, HasChildren::No);
+    builder.unit({ .version = 2 });
+    builder.entry(1);
+    builder.unit({ .version = 5, .addressSize = 2 });
+    builder.entry(1);
+    auto const info = DebugInfo::of(builder.sections()).value();
+    REQUIRE(info.units().size() == 2);
+    auto target = FakeTarget {};
+    for (auto const& unit: info.units())
+        CHECK(evaluate(value({ lit(1) }).view(), unit, std::nullopt, target)
+              == nowhere({ Reason::Unsupported }));
+}
+
+TEST_CASE("DwarfOperators.behindTheLastByteThereIsNone", "[dwarf]")
+{
+    auto counters = ReadCounters {};
+    auto const bytes = Bytes {}.u8(std::to_underlying(Op::Nop));
+    auto reader = ByteReader { bytes.view(), SectionId::Info, counters };
+    CHECK(detail::readOperator(reader, 4).value().op == Op::Nop);
+    CHECK(detail::readOperator(reader, 4).error()
+          == Error { .code = ErrorCode::Truncated, .section = SectionId::Info, .offset = 1 });
 }

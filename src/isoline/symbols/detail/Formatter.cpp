@@ -76,6 +76,13 @@ namespace
         ReadWrite,
     };
 
+    /// A value that is shown instead of another.
+    struct StandIn
+    {
+        TypedValuePtr value;  ///< It, never null.
+        StandInAccess access; ///< Whether the other may be changed through it.
+    };
+
     /// A page of children, and what of them must not be changed.
     struct ShapePage: TypedChildren
     {
@@ -99,20 +106,22 @@ namespace
         [[nodiscard]] virtual std::string text(TextWriter& writer) const = 0;
 
         /// Its children.
-        [[nodiscard]] virtual ChildCount count() const = 0;
+        [[nodiscard]] virtual ChildCount count() const { return 0; }
 
         /// How many children it has, for a text.
         [[nodiscard]] virtual std::string countText() const { return std::to_string(count().value_or(0)); }
 
         /// Some children.
         /// @param cursors What the pages before have left.
-        [[nodiscard]] virtual ShapePage page(uint64_t first, uint32_t count, Cursors& cursors) const = 0;
+        [[nodiscard]] virtual ShapePage page(uint64_t /*first*/,
+                                             uint32_t /*count*/,
+                                             Cursors& /*cursors*/) const
+        {
+            return {};
+        }
 
-        /// What it is shown as, children included; null if that is itself.
-        [[nodiscard]] virtual TypedValuePtr standIn() const { return nullptr; }
-
-        /// Whether the value may be changed through standIn().
-        [[nodiscard]] virtual StandInAccess access() const { return StandInAccess::ReadOnly; }
+        /// What it is shown as, children included; nothing if that is itself.
+        [[nodiscard]] virtual std::optional<StandIn> standIn() const { return std::nullopt; }
     };
 
     using ShapePtr = std::shared_ptr<IShape const>;
@@ -193,15 +202,36 @@ namespace
             });
         }
 
+        /// A pointer, and where it led when it was read.
+        struct Pointer
+        {
+            TypedValuePtr value;  ///< It, never null.
+            uint64_t address = 0; ///< Where it led; the guest's other threads may change it since.
+        };
+
+        /// The pointer a path leads to. Who needs both the pointer and its address takes them from one
+        /// answer: a second look at the path may fail where the first did not.
+        [[nodiscard]] Found<Pointer> pointer(Path const& path) const
+        {
+            return at(path).and_then([](TypedValuePtr const& found) {
+                return addressIn(*found).transform(
+                    [&](uint64_t address) { return Pointer { .value = found, .address = address }; });
+            });
+        }
+
         /// Where a pointer leads.
         [[nodiscard]] Found<uint64_t> pointerAt(Path const& path) const
         {
-            return at(path).and_then([](TypedValuePtr const& found) -> Found<uint64_t> {
-                if (!found->isPointer())
-                    return std::unexpected { Miss::Layout };
-                auto const address = found->asUnsigned();
-                return address.has_value() ? Found<uint64_t> { *address } : missing(*found);
-            });
+            return pointer(path).transform([](Pointer const& found) { return found.address; });
+        }
+
+        /// Where a value leads that must be a pointer.
+        [[nodiscard]] static Found<uint64_t> addressIn(ITypedValue& value)
+        {
+            if (!value.isPointer())
+                return std::unexpected { Miss::Layout };
+            auto const address = value.asUnsigned();
+            return address.has_value() ? Found<uint64_t> { *address } : missing(value);
         }
 
         /// The number something is.
@@ -235,33 +265,34 @@ namespace
         /// Whether a condition holds.
         [[nodiscard]] Found<bool> holds(Condition const& condition) const
         {
-            if (condition.comparison == Comparison::Is)
-                return at(std::get<Path>(condition.left)).transform([&](TypedValuePtr const& found) {
-                    return condition.type->match(found->plainTypeName()).has_value();
+            auto const compared = [&](auto const& compare) -> Found<bool> {
+                auto const left = number(condition.left);
+                if (!left.has_value())
+                    return std::unexpected { left.error() };
+                return number(condition.right).transform([&](Number const& right) {
+                    return compare(*left, right);
                 });
-            if (condition.comparison == Comparison::Exists)
-            {
-                return _context->exists(*_value, condition, nameWith(condition.typeName));
-            }
-            auto const left = number(condition.left);
-            if (!left.has_value())
-                return std::unexpected { left.error() };
-            auto const right = number(condition.right);
-            if (!right.has_value())
-                return std::unexpected { right.error() };
+            };
             switch (condition.comparison)
             {
-                case Comparison::Equal: return *left == *right;
-                case Comparison::NotEqual: return *left != *right;
-                case Comparison::LessOrEqual: return *left <= *right;
-                case Comparison::Less: return *left < *right;
-                case Comparison::GreaterOrEqual: return *left >= *right;
-                case Comparison::Greater: return *left > *right;
-                case Comparison::AnyBit: return (left->bits & right->bits) != 0;
+                case Comparison::Equal: return compared(std::equal_to {});
+                case Comparison::NotEqual: return compared(std::not_equal_to {});
+                case Comparison::LessOrEqual: return compared(std::less_equal {});
+                case Comparison::Less: return compared(std::less {});
+                case Comparison::GreaterOrEqual: return compared(std::greater_equal {});
+                case Comparison::Greater: return compared(std::greater {});
+                case Comparison::AnyBit:
+                    return compared([](Number const& left, Number const& right) {
+                        return (left.bits & right.bits) != 0;
+                    });
                 case Comparison::Is:
-                case Comparison::Exists: break;
+                    return at(std::get<Path>(condition.left)).transform([&](TypedValuePtr const& found) {
+                        return condition.type->match(found->plainTypeName()).has_value();
+                    });
+                case Comparison::Exists:
+                    return _context->exists(*_value, condition, nameWith(condition.typeName));
             }
-            return false;
+            return false; // uncovered(exhaustive-switch)
         }
 
         /// Whether all conditions hold.
@@ -301,8 +332,7 @@ namespace
             auto const kept = value.probe();
             if (kept.has_value())
                 return std::unexpected { Miss::Layout };
-            return std::unexpected { kept.error() == Missing::NotAvailable ? Miss::NotAvailable
-                                                                           : Miss::Damaged };
+            return std::unexpected { isUnknown(kept.error()) ? Miss::NotAvailable : Miss::Damaged };
         }
 
       private:
@@ -392,7 +422,7 @@ namespace
                         [](std::string const& text) { return text; },
                         [&](SizeRef const& /*size*/) {
                             if (!count.has_value())
-                                count = view.shape->countText();
+                                count = countText(*view.shape);
                             return *count;
                         },
                         [&](ArgumentRef const& argument) { return view.arguments[argument.index]; },
@@ -406,12 +436,17 @@ namespace
                 result += cut(part);
                 if (result.size() > LongestSummaryText)
                 {
-                    result += OmittedText;
+                    // Once: the last part may have been cut itself.
+                    if (!result.ends_with(OmittedText))
+                        result += OmittedText;
                     break;
                 }
             }
             return result;
         }
+
+        /// How many children a value has that is shown so.
+        [[nodiscard]] std::string countText(IShape const& shape) const;
 
         FormatContext* _context;
         uint32_t _depth = 0;
@@ -440,13 +475,6 @@ namespace
         explicit WordShape(std::string word) noexcept: _word { std::move(word) } {}
 
         [[nodiscard]] std::string text(TextWriter& /*writer*/) const override { return _word; }
-        [[nodiscard]] ChildCount count() const override { return 0; }
-        [[nodiscard]] ShapePage page(uint64_t /*first*/,
-                                     uint32_t /*count*/,
-                                     Cursors& /*cursors*/) const override
-        {
-            return {};
-        }
 
       private:
         std::string _word;
@@ -457,22 +485,19 @@ namespace
     {
       public:
         StandInShape(TypedValuePtr value, StandInAccess access) noexcept:
-            _value { std::move(value) }, _access { access }
+            _standIn { .value = std::move(value), .access = access }
         {
         }
 
-        [[nodiscard]] std::string text(TextWriter& writer) const override { return writer.of(*_value); }
-        [[nodiscard]] ChildCount count() const override { return _value->childCount(); }
-        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
+        [[nodiscard]] std::string text(TextWriter& writer) const override
         {
-            return { _value->typedChildren(first, count) };
+            return writer.of(*_standIn.value);
         }
-        [[nodiscard]] TypedValuePtr standIn() const override { return _value; }
-        [[nodiscard]] StandInAccess access() const override { return _access; }
+        // Its children are those of the value, which shownOf() goes on to.
+        [[nodiscard]] std::optional<StandIn> standIn() const override { return _standIn; }
 
       private:
-        TypedValuePtr _value;
-        StandInAccess _access;
+        StandIn _standIn;
     };
 
     /// Values that are known one by one.
@@ -534,6 +559,7 @@ namespace
             for (auto const index: std::views::iota(range.first, range.last))
             {
                 auto element = _data->element(index);
+                // It was there for the rule, but the guest's other threads may have changed the pointer.
                 if (element == nullptr)
                 {
                     result.end = WalkEnd::OutsideMemory;
@@ -729,10 +755,10 @@ namespace
             // Without a search for the array's or the pointer's target each time, where there is an address.
             auto const unit = address.has_value() ? first->at(*address + (index * encoding.unitBytes))
                                                   : data.element(index);
-            auto const number = unit != nullptr ? unit->asUnsigned() : std::nullopt;
-            auto const negative = unit != nullptr && !number.has_value() ? unit->asSigned() : std::nullopt;
             if (unit == nullptr)
-                return std::unexpected { Miss::Damaged };
+                return std::unexpected { Miss::Damaged }; // uncovered(element-of-array)
+            auto const number = unit->asUnsigned();
+            auto const negative = number.has_value() ? std::nullopt : unit->asSigned();
             if (!number.has_value() && !negative.has_value())
                 return Evaluator::missing(*unit);
             auto const bits = number.has_value() ? *number : static_cast<uint64_t>(*negative);
@@ -767,7 +793,7 @@ namespace
             return size->value_or(bound) <= bound ? Found<uint64_t> { size->value_or(bound) }
                                                   : std::unexpected { Miss::Damaged };
         }
-        auto const begin = _evaluator->pointerAt(*kind.data);
+        auto const begin = Evaluator::addressIn(data);
         auto const end = _evaluator->pointerAt(*kind.end);
         if (!begin.has_value() || !end.has_value())
             return std::unexpected { begin.has_value() ? end.error() : begin.error() };
@@ -805,7 +831,7 @@ namespace
             auto const last = (*data)->element(*size - 1);
             if (last == nullptr)
                 return std::unexpected { Miss::Damaged };
-            if (auto const kept = last->probe(); !kept.has_value() && kept.error() != Missing::NotAvailable)
+            if (auto const kept = last->probe(); !kept.has_value() && !isUnknown(kept.error()))
                 return std::unexpected { Miss::Damaged };
         }
         if (kind.text.has_value())
@@ -923,14 +949,15 @@ namespace
 
     Found<ShapePtr> ShapeMaker::operator()(SegmentsKind const& kind) const
     {
-        auto const begin = _evaluator->pointerAt(kind.blocks);
+        auto const begin = _evaluator->pointer(kind.blocks);
         auto const start = _evaluator->size(kind.start);
         auto const size = _evaluator->size(kind.size);
-        for (auto const& miss:
-             { begin.transform([](auto) {}), start.transform([](auto) {}), size.transform([](auto) {}) })
+        for (auto const& miss: { begin.transform([](auto const&) {}),
+                                 start.transform([](auto) {}),
+                                 size.transform([](auto) {}) })
             if (!miss.has_value())
                 return std::unexpected { miss.error() };
-        auto const blocks = *_evaluator->at(kind.blocks);
+        auto const& blocks = begin->value;
         auto layout = SegmentsShape::Layout { .start = *start, .size = *size };
         if (*size == 0)
             return std::make_shared<SegmentsShape>(blocks, layout);
@@ -954,7 +981,7 @@ namespace
             if (!end.has_value())
                 return std::unexpected { end.error() };
             auto const pointerBytes = pointer->byteSize().value_or(1);
-            if (*end < *begin || used > (*end - *begin) / pointerBytes)
+            if (*end < begin->address || used > (*end - begin->address) / pointerBytes)
                 return std::unexpected { Miss::Damaged };
         }
         // Blocks closer to each other than one is long: the rule is for another version of the library.
@@ -1033,16 +1060,15 @@ namespace
                 });
         if (!kind.pointer.has_value())
             return std::make_shared<WordShape>(kind.text);
-        auto const address = _evaluator->pointerAt(*kind.pointer);
-        if (!address.has_value())
-            return std::unexpected { address.error() };
-        if (*address == 0)
+        auto const pointer = _evaluator->pointer(*kind.pointer);
+        if (!pointer.has_value())
+            return std::unexpected { pointer.error() };
+        if (pointer->address == 0)
             return std::make_shared<WordShape>("null");
-        auto const pointer = *_evaluator->at(*kind.pointer);
         // One to `void` or to a function has no target, but says where it leads.
-        auto target = pointer->target();
+        auto target = pointer->value->target();
         if (target == nullptr)
-            return std::make_shared<StandInShape>(pointer, StandInAccess::ReadOnly);
+            return std::make_shared<StandInShape>(pointer->value, StandInAccess::ReadOnly);
         return std::make_shared<StandInShape>(std::move(target), StandInAccess::ReadWrite);
     }
 
@@ -1137,16 +1163,27 @@ namespace
             result.shape = view.shape;
             if (view.children == ChildAccess::ReadOnly)
                 result.children = ChildAccess::ReadOnly;
-            auto next = result.shape != nullptr ? result.shape->standIn() : nullptr;
-            if (next == nullptr)
+            auto next = result.shape != nullptr ? result.shape->standIn() : std::nullopt;
+            if (!next.has_value())
                 return result;
             // A text of the rule's is not the text of the value that would be changed.
-            if (view.summary != nullptr || result.shape->access() == StandInAccess::ReadOnly)
+            if (view.summary != nullptr || next->access == StandInAccess::ReadOnly)
                 result.access = StandInAccess::ReadOnly;
-            result.value = std::move(next);
+            result.value = std::move(next->value);
         }
         // They stand for each other in a circle.
         return { .value = value, .access = StandInAccess::ReadOnly };
+    }
+
+    std::string TextWriter::countText(IShape const& shape) const
+    {
+        auto const standIn = shape.standIn();
+        if (!standIn.has_value())
+            return shape.countText();
+        // Its children are those of the value that is shown in the end.
+        auto const shown = shownOf(*_context, standIn->value);
+        return shown.shape != nullptr ? shown.shape->countText()
+                                      : std::to_string(shown.value->childCount().value_or(0));
     }
 
     bool NodesShape::isToldByText(ITypedValue& value) const
@@ -1169,6 +1206,9 @@ namespace
         /// The rule for the value and what became of each variant, a line each.
         [[nodiscard]] std::string text()
         {
+            auto const missing = _value->probe().error_or(Missing::NotAvailable);
+            if (auto const why = explanationOf(missing); !why.empty())
+                return std::string { why };
             if (_value->isPointer())
                 return "a pointer is shown as such: no rule applies to it";
             auto const typeName = _value->plainTypeName();
@@ -1194,6 +1234,10 @@ namespace
         }
 
       private:
+        /// Why a variant did not fit where nothing is wrong when it is asked: another thread of the guest
+        /// wrote to the value in between.
+        static constexpr auto ChangedText = "the value changed while it was looked at";
+
         /// Whether the variants behind one count.
         enum class Next : uint8_t
         {
@@ -1406,26 +1450,28 @@ namespace
         {
             auto const when = evaluator.hold(variant.when);
             if (when != true)
-                return { .text = faultOn(evaluator, variant.when).value_or(""),
+                return { .text = faultOn(evaluator, variant.when).value_or(ChangedText),
                          .next = when.has_value() || when.error() == Miss::Layout ? Next::GoOn : Next::Stop };
             for (auto const& path: pathsOf(variant.kind))
                 if (auto fault = faultOn(evaluator, path))
                     return { .text = *std::move(fault),
-                             .next = evaluator.at(path).error() == Miss::Layout ? Next::GoOn : Next::Stop };
+                             .next = evaluator.at(path).error_or(Miss::Damaged) == Miss::Layout
+                                         ? Next::GoOn
+                                         : Next::Stop };
             auto const& summary = variant.summary.has_value() ? variant.summary : rule.summary;
             if (summary.has_value())
                 for (auto const& piece: summary->pieces)
                     if (auto const* const path = std::get_if<Path>(&piece); path != nullptr)
                         if (evaluator.at(*path).error_or(Miss::Damaged) == Miss::Layout)
                             return { .text = std::format("the summary: {}",
-                                                         faultOn(evaluator, *path).value_or("")) };
+                                                         faultOn(evaluator, *path).value_or(ChangedText)) };
             auto const shape = std::visit(ShapeMaker { *_context, evaluator }, variant.kind);
             if (!shape.has_value() && shape.error() == Miss::Layout)
                 return { .text = faultInNodes(evaluator, variant.kind)
                                      .value_or("a member is not of the type that the rule needs") };
             auto const valid = evaluator.hold(variant.valid);
             if (valid != true)
-                return { .text = faultOn(evaluator, variant.valid).value_or(""),
+                return { .text = faultOn(evaluator, variant.valid).value_or(ChangedText),
                          .next =
                              valid.has_value() || valid.error() != Miss::Layout ? Next::Stop : Next::GoOn };
             if (!shape.has_value())

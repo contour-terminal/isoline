@@ -50,6 +50,8 @@ target_sources(isoline_symbols
         detail/LinePlaces.hpp
         detail/Links.cpp
         detail/Links.hpp
+        detail/LocalWrites.cpp
+        detail/LocalWrites.hpp
         detail/Names.cpp
         detail/Names.hpp
         detail/PathCover.cpp

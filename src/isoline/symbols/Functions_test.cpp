@@ -21,12 +21,15 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/CodeFunctions.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/testing/FakeStack.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/Program.hpp>
@@ -1142,7 +1145,7 @@ TEST_CASE("Steps.areDoneWhereALineBegins")
     program.end();
     auto const symbols = program.open();
     auto const finish = [&](uint32_t function, uint32_t byte, ResumeKind kind) {
-        return symbols->finishStep(program.place(function, byte), kind);
+        return symbols->finishStep(program.place(function, byte), kind, SteppedFrame::Stands);
     };
     for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut })
     {
@@ -1167,7 +1170,8 @@ TEST_CASE("Steps.areDoneWhereALineBegins")
     CHECK_FALSE(finish(1, 1, ResumeKind::StepOver).has_value());
     // What is no step has no end.
     CHECK_FALSE(finish(2, 7, ResumeKind::Continue).has_value());
-    CHECK_FALSE(symbols->finishStep({ .function = 9, .offset = 1 }, ResumeKind::StepIn).has_value());
+    CHECK_FALSE(symbols->finishStep({ .function = 9, .offset = 1 }, ResumeKind::StepIn, SteppedFrame::Stands)
+                    .has_value());
 }
 
 TEST_CASE("Steps.intoAFunctionWithoutSourceGoOnInTheLine")
@@ -1182,11 +1186,12 @@ TEST_CASE("Steps.intoAFunctionWithoutSourceGoOnInTheLine")
     program.code("f", program.whole(1));
     program.end();
     auto const symbols = program.open();
-    auto const plan = symbols->finishStep(program.place(1, 3), ResumeKind::StepIn);
+    auto const plan = symbols->finishStep(program.place(1, 3), ResumeKind::StepIn, SteppedFrame::Stands);
     REQUIRE(plan.has_value());
     CHECK(plan->kind == ResumeKind::StepIn);
     CHECK(program.bytes(1, plan->within) == Bytes { { 0, 5 } });
-    CHECK_FALSE(symbols->finishStep(program.place(1, 3), ResumeKind::StepOver).has_value());
+    CHECK_FALSE(
+        symbols->finishStep(program.place(1, 3), ResumeKind::StepOver, SteppedFrame::Stands).has_value());
 }
 
 TEST_CASE("Steps.intoGoOnBehindAReturnToTheNextStatementOfACall")
@@ -1212,7 +1217,7 @@ TEST_CASE("Steps.intoGoOnBehindAReturnToTheNextStatementOfACall")
     program.end();
     auto const symbols = program.open();
     auto const finish = [&](ResumeKind kind) {
-        auto const plan = symbols->finishStep(program.place(1, 3), kind).value();
+        auto const plan = symbols->finishStep(program.place(1, 3), kind, SteppedFrame::Stands).value();
         return std::pair { plan.kind, program.bytes(1, plan.within) };
     };
     // A step in ends at line 21, too; one over passes the copy, all but its start.
@@ -1237,7 +1242,52 @@ TEST_CASE("Steps.areDoneAtTheStartOfACallThoughNoStatementBeginsThere")
     program.end();
     program.end();
     auto const symbols = program.open();
-    CHECK_FALSE(symbols->finishStep(program.place(1, 3), ResumeKind::StepOver).has_value());
+    CHECK_FALSE(
+        symbols->finishStep(program.place(1, 3), ResumeKind::StepOver, SteppedFrame::Stands).has_value());
+}
+
+TEST_CASE("Steps.behindACallInAnotherInlinedCopy")
+{
+    // As an unrolled loop has it: a turn of `mine`, line 20; one of `other`, line 30, which ends in a call;
+    // the next turn of `mine`, line 21, in the same copy; then line 4 of the function.
+    auto program = Program { { nops(2), { 1, 1, 1, 0x10, 0, 1, 1, 1, 1, 1 } } };
+    program.source({ "a.cpp" },
+                   LineProgram {}
+                       .row(program.at(1, 0), 1, 20, PrologueEnd)
+                       .row(program.at(1, 3), 1, 30, Statement)
+                       .row(program.at(1, 6), 1, 21, Statement)
+                       .row(program.at(1, 9), 1, 4, Statement)
+                       .end(program.at(1, 12)));
+    auto const mine = program.declared("mine");
+    auto const other = program.declared("other");
+    program.code("f", program.whole(1));
+    program.inlined(mine, { { 1, 0, 3 }, { 1, 6, 9 } }, { .file = 1, .line = 3 });
+    program.end();
+    program.inlined(other, { 1, 3, 6 }, { .file = 1, .line = 3 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    auto const behind = program.place(1, 6);
+    for (auto const kind: { ResumeKind::StepOver, ResumeKind::StepOut })
+    {
+        // A step in `mine` went over the call: line 21 is its own next one.
+        CHECK_FALSE(symbols->finishStep(behind, kind, SteppedFrame::Stands).has_value());
+        // One that came back from the callee is to end in the code that called it.
+        auto const plan = symbols->finishStep(behind, kind, SteppedFrame::Ended);
+        REQUIRE(plan.has_value());
+        CHECK(plan->kind == ResumeKind::StepOver);
+        // Over all of `mine` that lies here, and not over line 4.
+        auto const within = program.bytes(1, plan->within);
+        auto const holds = [&](uint32_t byte) {
+            return std::ranges::any_of(
+                within, [byte](auto const& range) { return range.first <= byte && byte < range.second; });
+        };
+        CHECK(holds(6));
+        CHECK(holds(8));
+        CHECK_FALSE(holds(9));
+    }
+    for (auto const frame: { SteppedFrame::Stands, SteppedFrame::Ended })
+        CHECK_FALSE(symbols->finishStep(behind, ResumeKind::StepIn, frame).has_value());
 }
 
 TEST_CASE("Steps.passAPrologue")
@@ -1245,7 +1295,7 @@ TEST_CASE("Steps.passAPrologue")
     auto nested = Nested {};
     for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut })
     {
-        auto const plan = nested.symbols->finishStep(nested.program.place(0, 1), kind);
+        auto const plan = nested.symbols->finishStep(nested.program.place(0, 1), kind, SteppedFrame::Stands);
         REQUIRE(plan.has_value());
         CHECK(plan->kind == ResumeKind::StepOver);
         CHECK(nested.program.bytes(0, plan->within) == Bytes { { 0, 5 } });
@@ -1269,7 +1319,7 @@ TEST_CASE("Steps.behindACallThroughATableAreDoneInItsLine")
     auto const symbols = DwarfSymbols::createFrom(map, program.sections());
     REQUIRE(symbols.has_value());
     auto const behind = debug::CodeLocation { .function = 0, .offset = map.bodyOf(0).value().begin + 6 };
-    CHECK_FALSE((*symbols)->finishStep(behind, ResumeKind::StepIn).has_value());
+    CHECK_FALSE((*symbols)->finishStep(behind, ResumeKind::StepIn, SteppedFrame::Stands).has_value());
 }
 
 TEST_CASE("Steps.leaveOutCopiesWhoseCodeIsNotThere")
@@ -1374,4 +1424,90 @@ TEST_CASE("Steps.intoACallThatBeginsWithoutALineGoOnToOne")
     auto const [kind, within] = stepFrom(*symbols, program, 4, ResumeKind::StepIn);
     CHECK(kind == ResumeKind::StepIn);
     CHECK(within == Bytes { { 5, 6 } });
+}
+
+TEST_CASE("FunctionNames.ofAModuleWhoseNameSectionHasNoFunctions")
+{
+    auto names = isoline::binary::NameSection {};
+    names.module = "module";
+    auto const bodies = std::vector<std::vector<uint8_t>> { nops(4) };
+    auto program = Program { bodies };
+    program.sourceWithTable(0);
+    program.end();
+    auto const map = codeMapOf(moduleOf(bodies, { { "name", isoline::binary::encodeNameSection(names) } }));
+    auto const symbols = DwarfSymbols::createFrom(map, program.sections());
+    REQUIRE(symbols.has_value());
+    CHECK(stackOf(**symbols, { program.place(0, 2) }) == Texts { "0  ?" });
+}
+
+TEST_CASE("FunctionNames.ofACopyThatHoldsNoInstruction")
+{
+    // The copy's code is the byte that counts a function's locals: nobody can stop there.
+    auto program = Program { { nops(10) } };
+    program.source({ "a.cpp" },
+                   LineProgram {}.row(program.at(0, 0), 1, 3, PrologueEnd).end(program.at(0, 12)));
+    auto const copied = program.declared("copied");
+    program.code("f", program.whole(0));
+    program.inlined(copied, { 0, 0, 1 }, { .file = 1, .line = 3 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    CHECK(placesOf(*symbols, program.map(), "copied").empty());
+    CHECK(placesOf(*symbols, program.map(), "f") == Places { { 0, 1 } });
+}
+
+TEST_CASE("Steps.behindACallAreDoneWhereCopiesBeginAndGoOnInTheirMiddle")
+{
+    // i32.const 0; call_indirect 0 0; then nops. The guest stands behind the call, in `inner` in `middle`.
+    auto const body = std::vector<uint8_t> { 0x41, 0, 0x11, 0, 0, 1, 1, 1, 1 };
+    auto const map = codeMapOf(isoline::binary::testing::ModuleBuilder {}
+                                   .type(isoline::binary::FuncType {})
+                                   .table(isoline::binary::TableType {})
+                                   .function(0, {}, body)
+                                   .build());
+    auto const planOf = [&](uint32_t begin) {
+        auto program = Program { { nops(9) } };
+        program.source({ "a.cpp" },
+                       LineProgram {}
+                           .row(program.at(0, 0), 1, 3, PrologueEnd)
+                           .row(program.at(0, 6), 1, 20, NoStatement)
+                           .end(program.at(0, 11)));
+        auto const middle = program.declared("middle");
+        auto const inner = program.declared("inner");
+        program.code("f", program.whole(0));
+        program.inlined(middle, { 0, begin, 10 }, { .file = 1, .line = 3 });
+        program.inlined(inner, { 0, begin, 9 }, { .file = 1, .line = 20 });
+        program.end();
+        program.end();
+        program.end();
+        auto const symbols = DwarfSymbols::createFrom(map, program.sections());
+        REQUIRE(symbols.has_value());
+        auto const behind = debug::CodeLocation { .function = 0, .offset = map.bodyOf(0).value().begin + 6 };
+        return (*symbols)->finishStep(behind, ResumeKind::StepOver, SteppedFrame::Stands);
+    };
+    CHECK_FALSE(planOf(6).has_value());
+    // Where both began before the call, on a line that begins no statement there, the step goes on.
+    CHECK(planOf(1).has_value());
+}
+
+TEST_CASE("CodeFunctions.haveNoNameWithoutABody")
+{
+    auto program = Program { { nops(4) } };
+    program.source({ "a.cpp" }, LineProgram {}.end(program.at(0, 6)));
+    program.end();
+    auto const info = dwarf::DebugInfo::of(program.sections()).value();
+    auto names = detail::Names {};
+    auto functions = detail::CodeFunctions { info, program.map(), names };
+    auto const meter = detail::ReadMeter { info.counters(), 1'000'000 };
+    CHECK(functions.nameOf(1, detail::Room {}, meter).empty());
+    CHECK(functions.find(1, detail::Room {}, meter) == nullptr);
+}
+
+TEST_CASE("CodeRanges.thatTouchOrOverlapAreOne")
+{
+    using Ranges = std::vector<debug::OffsetRange>;
+    // In any order; one within another, one that begins where another ends, and one apart.
+    CHECK(detail::merged({ { 30, 40 }, { 10, 20 }, { 12, 14 }, { 20, 25 }, { 24, 28 } })
+          == Ranges { { 10, 28 }, { 30, 40 } });
+    CHECK(detail::merged({}).empty());
 }

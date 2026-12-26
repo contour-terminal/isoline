@@ -38,6 +38,7 @@
 #include <isoline/symbols/detail/InlinedCalls.hpp>
 #include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/detail/LinePlaces.hpp>
+#include <isoline/symbols/detail/LocalWrites.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
@@ -61,9 +62,9 @@ using detail::SourceRow;
 namespace
 {
 
-    /// The kinds of decoded things that share the memory: the rows of line tables, inlined calls, names, and
-    /// what is known of functions.
-    constexpr auto Kinds = 3 + detail::CodeFunctions::Kinds;
+    /// The kinds of decoded things that share the memory: the rows of line tables, inlined calls, names, the
+    /// writes of locals, and what is known of functions.
+    constexpr auto Kinds = 4 + detail::CodeFunctions::Kinds;
 
     /// The custom section that names the file with the debug information of a module.
     constexpr auto ExternalSection = std::string_view { "external_debug_info" };
@@ -128,7 +129,8 @@ class DwarfSymbols::Reader
                                     debug::CodeLocation const& where,
                                     debug::ResumeKind kind);
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
-                                                     debug::ResumeKind kind);
+                                                     debug::ResumeKind kind,
+                                                     SteppedFrame begunIn);
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
     [[nodiscard]] Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
@@ -256,6 +258,9 @@ class DwarfSymbols::Reader
     std::optional<uint32_t> visitFunction(uint32_t function,
                                           std::function<void(FunctionLines const&)> const& visitor);
 
+    /// Where a function writes its locals.
+    [[nodiscard]] std::shared_ptr<detail::LocalWrites const> writesOf(uint32_t function);
+
     /// What a question about functions may use.
     [[nodiscard]] detail::Room room();
 
@@ -271,6 +276,7 @@ class DwarfSymbols::Reader
     std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
     std::optional<FunctionUnits> _units;                         ///< As _lines.
     detail::RecentlyUsed<InlinedCalls> _calls;                   ///< By the number of the line table.
+    detail::RecentlyUsed<detail::LocalWrites> _writes;           ///< By function.
     std::unique_ptr<detail::VariableSource> _variables;          ///< Never null.
     std::unique_ptr<detail::FunctionView> _functions; ///< Functions, the stack and steps; never null.
 };
@@ -350,6 +356,7 @@ void DwarfSymbols::Reader::shareOut()
     if (_lines.has_value() && _lines->has_value())
         (*_lines)->trim(allowed);
     _calls.trim(allowed);
+    _writes.trim(allowed);
     _functions->trim(allowed);
     _variables->trim(allowed);
 }
@@ -373,7 +380,8 @@ uint64_t DwarfSymbols::Reader::allowance() const noexcept
 uint64_t DwarfSymbols::Reader::keptBytes() const noexcept
 {
     auto const rows = _lines.has_value() && _lines->has_value() ? (*_lines)->rowBytes() : 0;
-    return fixedBytes() + rows + _calls.keptBytes() + _variables->keptBytes() + _functions->decodedBytes();
+    return fixedBytes() + rows + _calls.keptBytes() + _writes.keptBytes() + _variables->keptBytes()
+           + _functions->decodedBytes();
 }
 
 std::vector<std::string> DwarfSymbols::Reader::files()
@@ -781,15 +789,30 @@ StepPlan DwarfSymbols::Reader::stepPlan(LogicalFrame const& frame,
 }
 
 std::optional<StepPlan> DwarfSymbols::Reader::finishStep(debug::CodeLocation const& where,
-                                                         debug::ResumeKind kind)
+                                                         debug::ResumeKind kind,
+                                                         SteppedFrame begunIn)
 {
-    return _functions->finishStep(where, kind, room());
+    return _functions->finishStep(where, kind, begunIn, room());
 }
 
 std::vector<Scope> DwarfSymbols::Reader::scopes(LogicalFrame const& frame)
 {
     auto result = _variables->scopes(frame);
     _variables->trim(allowance());
+    return result;
+}
+
+std::shared_ptr<detail::LocalWrites const> DwarfSymbols::Reader::writesOf(uint32_t function)
+{
+    if (auto kept = _writes.find(function))
+        return kept;
+    auto const code = _map.codeOf(function);
+    if (!code.has_value())
+        return nullptr;
+    // Of one with too many writes just that is kept, so that nobody looks again.
+    auto result = std::make_shared<detail::LocalWrites const>(
+        detail::LocalWrites::of(code->get(), _map.codeSectionOffset(), allowance()));
+    _writes.keep(function, result, result->keptBytes(), allowance());
     return result;
 }
 
@@ -815,13 +838,15 @@ Children DwarfSymbols::Reader::variables(
     auto const function = _map.functionAt(offset);
     auto const isInPrologue =
         function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value();
-    auto result = _variables->variables(frame,
-                                        std::move(files),
-                                        isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
-                                        scope,
-                                        guest,
-                                        first,
-                                        count);
+    auto result = _variables->variables(
+        frame,
+        { .files = std::move(files),
+          .frameBase = isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
+          .writes = [this, function] { return function.has_value() ? writesOf(*function) : nullptr; } },
+        scope,
+        guest,
+        first,
+        count);
     _variables->trim(allowance());
     return result;
 }
@@ -877,9 +902,11 @@ StepPlan DwarfSymbols::stepPlan(LogicalFrame const& frame,
     return _reader->stepPlan(frame, where, kind);
 }
 
-std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind kind)
+std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where,
+                                                 debug::ResumeKind kind,
+                                                 SteppedFrame begunIn)
 {
-    return _reader->finishStep(where, kind);
+    return _reader->finishStep(where, kind, begunIn);
 }
 
 std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)

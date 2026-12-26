@@ -57,7 +57,8 @@ the source archive. What the beta promises, and what may still change before 1.0
   its own, reads the module's DWARF: breakpoints on lines and functions, the call stack with its inlined calls, steps by a
   line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types
   of a program by rules in JSON. `StepDriver` and `PausedProgram` leave a client little more to write than what it
-  shows.
+  shows. In optimised code a variable whose place may hold another value by now is `not available`, with the reason, and
+  not shown with that other value.
 - **Debugging a module without debug information**
   ([debug-symbols.md](docs/debug-symbols.md#code-without-debug-information)). `symbols::WasmSymbols` shows functions by
   the names of the name section, locals, operands and globals by their numbers, and steps by an instruction.

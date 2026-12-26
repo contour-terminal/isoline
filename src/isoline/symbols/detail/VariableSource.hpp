@@ -58,18 +58,24 @@ class VariableSource
     /// @return Its arguments, its locals and the statics of its unit.
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
 
+    /// What DwarfSymbols knows of where a frame stands, and its entries do not say.
+    struct Surroundings
+    {
+        std::vector<uint64_t> files {}; ///< The numbers its position's file has in its unit's line table.
+        FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
+        std::function<std::shared_ptr<LocalWrites const>()> writes {}; ///< FrameView::writes.
+    };
+
     /// Some of the variables of a scope.
     /// @param frame The frame.
-    /// @param files The numbers its position's file has in its unit's line table.
-    /// @param frameBase Whether it stands behind its function's prologue.
+    /// @param surroundings Where it stands.
     /// @param scope One of its scopes().
     /// @param guest What to read them through; the values keep it.
     /// @param first The first one, from 0.
     /// @param count How many at most.
     /// @return The values, which are good as long as this object, too.
     [[nodiscard]] Children variables(LogicalFrame const& frame,
-                                     std::vector<uint64_t> files,
-                                     FrameBase frameBase,
+                                     Surroundings surroundings,
                                      Scope const& scope,
                                      IGuest& guest,
                                      uint64_t first,

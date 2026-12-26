@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,11 +15,13 @@
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Expression.hpp>
+#include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Formatter.hpp>
+#include <isoline/symbols/detail/LocalWrites.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -36,12 +40,37 @@ class LocationLists
     {
     }
 
-    /// dwarf::expressionAt().
+    /// dwarf::locationAt().
     /// @param location The attribute.
     /// @param pc The address.
-    /// @return The expression, or nothing; LimitReached once the budget is spent.
-    [[nodiscard]] dwarf::Expected<std::optional<std::span<std::byte const>>> at(
-        dwarf::Attribute const& location, uint64_t pc);
+    /// @return What holds there, or nothing; LimitReached once the budget is spent.
+    [[nodiscard]] dwarf::Expected<std::optional<dwarf::LocationAt>> at(dwarf::Attribute const& location,
+                                                                       uint64_t pc);
+
+    /// From where on the debug information says without a break that a piece of a variable is where it is.
+    struct Claim
+    {
+        dwarf::ExpressionPiece piece {}; ///< The piece, as the entry around the address has it.
+        uint64_t begin = 0;              ///< Where the first entry begins that says so.
+    };
+
+    /// What a list says at an address.
+    struct Claims
+    {
+        std::vector<Claim> pieces {}; ///< In their order; none if no entry of the list is around the address.
+        /// Where the entries begin that adjoin each other up to the one around the address, in their order.
+        std::vector<uint64_t> entries {};
+        uint64_t end = 0; ///< Where the last of them ends.
+    };
+
+    /// Follows the pieces of a variable back through its list. A compiler begins a new entry wherever one of
+    /// them moves, and repeats the others in it: these have been where they are since an entry before, also
+    /// where that has the variable in one piece or cuts it otherwise. What ends at a gap, or is somewhere
+    /// else in between, begins anew.
+    /// @param location The attribute.
+    /// @param pc The address.
+    /// @return What it says. LimitReached once the budget is spent.
+    [[nodiscard]] dwarf::Expected<Claims> claimsAt(dwarf::Attribute const& location, uint64_t pc);
 
   private:
     [[nodiscard]] uint64_t bytesRead() const noexcept;
@@ -66,6 +95,9 @@ struct FrameView
     FrameBase frameBase = FrameBase::Set; ///< Whether the frame base can be read there.
     uint32_t line = 0;                    ///< The line it stands on; 0 if that is not known.
     std::vector<uint64_t> files {};       ///< The numbers of that line's file in the unit's line table.
+    /// Finds where `function` writes its locals, once a variable is in one; null if it cannot, and then each
+    /// is taken for unchanged.
+    std::function<std::shared_ptr<LocalWrites const>()> writes {};
 };
 
 /// The entries of a function's variables where a frame stands.
@@ -129,6 +161,19 @@ class VariableReader
     /// Where a variable is.
     [[nodiscard]] Place placeOf(dwarf::Entry const& variable, Type const& type);
 
+    /// The code that a variable of the frame belongs to: that of the innermost block it is in.
+    [[nodiscard]] dwarf::AddressRange codeOf(dwarf::Entry const& variable);
+
+    /// Whether the local that a piece of a variable is in still has it.
+    /// @param variable The variable.
+    /// @param claims Its claims, which the first question finds.
+    /// @param local The local.
+    /// @param bit Where the piece begins.
+    [[nodiscard]] LocalState stateOf(dwarf::Entry const& variable,
+                                     std::optional<LocationLists::Claims>& claims,
+                                     uint32_t local,
+                                     uint64_t bit);
+
     /// Where the frame base of the frame's function leads; nothing if it cannot be read.
     [[nodiscard]] std::optional<dwarf::Location> const& frameBase();
 
@@ -137,6 +182,10 @@ class VariableReader
     std::optional<FrameView> _frame;
     std::shared_ptr<FormatContext> _formats;                  ///< Null without rules.
     std::optional<std::optional<dwarf::Location>> _frameBase; ///< Nothing before the first use.
+    std::optional<std::optional<LocalStates>> _locals;        ///< As _frameBase.
+    /// The code of the block each variable is in, by the places of their entries; nothing before the first
+    /// use.
+    std::optional<std::map<uint64_t, dwarf::AddressRange>> _blocks;
 };
 
 } // namespace isoline::symbols::detail

@@ -34,10 +34,31 @@ namespace
     {
         Missing reason;
         std::string_view text;
+        std::string_view explanation {}; ///< explanationOf().
     };
 
     constexpr auto MissingTable = std::to_array<MissingRow>({
         { .reason = Missing::NotAvailable, .text = "not available" },
+        { .reason = Missing::MaybeOverwritten,
+          .text = "not available",
+          .explanation =
+              "it may have been overwritten: the optimiser has written to the place where this one was, "
+              "and the debug information does not say what; code compiled with -O0 keeps it" },
+        { .reason = Missing::Overwritten,
+          .text = "not available",
+          .explanation = "it was overwritten: the optimiser has put another value where this one was; code "
+                         "compiled with -O0 keeps it" },
+        { .reason = Missing::Unjudged,
+          .text = "not available",
+          .explanation =
+              "it may have been overwritten: the optimiser uses a place for several values, and the "
+              "function is too large to find out within SymbolOptions::memoryBudget" },
+        { .reason = Missing::Untraced,
+          .text = "not available",
+          .explanation =
+              "it may have been overwritten: the optimiser uses a place for several values, and the "
+              "variables of this stop have too many places to find out within "
+              "SymbolOptions::locationBudget" },
         { .reason = Missing::OutsideMemory, .text = "outside of the memory" },
         { .reason = Missing::NoMemory, .text = "no memory" },
     });
@@ -84,6 +105,11 @@ std::string_view textOf(Missing reason) noexcept
     return MissingTable[std::to_underlying(reason)].text;
 }
 
+std::string_view explanationOf(Missing reason) noexcept
+{
+    return MissingTable[std::to_underlying(reason)].explanation;
+}
+
 Place Place::at(uint64_t address) noexcept
 {
     auto place = Place {};
@@ -91,13 +117,15 @@ Place Place::at(uint64_t address) noexcept
     return place;
 }
 
-Place Place::of(dwarf::Location location)
+Place Place::of(dwarf::Location location, std::vector<UnreadPiece> unread)
 {
     auto place = Place {};
     if (location.pieces.size() == 1 && location.pieces.front().bitSize == 0
         && location.pieces.front().bitOffset == 0)
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&location.pieces.front().where))
             return at(memory->address);
+    if (!unread.empty())
+        place._unread = std::make_shared<std::vector<UnreadPiece> const>(std::move(unread));
     place._location = std::make_shared<dwarf::Location const>(std::move(location));
     return place;
 }
@@ -143,6 +171,7 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
     if (_address.has_value())
     {
         result.push_back({ .piece = { .where = dwarf::InMemory { .address = *_address } },
+                           .bit = 0,
                            .from = _bitOffset,
                            .to = 0,
                            .count = count });
@@ -162,8 +191,11 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
         if (wanted < end)
         {
             auto const taken = static_cast<uint32_t>(std::min(uint64_t { count - done }, end - wanted));
-            result.push_back(
-                { .piece = piece, .from = piece.bitOffset + (wanted - begin), .to = done, .count = taken });
+            result.push_back({ .piece = piece,
+                               .bit = begin,
+                               .from = piece.bitOffset + (wanted - begin),
+                               .to = done,
+                               .count = taken });
             done += taken;
         }
         begin = end;
@@ -171,6 +203,16 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
     if (done != count)
         return std::unexpected { Missing::NotAvailable };
     return result;
+}
+
+Missing Place::reasonOf(dwarf::Unavailable const& unavailable, uint64_t bit) const noexcept
+{
+    if (unavailable.error.has_value())
+        return *unavailable.error == dwarf::ReadError::NoMemory ? Missing::NoMemory : Missing::OutsideMemory;
+    if (unavailable.why != dwarf::Reason::NotReadable || _unread == nullptr)
+        return Missing::NotAvailable;
+    auto const found = std::ranges::lower_bound(*_unread, bit, {}, &UnreadPiece::bit);
+    return found != _unread->end() && found->bit == bit ? found->why : Missing::NotAvailable;
 }
 
 std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
@@ -190,10 +232,8 @@ std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
         auto done = std::expected<void, Missing> { std::unexpect, Missing::NotAvailable };
         // What the value was computed from could not be read.
         if (auto const* const unavailable = std::get_if<dwarf::Unavailable>(&part.piece.where);
-            unavailable != nullptr && unavailable->error.has_value())
-            return std::unexpected { *unavailable->error == dwarf::ReadError::NoMemory
-                                         ? Missing::NoMemory
-                                         : Missing::OutsideMemory };
+            unavailable != nullptr)
+            return std::unexpected { reasonOf(*unavailable, part.bit) };
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&part.piece.where))
         {
             auto buffer = Buffer {};
@@ -233,22 +273,27 @@ std::expected<void, Missing> Place::probe(IGuest& guest, uint64_t bytes) const
             .and_then([&] { return guest.readMemory(*_address + (bytes - 1), byte); })
             .transform_error(missingOf);
     }
-    auto const isKept = [](dwarf::Piece const& piece) {
-        return !std::holds_alternative<dwarf::Unavailable>(piece.where);
-    };
     if (_location == nullptr)
         return std::unexpected { _reason };
     // Of the pieces that hold a part of the value alone.
     auto begin = uint64_t { 0 };
+    auto reason = Missing::NotAvailable;
     for (auto const& piece: _location->pieces)
     {
         auto const end =
             piece.bitSize == 0 ? std::numeric_limits<uint64_t>::max() : begin + uint64_t { piece.bitSize };
-        if (isKept(piece) && end > _bitOffset && (begin <= _bitOffset || (begin - _bitOffset) / 8 < bytes))
-            return {};
+        if (end > _bitOffset && (begin <= _bitOffset || (begin - _bitOffset) / 8 < bytes))
+        {
+            auto const* const unavailable = std::get_if<dwarf::Unavailable>(&piece.where);
+            if (unavailable == nullptr)
+                return {};
+            // Which memory is not there is for read() to tell.
+            if (reason == Missing::NotAvailable && !unavailable->error.has_value())
+                reason = reasonOf(*unavailable, begin);
+        }
         begin = end;
     }
-    return std::unexpected { Missing::NotAvailable };
+    return std::unexpected { reason };
 }
 
 bool Place::isKept(uint32_t count) const
