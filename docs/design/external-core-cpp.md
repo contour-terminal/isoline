@@ -1,8 +1,7 @@
 # core-cpp as an external dependency
 
-Status: approved by the owner on 2026-12-24. Steps 1 and 2 of the
-[order](#order) are built: core-cpp 0.28.0 has the package's `MANIFEST`, and Isoline chooses, finds and fetches
-core-cpp. `vendor/core-cpp` is still in the tree, unused by the build, until step 3.
+Status: approved by the owner on 2026-12-24, and built: all three steps of the [order](#order). The text below is
+the design as approved, so "today" in it is the time before.
 
 ## Intent
 

@@ -272,17 +272,11 @@ offline `ctest` need none of them.
   release. For work on both at once, `ISOLINE_CORE_CPP_SOURCE_DIR` names a core-cpp checkout. The modules used
   are `fs;http;text` and what they pull in; `core::text` brings libunicode, fetched by core-cpp's own row. When a
   parent project already defines `core::base`, Isoline uses the parent's core-cpp instead.
-- `vendor/core-cpp/` — a verbatim copy of the pinned release, which the build no longer uses; it is removed once the
-  fetch has proven itself (docs/design/external-core-cpp.md, step 3).
+- `vendor/wasm-c-api/` — the WebAssembly C API's header, a verbatim copy checked byte for byte against its `MANIFEST`
+  (`cmake/WasmCApiVendor.cmake`).
 
-**Never edit `vendor/core-cpp`.** It is checked byte for byte against its `MANIFEST`:
-
-```sh
-cmake -DMODE=check -DDEST=vendor/core-cpp -P vendor/core-cpp/cmake/CoreCppVendor.cmake
-```
-
-A defect in core-cpp is fixed in core-cpp and released; then the pin moves, and the copy with it (`MODE=sync`, see
-`vendor/core-cpp/cmake/CoreCppVendor.cmake`).
+**Never edit a fetched core-cpp** (`out/<preset>/_deps/isoline-core-cpp/`): the edit is in no commit. A defect in
+core-cpp is fixed in core-cpp and released; then the pin moves, both its lines.
 
 # Building
 

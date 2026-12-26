@@ -576,8 +576,6 @@ class JobGroupsTest(unittest.TestCase):
             "cmake/IsolineCoreCppPin.cmake": ["windows", "emscripten", "system-core-cpp"],
             "src/isoline/c/CMakeLists.txt": ["system-core-cpp"],
             "src/isoline/platform/VirtualMemoryWindows.cpp": ["windows"],
-            "vendor/core-cpp/src/core/fs/windows/Ancestry.cpp": ["windows"],
-            "vendor/core-cpp/src/core/fs/windows/Win32ErrorTable.cpp": ["windows"],
             "src/isoline/execution/CpuidMsvc.cpp": ["windows"],
             "cmake/toolchains/msvc-wine-common.cmake": ["windows"],
             "scripts/msvc-x64-test-times.txt": ["windows"],

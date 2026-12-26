@@ -2654,15 +2654,13 @@ jobs:
             | xargs -0 "clang-format-$LLVM_VERSION" --dry-run --Werror
 
   vendor-check:
-    name: Vendored core-cpp and wasm-c-api match their MANIFESTs
+    name: Vendored wasm-c-api matches its MANIFEST
     if: github.event.pull_request.draft != true
     # Hosted in every run, as the plan's (scripts/ci-plan.py, HOSTED_JOBS).
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check vendor/core-cpp
-        run: cmake -DMODE=check -DDEST=vendor/core-cpp -P vendor/core-cpp/cmake/CoreCppVendor.cmake
       - name: Check vendor/wasm-c-api
         run: cmake -DMODE=check -DDEST=vendor/wasm-c-api -P cmake/WasmCApiVendor.cmake
 
