@@ -808,9 +808,11 @@ inline constexpr auto HostCallBody = [] {
     }));
 }();
 
+// Its one section is entered from the call's own body (FunctionLabel::HostPath), not from this one: of the
+// checks isWellFormedExpansion() makes, it fails only the last, SectionNeverEntered.
 static_assert(machine::isWellFormedExpansion(HostCallBody, machine::MaxRoutineSteps)
-                  == machine::ExpansionWellFormedness::Ok,
-              "a dispatched call's host path must be well formed");
+                  == machine::ExpansionWellFormedness::SectionNeverEntered,
+              "a dispatched call's host path must be well formed, its section entered from the call's body");
 
 /// Each pseudo's row of ExpansionRowTable by its enumerator, a pseudo of one body's; NoExpansionRow where it
 /// has none, so that an expansion looks its row up rather than searches for it (x86-64's ExpansionRowIndex).

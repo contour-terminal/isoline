@@ -620,6 +620,8 @@ TEST_CASE("ExpansionSteps.measuredBodiesAreWalkedAlike")
         instruction(Fourth, {}),
         endForEach(),
         instruction(After, {}),
+        branchTo(BranchIfNonZero, { label() }, 1),
+        branchTo(BranchIfNonZero, { label() }, 2),
     });
     constexpr auto Measured = machine::measured(Spelled);
     STATIC_CHECK(Measured[0].extent == 2);
@@ -685,7 +687,8 @@ TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
                                                    forEach(ExpansionIteration::KeptRegisters),
                                                    instruction(Body, { element() }),
                                                    endForEach(),
-                                                   endDefer() });
+                                                   endDefer(),
+                                                   branchTo(BranchIfNonZero, { label() }, 0) });
     STATIC_CHECK(isWellFormedExpansion(LoopInSection) == ExpansionWellFormedness::Ok);
     constexpr auto InPair = std::to_array({
         instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
@@ -713,8 +716,81 @@ TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
         return steps;
     }();
     STATIC_CHECK(isWellFormedExpansion(TooMany) == ExpansionWellFormedness::MalformedDefer);
-    STATIC_CHECK(isWellFormedExpansion(std::span { TooMany }.first(2 * machine::MaxExpansionSections))
-                 == ExpansionWellFormedness::Ok);
+    // As many as a body holds, the first entered by a branch, each other falling out of the one before it.
+    constexpr auto AsManyAsItHolds = [] {
+        auto steps = std::array<machine::ExpansionStep, (2 * machine::MaxExpansionSections) + 1> {};
+        for (auto const which: std::views::iota(std::size_t { 0 }, machine::MaxExpansionSections))
+        {
+            steps[2 * which] = defer(DeferredOrder::Body, static_cast<uint8_t>(which));
+            steps[(2 * which) + 1] = endDefer();
+        }
+        steps.back() = branchTo(BranchIfNonZero, { label() }, 0);
+        return steps;
+    }();
+    STATIC_CHECK(isWellFormedExpansion(AsManyAsItHolds) == ExpansionWellFormedness::Ok);
+}
+
+TEST_CASE("ExpansionSteps.everySectionIsEntered")
+{
+    // A section no branch enters, and that falls out of no entered section of its order, is dead code.
+    constexpr auto Dead =
+        std::to_array({ defer(DeferredOrder::Body, 0), instruction(First, {}), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(Dead) == ExpansionWellFormedness::SectionNeverEntered);
+    // The second falls out of the first, which a branch enters (x86-64's poll: the borrow undone, then its
+    // slow path).
+    constexpr auto FallsThrough = std::to_array({ defer(DeferredOrder::Body, 0),
+                                                  instruction(First, {}),
+                                                  endDefer(),
+                                                  defer(DeferredOrder::Body, 1),
+                                                  instruction(Second, {}),
+                                                  endDefer(),
+                                                  branchTo(BranchIfNonZero, { label() }, 0) });
+    STATIC_CHECK(isWellFormedExpansion(FallsThrough) == ExpansionWellFormedness::Ok);
+    // Apart from it, or of another order, it does not.
+    constexpr auto Apart = std::to_array({ defer(DeferredOrder::Body, 0),
+                                           endDefer(),
+                                           instruction(First, {}),
+                                           defer(DeferredOrder::Body, 1),
+                                           endDefer(),
+                                           branchTo(BranchIfNonZero, { label() }, 0) });
+    STATIC_CHECK(isWellFormedExpansion(Apart) == ExpansionWellFormedness::SectionNeverEntered);
+    constexpr auto OtherOrder = std::to_array({ defer(DeferredOrder::Body, 0),
+                                                endDefer(),
+                                                defer(DeferredOrder::Last, 1),
+                                                endDefer(),
+                                                branchTo(BranchIfNonZero, { label() }, 0) });
+    STATIC_CHECK(isWellFormedExpansion(OtherOrder) == ExpansionWellFormedness::SectionNeverEntered);
+}
+
+TEST_CASE("ExpansionSteps.noBranchEntersAnExclusivePair")
+{
+    // A label bound between a load-exclusive and its store-exclusive is reached only from inside that pair:
+    // from outside, the branch would reach the store-exclusive without its load-exclusive.
+    constexpr auto IntoPair = std::to_array({
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 1),
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        bind(1),
+        instruction(StoreExclusive, { slot(ExpansionSlot::Scratch1) }, ExpansionAccess::StoreExclusive),
+    });
+    STATIC_CHECK(isWellFormedExpansion(IntoPair) == ExpansionWellFormedness::BranchIntoExclusivePair);
+    constexpr auto BackIntoPair = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        bind(1),
+        instruction(StoreExclusive, { slot(ExpansionSlot::Scratch1) }, ExpansionAccess::StoreExclusive),
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 1),
+    });
+    STATIC_CHECK(isWellFormedExpansion(BackIntoPair) == ExpansionWellFormedness::BranchIntoExclusivePair);
+    // Inside the pair, a branch to its own label is no entry; out of the pair, to a label outside, neither.
+    constexpr auto WithinPair = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 1),
+        bind(1),
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 2),
+        instruction(StoreExclusive, { slot(ExpansionSlot::Scratch1) }, ExpansionAccess::StoreExclusive),
+        bind(2),
+    });
+    STATIC_CHECK(isWellFormedExpansion(WithinPair) == ExpansionWellFormedness::Ok);
+    STATIC_CHECK(isWellFormedExpansion(RetryLoop) == ExpansionWellFormedness::Ok);
 }
 
 TEST_CASE("ExpansionSteps.recordsAreMadeWhereTheStepIs")
@@ -850,8 +926,10 @@ constexpr auto SampleSaves = std::to_array({
 
 /// A sequence that defers a section: no frame or hardening sequence's shape for hardening, a prologue's for
 /// frames.
-constexpr auto SampleDeferring =
-    std::to_array({ defer(DeferredOrder::Last, 0), instruction(First, {}), endDefer() });
+constexpr auto SampleDeferring = std::to_array({ defer(DeferredOrder::Last, 0),
+                                                 instruction(First, {}),
+                                                 endDefer(),
+                                                 branchTo(BranchIfNonZero, { label() }, 0) });
 
 /// A malformed sequence: a branch to a label never bound.
 constexpr auto SampleMalformed = std::to_array({ branchTo(BranchIfNonZero, { label() }, 3) });

@@ -575,6 +575,12 @@ enum class ExpansionWellFormedness : uint8_t
     /// (but to the section's own entry, which its Defer binds), or a branch to a section's entry before its
     /// Defer.
     LabelCrossesSection,
+    /// A label bound between a load-exclusive and its store-exclusive that a branch from outside that pair
+    /// names: the branch would reach the store-exclusive without its load-exclusive.
+    BranchIntoExclusivePair,
+    /// An out-of-line section whose entry no branch names and that no entered section of its order falls
+    /// into (its Defer right after that section's EndDefer): dead code.
+    SectionNeverEntered,
 };
 
 /// The most out-of-line sections (Defer) one body has.
@@ -590,6 +596,7 @@ namespace detail
         [[nodiscard]] constexpr std::optional<ExpansionWellFormedness> step(
             ExpansionStep const& step) noexcept
         {
+            _followsEndDefer = std::exchange(_closedLast, false);
             if (step.count > MaxExpansionOperands)
                 return ExpansionWellFormedness::TooManyOperands;
             if (!_loopOpenedPair.has_value()
@@ -628,6 +635,9 @@ namespace detail
                 // A section's entry is bound where its Defer is, under no facts: a branch under any finds it.
                 if (_entryOf[label] == 0 && !sameFacts(*_bound[label], *_branched[label]))
                     return ExpansionWellFormedness::LabelConditionsDiffer;
+                // A label inside an exclusive pair is a branch target of that pair alone.
+                if (_pairOf[label] != 0 && _branchedOutsidePair[label])
+                    return ExpansionWellFormedness::BranchIntoExclusivePair;
             }
             // A label a section rejoins is the body's: bound in it, where it is emitted under any facts.
             for (auto const label: std::views::iota(std::size_t { 0 }, MaxExpansionLabels))
@@ -638,6 +648,15 @@ namespace detail
                     return ExpansionWellFormedness::LabelNeverBound;
                 if (_boundIn[label] != 0 || !_bound[label]->when.empty() || !_bound[label]->unless.empty())
                     return ExpansionWellFormedness::LabelCrossesSection;
+            }
+            // Each section is entered by a branch to its entry, or by falling out of the section before it:
+            // the last check, so that a body that is only a section another body enters fails it alone.
+            auto entered = false;
+            for (auto const section: std::views::iota(std::size_t { 1 }, std::size_t { _sections } + 1U))
+            {
+                entered = _branched[_sectionEntry[section]].has_value() || (_fallsInto[section] && entered);
+                if (!entered)
+                    return ExpansionWellFormedness::SectionNeverEntered;
             }
             return std::nullopt;
         }
@@ -678,6 +697,7 @@ namespace detail
                 if (_section == 0)
                     return ExpansionWellFormedness::MalformedDefer;
                 _section = 0;
+                _closedLast = true;
                 return std::nullopt;
             }
             if (_section != 0 || _sections >= MaxExpansionSections || step.count > MaxSectionRejoins)
@@ -697,6 +717,9 @@ namespace detail
             if (_branched[step.label].has_value())
                 return ExpansionWellFormedness::LabelCrossesSection;
             _section = ++_sections;
+            _sectionEntry[_section] = step.label;
+            _fallsInto[_section] = _followsEndDefer && _lastOrder == step.order;
+            _lastOrder = step.order;
             _bound[step.label] = step;
             _boundIn[step.label] = 0;
             _entryOf[step.label] = _section;
@@ -774,6 +797,14 @@ namespace detail
                 branched = step;
                 _branchedFrom[step.label] =
                     static_cast<uint8_t>(_branchedFrom[step.label] | sectionBit(_section));
+                // A branch before the label's bind, or after it, from another pair than the one it is bound
+                // in (or from none): finish() refuses it where the label is bound inside a pair.
+                auto const pair = _open.has_value() ? _pairs : uint8_t { 0 };
+                if (_branchPairOf[step.label].has_value() && *_branchPairOf[step.label] != pair)
+                    _branchedOutsidePair[step.label] = true;
+                _branchPairOf[step.label] = pair;
+                if (_bound[step.label].has_value() && _pairOf[step.label] != pair)
+                    _branchedOutsidePair[step.label] = true;
                 return std::nullopt;
             }
             if (_bound[step.label].has_value())
@@ -782,6 +813,9 @@ namespace detail
                 return ExpansionWellFormedness::LabelBoundInForEach;
             _bound[step.label] = step;
             _boundIn[step.label] = _section;
+            _pairOf[step.label] = _open.has_value() ? _pairs : uint8_t { 0 };
+            if (_branchPairOf[step.label].has_value() && *_branchPairOf[step.label] != _pairOf[step.label])
+                _branchedOutsidePair[step.label] = true;
             return std::nullopt;
         }
 
@@ -798,6 +832,7 @@ namespace detail
                     if (_open.has_value())
                         return ExpansionWellFormedness::UnpairedExclusive;
                     _open = step;
+                    ++_pairs;
                     return std::nullopt;
                 case ExpansionAccess::StoreExclusive:
                     if (!_open.has_value())
@@ -827,6 +862,18 @@ namespace detail
         std::array<uint8_t, MaxExpansionLabels> _branchedFrom {}; ///< The sections branching to it, by bit.
         uint16_t _rejoined = 0; ///< The labels some section rejoins (FunctionLabel::Rejoin), by bit.
         uint8_t _rejoins = 0;   ///< How many labels the open section rejoins.
+        uint8_t _pairs = 0;     ///< The exclusive pairs opened so far: the open one's number, from 1.
+        std::array<uint8_t, MaxExpansionLabels> _pairOf {}; ///< The pair a label is bound in; 0 for none.
+        /// The pair the last branch to each label came from (0 for none); none before its first branch.
+        std::array<std::optional<uint8_t>, MaxExpansionLabels> _branchPairOf {};
+        std::array<bool, MaxExpansionLabels> _branchedOutsidePair {}; ///< A branch to it from another pair.
+        std::array<uint8_t, MaxExpansionSections + 1>
+            _sectionEntry {}; ///< Each section's entry label, from 1.
+        /// Whether each section, from 1, follows the one before it at once, of its order: falls out of it.
+        std::array<bool, MaxExpansionSections + 1> _fallsInto {};
+        DeferredOrder _lastOrder = DeferredOrder::Body; ///< The order of the section opened last.
+        bool _closedLast = false;                       ///< Whether the step seen last was an EndDefer.
+        bool _followsEndDefer = false;                  ///< Whether the step being seen follows an EndDefer.
     };
 } // namespace detail
 
@@ -837,7 +884,8 @@ namespace detail
 /// iteration begins as the first: a pair open at its EndForEach that was not at its ForEach is unpaired); an
 /// element named only inside a loop; each Defer closed, none inside another or a loop, neither end under
 /// facts nor inside an exclusive pair, a section naming of the body's labels only its own entry and the body
-/// none of a section's labels but its entry, named after its Defer.
+/// none of a section's labels but its entry, named after its Defer; each section's entry branched to; and a
+/// label bound inside an exclusive pair branched to only from inside that pair.
 [[nodiscard]] constexpr ExpansionWellFormedness isWellFormedExpansion(std::span<ExpansionStep const> steps,
                                                                       std::size_t mostSteps) noexcept
 {
