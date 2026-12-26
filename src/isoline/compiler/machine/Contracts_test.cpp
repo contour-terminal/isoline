@@ -59,7 +59,8 @@ constexpr auto RecordCount = std::size_t { std::to_underlying(machine::LastContr
 
 /// A module whose functions make every record a pseudo-instruction's expansion makes, but a fault site's:
 /// calls direct and through a row, a loop's poll, a throw caught, GC allocations and bulk array operations,
-/// tail calls, and memory.copy and memory.fill.
+/// tail calls (of stack arguments more than the caller's, whose frame link moves), and memory.copy and
+/// memory.fill.
 constexpr auto RecordsModule = std::string_view { R"((module
   (type $s (struct (field i32)))
   (type $a (array (mut i32)))
@@ -86,6 +87,14 @@ constexpr auto RecordsModule = std::string_view { R"((module
   (func (param i32)
     (memory.copy (local.get 0) (i32.const 0) (i32.const 4))
     (memory.fill (local.get 0) (i32.const 0) (i32.const 4)))
+  (type $w (func (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i64)))
+  (func $wide (type $w) (local.get 0))
+  (func (param i64) (result i64)
+    (return_call $wide (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+  (func (param i64 (ref $w)) (result i64)
+    (return_call_ref $w (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 1)))
 ))" };
 
 /// A module of guard-page code whose functions' accesses of memory are atomic read-modify-writes, which each
@@ -115,6 +124,9 @@ struct TargetPieces
     std::optional<std::size_t> (*pseudoOf)(uint16_t opcode) = nullptr; ///< An opcode's pseudo, by index.
     std::size_t entry = 0;                                             ///< Its Entry pseudo's index.
     std::array<std::size_t, 2> tailCalls {};                           ///< Its tail call pseudos' indices.
+    /// How many frames each function has but the link-only range its tail calls move their frame links in
+    /// (x86-64's, #541's L5), whose records their expansion makes; none where they make none of their own.
+    std::optional<std::size_t> ownFrames {};
 };
 
 /// Records into @p observed what @p target records encoding each function of @p wat under @p config.
@@ -213,6 +225,13 @@ void observe(Observations& observed,
                 if (auto const pseudo = pseudoAt(instruction);
                     pseudo && std::ranges::contains(pieces.tailCalls, *pseudo))
                     mark(instruction, ContractRecord::UnwindStep);
+        // A tail call's frame link's move lies in a link-only range past the function's own frames, which the
+        // first of the function records.
+        if (pieces.ownFrames && buffer.frames().size() > *pieces.ownFrames)
+            for (auto const instruction: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (auto const pseudo = pseudoAt(instruction);
+                    pseudo && std::ranges::contains(pieces.tailCalls, *pseudo))
+                    mark(instruction, ContractRecord::UnwindStep);
         // The prologue, Entry's expansion, describes the frame; the encoding rows make no unwind record.
         if (!buffer.unwindRecords().empty())
             observed.made[pieces.entry][std::to_underlying(ContractRecord::UnwindStep)] = true;
@@ -305,7 +324,8 @@ TEST_CASE("Contracts.recordsMatchTheEmitter")
                                     .pseudoOf = &x64PseudoOf,
                                     .entry = std::to_underlying(x64::Pseudo::Entry),
                                     .tailCalls = { std::to_underlying(x64::Pseudo::TailCallDirect),
-                                                   std::to_underlying(x64::Pseudo::TailCallDispatched) } },
+                                                   std::to_underlying(x64::Pseudo::TailCallDispatched) },
+                                    .ownFrames = 2 },
                      x64::PseudoContractTable,
                      x64Names,
                      config);

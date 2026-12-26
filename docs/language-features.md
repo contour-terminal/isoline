@@ -863,6 +863,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
 - `compiler/x86_64/Selector.cpp`: `FormChoiceTable`, keyed by StepRowId, the step rows whose forms the instruction chooses: each one's FormChoice, which only the selector's formChoiceOf() reads
 - `compiler/x86_64/Selector.cpp`: `StepRowPreludes`, keyed by StepRowId, the step rows the selector emits other rows before (#541's L9: the array checks; L4: what a call passes), which only its preludesOf() reads
+- `compiler/x86_64/Selector.cpp`: `StepChoiceTable`, keyed by StepRowId, the step rows an instruction may choose another from (#541's L5: a return_call of an import), which only the selector's chosenStepRowOf() reads
 - `compiler/x86_64/Selector.cpp`: `PreludeIndices`, indexed by StepRowId, each step row's index in StepRowPreludes (#541's L4), which only the selector's preludesOf() reads
 - `compiler/x86_64/Selector.cpp`: `indices`, the lambda's working copy that becomes PreludeIndices
 - `compiler/x86_64/Selector.cpp`: `StubChoiceTable`, keyed by StubRowId, the first stub row of each run an instruction chooses from (StubRows.def's GC rows): its StubChoice, which only the selector reads

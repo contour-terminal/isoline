@@ -3871,7 +3871,8 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::MemoryView:
                 case StepProvider::ResultArea: return derive(provider.provider, { def(General0) });
                 case StepProvider::PollCallSite:
-                case StepProvider::CallSite: return derive(provider.provider, {});
+                case StepProvider::CallSite:
+                case StepProvider::DiscardedSite: return derive(provider.provider, {});
                 case StepProvider::NarrowedOperand: return narrowedOperand(General0, 0);
                 case StepProvider::CallRow:
                 case StepProvider::CallContext: return derive(provider.provider, { def(General0) });
@@ -4790,10 +4791,10 @@ TEST_CASE("X86_64Steps.tailCallFamiliesEmitTheOldCode")
 {
     // The tail calls' selection rows (#541's L5): return_call's arguments by the internal convention, the
     // caller's result area forwarded, and of an import, return_call_indirect and return_call_ref a dispatched
-    // tail call. Their rows are still C++ (RowConversion::Pending): the record pins their code until L5
-    // converts them.
+    // tail call, each a sequence of step rows over the call's lists, as the C++ emitters the record holds
+    // selected them.
     auto const cases = tailCallTextCases();
-    checkStageSevenCases(cases, OldTailCallEmissions, RowConversion::Pending);
+    checkStageSevenCases(cases, OldTailCallEmissions);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")

@@ -764,10 +764,13 @@ enum class SpreadRule : uint8_t
     /// The values an exception carries, each at its cell of the host scratch (#541's L6): what a throw stores
     /// there, or the one a handler reads.
     Payload,
+    /// A tail call's two stack-argument areas (#541's L5, x86-64's): the bytes of its function's own, which
+    /// its jump leaves, and of its callee's, which it moves into their place.
+    TailAreas,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::Payload;
+inline constexpr auto LastSpreadRule = SpreadRule::TailAreas;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };

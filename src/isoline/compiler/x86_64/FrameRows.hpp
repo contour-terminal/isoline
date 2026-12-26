@@ -107,7 +107,7 @@ static_assert(
     return HardeningTable[std::to_underlying(site)];
 }
 
-/// Every OS ABI's frame (FrameRows.def), at its index. A tail call's leave is still C++ (#541's L5); x86-64
+/// Every OS ABI's frame (FrameRows.def), at its index: a tail call's leave its TailLeave (#541's L5). x86-64
 /// has no tail entry past the checks (a call of the function itself enters at its first instruction), so its
 /// body entry is what the prologue runs past them.
 inline constexpr auto FrameRowTable = std::to_array<machine::FrameRow>({
@@ -118,7 +118,7 @@ inline constexpr auto FrameRowTable = std::to_array<machine::FrameRow>({
       .prologue = frameRows::PrologueSequence,           \
       .bodyEntry = frameRows::BodyEntrySteps,            \
       .epilogue = expansionRowOf(Pseudo::Return).used(), \
-      .tailLeave = {} },
+      .tailLeave = frameRows::TailLeaveSteps },
 #include <isoline/compiler/x86_64/FrameRows.def>
 #undef ISOLINE_X86_64_FRAME_ROW
 #undef ISOLINE_X86_64_FRAME_SEQUENCE

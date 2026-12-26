@@ -168,8 +168,19 @@ ISOLINE_X86_64_FRAME_SEQUENCE(BodyEntry,
     when(TouchesBelow, instruction(form(Mnemonic::Test64MR), { AtStack, StackRegister }, ExpansionAccess::Memory)),
     when(AllocatesSome, record(ExpansionRecord::UnwindStep, { AllocationOperation, imm(0), AllocatedBytes })))
 
-// Every OS ABI's frame: the prologue (PrologueRecord, the FunctionEntry hardening, Prologue), BodyEntry, and the
-// epilogue Pseudo::Return expands to; a tail call's leave is still C++ (tailCall(), #541's L5).
+// A tail call's leave, past its rows (#541's L5): the canonical epilogue's jumping form an unwinder recognizes (P5b
+// Decision D7 step 6), lea rsp, [rbp] and pop rbp, then a jmp rel32 to another function of the module (JumpsToCallee),
+// or rex.w jmp r11: a row's code, or the function's own entry, loaded into r11 first (LoadsCallee), whose jmp rel32
+// inside its own range would not read as an epilogue.
+ISOLINE_X86_64_FRAME_SEQUENCE(TailLeave,
+    when(CalleeLoaded, branchToFunction(form(Mnemonic::Lea64RM), { RowScratch, functionLabel(FunctionLabel::Callee, 0) })),
+    instruction(form(Mnemonic::Lea64RM), { StackRegister, AtFrame }),
+    instruction(form(Mnemonic::Pop64R), { FrameRegister }, ExpansionAccess::Memory),
+    when(ToCallee, branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Callee, 0) })),
+    unless(ToCallee, instruction(form(Mnemonic::RexWJmp64R), { RowScratch })))
+
+// Every OS ABI's frame: the prologue (PrologueRecord, the FunctionEntry hardening, Prologue), BodyEntry, the epilogue
+// Pseudo::Return expands to, and the TailLeave a tail call's rows end in.
 ISOLINE_X86_64_FRAME_ROW(SystemV)
 ISOLINE_X86_64_FRAME_ROW(Windows)
 ISOLINE_X86_64_FRAME_ROW(Apple)

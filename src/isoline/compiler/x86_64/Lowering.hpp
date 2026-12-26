@@ -801,44 +801,6 @@ enum class EntryFrame : uint8_t
     Check,  ///< Both tested as the charge would test them, neither stored.
 };
 
-/// What a tail call passes on of its own function (P5b Decision D7).
-struct TailFrame
-{
-    uint32_t incomingBytes = 0; ///< The function's own stack-argument bytes, which its caller gave it.
-    /// The caller's result area's pointer, which the function was passed and passes on unchanged: the
-    /// callee's results are the function's; none where the results fit the registers.
-    std::optional<machine::VirtualRegister> resultPointer {};
-};
-
-/// A tail call of the module's function of code index @p codeIndex, reached by @p jump (TailCallDirect):
-/// its stack arguments stored to the outgoing area, its register arguments and the forwarded result pointer
-/// at their positions; it ends the block.
-void tailCallDirect(Writer const& writer,
-                    CallConventions const& conventions,
-                    uint32_t codeIndex,
-                    TailJump jump,
-                    TailFrame const& frame,
-                    std::span<CallValue const> arguments,
-                    std::span<intermediate::Type const> results);
-
-/// A tail call through the dispatch row @p row (loadTableRow's or checkFunctionReference's)
-/// (TailCallDispatched), whose host-call path reads the function address from the row.
-void tailCallIndirect(Writer const& writer,
-                      CallConventions const& conventions,
-                      machine::VirtualRegister row,
-                      TailFrame const& frame,
-                      std::span<CallValue const> arguments,
-                      std::span<intermediate::Type const> results);
-
-/// A tail call of imported function @p function, through its dispatch row (TailCallDispatched): compiled
-/// code is jumped to with the row's context, a host function called and its results returned.
-void tailCallImport(Writer const& writer,
-                    CallConventions const& conventions,
-                    uint32_t function,
-                    TailFrame const& frame,
-                    std::span<CallValue const> arguments,
-                    std::span<intermediate::Type const> results);
-
 /// callStub: runtime stub @p stub with the execution state, the instance context and @p operands (each a
 /// 64-bit word), under the host convention; a status other than StubSucceeded leaves through the trap exit.
 /// @return The stub's value.
@@ -1088,7 +1050,6 @@ struct OutOfLinePath
         Section,
         HostCall,     ///< A dispatched call's host-call path.
         TailHostCall, ///< A dispatched tail call's host-call path, which returns the host's results.
-        TailShuffle,  ///< A tail call's move of the frame link and its arguments, in a link-only range.
         JumpTable,    ///< A switch's jump table.
         /// An out-of-line section of the function's prologue (FrameRows.def, #541's L3): the section its
         /// Defer's label `section` names, placed where `order` says (the pre-frame range, the entry poll's
@@ -1301,6 +1262,14 @@ class FunctionEmitter
     /// The resume sequence, at unwoundExit() (P5b Decision D15).
     void resumeSequence();
 
+    /// Whether the function's link-only range, in which its tail calls move their frame links, is open yet
+    /// (#541's L5): the first such section opens it with the records of the frame it describes.
+    enum class LinkRange : uint8_t
+    {
+        Unopened, ///< No section has moved a link yet.
+        Opened,   ///< One has, and recorded the range's frame.
+    };
+
     Assembler* _assembler;
     machine::MachineFunction const* _function;
     machine::FrameLayout const* _frame;
@@ -1314,6 +1283,7 @@ class FunctionEmitter
     std::pmr::vector<BlockEntry> _landingPads;                     ///< Per block, how it is entered.
     std::optional<PollKeeping> _pollKeeping {};                    ///< pollKeeping(), once asked.
     std::optional<FrameValues> _frameValues {};                    ///< frameValues(), once asked.
+    LinkRange _linkRange = LinkRange::Unopened;                    ///< The link-only range, once opened.
 };
 
 /// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it
@@ -1392,20 +1362,6 @@ inline constexpr auto StubStackBudgetBytes = machine::stubStackBudgetBytes(machi
 /// [rbp − 8n] where k needs more than an imm32), the pops in reverse, pop rbp, ret.
 /// @param popped The function's own stack-argument bytes, which `ret imm16` pops (P5b Decision D7).
 void leaveFrame(FunctionEmitter& emitter, uint32_t popped);
-
-/// A tail call (TailCallDirect or TailCallDispatched at @p instruction; P5b Decision D7): through a row, the
-/// host check first (a host row's path out of line, which calls it and returns its results) and r14 from the
-/// row; then the callee-saved registers restored from their slots (mov, never pop). A call that keeps its
-/// stack-argument area moves its stack arguments above the frame link and leaves by the canonical epilogue's
-/// jumping form, `lea rsp, [rbp]; pop rbp`, then `jmp rel32` or `rex.w jmp r11`. One that resizes the area
-/// jumps to its shuffle out of line (tailShufflePath()). Nothing is written below rsp.
-void tailCall(FunctionEmitter& emitter, uint32_t instruction);
-
-/// A resizing tail call's shuffle, in its function's link-only range: the frame link (the saved rbp and the
-/// return address) copied up or down by the areas' difference, a multiple of 16, and rbp switched to it; the
-/// stack arguments moved above it; the canonical epilogue's jumping form. The outgoing area the selection
-/// reserved (twice the callee's area) keeps the moved link clear of the arguments still to move.
-void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 // Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
 // LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a
@@ -1628,10 +1584,10 @@ using machine::HostAdapterStatus;
 /// the trap exit, the results read back into their registers or the result area, back to after the call.
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// A dispatched tail call's host-call path (a host row): hostCallPath()'s marshalling and CallHost, the
-/// forwarded result pointer kept in the outgoing area across it, the results to the internal result
-/// registers and through that pointer, then the function's epilogue: the frame was released before the
-/// call, as the reference's tailCall releases it (P5b Decision D7).
+/// A dispatched tail call's host-call path (HostTailBody, #541's L5): hostCallPath()'s marshalling and
+/// CallHost from the frame not yet left, the forwarded result pointer kept in the outgoing area across it,
+/// the results to the internal result registers and through that pointer, then the function's epilogue, which
+/// returns them to the function's caller (P5b Decision D7).
 void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 // --- Garbage collection (P20b Task 23; its rows' steps in StepRows.def, once LoweringAggregates.cpp)

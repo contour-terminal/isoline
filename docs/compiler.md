@@ -912,7 +912,7 @@ their records kept; `Discarded` is `SiteFrame::Physical` with `SiteRecords::Empt
 A `Discarded` site is a host tail call's out-of-line `CallHost` (D7). A tail call to a host import releases its
 Wasm frame before its terminator, as the reference does, then calls the host from inside the native frame it kept
 (arm64 with x8 pushed 16 bytes below the body; x86-64 with the forwarded result pointer in its outgoing area,
-`tailHostCallPath()`), and returns its results by the canonical epilogue. That `CallHost`'s return address names
+`HostTailBody`), and returns its results by the canonical epilogue. That `CallHost`'s return address names
 a frame that is native only: it has no labels, no frame item, no second release, its enclosing `try_table` does
 not catch, and it has no roots; the walk pops it physically and reads nothing of it, so the `sp` below its body is
 never resumed to. `buildExceptionTables()` drops whatever records its function wrote for it, and the loader holds
@@ -1647,8 +1647,13 @@ target or instruction form is a matter of rows.
   calls (#541's L4): `CallDirect` (a `Call` of the `Callee` function label), `CallDispatched` and `CallStub`, whose
   rows take the popped stack arguments back and reload r14 as facts say, and a dispatched call's host path is its
   own `HostCallBody` (the typed leaf branch, `ForEach` over the `Parameters` to their cells by `HostCellTable`, a
-  `StubCall` of CallHost and the `ResultCells` back). Each target's traps branch to its shared trap site, a body
-  of its own (`TrapSiteBody`).
+  `StubCall` of CallHost and the `ResultCells` back); and its tail calls (#541's L5): `TailCallDirect` and
+  `TailCallDispatched` restore the saves by `ForEach` over `SavedRegisters` and move the stack arguments by
+  `ForEach` over `TailWords`; where the two areas differ in size the frame link moves in an `AfterExits` section,
+  the first of a function opening its link-only range by `Record` steps (`OpensLinkRange`); then the frame row's
+  `tailLeave` (lea rsp, [rbp], pop rbp and the jump). A dispatched one's host path is `HostTailBody`, the host
+  call from the frame not yet left, then the epilogue, `Return`'s steps as one macro. Each target's traps branch
+  to its shared trap site, a body of its own (`TrapSiteBody`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

@@ -359,7 +359,35 @@ namespace
         { .row = StepRowId::CallStub,
           .preludes = { StepRowId::StubWords, StepRowId::PassResultArea },
           .count = 2 },
+        { .row = StepRowId::TailCall, .preludes = { StepRowId::PassArguments }, .count = 1 },
+        { .row = StepRowId::TailCallImport,
+          .preludes = { StepRowId::ImportRow, StepRowId::PassArguments },
+          .count = 2 },
+        { .row = StepRowId::TailCallThroughRow, .preludes = { StepRowId::PassArguments }, .count = 1 },
     });
+
+    /// How the instruction chooses a step row other than the one its selection row names (#541's L5): by an
+    /// index added to that row's StepRowId.
+    enum class StepChoice : uint8_t
+    {
+        ImportedCallee, ///< The next where its callee (immediate 0) is an import: a return_call's.
+    };
+
+    /// One step row the instruction chooses from.
+    struct StepChoiceRow
+    {
+        StepRowId row;     ///< The row its selection row names.
+        StepChoice choice; ///< How it chooses from there.
+    };
+
+    /// Every step row an instruction may choose another from.
+    inline constexpr auto StepChoiceTable = std::to_array<StepChoiceRow>({
+        { .row = StepRowId::TailCall, .choice = StepChoice::ImportedCallee },
+    });
+
+    static_assert(std::to_underlying(StepRowId::TailCallImport)
+                      == std::to_underlying(StepRowId::TailCall) + 1,
+                  "a return_call of an import takes the row after TailCall");
 
     /// The rows the selector emits after a call's row (#541's L4): its results in memory loaded, then after a
     /// dispatched call the caller's instance context restored, after a stub's call its status tested.
@@ -393,12 +421,19 @@ namespace
         }
     }
 
+    /// Whether step row @p row is a tail call's (#541's L5).
+    [[nodiscard]] constexpr bool isTailCall(StepRowId row) noexcept
+    {
+        return row == StepRowId::TailCall || row == StepRowId::TailCallImport
+               || row == StepRowId::TailCallThroughRow;
+    }
+
     /// Whether step row @p row is a call's, whose lists (CallSpreads) the selector makes for its instruction
     /// (#541's L4).
     [[nodiscard]] constexpr bool readsCallSpreads(StepRowId row) noexcept
     {
         return row == StepRowId::Call || row == StepRowId::CallImport || row == StepRowId::CallThroughRow
-               || row == StepRowId::CallStub;
+               || row == StepRowId::CallStub || isTailCall(row);
     }
 
     /// A step row's entry in PreludeIndices that has no row of StepRowPreludes.
@@ -2297,15 +2332,6 @@ namespace
             return fieldOf(cells, global * sizeof(void*), IntegerWidth::Bits64);
         }
 
-        /// The arguments of a call, from @p first on.
-        [[nodiscard]] std::pmr::vector<CallValue> callArguments(uint32_t index, std::size_t first)
-        {
-            auto values = std::pmr::vector<CallValue> { &_memory };
-            for (auto const value: ownOperandsOf(index).subspan(first))
-                values.push_back(CallValue { .reg = registerOf(value), .type = _function.typeOf(value) });
-            return values;
-        }
-
         [[nodiscard]] std::pmr::vector<Type> resultTypesOf(uint32_t index) const
         {
             auto types = std::pmr::vector<Type> { &_memory };
@@ -3037,7 +3063,7 @@ namespace
             auto constant = constantOperandOf(row.pattern).transform([&](std::size_t position) {
                 return immediateOperand(operands[position], _function.typeOf(operands[0]));
             });
-            auto const stepRow = static_cast<StepRowId>(row.emitter.parameter);
+            auto const stepRow = chosenStepRowOf(static_cast<StepRowId>(row.emitter.parameter), index);
             auto chosen = std::array<Mnemonic, ChosenFormCount> { Mnemonic::Ud2, Mnemonic::Ud2 };
             auto chosenFacts = machine::Facts {};
             if (auto const choice = formChoiceOf(stepRow))
@@ -3068,6 +3094,24 @@ namespace
             for (auto const [value, result]:
                  std::views::zip(_function.operands(_function.instruction(index).results), results))
                 bind(value, *result.reg);
+        }
+
+        /// The step row the instruction at @p index takes of @p row (StepChoiceTable): @p row itself, or the
+        /// one its choice adds to it.
+        [[nodiscard]] StepRowId chosenStepRowOf(StepRowId row, uint32_t index) const
+        {
+            auto const found = std::ranges::find(StepChoiceTable, row, &StepChoiceRow::row);
+            if (found == StepChoiceTable.end())
+                return row;
+            auto const offset = [&] {
+                switch (found->choice)
+                {
+                    case StepChoice::ImportedCallee:
+                        return immediatesOf(index)[0] < _context.importedFunctions ? 1 : 0;
+                }
+                return 0; // uncovered(exhaustive-switch)
+            }();
+            return static_cast<StepRowId>(std::to_underlying(row) + offset);
         }
 
         /// The element of a call's list of a value of @p type in @p reg, passed at @p location (#541's L4):
@@ -3113,9 +3157,11 @@ namespace
                                          .clobbers = _writer.callClobbers(),
                                          .host = _conventions.host.convention };
             auto const isStub = row == StepRowId::CallStub;
+            auto const isTail = isTailCall(row);
             auto const& convention = isStub ? _conventions.host : _conventions.internal;
             // A call through a row a check gave (GuardedUseTable): its first operand is that row's.
-            auto const isThroughRow = row == StepRowId::CallThroughRow;
+            auto const isThroughRow =
+                row == StepRowId::CallThroughRow || row == StepRowId::TailCallThroughRow;
             if (isThroughRow)
                 Require(definitionOf(operandsOf(index)[0]).has_value());
             auto const values = ownOperandsOf(index).subspan(isThroughRow ? 1 : 0);
@@ -3124,8 +3170,10 @@ namespace
             auto types = std::pmr::vector<Type>(lead, Type::Pointer, &_memory);
             for (auto const value: values)
                 types.push_back(isStub ? Type::I64 : _function.typeOf(value));
-            auto const resultTypes =
-                isStub ? std::pmr::vector<Type>(2, Type::I64, &_memory) : resultTypesOf(index);
+            // A tail call's callee returns the function's own results, to its caller.
+            auto const resultTypes = isStub   ? std::pmr::vector<Type>(2, Type::I64, &_memory)
+                                     : isTail ? std::pmr::vector<Type>(_resultTypes, &_memory)
+                                              : resultTypesOf(index);
             auto const assignment = machine::assignCall(convention, types, resultTypes, _memory);
             auto const argumentPositionOf = [&](PhysicalRegister reg) {
                 return argumentIndexOf(convention, reg);
@@ -3143,7 +3191,14 @@ namespace
                 auto const* const passed = std::get_if<PhysicalRegister>(&*assignment.resultPointer);
                 Require(passed != nullptr);
                 spreads.pointerPosition = argumentPositionOf(*passed);
-                spreads.resultAreaOffset = resultArea;
+                // A tail call forwards the area its function was given: the callee's results are its own.
+                if (isTail)
+                {
+                    Require(_resultArea.has_value());
+                    spreads.resultArea = _resultArea;
+                }
+                else
+                    spreads.resultAreaOffset = resultArea;
             }
             auto const passed = std::span { assignment.arguments.locations }.subspan(hidden);
             for (auto const position: std::views::iota(std::size_t { 0 }, lead))
@@ -3171,10 +3226,29 @@ namespace
                 convention.integerResults.size() + (floats ? convention.floatResults.size() : 0);
             // A dispatched call's host-call path calls CallHost under the host convention from the same frame
             // bottom.
-            auto const isDispatched = isThroughRow || row == StepRowId::CallImport;
-            spreads.outgoingBytes =
-                std::max(isDispatched ? stubOutgoingBytes(_conventions.host, 1, _memory) : uint32_t { 0 },
-                         resultArea + assignment.results.memoryBytes);
+            auto const isDispatched =
+                isThroughRow || row == StepRowId::CallImport || row == StepRowId::TailCallImport;
+            auto const hostBytes =
+                isDispatched ? stubOutgoingBytes(_conventions.host, 1, _memory) : uint32_t { 0 };
+            spreads.outgoingBytes = std::max(hostBytes, resultArea + assignment.results.memoryBytes);
+            if (isTail)
+            {
+                // Twice the callee's area, so that a grown area's moved frame link never lands on an argument
+                // not yet moved; a host path keeps the forwarded result pointer past its stub's outgoing
+                // area.
+                spreads.outgoingBytes =
+                    std::max(isDispatched ? hostBytes + 8 : uint32_t { 0 }, 2 * resultArea);
+                spreads.tailAreas = { _incomingBytes, resultArea };
+            }
+            if (row == StepRowId::TailCall)
+            {
+                // A call of the function itself jumps to its entry through r11: a jmp rel32 inside its own
+                // range would not read as an epilogue (P5b Decision D7).
+                spreads.codeIndex =
+                    static_cast<uint32_t>(immediatesOf(index)[0] - _context.importedFunctions);
+                spreads.tailJump =
+                    spreads.codeIndex == _context.codeIndex ? TailJump::Register : TailJump::Relative;
+            }
             if (row == StepRowId::Call)
             {
                 auto const function = immediatesOf(index)[0];
@@ -3559,6 +3633,8 @@ namespace
                 Require(machine.instructionCount() != 0);
                 machine.addCallSite(machine.instructionCount() - 1, outgoingBytes);
             }
+
+            void addDiscardedSite() override { _selection.recordDiscardedSite(); }
 
             [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) override
             {
@@ -4255,44 +4331,8 @@ namespace
     void FunctionSelection::emitControl(SelectionRow const& row, uint32_t index)
     {
         auto const& emitter = row.emitter;
-        auto const operands = operandsOf(index);
-        auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::TailCall: {
-                auto const function = static_cast<uint32_t>(immediates[0]);
-                auto const frame =
-                    TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea };
-                if (function < _context.importedFunctions)
-                {
-                    tailCallImport(
-                        _writer, _conventions, function, frame, callArguments(index, 0), _resultTypes);
-                    recordDiscardedSite();
-                    return;
-                }
-                // A call of the function itself jumps to its entry through r11: a jmp rel32 inside its own
-                // range would not read as an epilogue (P5b Decision D7).
-                auto const codeIndex = function - _context.importedFunctions;
-                tailCallDirect(_writer,
-                               _conventions,
-                               codeIndex,
-                               codeIndex == _context.codeIndex ? TailJump::Register : TailJump::Relative,
-                               frame,
-                               callArguments(index, 0),
-                               _resultTypes);
-                return;
-            }
-            case EmitterKind::TailCallIndirect:
-                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
-                Require(definitionOf(operands[0]).has_value());
-                tailCallIndirect(_writer,
-                                 _conventions,
-                                 registerOf(operands[0]),
-                                 TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea },
-                                 callArguments(index, 1),
-                                 _resultTypes);
-                recordDiscardedSite();
-                return;
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;

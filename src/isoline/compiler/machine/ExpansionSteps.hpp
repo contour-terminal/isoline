@@ -346,10 +346,17 @@ enum class ExpansionFact : uint8_t
     CoversFrame,    ///< They may move over its saves and its frame record, which is read first.
     ElementLowPart, ///< An element's offset has low bits, which its address adds last.
     ElementStored,  ///< The element is written to its place, rather than read from it (#541's L8).
+    // x86-64's tail calls (#541's L5).
+    /// Its frame link's move opens the function's link-only range: the first such move's section records
+    /// the frame it is in.
+    OpensLinkRange,
+    JumpsToCallee, ///< It jumps to its callee by a jmp rel32: a direct tail call of another function.
+    LoadsCallee,   ///< It loads its callee's address into a register first: a direct one of the function
+                   ///< itself.
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::ElementStored;
+inline constexpr auto LastExpansionFact = ExpansionFact::LoadsCallee;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };

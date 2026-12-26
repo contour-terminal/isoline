@@ -1958,6 +1958,38 @@ ISOLINE_X86_64_STEP_ROW(CallThroughRow,
                                      spread(SpreadRule::Results), spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }),
     derive(CallSite, {}))
 
+// Tail calls (#541's L5): a tail call's stack arguments stored to the outgoing area (PassArguments), whose bytes its
+// call site reserves twice over, so that a grown area's moved frame link never lands on an argument not yet moved; then
+// no successor, and its pseudo-instruction of the function's own stack-argument bytes and the callee's
+// (SpreadRule::TailAreas), its register arguments at their positions with the caller's result area forwarded as the
+// callee's, every register the internal convention does not preserve clobbered.
+
+// return_call [function]: Pseudo::TailCallDirect of its code index and how it jumps (TailCallJump: to the function's
+// own entry through r11, which a jmp rel32 inside its own range would not read as an epilogue, P5b Decision D7).
+ISOLINE_X86_64_STEP_ROW(TailCall,
+    setEdges(),
+    pseudo(Pseudo::TailCallDirect, { immediateOf(0, CallCodeIndex), immediateOf(0, TailCallJump), spread(SpreadRule::TailAreas),
+                                     spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal) }),
+    derive(CallSite, {}))
+
+// return_call of an import (the row after TailCall, which it takes instead: StepChoice::ImportedCallee), and
+// return_call_indirect and return_call_ref through the row a check gave (operand 0): Pseudo::TailCallDispatched of the
+// row, its signature's types last for its host path, whose call of CallHost, from the frame not yet left, keeps the
+// forwarded result pointer past its stub's outgoing area; where the module's calls are sites, that call is a Discarded
+// one, a native frame only.
+#define ISOLINE_X86_64_TAIL_CALL_DISPATCHED(Row)                                                                     \
+    setEdges(),                                                                                                      \
+    pseudo(Pseudo::TailCallDispatched, { use(Row), spread(SpreadRule::TailAreas), spread(SpreadRule::WasmArguments),  \
+                                         clobber(machine::Convention::WasmInternal),                                  \
+                                         spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }), \
+    derive(CallSite, {}),                                                                                            \
+    derive(DiscardedSite, {})
+ISOLINE_X86_64_STEP_ROW(TailCallImport,
+    derive(CallRow, { def(General0) }),
+    ISOLINE_X86_64_TAIL_CALL_DISPATCHED(General0))
+ISOLINE_X86_64_STEP_ROW(TailCallThroughRow, ISOLINE_X86_64_TAIL_CALL_DISPATCHED(Operand0))
+#undef ISOLINE_X86_64_TAIL_CALL_DISPATCHED
+
 // Each result the convention returns in memory loaded from its slot of the result area, by its type's load.
 ISOLINE_X86_64_STEP_ROW(LoadResults,
     forEachOperand(SpreadRule::Results),

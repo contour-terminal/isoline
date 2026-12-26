@@ -203,6 +203,8 @@ namespace
         {
             if (rule == machine::SpreadRule::Edges)
                 return _inputs.edges.size();
+            if (rule == machine::SpreadRule::TailAreas)
+                return std::tuple_size_v<decltype(CallSpreads::tailAreas)>;
             if (auto const* const list = callListOf(rule))
                 return list->size();
             Require(rule == machine::SpreadRule::TrailingTypes && _inputs.call != nullptr);
@@ -258,6 +260,13 @@ namespace
                     for (auto const successor:
                          std::views::iota(std::size_t { operand.a }, spreadSizeOf(rule)))
                         operands.push_back(labelOf(successor));
+                    return;
+                }
+                if (rule == machine::SpreadRule::TailAreas)
+                {
+                    Require(_inputs.call != nullptr && operand.a == 0);
+                    for (auto const bytes: _inputs.call->tailAreas)
+                        operands.push_back(immediate(bytes));
                     return;
                 }
                 // The parameters' types, then the results' (a dispatched call's host-call path).
@@ -476,6 +485,9 @@ namespace
                 case ImmediateTransform::CallContextOnReturn:
                     Require(_inputs.call != nullptr);
                     return std::to_underlying(_inputs.call->onReturn);
+                case ImmediateTransform::TailCallJump:
+                    Require(_inputs.call != nullptr);
+                    return std::to_underlying(_inputs.call->tailJump);
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -874,6 +886,10 @@ namespace
                 case StepProvider::CallSite:
                     Require(operands.empty() && _inputs.call != nullptr && _inputs.selection != nullptr);
                     _inputs.selection->addCallSite(_inputs.call->outgoingBytes);
+                    return;
+                case StepProvider::DiscardedSite:
+                    Require(operands.empty() && _inputs.selection != nullptr);
+                    _inputs.selection->addDiscardedSite();
                     return;
                 case StepProvider::StubPointers:
                     Require(operands.size() == 2 && _inputs.call != nullptr);
