@@ -22,6 +22,7 @@
 #include <isoline/numerics/Integer.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -1085,4 +1086,41 @@ TEST_CASE("OperationMeanings.trapIfTrapsWhenItsOperandIsNonZero")
     CHECK_FALSE(trap->result.has_value());
     CHECK(trap->trapSource == isoline::compiler::intermediate::TrapCodeSource::TrapImmediate);
     CHECK(evaluate(trap->nodes, *trap->trapsWhen, variables).low == 1);
+}
+
+TEST_CASE("OperationMeanings.pollDecrementsTheCountdown")
+{
+    // poll(countdown, flag) [site] and poll_countdown(countdown) [site] give the countdown less the step
+    // their site charges, where it does not run out: one where its PollSiteTable row charges any, none where
+    // it charges nothing (an atomic poll's), at every site; neither has a trap of its own (its slow path's
+    // stub may leave one pending, the contract's). countdown_past_entry gives one less, or 0 where it was 0
+    // (#541's L2).
+    auto variables = Variables {};
+    STATIC_CHECK(std::ranges::any_of(isoline::runtime::PollSiteTable, [](auto const& row) {
+        return row.charge == isoline::runtime::StepCharge::None;
+    }));
+    for (auto const operation: { Operation::Poll, Operation::PollCountdown })
+    {
+        auto const row = meaningOf(operation);
+        REQUIRE(row.has_value());
+        REQUIRE(row->result.has_value());
+        CHECK_FALSE(row->trapsWhen.has_value());
+        for (auto const& siteRow: isoline::runtime::PollSiteTable)
+            for (auto const countdown: { uint64_t { 5 }, uint64_t { 1 }, uint64_t { 0x7FFF'FFFF'FFFF } })
+            {
+                auto const site = siteRow.site;
+                auto const charge = siteRow.charge != isoline::runtime::StepCharge::None ? 1U : 0U;
+                CAPTURE(std::to_underlying(operation), static_cast<int>(site), countdown);
+                variables[operationVariableOf(0)] = word(countdown);
+                variables[operationVariableOf(ImmediateField::Site)] = word(std::to_underlying(site));
+                CHECK(resultOf(*row, variables) == word(countdown - charge));
+            }
+    }
+    auto const past = meaningOf(Operation::CountdownPastEntry);
+    REQUIRE(past.has_value());
+    for (auto const countdown: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 9 } })
+    {
+        variables[operationVariableOf(0)] = word(countdown);
+        CHECK(resultOf(*past, variables) == word(countdown == 0 ? 0 : countdown - 1));
+    }
 }

@@ -115,3 +115,70 @@ ISOLINE_OPERATION_MEANING(LeaveFrame, 16, ([](auto& build) {
                                      meaning::add(meaning::load(values, 8),
                                                   build.variable(operationVariableOf(ImmediateField::FrameCost), 64))));
 }))
+
+// Context values and polls (#541's L2). A poll's slow path, the PollSlow stub its site's interrupt or a spent
+// countdown enters, is a runtime transition no term states: its meaning is what the fast path computes.
+
+// load_context [field]: the step countdown, from the execution state (ExecutionStateField::StepsLeft); memory 0's
+// base or bound, through its view, which the instance context holds for good (InstanceContextField::Memory0).
+ISOLINE_OPERATION_MEANING(LoadContext, 24, ([](auto& build) {
+    auto const field = build.variable(operationVariableOf(ImmediateField::Field), 64);
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const context = build.variable(operationVariableOf(OperationContext::InstanceContext), 64);
+    auto const view = wordAt(context, layoutOf(InstanceContextField::Memory0).offset);
+    auto const isField = [&](ContextValue value) {
+        return meaning::equal(field, build.constant(std::to_underlying(value), 64));
+    };
+    return operationTerms(meaning::ifThenElse(
+        isField(ContextValue::StepCountdown),
+        wordAt(state, layoutOf(ExecutionStateField::StepsLeft).offset),
+        meaning::ifThenElse(isField(ContextValue::Memory0Base),
+                            wordAt(view, layoutOf(MemoryViewField::Base).offset),
+                            wordAt(view, layoutOf(MemoryViewField::Bytes).offset))));
+}))
+
+// store_context(countdown) [field]: the step countdown into the execution state, the one field it stores.
+ISOLINE_OPERATION_MEANING(StoreContext, 8, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    return withEffect(noTerms(build),
+                      meaning::store(meaning::add(state, build.constant(layoutOf(ExecutionStateField::StepsLeft).offset, 64)),
+                                     build.variable(operationVariableOf(0), 64)));
+}))
+
+// trap_countdown(countdown): names the countdown to the block's trap sites after it, which store it as they trap;
+// it computes and writes nothing itself.
+ISOLINE_OPERATION_MEANING(TrapCountdown, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// countdown_past_entry(countdown): one less, or 0 where it was 0, an observed store lending none.
+ISOLINE_OPERATION_MEANING(CountdownPastEntry, 8, ([](auto& build) {
+    auto const countdown = build.variable(operationVariableOf(0), 64);
+    return operationTerms(meaning::ifThenElse(isZero(countdown), countdown,
+                                              meaning::sub(countdown, build.constant(1, 64))));
+}))
+
+// interrupt_flag_address: the interrupt flag's address (ExecutionStateField::InterruptFlag), the same for the
+// whole of an execution.
+ISOLINE_OPERATION_MEANING(InterruptFlagAddress, 4, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    return operationTerms(wordAt(state, layoutOf(ExecutionStateField::InterruptFlag).offset));
+}))
+
+// poll(countdown, flag) [site] and poll_countdown(countdown) [site]: the countdown less the step its site charges
+// (none where its PollSiteTable row charges nothing: an atomic one), where it neither runs out nor finds the flag
+// raised, which its slow path handles.
+ISOLINE_OPERATION_MEANING(Poll, 64, ([](auto& build) {
+    return operationTerms(polledCountdown(build, build.variable(operationVariableOf(0), 64)));
+}))
+
+ISOLINE_OPERATION_MEANING(PollCountdown, 64, ([](auto& build) {
+    return operationTerms(polledCountdown(build, build.variable(operationVariableOf(0), 64)));
+}))
+
+// poll_stored [site]: poll's on the countdown the execution state holds, written back there.
+ISOLINE_OPERATION_MEANING(PollStored, 72, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const steps = meaning::add(state, build.constant(layoutOf(ExecutionStateField::StepsLeft).offset, 64));
+    return withEffect(noTerms(build), meaning::store(steps, polledCountdown(build, meaning::load(steps, 8))));
+}))

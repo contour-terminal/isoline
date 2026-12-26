@@ -1103,6 +1103,26 @@ template <std::size_t N>
     return kinds;
 }
 
+/// The countdown @p countdown less the step a poll's site charges, its `site` immediate's PollSiteTable row:
+/// one where the row charges any, none where it charges nothing (an atomic poll's, #541's L2).
+/// @param build The builder.
+/// @param countdown The countdown before the poll, 64 bits.
+/// @return The countdown after it, where it neither runs out nor finds the interrupt flag raised.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> polledCountdown(machine::MeaningBuilder<N>& build,
+                                                                machine::MeaningTerm<N> countdown)
+{
+    auto const site = build.variable(operationVariableOf(ImmediateField::Site), 64);
+    auto charge = build.constant(0, 64);
+    for (auto const& row: runtime::PollSiteTable)
+        if (row.charge != runtime::StepCharge::None)
+            charge = machine::meaning::ifThenElse(
+                machine::meaning::equal(site, build.constant(std::to_underlying(row.site), 64)),
+                build.constant(1, 64),
+                charge);
+    return machine::meaning::sub(countdown, charge);
+}
+
 /// @return Whether @p built states @p contract (#541's E19): its result, or where it has none its root (its
 ///         transition), a MeaningOp::Call of the contract's callee; no trap condition and no write of its
 ///         own, which the contract's effects state.
