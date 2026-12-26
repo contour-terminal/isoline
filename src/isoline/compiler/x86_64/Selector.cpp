@@ -2691,6 +2691,13 @@ namespace
               .holds = hasByteElements },
         });
 
+        static_assert(
+            std::ranges::all_of(ImmediateFacts,
+                                [](ImmediateFact const& row) { return ComputedFacts.contains(row.fact); })
+                && std::ranges::all_of(TypeFacts,
+                                       [](TypeFact const& row) { return ComputedFacts.contains(row.fact); }),
+            "every fact the fact tables compute is in StepInterpreter.hpp's ComputedFacts");
+
         /// What the module's type section says of the type an operation's immediates name, which its row
         /// reads as ImmediateTransform::TypeValue (StepInputs::typeValue), where it says something.
         struct TypeValue

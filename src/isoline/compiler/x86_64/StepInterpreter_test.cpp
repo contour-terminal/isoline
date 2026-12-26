@@ -3231,6 +3231,11 @@ TEST_CASE("X86_64Steps.rowsAreWellFormed")
     using isoline::compiler::x86_64::stepRowsAreWellFormed;
     STATIC_REQUIRE(StepRowCheckBounds.front() == 0);
     STATIC_REQUIRE(StepRowCheckBounds.back() == isoline::compiler::x86_64::StepRowTable.size());
+    // A row may name only facts x86-64 computes: arm64's OffsetEncodes, which it never computes, is refused.
+    STATIC_REQUIRE(isoline::compiler::x86_64::namesOnlyComputedFacts(
+        isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::SpectreGuard }));
+    STATIC_REQUIRE(!isoline::compiler::x86_64::namesOnlyComputedFacts(
+        isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::OffsetEncodes }));
     CHECK(stepRowsAreWellFormed());
     for (auto const& row: isoline::compiler::x86_64::StepRowTable)
     {

@@ -1087,8 +1087,76 @@ inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size()
     return machine::isWellFormed(steps, result, std::to_underlying(StepProvider::Reserve));
 }
 
-/// Whether StepRowTable's rows from index @p first, below @p last, sit at their StepRowId's index and are
-/// well formed.
+/// The facts x86-64's selector computes of an instruction (Selector.cpp: factsOf() and its ImmediateFacts and
+/// TypeFacts, divisionFactsOf(), chooseForms(), the block's memos, and ShufflePatterns.hpp's words of an
+/// iteration); a row may name no other, as on arm64 (its ComputedFacts).
+inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::AccessIsNarrow,
+                                                       machine::Fact::AddressFolded,
+                                                       machine::Fact::ArrayChecked,
+                                                       machine::Fact::ArrayLengthRead,
+                                                       machine::Fact::ArrayReachGrows,
+                                                       machine::Fact::AtomicLoops,
+                                                       machine::Fact::CastAcceptsNull,
+                                                       machine::Fact::CastToConcreteType,
+                                                       machine::Fact::CastToFunction,
+                                                       machine::Fact::ContextCountdown,
+                                                       machine::Fact::ContextMemoryBound,
+                                                       machine::Fact::DivisionAddsBack,
+                                                       machine::Fact::DivisionByShift,
+                                                       machine::Fact::DivisorIsOne,
+                                                       machine::Fact::ElementAccess,
+                                                       machine::Fact::ElementIsByte,
+                                                       machine::Fact::EndFitsDisplacement,
+                                                       machine::Fact::FoldedFloat,
+                                                       machine::Fact::FoldedImmediate,
+                                                       machine::Fact::FoldedMemory,
+                                                       machine::Fact::HighHalfZero,
+                                                       machine::Fact::ImmediateEncodes,
+                                                       machine::Fact::ImmediateIsZero,
+                                                       machine::Fact::Index64,
+                                                       machine::Fact::IndexClamp,
+                                                       machine::Fact::LaneIsWord,
+                                                       machine::Fact::LimitKnown,
+                                                       machine::Fact::MemoryViewKnown,
+                                                       machine::Fact::MultiplierFitsImmediate,
+                                                       machine::Fact::ObjectChecked,
+                                                       machine::Fact::OffsetAlignedToSpan,
+                                                       machine::Fact::OffsetFitsDisplacement,
+                                                       machine::Fact::OffsetIsZero,
+                                                       machine::Fact::OperandNegated,
+                                                       machine::Fact::ReachGrows,
+                                                       machine::Fact::ReferenceTypedNonNull,
+                                                       machine::Fact::ReferenceValue,
+                                                       machine::Fact::ResultIsFloat,
+                                                       machine::Fact::ResultIsVector,
+                                                       machine::Fact::ResultIsWide,
+                                                       machine::Fact::ShuffleStartsSecond,
+                                                       machine::Fact::SignExtends,
+                                                       machine::Fact::SpanIsOne,
+                                                       machine::Fact::SpectreGuard,
+                                                       machine::Fact::SwitchIndexBounded,
+                                                       machine::Fact::TableIsZero,
+                                                       machine::Fact::TrapNamesSubject,
+                                                       machine::Fact::TypeIsArray,
+                                                       machine::Fact::VexEncoding,
+                                                       machine::Fact::WideElement,
+                                                       machine::Fact::WordHighOdd,
+                                                       machine::Fact::WordHighSecond,
+                                                       machine::Fact::WordInPlace,
+                                                       machine::Fact::WordLowOdd,
+                                                       machine::Fact::WordLowSecond,
+                                                       machine::Fact::WordWhole,
+                                                       machine::Fact::ZeroExtensionKnown };
+
+/// @return Whether a row whose steps name @p named names only facts x86-64's selector computes
+///         (ComputedFacts): a fact it never computes would never hold, and the steps it gates never apply.
+[[nodiscard]] constexpr bool namesOnlyComputedFacts(machine::Facts named) noexcept
+{
+    return ComputedFacts.containsAll(named);
+}
+
+/// Whether StepRowTable's rows from index @p first, below @p last, sit at their StepRowId's index, name
+/// only facts x86-64 computes (namesOnlyComputedFacts()) and are well formed.
 /// @param first The first row's index.
 /// @param last The index past the last row's (clamped to the table's size).
 /// @return Whether every row checked is.
@@ -1096,13 +1164,15 @@ inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size()
 {
     for (auto const index: std::views::iota(first, std::min(last, StepRowTable.size())))
         if (std::to_underlying(StepRowTable[index].row) != index
+            || !namesOnlyComputedFacts(StepRowTable[index].named)
             || stepRowWellFormednessOf(StepRowTable[index].steps, StepRowTable[index].result)
                    != machine::WellFormedness::Ok)
             return false;
     return true;
 }
 
-/// @return Whether every row of StepRowTable sits at its StepRowId's index and is well formed.
+/// @return Whether every row of StepRowTable sits at its StepRowId's index, names only facts x86-64 computes
+///         and is well formed.
 [[nodiscard]] constexpr bool stepRowsAreWellFormed() noexcept
 {
     return stepRowsAreWellFormed(0, StepRowTable.size());
