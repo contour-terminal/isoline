@@ -110,6 +110,15 @@ namespace
         { .row = StepRowId::CallThroughRow,
           .preludes = { StepRowId::SaveContext, StepRowId::PassArguments, StepRowId::PassResultArea },
           .count = 3 },
+        { .row = StepRowId::TailCall,
+          .preludes = { StepRowId::LoadTailCountdown, StepRowId::PassArguments },
+          .count = 2 },
+        { .row = StepRowId::TailCallImport,
+          .preludes = { StepRowId::ImportRow, StepRowId::LoadTailCountdown, StepRowId::PassArguments },
+          .count = 3 },
+        { .row = StepRowId::TailCallThroughRow,
+          .preludes = { StepRowId::LoadTailCountdown, StepRowId::PassArguments },
+          .count = 2 },
     });
 
     /// The rows the selector emits after a call's row (#541's L4): its results in memory loaded, and after a
@@ -127,12 +136,19 @@ namespace
         }
     }
 
+    /// Whether step row @p row is a tail call's (#541's L5).
+    [[nodiscard]] constexpr bool isTailCall(StepRowId row) noexcept
+    {
+        return row == StepRowId::TailCall || row == StepRowId::TailCallImport
+               || row == StepRowId::TailCallThroughRow;
+    }
+
     /// Whether step row @p row reads the lists of a call or a return (CallSpreads, #541's L4), which the
     /// selector makes for its instruction.
     [[nodiscard]] constexpr bool readsCallSpreads(StepRowId row) noexcept
     {
         return row == StepRowId::Call || row == StepRowId::CallImport || row == StepRowId::CallThroughRow
-               || row == StepRowId::CallStub || row == StepRowId::Return;
+               || row == StepRowId::CallStub || row == StepRowId::Return || isTailCall(row);
     }
 
     /// The rows the selector emits before @p row (StepRowPreludes); none for most.
@@ -208,6 +224,7 @@ namespace
     enum class StepChoice : uint8_t
     {
         VectorLoadShape, ///< Its VectorLoad's shape (immediate 2: VectorLoadFormTable's).
+        ImportedCallee,  ///< The next where its callee (immediate 0) is an import (#541's L5).
     };
 
     /// One step row the instruction chooses from.
@@ -220,6 +237,7 @@ namespace
     /// Every step row whose instruction chooses its row.
     inline constexpr auto StepChoiceTable = std::to_array<StepChoiceRow>({
         { .row = StepRowId::LoadVector, .choice = StepChoice::VectorLoadShape },
+        { .row = StepRowId::TailCall, .choice = StepChoice::ImportedCallee },
     });
 
     static_assert(std::to_underlying(StepRowId::LoadVectorSplat)
@@ -314,12 +332,6 @@ namespace
     [[nodiscard]] MachineOperand stateAt(ExecutionStateField field) noexcept
     {
         return pinnedAt(ExecutionStateRegister, layoutOf(field).offset);
-    }
-
-    /// The instance context's @p field: [x27, #offset].
-    [[nodiscard]] MachineOperand contextAt(InstanceContextField field) noexcept
-    {
-        return pinnedAt(InstanceContextRegister, layoutOf(field).offset);
     }
 
     /// Where a context value lives: a field of the execution state, or of memory 0's view in the context.
@@ -1274,26 +1286,20 @@ namespace
             return std::nullopt; // uncovered(pattern-without-case)
         }
 
-        /// The step countdown the direct tail call at @p index, leaving @p pending of its frame's release to
-        /// the callee's tail entry, hands that entry (TailCountdown): none (an Immediate) where it leaves
-        /// none (NoPendingRelease); else the live one's register (liveCountdownAt()), or the stored one
-        /// loaded, which a tail call finds stored (the translation stores it before the call's checks).
-        [[nodiscard]] MachineOperand tailCountdown(uint32_t index, int64_t pending)
+        /// The register the live step countdown at the tail call at @p index is in (liveCountdownAt()), which
+        /// it hands its callee's tail entry; none where the execution state alone holds it (#541's L5).
+        [[nodiscard]] std::optional<VirtualRegister> tailCountdownOf(uint32_t index)
         {
-            if (pending == NoPendingRelease)
-                return immediate(0);
             auto const live = liveCountdownAt(index);
             switch (live.source)
             {
-                case LiveCountdown::Source::Value: return _writer.use(registerOf(live.value));
+                case LiveCountdown::Source::Value: return registerOf(live.value);
                 case LiveCountdown::Source::Entry:
                     Require(_entryCountdown.has_value()); // tailCallsHandTheEntryCountdown() saw this call
-                    return _writer.use(*_entryCountdown);
+                    return _entryCountdown;
                 case LiveCountdown::Source::Stored: break;
             }
-            auto const stored = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(stored), stateAt(ExecutionStateField::StepsLeft) });
-            return _writer.use(stored);
+            return std::nullopt;
         }
 
         /// Whether the instruction at @p index, an entry poll or a frame charge (Require: in the entry
@@ -1655,6 +1661,8 @@ namespace
             auto facts = machine::Facts {};
             if (_function.instruction(index).results.count != 0)
                 facts = facts.with(machine::Fact::HasResult);
+            if (_call && _call->pendingRelease != NoPendingRelease && !_call->countdown)
+                facts = facts.with(machine::Fact::CountdownStored);
             if (!_call || !_call->resultAreaOffset)
                 return facts;
             facts = facts.with(machine::Fact::PassesResultArea);
@@ -1719,7 +1727,9 @@ namespace
             auto const lead = isStub ? std::size_t { 2 } : std::size_t { 0 };
             types.resize(lead, Type::Pointer);
             // A call through a row a check gave (GuardedUseTable): its first operand is that row's.
-            auto const isThroughRow = row == StepRowId::CallThroughRow;
+            auto const isTail = isTailCall(row);
+            auto const isThroughRow =
+                row == StepRowId::CallThroughRow || row == StepRowId::TailCallThroughRow;
             if (isThroughRow)
             {
                 auto const check = definitionOf(operandsOf(index)[0]);
@@ -1730,8 +1740,13 @@ namespace
             auto const values = ownOperandsOf(index).subspan(isThroughRow ? 1 : 0);
             for (auto const value: values)
                 types.push_back(isStub ? Type::I64 : _function.typeOf(value));
-            auto const resultTypes =
-                isStub ? std::pmr::vector<Type>(2, Type::I64, &_memory) : resultTypesOf(index);
+            // A tail call's callee returns this function's results, into its caller's area.
+            auto const resultTypes = [&] {
+                if (isStub)
+                    return std::pmr::vector<Type>(2, Type::I64, &_memory);
+                return isTail ? std::pmr::vector<Type> { _resultTypes.begin(), _resultTypes.end(), &_memory }
+                              : resultTypesOf(index);
+            }();
             auto const assignment = machine::assignCall(convention, types, resultTypes, _memory);
             auto const hidden = assignment.arguments.locations.size() - types.size();
             auto const passed = std::span { assignment.arguments.locations }.subspan(hidden + lead);
@@ -1748,13 +1763,28 @@ namespace
             auto const layout = isStub ? pseudoRows::StubLayout : pseudoRows::DirectLayout;
             spreads.argumentPositions = layout.arguments - lead;
             spreads.hasPointerPosition = layout.resultPointer != 0;
-            if (assignment.resultPointer)
+            if (isTail)
+            {
+                if (assignment.resultPointer)
+                {
+                    Require(_resultArea.has_value()); // the callee's results are this function's
+                    spreads.resultArea = _resultArea;
+                }
+                spreads.pendingRelease = pendingReleaseOf(index);
+                if (spreads.pendingRelease != NoPendingRelease)
+                    spreads.countdown = tailCountdownOf(index);
+                if (row == StepRowId::TailCall)
+                    spreads.calleeCost = _context.module.frameCost(
+                        static_cast<uint32_t>(immediatesOf(index)[0] - _context.importedFunctions));
+            }
+            else if (assignment.resultPointer)
                 spreads.resultAreaOffset = resultArea;
             spreads.stackBytes = assignment.arguments.memoryBytes;
             // A dispatched call's host path calls CallHost from the same frame bottom.
-            auto const isDispatched = isThroughRow || row == StepRowId::CallImport;
+            auto const isDispatched =
+                isThroughRow || row == StepRowId::CallImport || row == StepRowId::TailCallImport;
             spreads.outgoingBytes = std::max(isDispatched ? stubOutgoingBytes(1, _memory) : uint32_t { 0 },
-                                             resultArea + assignment.results.memoryBytes);
+                                             resultArea + (isTail ? 0 : assignment.results.memoryBytes));
             return spreads;
         }
 
@@ -2155,8 +2185,6 @@ namespace
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::Shuffle:
-                case EmitterKind::TailCall:
-                case EmitterKind::TailCallIndirect:
                 case EmitterKind::CaughtValue:
                 case EmitterKind::Throw:
                 case EmitterKind::ThrowReference:
@@ -2263,33 +2291,6 @@ namespace
             if (shape.stackBytes == TrailingStackBytes::WhereItHasAny
                 && assignment.arguments.memoryBytes != 0)
                 operands.push_back(immediate(static_cast<int64_t>(assignment.arguments.memoryBytes)));
-        }
-
-        /// The tail call of @p shape (P5b Decision D7), a terminator: its arguments placed as a call's, the
-        /// stack ones in this frame's outgoing area, which the lowering moves to the caller's incoming area;
-        /// the result area's pointer this function was passed handed on in x8, the callee's results being
-        /// its own; no result, and no edge.
-        void emitTailCall(CallShape const& shape)
-        {
-            auto parameterTypes = std::pmr::vector<Type> { &_memory };
-            for (auto const& argument: shape.arguments)
-                parameterTypes.push_back(argument.type);
-            auto const assignment =
-                machine::assignCall(shape.convention, parameterTypes, _resultTypes, _memory);
-            auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &_memory);
-            std::ranges::copy(shape.lead, operands.begin());
-            placeArguments(shape, assignment, operands);
-            if (assignment.resultPointer)
-            {
-                Require(_resultArea.has_value()); // the callee's results are this function's
-                operands[shape.layout.pointer()] = _writer.use(*_resultArea);
-            }
-            operands[shape.layout.clobber()] =
-                machine::ClobberOperand { .convention = shape.convention.convention };
-            appendTrailing(shape, assignment, operands);
-            _machine.setEdges(_writer.block(), {});
-            auto const call = _writer.append(shape.pseudo, operands);
-            _machine.addCallSite(call, std::max(shape.minimumOutgoing, assignment.arguments.memoryBytes));
         }
 
         /// The internal convention's call of @p shape: stack arguments stored to the outgoing area, the
@@ -2410,45 +2411,6 @@ namespace
                            _writer.use(upper),
                            immediate(static_cast<int64_t>(offset & 0xFFF)),
                            immediate(0) });
-        }
-
-        /// The dispatch row of import @p function: its address from the instance's functions, the row from
-        /// the store's.
-        [[nodiscard]] VirtualRegister importRow(uint64_t function)
-        {
-            auto const functions = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX,
-                         { _writer.def(functions), contextAt(InstanceContextField::Functions) });
-            auto const address = _writer.create(RegisterClass::General);
-            _writer.emit(
-                Mnemonic::LdrW,
-                { _writer.def(address),
-                  _writer.at(functions, static_cast<int64_t>(function * sizeof(runtime::FuncAddr))) });
-            return arm64::dispatchRowOf(_writer, dispatchRows(), address);
-        }
-
-        /// A tail call through the row @p row: Pseudo::TailCallDispatched, its signature's types following
-        /// for the host path, which calls CallHost from this frame by the address the row holds.
-        void emitTailThroughRow(uint32_t index, VirtualRegister row, std::span<CallValue const> arguments)
-        {
-            auto const pending = pendingReleaseOf(index);
-            auto const lead =
-                std::array { _writer.use(row), immediate(pending), tailCountdown(index, pending) };
-            emitTailCall(CallShape { .pseudo = Pseudo::TailCallDispatched,
-                                     .layout = pseudoRows::TailDispatchedLayout,
-                                     .convention = _internal,
-                                     .lead = lead,
-                                     .arguments = arguments,
-                                     .results = _resultTypes,
-                                     .types = TrailingTypes::Yes,
-                                     .minimumOutgoing = stubOutgoingBytes(1, _memory) });
-            // Where the module's calls are sites, the host path's call of CallHost is one too: Discarded, a
-            // native frame only, whose Wasm frame the tail call already left (P5b Decision D7).
-            if (_context.siteTables == machine::SiteTables::Present)
-                _machine.addSafepoint(
-                    machine::MachineSafepoint { .instruction = _machine.instructionCount() - 1,
-                                                .kind = SiteKind::Discarded },
-                    {});
         }
 
         /// The store's dispatch rows, through the execution state: fixed for the store's life.
@@ -3121,7 +3083,8 @@ namespace
                 { .facts = machine::Facts { machine::Fact::HasResult,
                                             machine::Fact::PassesResultArea,
                                             machine::Fact::ResultAreaPastReach,
-                                            machine::Fact::ResultAreaPastAddress },
+                                            machine::Fact::ResultAreaPastAddress,
+                                            machine::Fact::CountdownStored },
                   .holds = &FunctionSelection::callFactsOf },
                 { .facts = machine::Facts { machine::Fact::FrameCharged },
                   .holds = &FunctionSelection::frameFactsOf },
@@ -3191,6 +3154,19 @@ namespace
                 machine.addCallSite(machine.instructionCount() - 1, outgoingBytes);
             }
 
+            void addDiscardedSite() override
+            {
+                // The host path's call of CallHost is a site too: Discarded, a native frame only, whose Wasm
+                // frame the tail call already left (P5b Decision D7).
+                if (_selection._context.siteTables != machine::SiteTables::Present)
+                    return;
+                auto& machine = _selection._machine;
+                machine.addSafepoint(
+                    machine::MachineSafepoint { .instruction = machine.instructionCount() - 1,
+                                                .kind = SiteKind::Discarded },
+                    {});
+            }
+
           private:
             FunctionSelection& _selection;
             uint32_t _index; ///< The instruction's.
@@ -3245,6 +3221,8 @@ namespace
                     case StepChoice::VectorLoadShape:
                         return std::to_underlying(
                             VectorLoadFormTable[static_cast<std::size_t>(immediatesOf(index)[2])].shape);
+                    case StepChoice::ImportedCallee:
+                        return immediatesOf(index)[0] < _context.importedFunctions ? 1 : 0;
                 }
                 return 0; // uncovered(exhaustive-switch)
             }();
@@ -3339,7 +3317,8 @@ namespace
             if ((named.selected & (1U << std::to_underlying(SelectedValue::CodeIndex))) != 0)
             {
                 auto const function = immediatesOf(index)[0];
-                Require(function >= _context.importedFunctions); // an import's call is a CallImport
+                Require(function
+                        >= _context.importedFunctions); // an import's call is a CallImport or TailCallImport
                 selected[std::to_underlying(SelectedValue::CodeIndex)] =
                     function - _context.importedFunctions;
             }
@@ -3437,7 +3416,14 @@ namespace
             };
             switch (row)
             {
-                case StepRowId::ImportRow: _importRow = registerAt(machine::Slot::General3); return;
+                case StepRowId::ImportRow:
+                    // A tail call's lists are made before its import's row, a call's after it.
+                    (_call ? _call->row : _importRow) = registerAt(machine::Slot::General3);
+                    return;
+                case StepRowId::LoadTailCountdown:
+                    if (auto const& loaded = bindings.registers[std::to_underlying(machine::Slot::General0)])
+                        _call->countdown = loaded;
+                    return;
                 case StepRowId::SaveContext: _call->context = registerAt(machine::Slot::General0); return;
                 case StepRowId::PassResultArea:
                     _call->resultArea = bindings.registers[std::to_underlying(machine::Slot::General0)];
@@ -3545,7 +3531,7 @@ namespace
             // A call's or a return's lists, once an import's row is made: its arguments' registers next.
             auto const isCall = readsCallSpreads(row);
             auto const makeSpreads = [&](StepRowId next) {
-                if (isCall && next != StepRowId::ImportRow && !_call)
+                if (isCall && (next != StepRowId::ImportRow || isTailCall(row)) && !_call)
                     _call.emplace(callSpreadsOf(row, index));
             };
             for (auto const prelude: preludesOf(row))
@@ -3568,7 +3554,7 @@ namespace
             if (isCall)
             {
                 auto const call = std::exchange(_call, std::nullopt);
-                if (row != StepRowId::CallStub && row != StepRowId::Return)
+                if (row != StepRowId::CallStub && row != StepRowId::Return && !isTailCall(row))
                     for (auto const [value, result]: std::views::zip(
                              _function.operands(_function.instruction(index).results), call->results))
                         bind(value, *result.reg); // LoadResults or the call defined it
@@ -4072,45 +4058,9 @@ namespace
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
     {
         auto const& emitter = row.emitter;
-        auto const operands = operandsOf(index);
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::TailCall: {
-                auto const function = immediatesOf(index)[0];
-                auto const arguments = callArguments(index, 0);
-                if (function < _context.importedFunctions)
-                {
-                    // An import's row is gone through as return_call_indirect's: a Wasm import's code is
-                    // jumped to, a host import's called, then this function returns (D7).
-                    emitTailThroughRow(index, importRow(function), arguments);
-                    return;
-                }
-                auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
-                auto const pending = pendingReleaseOf(index);
-                auto const lead =
-                    std::array { immediate(static_cast<int64_t>(callee)),
-                                 immediate(pending),
-                                 immediate(static_cast<int64_t>(_context.module.frameCost(callee))),
-                                 tailCountdown(index, pending) };
-                emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
-                                         .layout = pseudoRows::TailDirectLayout,
-                                         .convention = _internal,
-                                         .lead = lead,
-                                         .arguments = arguments,
-                                         .results = {},
-                                         .stackBytes = TrailingStackBytes::WhereItHasAny });
-                return;
-            }
-            case EmitterKind::TailCallIndirect: {
-                // As CallIndirect: the row loadTableRow or checkFunctionReference returned.
-                auto const check = definitionOf(operands[0]);
-                Require(check.has_value()
-                        && intermediate::rootGuardOf(_function.instruction(*check).operation)
-                               == Operation::CheckFunctionReference);
-                emitTailThroughRow(index, registerOf(operands[0]), callArguments(index, 1));
-            }
-                return;
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;

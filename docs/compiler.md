@@ -1546,7 +1546,9 @@ target or instruction form is a matter of rows.
   An arm64 call or return is a sequence of such rows over its lists (`CallSpreads`, #541's L4; `StepRowPreludes`,
   `postludesOf()`): a `ForEach` over `WasmArguments` stores those on the stack, the call's pseudo-instruction takes
   the same list spread to one operand per register position of its `CallLayout` (0 where nothing is passed), and a
-  `ForEach` over `Results` loads those in memory.
+  `ForEach` over `Results` loads those in memory. A tail call (#541's L5) is one too, of the same argument list, with
+  its frame's release as a spread of its own (`TailRelease`): the frame's cost, the callee's, and the live step
+  countdown, which `LoadTailCountdown` loads first where only the execution state holds it.
 - **Contracts** (#541's E18). Every pseudo-instruction has a row of its target's `PseudoContracts.def`
   (`machine/Contracts.hpp`): its operands by position (single operands, or runs a convention spells: its argument
   registers, its result area's pointer, its result registers; and a call's clobber position), the registers it

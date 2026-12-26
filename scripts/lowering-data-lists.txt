@@ -6,9 +6,6 @@
 
 [emitter]
 arm64:CaughtValue
-arm64:ReturnCall
-arm64:ReturnCallIndirect
-arm64:ReturnCallReference
 arm64:Throw
 arm64:ThrowReference
 x86_64:CaughtValue

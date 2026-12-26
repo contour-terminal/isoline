@@ -284,12 +284,6 @@ enum class EmitterKind : uint8_t
     Steps,
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // The control group, which starts here, branches; every kind before it computes a value.
-    /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,
-    /// Pseudo::TailCallDispatched through the import's dispatch row.
-    TailCall,
-    /// A return_call_indirect or return_call_ref through loadTableRow's or checkFunctionReference's row:
-    /// Pseudo::TailCallDispatched.
-    TailCallIndirect,
     /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then
     /// Pseudo::ThrowExit.
     Throw,

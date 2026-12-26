@@ -253,10 +253,13 @@ enum class Fact : uint8_t
     /// The module reloads its instance context after every call (machine::ContextReload::AfterEveryCall): a
     /// dispatched call keeps no copy of the caller's across it.
     ContextReloaded,
+    /// The live step countdown a tail call hands its callee's tail entry, with the release it leaves to it,
+    /// is in the execution state alone: it is loaded first (#541's L5).
+    CountdownStored,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ContextReloaded;
+inline constexpr auto LastFact = Fact::CountdownStored;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -752,10 +755,14 @@ enum class SpreadRule : uint8_t
     /// A return's values the internal convention returns past its result registers, in the caller's area, in
     /// order (#541's L3).
     ReturnedInArea,
+    /// The release of its frame a tail call leaves to its callee's tail entry (#541's L5): the frame's cost
+    /// or that it leaves none, the callee's cost where the call names its callee, and the live step
+    /// countdown, 0 where it leaves none.
+    TailRelease,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::ReturnedInArea;
+inline constexpr auto LastSpreadRule = SpreadRule::TailRelease;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };

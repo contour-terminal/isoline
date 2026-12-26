@@ -477,6 +477,14 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                     names.push_back({ "CallStub" });
                     continue;
                 }
+                // A return_call of an import takes the row after TailCall, through the import's row (#541's
+                // L5).
+                if (step.kind == isoline::compiler::machine::StepKind::Pseudo
+                    && static_cast<Pseudo>(step.form) == Pseudo::TailCallDirect)
+                {
+                    names.push_back({ "TailCallDirect", "TailCallDispatched" });
+                    continue;
+                }
                 if (isoline::compiler::arm64::isComparisonResult(step))
                 {
                     names.push_back({ "CsincW", "BCond", "TrapIf", "CselW", "CselX", "FcselS", "FcselD" });
@@ -505,8 +513,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return names;
         }
         case EmitterKind::Shuffle: return {};
-        case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
-        case EmitterKind::TailCallIndirect: return { { "TailCallDispatched" } };
         case EmitterKind::CaughtValue: return { { "LdrX" } };
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference: return { { "CallStub" }, { "ThrowExit" } };
@@ -521,8 +527,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::TailCall:
-        case EmitterKind::TailCallIndirect:
         case EmitterKind::CaughtValue:
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:

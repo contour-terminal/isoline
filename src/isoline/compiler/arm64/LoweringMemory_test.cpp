@@ -137,6 +137,8 @@ class GivenProviders final: public arm64::StepProviders
 
     void addCallSite(uint32_t /*outgoingBytes*/) override { FAIL("no memory row polls"); }
 
+    void addDiscardedSite() override { FAIL("no memory row calls"); }
+
     /// The heap the given base and bound are of.
     arm64::HeapRegisters heap {};
     /// The block's check of an array the given length and relative offset are of.
