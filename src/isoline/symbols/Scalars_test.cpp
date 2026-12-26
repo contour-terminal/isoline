@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -17,11 +18,16 @@ using namespace isoline::symbols::detail;
 namespace
 {
 
-/// The text of the bytes of @p units.
+/// The text of the bytes of @p units, as a guest's memory holds them: little-endian on any host.
 template <typename Character>
 [[nodiscard]] std::string shown(std::basic_string_view<Character> units, uint32_t longest = 200)
 {
-    return stringText(std::as_bytes(std::span { units }), sizeof(Character), longest).text;
+    auto stored = std::basic_string<Character> { units };
+    if constexpr (std::endian::native == std::endian::big && sizeof(Character) > 1)
+        for (auto& unit: stored)
+            unit = static_cast<Character>(std::byteswap(static_cast<uint32_t>(unit))
+                                          >> (8U * (sizeof(uint32_t) - sizeof(Character))));
+    return stringText(std::as_bytes(std::span { stored }), sizeof(Character), longest).text;
 }
 
 } // namespace
