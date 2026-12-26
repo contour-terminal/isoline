@@ -34,7 +34,6 @@
 #include <core/Assert.hpp>
 
 #include <array>
-#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -340,23 +339,35 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                         Sink& sink,
                         std::optional<DeferredSection<Label>> const& section = std::nullopt)
 {
-    // The labels of this run, each made where a step first names it; a section's entry is the one its body
-    // made, and the sections' entries are reached from anywhere in the function.
-    auto labels = std::array<std::optional<Label>, MaxExpansionLabels> {};
-    auto entries = std::bitset<MaxExpansionLabels> {};
+    // The labels of this run, each made where a step first names it (bit k of `made` for label k); a
+    // section's entry is the one its body made, and the sections' entries (bit k of `entries`) are reached
+    // from anywhere in the function. Masks, not a std::optional and a std::bitset per label: a run is set up
+    // per pseudo-instruction, and most name a label or two (#541).
+    static_assert(MaxExpansionLabels <= 32, "a label's bit fits a 32-bit mask");
+    auto labels = std::array<Label, MaxExpansionLabels> {};
+    auto made = uint32_t { 0 };
+    auto entries = uint32_t { 0 };
+    // isWellFormedExpansion(): every label below MaxExpansionLabels.
+    auto const bitOf = [](uint8_t which) {
+        return uint32_t { 1 } << which;
+    };
     if (section)
     {
         labels[section->entry] = section->label;
-        entries.set(section->entry);
+        made |= bitOf(section->entry);
+        entries |= bitOf(section->entry);
         sink.bind(section->label);
     }
     auto const labelOf = [&](uint8_t which) {
-        if (!labels[which].has_value())
+        if ((made & bitOf(which)) == 0)
+        {
             labels[which] = sink.label();
-        return *labels[which];
+            made |= bitOf(which);
+        }
+        return labels[which];
     };
     // The Resume labels of the sections this body deferred, bound past its last step.
-    auto resumes = std::array<std::optional<Label>, MaxExpansionSections> {};
+    auto resumes = std::array<Label, MaxExpansionSections> {};
     auto resumeCount = std::size_t { 0 };
     auto operandArray = std::array<MachineOperand, MaxExpansionOperands> {};
     runExpansion(
@@ -375,8 +386,8 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                     auto const named = functionLabelOf(step);
                     if (!named)
                     {
-                        auto const reach =
-                            entries.test(step.label) ? ExpansionReach::Function : ExpansionReach::Local;
+                        auto const reach = (entries & bitOf(step.label)) != 0 ? ExpansionReach::Function
+                                                                              : ExpansionReach::Local;
                         sink.branch(step.form, operandsOfStep, labelOf(step.label), reach);
                         return;
                     }
@@ -400,11 +411,11 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                     auto deferred = DeferredSection<Label> { .order = step.order,
                                                              .entry = step.label,
                                                              .label = labelOf(step.label) };
-                    entries.set(step.label);
+                    entries |= bitOf(step.label);
                     if (namesFunctionLabel(deferredSectionOf(steps, step.label), FunctionLabel::Resume))
                     {
                         deferred.resume = sink.label();
-                        resumes[resumeCount++] = deferred.resume;
+                        resumes[resumeCount++] = *deferred.resume;
                     }
                     if constexpr (requires { trait.defer(deferred); })
                         trait.defer(deferred);
@@ -430,7 +441,7 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
             Require(false); // runExpansion() visits no loop's ends and no section's end
         });
     for (auto const& resume: std::span { resumes }.first(resumeCount))
-        sink.bind(*resume);
+        sink.bind(resume);
 }
 
 } // namespace isoline::compiler::machine
