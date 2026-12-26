@@ -949,6 +949,7 @@ if(ISOLINE_TESTING)
         "Arm64Memory|300"
         "Arm64Registers"
         "Arm64Relaxed|300"
+        "Arm64Routines"
         "Arm64Selector"
         "Arm64Sequences"
         "Arm64Simd|900"
