@@ -123,6 +123,31 @@ ISOLINE_OPERATION_MEANING(LeaveFrame, 16, ([](auto& build) {
                                                   build.variable(operationVariableOf(ImmediateField::FrameCost), 64))));
 }))
 
+// enter_frame [frame_cost]: charges its function's frame, the call depth's one and the frame's stack values
+// (ExecutionStateField::CallDepthLeft, StackValuesLeft), and traps with CallStackExhausted where either has too few
+// left, a sub that borrows. A frame charged keeps the charge until its leave_frame gives it back (#541's L3); one
+// only checked (FrameAccounting::CheckedOnly) gives it back at once, after the checks, which leaves the state as
+// it was and its leave_frame nothing to do: the charge stated here is a charged frame's, as leave_frame's add is.
+ISOLINE_TRAPPING_OPERATION_MEANING(EnterFrame, 24, CallStackExhausted, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const depth = meaning::add(state, build.constant(layoutOf(ExecutionStateField::CallDepthLeft).offset, 64));
+    auto const values =
+        meaning::add(state, build.constant(layoutOf(ExecutionStateField::StackValuesLeft).offset, 64));
+    auto const depthLeft = meaning::load(depth, 4);
+    auto const valuesLeft = meaning::load(values, 8);
+    auto const cost = build.variable(operationVariableOf(ImmediateField::FrameCost), 64);
+    auto terms = resultlessTerms(meaning::bitOr(meaning::unsignedLess(depthLeft, build.constant(1, 32)),
+                                                meaning::unsignedLess(valuesLeft, cost)));
+    terms = withEffect(terms, meaning::store(depth, meaning::sub(depthLeft, build.constant(1, 32))));
+    return withEffect(terms, meaning::store(values, meaning::sub(valuesLeft, cost)));
+}))
+
+// return(values...): the function's results, its values in order, each where the internal convention returns it
+// (a result register, or past them the caller's area); it computes nothing of its own.
+ISOLINE_OPERATION_MEANING(Return, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
 // Context values and polls (#541's L2). A poll's slow path, the PollSlow stub its site's interrupt or a spent
 // countdown enters, is a runtime transition no term states: its meaning is what the fast path computes.
 

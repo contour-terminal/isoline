@@ -30,9 +30,6 @@ arm64:CallIndirect
 arm64:CallReference
 arm64:CallStub
 arm64:CaughtValue
-arm64:EnterFrame
-arm64:EnterFrameAtEntry
-arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
@@ -45,10 +42,7 @@ x86_64:CallReference
 x86_64:CallStub
 x86_64:CaughtValue
 x86_64:CopyMemory
-x86_64:EnterFrame
-x86_64:EnterFrameAtEntry
 x86_64:FillMemory
-x86_64:Return
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect
 x86_64:ReturnCallReference

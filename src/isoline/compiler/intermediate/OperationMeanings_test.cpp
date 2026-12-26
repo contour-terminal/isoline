@@ -1203,3 +1203,45 @@ TEST_CASE("OperationMeanings.pollDecrementsTheCountdown")
         CHECK(resultOf(*past, variables) == word(countdown == 0 ? 0 : countdown - 1));
     }
 }
+
+TEST_CASE("OperationMeanings.enterFrameChargesItsFrame")
+{
+    // enter_frame [frame_cost] traps with CallStackExhausted where the call depth left is 0 or the stack
+    // values left are fewer than its cost, and writes both less its charge, 1 and the cost; return computes
+    // nothing
+    // (#541's L3).
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    auto const row = meaningOf(Operation::EnterFrame);
+    REQUIRE(row.has_value());
+    CHECK_FALSE(row->result.has_value());
+    CHECK(row->trap == isoline::runtime::TrapCode::CallStackExhausted);
+    REQUIRE(row->effects.size() == 2);
+    constexpr auto State = uint64_t { 4'096 };
+    auto const depthAt = State + layoutOf(ExecutionStateField::CallDepthLeft).offset;
+    auto const valuesAt = State + layoutOf(ExecutionStateField::StackValuesLeft).offset;
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::ExecutionState)] = word(State);
+    for (auto const depth: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 900 } })
+        for (auto const values: { uint64_t { 0 }, uint64_t { 4 }, uint64_t { 5 }, uint64_t { 1 } << 40U })
+            for (auto const cost: { uint64_t { 0 }, uint64_t { 5 }, uint64_t { 1 } << 33U })
+            {
+                CAPTURE(depth, values, cost);
+                auto memory = Memory {};
+                memory.write(depthAt, depth, 4);
+                memory.write(valuesAt, values);
+                variables[operationVariableOf(ImmediateField::FrameCost)] = word(cost);
+                CHECK(trapsOn(*row, variables, memory) == (depth == 0 || values < cost));
+                auto const written = [&](isoline::compiler::machine::MemoryEffect const& effect) {
+                    return std::pair { evaluate(row->nodes, effect.address, variables, memory.bytes()).low,
+                                       evaluate(row->nodes, effect.value, variables, memory.bytes()).low };
+                };
+                CHECK(written(row->effects[0]) == std::pair { depthAt, (depth - 1) & 0xFFFF'FFFFU });
+                CHECK(written(row->effects[1]) == std::pair { valuesAt, values - cost });
+            }
+    auto const returned = meaningOf(Operation::Return);
+    REQUIRE(returned.has_value());
+    CHECK_FALSE(returned->result.has_value());
+    CHECK_FALSE(returned->trapsWhen.has_value());
+    CHECK(returned->effects.empty());
+}
