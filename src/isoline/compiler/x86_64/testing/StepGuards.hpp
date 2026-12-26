@@ -26,8 +26,8 @@ namespace isoline::compiler::x86_64::testing
 {
 
 /// The facts of a memory check of @p check, read from it and from @p writer as the selector reads them of an
-/// instruction: the spectre guard and the clamp it names, its index's high half and the block's zero-extending
-/// copy of it, its offset and span, and the block's bound - size (#541's L9).
+/// instruction: the spectre guard and the clamp it names, its index's high half and the block's
+/// zero-extending copy of it, its offset and span, and the block's bound - size (#541's L9).
 [[nodiscard]] inline machine::Facts factsOf(Writer const& writer, MemoryCheck const& check)
 {
     using machine::Fact;
@@ -274,6 +274,18 @@ class GivenSelection final: public IStepSelection
 
     /// Nothing: no guard row polls (a provider's sample runs it).
     void addPollCallSite() override {}
+
+    /// The operand's register: no guard row copies memory.
+    [[nodiscard]] machine::VirtualRegister narrowedRegisterOf(std::size_t /*position*/) override
+    {
+        return _operand;
+    }
+
+    /// 0: no guard row names a memory as an operand.
+    [[nodiscard]] int64_t operandConstantOf(std::size_t /*position*/) override { return 0; }
+
+    /// System V's: no guard row calls the host.
+    [[nodiscard]] machine::Convention hostConvention() override { return machine::Convention::SystemV; }
 
   private:
     machine::VirtualRegister _operand;

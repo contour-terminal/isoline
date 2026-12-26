@@ -332,6 +332,35 @@ constexpr auto PollModule = std::string_view { R"((module
     (local.get 1))
 ))" };
 
+/// A module of the bulk memory family (#541's L7): memory.copy within memory 0, within another memory and
+/// across two (either way), past an offset span (a minimum of three pages) and of none (a minimum of one
+/// page, or of 0), of a dynamic and a constant count; memory.fill of either span; a shared memory's copy
+/// (within it and across) and fill.
+constexpr auto BulkMemoryModule = std::string_view { R"((module
+  (memory $a 3)
+  (memory $b 4)
+  (memory $z 0)
+  (memory $s 3 3 shared)
+  (memory $p 1)
+  (func (param i32 i32 i32) (memory.copy $a $a (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32) (memory.copy $a $a (local.get 0) (local.get 1) (i32.const 16)))
+  (func (param i32 i32 i32) (memory.copy $b $b (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $b $a (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $a $b (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $z $z (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $b $z (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $s $s (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $a $s (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $z $s (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.fill $a (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32) (memory.fill $a (local.get 0) (i32.const 7) (i32.const 16)))
+  (func (param i32 i32 i32) (memory.fill $b (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.fill $z (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.fill $s (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.copy $p $p (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32 i32 i32) (memory.fill $p (local.get 0) (local.get 1) (local.get 2)))
+))" };
+
 /// Each function of @p wat under every OS ABI and execution mode, then under SystemV in Production mode
 /// without the Spectre guard and with the observer polls emitted.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> familyTextsOf(std::string_view wat)
@@ -468,6 +497,41 @@ TEST_CASE("X86_64Expansion.pollsEmitTheOldBytes")
 #include "testing/OldPollBytes.inc"
     });
     auto const texts = familyTextsOf(PollModule);
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("X86_64Expansion.captureOldBulkMemoryBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: familyTextsOf(BulkMemoryModule))
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Expansion.bulkMemoryEmitsTheOldBytes")
+{
+    // memory.copy and memory.fill are rows of ExpansionRows.def, their out-of-line paths sections: the range
+    // past the offset span checked against the memories' bytes and back into the body, the borrow undone,
+    // and the stub's operands stored for the helper the path calls; they emit what copyMemory(),
+    // fillMemory() and their slow paths emitted, within whole functions under every OS ABI and execution
+    // mode, without the Spectre guard and with the observer polls.
+    using x64::Pseudo;
+    for (auto const pseudo:
+         { Pseudo::CopyMemory, Pseudo::SharedCopyMemory, Pseudo::FillMemory, Pseudo::SharedFillMemory })
+    {
+        INFO(std::to_underlying(pseudo));
+        REQUIRE(x64::hasExpansionRow(pseudo));
+        CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(pseudo).used())
+              == machine::ExpansionWellFormedness::Ok);
+    }
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldBulkMemoryBytes.inc"
+    });
+    auto const texts = familyTextsOf(BulkMemoryModule);
     REQUIRE(texts.size() == Old.size());
     for (auto const& [old, text]: std::views::zip(Old, texts))
     {

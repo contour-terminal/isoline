@@ -1454,40 +1454,6 @@ namespace
                       && counterWidthOf(ExecutionStateField::StackValuesLeft) == IntegerWidth::Bits64,
                   "the counters the prologue adjusts, at their layout rows' widths");
 
-    /// The execution state's @p field, at its layout row's width (counterWidthOf()), adjusted in place by
-    /// @p amount at encode time, the amount in @p scratch past INT32_MAX.
-    void adjustStateNow(Assembler& assembler,
-                        ExecutionStateField field,
-                        CounterAdjustment adjustment,
-                        uint64_t amount,
-                        Gpr scratch)
-    {
-        auto const step = counterStepOf(counterWidthOf(field), adjustment, amount);
-        auto const counter = at(Gpr::R15, offsetOf(field));
-        if (step.immediate)
-        {
-            assembler.emit(step.mnemonic, { counter, immediate(*step.immediate) });
-            return;
-        }
-        assembler.emit(Mnemonic::Mov64RI, { gpr(scratch), immediate(static_cast<int64_t>(amount)) });
-        assembler.emit(step.mnemonic, { counter, gpr(scratch) });
-    }
-
-    /// The stored countdown decremented and tested at once: a countdown of 0 borrows to @p exhausted, whose
-    /// path undoes the borrow (undoStoredCountdown()) before the slow path reads it.
-    void chargeStoredCountdown(Assembler& assembler, CodeLabel exhausted)
-    {
-        adjustStateNow(assembler, ExecutionStateField::StepsLeft, CounterAdjustment::Subtract, 1, Gpr::Rax);
-        assembler.jumpTo(exhausted, ConditionCode::Below);
-    }
-
-    /// The borrow chargeStoredCountdown() took at @p exhausted undone, so that no reader sees it wrap.
-    void undoStoredCountdown(Assembler& assembler, CodeLabel exhausted)
-    {
-        assembler.bind(exhausted);
-        adjustStateNow(assembler, ExecutionStateField::StepsLeft, CounterAdjustment::Add, 1, Gpr::Rax);
-    }
-
     /// r14, the context of the dispatch row at r10    /// r14, the context of the dispatch row at r10, as the
     /// speculation policy and the compile choose (rowContextEntryOf()): AlwaysLoaded loads it;
     /// SameInstanceKept moves it only where it differs, so that nothing a same-instance callee derives from
@@ -2011,464 +1977,6 @@ namespace
         return runtime::PollSiteTable[static_cast<std::size_t>(site)].charge != runtime::StepCharge::None;
     }
 } // namespace
-
-namespace
-{
-    /// The registers Pseudo::CopyMemory's constraints fix its operands to.
-    constexpr auto CopyDestination = Gpr::R10;
-    constexpr auto CopySource = Gpr::R11;
-    constexpr auto CopyCount = Gpr::Rax;
-
-    /// [@p base + @p index], on physical registers.
-    [[nodiscard]] constexpr MachineOperand sumOf(Gpr base, Gpr index) noexcept
-    {
-        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(base)),
-                                        .index = machine::RegisterName::of(physical(index)) };
-    }
-
-    /// The host convention's @p position-th integer argument register.
-    [[nodiscard]] Gpr hostArgument(FunctionEmitter& emitter, std::size_t position)
-    {
-        return static_cast<Gpr>(emitter.conventions().host.integerArguments[position].number);
-    }
-
-    /// Loads the MemoryView of memory @p memory into @p view: memory 0's straight from the instance, any
-    /// other's through its views.
-    void loadMemoryView(Assembler& assembler, uint64_t memory, Gpr view)
-    {
-        if (memory == 0)
-        {
-            assembler.emit(Mnemonic::Mov64RM,
-                           { gpr(view), at(Gpr::R14, offsetOf(InstanceContextField::Memory0)) });
-            return;
-        }
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(view), at(Gpr::R14, offsetOf(InstanceContextField::Memories)) });
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(view), at(view, static_cast<int64_t>(memory * sizeof(void const*))) });
-    }
-    /// Under the Spectre guard, where the copy's clamp operand @p zero is the function's constant 0 (an
-    /// Immediate without the guard), the count to 0 where the flags say Above: a range check's, whose branch
-    /// a mispredicted copy ran past.
-    void clampCopyCount(Assembler& assembler, MachineOperand const& zero)
-    {
-        if (std::holds_alternative<machine::ConstantOperand>(zero))
-            assembler.emit(Mnemonic::Cmovcc64RM,
-                           { conditionOperand(ConditionCode::Above), gpr(CopyCount), zero });
-    }
-
-    /// How a memory.copy's fast path moves its bytes.
-    enum class CopyTransfer : uint8_t
-    {
-        Call,     ///< A call of the row's copy helper, in either direction.
-        RepMovsb, ///< rep movsb inline forward; the row's copy helper where the copy must run backward.
-    };
-
-    /// One memory.copy pseudo-instruction: how its fast path copies, the helper it calls to copy, and the
-    /// helper its out-of-line path calls.
-    struct CopyMemoryRow
-    {
-        Pseudo pseudo;            ///< The pseudo-instruction.
-        CopyTransfer transfer;    ///< Its fast path's copy.
-        ExecutionStateField copy; ///< The helper its fast path calls (only backward under RepMovsb).
-        ExecutionStateField
-            stored; ///< The helper its out-of-line path calls on ExecutionState::stubOperands.
-    };
-
-    /// The memory.copy pseudo-instructions. A shared memory's backward copy calls the vector kernel
-    /// (sharedCopyBytes): a backward rep movsb has no fast-string microcode and moves about a byte a cycle.
-    constexpr auto CopyMemoryTable = std::to_array<CopyMemoryRow>({
-        { .pseudo = Pseudo::CopyMemory,
-          .transfer = CopyTransfer::Call,
-          .copy = ExecutionStateField::CopyBytes,
-          .stored = ExecutionStateField::CopyStored },
-        { .pseudo = Pseudo::SharedCopyMemory,
-          .transfer = CopyTransfer::RepMovsb,
-          .copy = ExecutionStateField::SharedCopyBytes,
-          .stored = ExecutionStateField::SharedCopyStored },
-    });
-
-    /// The row of the memory.copy pseudo-instruction at @p instruction.
-    [[nodiscard]] CopyMemoryRow const& copyMemoryRowOf(FunctionEmitter& emitter,
-                                                       uint32_t instruction) noexcept
-    {
-        auto const opcode = emitter.function().instruction(instruction).opcode;
-        auto const row = std::ranges::find_if(CopyMemoryTable, [opcode](CopyMemoryRow const& candidate) {
-            return opcodeOf(candidate.pseudo) == opcode;
-        });
-        ISOLINE_INVARIANT(row != CopyMemoryTable.end()); // only a memory.copy pseudo-instruction reaches it
-        return *row;
-    }
-
-    /// The registers a Pseudo::CopyMemory's checks use: the host convention's integer argument registers,
-    /// which its call then takes.
-    struct CopyRegisters
-    {
-        Gpr scratch;         ///< An end: the destination's, the further of the two, or the range's checked.
-        Gpr sourceEnd;       ///< The source's end, beside the destination's.
-        Gpr sourceView;      ///< The source memory's MemoryView, where it is not the destination's.
-        Gpr destinationView; ///< The destination memory's MemoryView.
-    };
-
-    /// The registers @p emitter's copies check in.
-    [[nodiscard]] CopyRegisters copyRegistersOf(FunctionEmitter& emitter)
-    {
-        return CopyRegisters { .scratch = hostArgument(emitter, 0),
-                               .sourceEnd = hostArgument(emitter, 1),
-                               .sourceView = hostArgument(emitter, 2),
-                               .destinationView = hostArgument(emitter, 3) };
-    }
-
-    /// The ends of a copy's two ranges: the destination's into scratch, the source's into sourceEnd.
-    void copyEnds(Assembler& assembler, CopyRegisters const& registers)
-    {
-        assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(CopyDestination, CopyCount) });
-        assembler.emit(Mnemonic::Lea64RM, { gpr(registers.sourceEnd), sumOf(CopySource, CopyCount) });
-    }
-
-    /// Pseudo::CopyMemory's ranges of @p operands against their memories' bytes, the views loaded, each past
-    /// them to @p slow and clamped (clampCopyCount()): within one memory, the further of the two ends, picked
-    /// from registers, so that one cmova stands between the bound's load and the count; otherwise each
-    /// range's end.
-    void checkCopyRanges(FunctionEmitter& emitter, std::span<MachineOperand const> operands, CodeLabel slow)
-    {
-        auto& assembler = emitter.assembler();
-        auto const registers = copyRegistersOf(emitter);
-        auto const checkEnd = [&](Gpr view) {
-            assembler.emit(Mnemonic::Cmp64RM,
-                           { gpr(registers.scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
-            assembler.jumpTo(slow, ConditionCode::Above);
-            clampCopyCount(assembler, operands[2]);
-        };
-        if (immediateOf(operands[0]) == immediateOf(operands[1]))
-        {
-            copyEnds(assembler, registers);
-            assembler.emit(Mnemonic::Cmp64RR, { gpr(registers.scratch), gpr(registers.sourceEnd) });
-            assembler.emit(
-                Mnemonic::Cmovcc64RR,
-                { conditionOperand(ConditionCode::Below), gpr(registers.scratch), gpr(registers.sourceEnd) });
-            checkEnd(registers.destinationView);
-            return;
-        }
-        for (auto const& [offset, view]: { std::pair { CopyDestination, registers.destinationView },
-                                           std::pair { CopySource, registers.sourceView } })
-        {
-            assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(offset, CopyCount) });
-            checkEnd(view);
-        }
-    }
-
-    /// A call of @p copy, the row's copy helper, on (destination, source, count) in the host's argument
-    /// registers.
-    void callCopy(Assembler& assembler, ExecutionStateField copy)
-    {
-        assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(copy)) });
-    }
-
-    /// rep movsb of rcx bytes from rsi to rdi, as memmove's: forwards, or where the destination starts
-    /// within the source (destination - source below the count, unsigned), through @p copy, the vector
-    /// kernel, which copies from the end down. r10 is free: the copy clobbers it.
-    void repMovsb(FunctionEmitter& emitter, ExecutionStateField copy)
-    {
-        auto& assembler = emitter.assembler();
-        auto const forwards = assembler.label();
-        auto const done = assembler.label();
-        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R10), gpr(Gpr::Rdi) });
-        assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::R10), gpr(Gpr::Rsi) });
-        // A copy onto itself moves nothing: skipped.
-        assembler.jumpTo(done, ConditionCode::Equal);
-        assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::R10), gpr(Gpr::Rcx) });
-        assembler.jumpTo(forwards, ConditionCode::AboveOrEqual);
-        // rep movsb's (rdi, rsi, rcx) into the host's argument registers: the count first, as its register
-        // is Win64's first argument; neither convention's count register is rdi or rsi, nor its first rsi.
-        auto const to = hostArgument(emitter, 0);
-        auto const from = hostArgument(emitter, 1);
-        auto const count = hostArgument(emitter, 2);
-        Require(count != Gpr::Rdi && count != Gpr::Rsi && to != Gpr::Rsi);
-        for (auto const& [target, value]:
-             { std::pair { count, Gpr::Rcx }, std::pair { to, Gpr::Rdi }, std::pair { from, Gpr::Rsi } })
-            if (target != value)
-                assembler.emit(Mnemonic::Mov64RR, { gpr(target), gpr(value) });
-        callCopy(assembler, copy);
-        assembler.jumpTo(done);
-        assembler.bind(forwards);
-        assembler.emit(Mnemonic::RepMovsb, {});
-        assembler.bind(done);
-    }
-} // namespace
-
-void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
-{
-    // Every register the host convention clobbers but the operands' is free here: the instruction is a call.
-    // The checks use its integer argument registers, which the call then takes.
-    auto& assembler = emitter.assembler();
-    auto const operands = emitter.function().operands(instruction);
-    auto const destinationMemory = static_cast<uint64_t>(immediateOf(operands[0]));
-    auto const sourceMemory = static_cast<uint64_t>(immediateOf(operands[1]));
-    auto const slow = assembler.label();
-    auto const resume = assembler.label();
-    auto const exhausted = assembler.label();
-    auto const registers = copyRegistersOf(emitter);
-    auto const scratch = registers.scratch;
-    auto const sourceView = registers.sourceView;
-    auto const destinationView = registers.destinationView;
-    // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
-    assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), at(CopyCount, -1) });
-    assembler.emit(Mnemonic::Cmp64RI,
-                   { gpr(scratch), immediate(static_cast<int64_t>(runtime::BulkPollBytes - 1)) });
-    assembler.jumpTo(slow, ConditionCode::Above);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(scratch), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-    assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
-    assembler.jumpTo(slow, ConditionCode::NotEqual);
-    // Both ranges, each end below 2^33: offsets and count are zero-extended I32s.
-    auto const isWithinOne = sourceMemory == destinationMemory;
-    loadMemoryView(assembler, destinationMemory, destinationView);
-    if (!isWithinOne)
-        loadMemoryView(assembler, sourceMemory, sourceView);
-    auto const fromView = isWithinOne ? destinationView : sourceView;
-    // Ends below the offset span (a power of two within the memories' declared minimum) reach no bound: both
-    // are when their bitwise or is, which registers alone decide. Under the guard the offsets and the count
-    // are then masked, not clamped: no mask changes them here, and a mispredicted test copies within the
-    // minimum (copyOffsetSpanOf()), while the count the copy reads waits on neither end. Any other copy is
-    // checked against the memories' bytes, out of line.
-    auto const span = immediateOf(operands[3]);
-    auto const pastSpan =
-        span > 0 ? std::optional { std::pair { assembler.label(), assembler.label() } } : std::nullopt;
-    if (pastSpan)
-    {
-        copyEnds(assembler, registers);
-        assembler.emit(Mnemonic::Or64RR, { gpr(scratch), gpr(registers.sourceEnd) });
-        assembler.emit(Mnemonic::Test64RI, { gpr(scratch), immediate(-span) });
-        assembler.jumpTo(pastSpan->first, ConditionCode::NotEqual);
-        if (std::holds_alternative<machine::ConstantOperand>(operands[2]))
-        {
-            for (auto const offset: { CopyDestination, CopySource })
-                assembler.emit(Mnemonic::And32RI, { gpr(offset), immediate(span - 1) });
-            assembler.emit(Mnemonic::And32RI,
-                           { gpr(CopyCount), immediate(static_cast<int64_t>(CopyCountSpan - 1)) });
-        }
-        assembler.bind(pastSpan->second);
-    }
-    else
-        checkCopyRanges(emitter, operands, slow);
-    // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
-    chargeStoredCountdown(assembler, exhausted);
-    // (destination base + destination, source base + source, count): copyBytes' arguments in the host's
-    // order, or rep movsb's rdi, rsi and rcx. The source's address is made first, as a view may sit in the
-    // register the destination's goes to (rcx is System V's fourth argument, the destination's view).
-    auto const& row = copyMemoryRowOf(emitter, instruction);
-    auto const isRepMovsb = row.transfer == CopyTransfer::RepMovsb;
-    auto const to = isRepMovsb ? Gpr::Rdi : hostArgument(emitter, 0);
-    auto const from = isRepMovsb ? Gpr::Rsi : hostArgument(emitter, 1);
-    auto const count = isRepMovsb ? Gpr::Rcx : hostArgument(emitter, 2);
-    assembler.emit(Mnemonic::Mov64RM, { gpr(from), at(fromView, offsetOf(MemoryViewField::Base)) });
-    if (isWithinOne)
-        assembler.emit(Mnemonic::Lea64RM, { gpr(to), sumOf(from, CopyDestination) });
-    else
-    {
-        assembler.emit(Mnemonic::Mov64RM, { gpr(to), at(destinationView, offsetOf(MemoryViewField::Base)) });
-        assembler.emit(Mnemonic::Add64RR, { gpr(to), gpr(CopyDestination) });
-    }
-    assembler.emit(Mnemonic::Add64RR, { gpr(from), gpr(CopySource) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(count), gpr(CopyCount) });
-    switch (row.transfer)
-    {
-        case CopyTransfer::Call: callCopy(assembler, row.copy); break;
-        case CopyTransfer::RepMovsb: repMovsb(emitter, row.copy); break;
-    }
-    assembler.bind(resume);
-    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::CopyMemory,
-                                  .label = slow,
-                                  .resume = resume,
-                                  .exhausted = exhausted,
-                                  .pastSpan = pastSpan,
-                                  .instruction = instruction });
-}
-
-void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
-{
-    auto& assembler = emitter.assembler();
-    auto const operands = emitter.function().operands(path.instruction);
-    if (path.pastSpan)
-    {
-        assembler.bind(path.pastSpan->first);
-        checkCopyRanges(emitter, operands, path.label);
-        assembler.jumpTo(path.pastSpan->second);
-    }
-    undoStoredCountdown(assembler, path.exhausted);
-    assembler.bind(path.label);
-    // The stub's operands, in RuntimeStub::MemoryCopy's order: the memories, then the destination, the
-    // source and the count, which the out-of-line call reads from the execution state.
-    auto const operand = [](std::size_t index) {
-        return at(Gpr::R15,
-                  offsetOf(ExecutionStateField::StubOperands)
-                      + static_cast<int64_t>(index * sizeof(uint64_t)));
-    };
-    assembler.emit(Mnemonic::Mov64MI32, { operand(0), operands[0] });
-    assembler.emit(Mnemonic::Mov64MI32, { operand(1), operands[1] });
-    assembler.emit(Mnemonic::Mov64MR, { operand(2), gpr(CopyDestination) });
-    assembler.emit(Mnemonic::Mov64MR, { operand(3), gpr(CopySource) });
-    assembler.emit(Mnemonic::Mov64MR, { operand(4), gpr(CopyCount) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 0)), gpr(Gpr::R15) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
-    assembler.emit(Mnemonic::Call64M,
-                   { at(Gpr::R15, offsetOf(copyMemoryRowOf(emitter, path.instruction).stored)) });
-    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
-    assembler.jumpTo(emitter.pendingExit(FramePhase::Body), ConditionCode::NotEqual);
-    assembler.jumpTo(path.resume);
-}
-
-namespace
-{
-    /// The registers Pseudo::FillMemory's constraints fix its value to (its destination and count are
-    /// CopyDestination's and CopyCount's).
-    constexpr auto FillValue = Gpr::R11;
-
-    /// A memory.fill pseudo-instruction's helpers: the fill its fast path calls, and the stub its out-of-line
-    /// path calls on ExecutionState::stubOperands.
-    struct FillMemoryRow
-    {
-        Pseudo pseudo;            ///< The pseudo-instruction.
-        ExecutionStateField fill; ///< The fill its fast path calls.
-        ExecutionStateField
-            stored; ///< The helper its out-of-line path calls on ExecutionState::stubOperands.
-    };
-
-    /// The memory.fill pseudo-instructions.
-    constexpr auto FillMemoryTable = std::to_array<FillMemoryRow>({
-        { .pseudo = Pseudo::FillMemory,
-          .fill = ExecutionStateField::FillBytes,
-          .stored = ExecutionStateField::FillStored },
-        { .pseudo = Pseudo::SharedFillMemory,
-          .fill = ExecutionStateField::SharedFillBytes,
-          .stored = ExecutionStateField::SharedFillStored },
-    });
-
-    /// The row of the memory.fill pseudo-instruction at @p instruction.
-    [[nodiscard]] FillMemoryRow const& fillMemoryRowOf(FunctionEmitter& emitter,
-                                                       uint32_t instruction) noexcept
-    {
-        auto const opcode = emitter.function().instruction(instruction).opcode;
-        auto const row = std::ranges::find_if(FillMemoryTable, [opcode](FillMemoryRow const& candidate) {
-            return opcodeOf(candidate.pseudo) == opcode;
-        });
-        ISOLINE_INVARIANT(row != FillMemoryTable.end()); // only a memory.fill pseudo-instruction reaches it
-        return *row;
-    }
-
-    /// Pseudo::FillMemory's range of @p operands against its memory's bytes, the view in @p view: past them
-    /// to @p slow, the count clamped under the guard.
-    void checkFillRange(FunctionEmitter& emitter,
-                        std::span<MachineOperand const> operands,
-                        Gpr view,
-                        CodeLabel slow)
-    {
-        auto& assembler = emitter.assembler();
-        auto const scratch = copyRegistersOf(emitter).scratch;
-        assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), sumOf(CopyDestination, CopyCount) });
-        assembler.emit(Mnemonic::Cmp64RM, { gpr(scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
-        assembler.jumpTo(slow, ConditionCode::Above);
-        clampCopyCount(assembler, operands[1]);
-    }
-} // namespace
-
-void fillMemory(FunctionEmitter& emitter, uint32_t instruction)
-{
-    // As copyMemory(): every register the host convention clobbers but the operands' is free here, and the
-    // checks use its integer argument registers, which the call then takes.
-    auto& assembler = emitter.assembler();
-    auto const operands = emitter.function().operands(instruction);
-    auto const memory = static_cast<uint64_t>(immediateOf(operands[0]));
-    auto const slow = assembler.label();
-    auto const resume = assembler.label();
-    auto const exhausted = assembler.label();
-    auto const registers = copyRegistersOf(emitter);
-    auto const scratch = registers.scratch;
-    auto const view = registers.destinationView;
-    // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
-    assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), at(CopyCount, -1) });
-    assembler.emit(Mnemonic::Cmp64RI,
-                   { gpr(scratch), immediate(static_cast<int64_t>(runtime::BulkPollBytes - 1)) });
-    assembler.jumpTo(slow, ConditionCode::Above);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(scratch), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-    assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
-    assembler.jumpTo(slow, ConditionCode::NotEqual);
-    loadMemoryView(assembler, memory, view);
-    // An end below the offset span reaches no bound, as a copy's (copyMemory()): under the guard the offset
-    // and the count are then masked, which changes neither; any other fill is checked out of line.
-    auto const span = immediateOf(operands[2]);
-    auto const pastSpan =
-        span > 0 ? std::optional { std::pair { assembler.label(), assembler.label() } } : std::nullopt;
-    if (pastSpan)
-    {
-        assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), sumOf(CopyDestination, CopyCount) });
-        assembler.emit(Mnemonic::Test64RI, { gpr(scratch), immediate(-span) });
-        assembler.jumpTo(pastSpan->first, ConditionCode::NotEqual);
-        if (std::holds_alternative<machine::ConstantOperand>(operands[1]))
-        {
-            assembler.emit(Mnemonic::And32RI, { gpr(CopyDestination), immediate(span - 1) });
-            assembler.emit(Mnemonic::And32RI,
-                           { gpr(CopyCount), immediate(static_cast<int64_t>(CopyCountSpan - 1)) });
-        }
-        assembler.bind(pastSpan->second);
-    }
-    else
-        checkFillRange(emitter, operands, view, slow);
-    // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
-    chargeStoredCountdown(assembler, exhausted);
-    // (base + destination, the byte zero-extended, count): the fill's arguments in the host's order. The
-    // destination's register is the first argument's, which the view may not be (it is the fourth's).
-    auto const to = hostArgument(emitter, 0);
-    auto const value = hostArgument(emitter, 1);
-    auto const count = hostArgument(emitter, 2);
-    assembler.emit(Mnemonic::Mov64RM, { gpr(to), at(view, offsetOf(MemoryViewField::Base)) });
-    assembler.emit(Mnemonic::Add64RR, { gpr(to), gpr(CopyDestination) });
-    assembler.emit(Mnemonic::Movzx32R8, { gpr(value), gpr(FillValue) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(count), gpr(CopyCount) });
-    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(fillMemoryRowOf(emitter, instruction).fill)) });
-    assembler.bind(resume);
-    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::FillMemory,
-                                  .label = slow,
-                                  .resume = resume,
-                                  .exhausted = exhausted,
-                                  .pastSpan = pastSpan,
-                                  .instruction = instruction });
-}
-
-void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
-{
-    auto& assembler = emitter.assembler();
-    auto const operands = emitter.function().operands(path.instruction);
-    if (path.pastSpan)
-    {
-        assembler.bind(path.pastSpan->first);
-        auto const view = copyRegistersOf(emitter).destinationView;
-        checkFillRange(emitter, operands, view, path.label);
-        assembler.jumpTo(path.pastSpan->second);
-    }
-    undoStoredCountdown(assembler, path.exhausted);
-    assembler.bind(path.label);
-    // The stub's operands, in RuntimeStub::MemoryFill's order: the memory, the destination, the value and the
-    // count, which the out-of-line call reads from the execution state.
-    auto const operand = [](std::size_t index) {
-        return at(Gpr::R15,
-                  offsetOf(ExecutionStateField::StubOperands)
-                      + static_cast<int64_t>(index * sizeof(uint64_t)));
-    };
-    assembler.emit(Mnemonic::Mov64MI32, { operand(0), operands[0] });
-    assembler.emit(Mnemonic::Mov64MR, { operand(1), gpr(CopyDestination) });
-    assembler.emit(Mnemonic::Mov64MR, { operand(2), gpr(FillValue) });
-    assembler.emit(Mnemonic::Mov64MR, { operand(3), gpr(CopyCount) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 0)), gpr(Gpr::R15) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
-    assembler.emit(Mnemonic::Call64M,
-                   { at(Gpr::R15, offsetOf(fillMemoryRowOf(emitter, path.instruction).stored)) });
-    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
-    assembler.jumpTo(emitter.pendingExit(FramePhase::Body), ConditionCode::NotEqual);
-    assembler.jumpTo(path.resume);
-}
 
 namespace
 {
@@ -3508,6 +3016,194 @@ void FunctionEmitter::emitFrameSection(OutOfLinePath const& path)
     expandSection(*_assembler, frameRow().prologue, section, FrameTrait { *this, frameValues().facts });
 }
 
+namespace
+{
+    /// [@p base + @p index], on physical registers.
+    [[nodiscard]] constexpr MachineOperand sumOf(Gpr base, Gpr index) noexcept
+    {
+        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(base)),
+                                        .index = machine::RegisterName::of(physical(index)) };
+    }
+
+    /// What a bulk memory operation's slots are (Pseudo::CopyMemory's, SharedCopyMemory's, FillMemory's and
+    /// SharedFillMemory's rows, #541's L7): its operands (memories, the zero its clamps read, its offset
+    /// span, then destination, source or value, and count in r10, r11 and rax), the host's argument registers
+    /// its checks and its calls use, its facts, its table's operands and immediates (its memories' views, its
+    /// BulkMemoryRow's helpers, ExecutionState::stubOperands), and its sections deferred to the emitter.
+    class BulkMemoryTrait
+    {
+      public:
+        /// The trait of instruction @p instruction, a bulk memory operation, emitted by @p emitter.
+        BulkMemoryTrait(FunctionEmitter& emitter, uint32_t instruction):
+            _emitter { &emitter },
+            _instruction { instruction },
+            _operands { emitter.function().operands(instruction) },
+            _row { bulkMemoryRowOf(*pseudoOf(emitter.function().instruction(instruction).opcode)) }
+        {
+            Require(_row != nullptr); // only a bulk memory pseudo-instruction reaches it
+        }
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        /// @return Its facts: within one memory, an offset span, the count clamped, memory 0 its
+        /// destination or source, the host convention Win64's.
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+        {
+            using machine::ExpansionFact;
+            auto facts = machine::ExpansionFacts {};
+            if (memoryOf(0) == memoryOf(_row->memories - 1U))
+                facts = facts.with(ExpansionFact::WithinOneMemory);
+            if (span() > 0)
+                facts = facts.with(ExpansionFact::OffsetSpan);
+            if (std::holds_alternative<machine::ConstantOperand>(_operands[_row->memories]))
+                facts = facts.with(ExpansionFact::CountClamped);
+            if (memoryOf(0) == 0)
+                facts = facts.with(ExpansionFact::DestinationMemoryZero);
+            if (memoryOf(_row->memories - 1U) == 0)
+                facts = facts.with(ExpansionFact::SourceMemoryZero);
+            if (_emitter->conventions().host.convention == machine::Convention::Windows64)
+                facts = facts.with(ExpansionFact::WindowsAbi);
+            return facts;
+        }
+
+        /// @return The Mnemonic of @p form: the rows name no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The register of @p role: the execution state's, the instance context's, or the host
+        /// convention's argument register @p index.
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+        {
+            switch (role)
+            {
+                case machine::ExpansionRole::ExecutionState:
+                    return physicalOperand(static_cast<Gpr>(X64RegisterRoles.executionState));
+                case machine::ExpansionRole::InstanceContext:
+                    return physicalOperand(static_cast<Gpr>(X64RegisterRoles.instanceContext));
+                default: break;
+            }
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::StubArgument);
+            return gpr(argument(index));
+        }
+
+        /// @return The physical register numbered @p number.
+        [[nodiscard]] MachineOperand physical(int32_t number) const noexcept
+        {
+            return gpr(static_cast<Gpr>(number));
+        }
+
+        /// @return Its span's negation or mask, one granule's count less one, or the count's mask.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            switch (static_cast<BulkImmediate>(which))
+            {
+                case BulkImmediate::NegatedSpan: return -span();
+                case BulkImmediate::SpanLessOne: return span() - 1;
+                case BulkImmediate::GranuleLessOne: return static_cast<int64_t>(runtime::BulkPollBytes - 1);
+                case BulkImmediate::CountSpanLessOne: return static_cast<int64_t>(CopyCountSpan - 1);
+            }
+            return 0; // uncovered(exhaustive-switch)
+        }
+
+        /// @return The operand of its table @p which (BulkOperand).
+        [[nodiscard]] MachineOperand tableOperand(int32_t which) const
+        {
+            auto const isRepMovsb = _row->transfer == CopyTransfer::RepMovsb;
+            auto const isWithinOne = memoryOf(0) == memoryOf(_row->memories - 1U);
+            auto const operand = static_cast<BulkOperand>(which);
+            switch (operand)
+            {
+                case BulkOperand::ScratchByte: return at(argument(0));
+                case BulkOperand::CountLessOne: return at(Gpr::Rax, -1);
+                case BulkOperand::DestinationEnd: return sumOf(Gpr::R10, Gpr::Rax);
+                case BulkOperand::SourceEnd: return sumOf(Gpr::R11, Gpr::Rax);
+                case BulkOperand::DestinationViewSource: return viewSourceOf(memoryOf(0));
+                case BulkOperand::SourceViewSource: return viewSourceOf(memoryOf(_row->memories - 1U));
+                case BulkOperand::DestinationViewEntry:
+                    return at(argument(3), static_cast<int64_t>(memoryOf(0) * sizeof(void const*)));
+                case BulkOperand::SourceViewEntry:
+                    return at(argument(2),
+                              static_cast<int64_t>(memoryOf(_row->memories - 1U) * sizeof(void const*)));
+                case BulkOperand::DestinationBytes: return at(argument(3), offsetOf(MemoryViewField::Bytes));
+                case BulkOperand::SourceBytes: return at(argument(2), offsetOf(MemoryViewField::Bytes));
+                case BulkOperand::FromBase:
+                    return at(argument(isWithinOne ? 3 : 2), offsetOf(MemoryViewField::Base));
+                case BulkOperand::DestinationBase: return at(argument(3), offsetOf(MemoryViewField::Base));
+                case BulkOperand::ToPastFrom: return sumOf(isRepMovsb ? Gpr::Rsi : argument(1), Gpr::R10);
+                case BulkOperand::CopyTo: return gpr(isRepMovsb ? Gpr::Rdi : argument(0));
+                case BulkOperand::CopyFrom: return gpr(isRepMovsb ? Gpr::Rsi : argument(1));
+                case BulkOperand::CopyCountRegister: return gpr(isRepMovsb ? Gpr::Rcx : argument(2));
+                case BulkOperand::Helper: return at(Gpr::R15, offsetOf(_row->helper));
+                case BulkOperand::StoredHelper: return at(Gpr::R15, offsetOf(_row->stored));
+                case BulkOperand::StubOperand0:
+                case BulkOperand::StubOperand1:
+                case BulkOperand::StubOperand2:
+                case BulkOperand::StubOperand3:
+                case BulkOperand::StubOperand4: {
+                    auto const index =
+                        std::to_underlying(operand) - std::to_underlying(BulkOperand::StubOperand0);
+                    return at(Gpr::R15,
+                              offsetOf(ExecutionStateField::StubOperands)
+                                  + static_cast<int64_t>(index * sizeof(uint64_t)));
+                }
+            }
+            Require(false); // uncovered(exhaustive-switch)
+            return {};
+        }
+
+        /// @return The body's pending exit, the one function label its rows name but their way back.
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
+        {
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::PendingExit);
+            return _emitter->pendingExit(FramePhase::Body);
+        }
+
+        /// Defers @p section to the emitter, with the body's paths.
+        void defer(machine::DeferredSection<CodeLabel> const& section) const
+        {
+            _emitter->defer(OutOfLinePath { .kind = OutOfLinePath::Kind::Section,
+                                            .section = section.entry,
+                                            .order = section.order,
+                                            .label = section.label,
+                                            .resume = section.resume.value_or(CodeLabel {}),
+                                            .rejoins = section.rejoins,
+                                            .instruction = _instruction });
+        }
+
+      private:
+        /// The memory its Immediate @p position names.
+        [[nodiscard]] uint64_t memoryOf(std::size_t position) const noexcept
+        {
+            return static_cast<uint64_t>(immediateOf(_operands[position]));
+        }
+
+        /// Its offset span (copyOffsetSpanOf()), its Immediate past its memories and its zero.
+        [[nodiscard]] int64_t span() const noexcept { return immediateOf(_operands[_row->memories + 1U]); }
+
+        /// The host convention's @p position-th integer argument register.
+        [[nodiscard]] Gpr argument(std::size_t position) const noexcept
+        {
+            return static_cast<Gpr>(_emitter->conventions().host.integerArguments[position].number);
+        }
+
+        /// Where the view of memory @p memory is loaded from: memory 0's from the instance itself, any
+        /// other's table of views.
+        [[nodiscard]] static MachineOperand viewSourceOf(uint64_t memory)
+        {
+            return at(Gpr::R14,
+                      offsetOf(memory == 0 ? InstanceContextField::Memory0 : InstanceContextField::Memories));
+        }
+
+        FunctionEmitter* _emitter;
+        uint32_t _instruction;
+        std::span<MachineOperand const> _operands;
+        BulkMemoryRow const* _row;
+    };
+} // namespace
+
 FunctionEmitter::PollKeeping const& FunctionEmitter::pollKeeping()
 {
     if (!_pollKeeping)
@@ -3538,9 +3234,11 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
                                                     machine::FunctionLabel::Resume)
                             ? std::optional { path.resume }
                             : std::nullopt;
-    auto const section = machine::DeferredSection<CodeLabel> {
-        .order = path.order, .entry = path.section, .label = path.label, .resume = resume
-    };
+    auto const section = machine::DeferredSection<CodeLabel> { .order = path.order,
+                                                               .entry = path.section,
+                                                               .label = path.label,
+                                                               .resume = resume,
+                                                               .rejoins = path.rejoins };
     // Every pseudo whose row defers a section has its trait here.
     switch (*pseudo)
     {
@@ -3551,6 +3249,12 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
         case Pseudo::PollCountdown:
         case Pseudo::PollStored:
             expandSection(*_assembler, steps, section, PollTrait { *this, path.instruction });
+            return;
+        case Pseudo::CopyMemory:
+        case Pseudo::SharedCopyMemory:
+        case Pseudo::FillMemory:
+        case Pseudo::SharedFillMemory:
+            expandSection(*_assembler, steps, section, BulkMemoryTrait { *this, path.instruction });
             return;
         default: break;
     }
@@ -3636,9 +3340,11 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             expandSteps(assembler, expansionRowOf(*pseudo).used(), OperandTrait { operands });
             return;
         case Pseudo::CopyMemory:
-        case Pseudo::SharedCopyMemory: copyMemory(*this, instruction); return;
+        case Pseudo::SharedCopyMemory:
         case Pseudo::FillMemory:
-        case Pseudo::SharedFillMemory: fillMemory(*this, instruction); return;
+        case Pseudo::SharedFillMemory:
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), BulkMemoryTrait { *this, instruction });
+            return;
         case Pseudo::AtomicLoop: expandAtomicLoop(assembler, operands); return;
         case Pseudo::LoadVectorConstant:
             expandSteps(assembler, expansionRowOf(*pseudo).used(), VectorConstantTrait { *this, operands });
@@ -3659,8 +3365,6 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
                 if (path.order == machine::DeferredOrder::Body)
                     emitSection(path);
                 break;
-            case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
-            case OutOfLinePath::Kind::FillMemory: fillMemorySlowPath(*this, path); break;
             case OutOfLinePath::Kind::FrameSection: break; // last, a frame of its own (below)
             case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
             case OutOfLinePath::Kind::TailHostCall: tailHostCallPath(*this, path); break;

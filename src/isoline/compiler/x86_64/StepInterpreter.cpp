@@ -42,7 +42,9 @@ namespace
 
     /// The most explicit operands an instruction step passes to the Writer: one more than a step holds, of an
     /// immediate pair spread into two (ImmediateTransform::Pair).
-    constexpr auto MaxInstructionOperands = machine::MaxStepOperands + 1;
+    /// A bulk memory operation's head and its clobbers spread further (#541's L7): its two memories, zero and
+    /// span, and two Defs past the clobbers.
+    constexpr auto MaxInstructionOperands = machine::MaxStepOperands + 5;
 
     /// The Writer's operand role of a step operand's @p role, a register's.
     [[nodiscard]] constexpr machine::OperandRole operandRoleOf(Role role) noexcept
@@ -416,6 +418,11 @@ namespace
             {
                 case Slot::Condition: return conditionOperand(conditionOf(operand.value));
                 case Slot::Clobber:
+                    if (operand.a == HostClobber)
+                    {
+                        Require(_inputs.selection != nullptr);
+                        return machine::ClobberOperand { .convention = _inputs.selection->hostConvention() };
+                    }
                     return machine::ClobberOperand { .convention =
                                                          static_cast<machine::Convention>(operand.value) };
                 case Slot::FoldedLoad:
@@ -511,7 +518,28 @@ namespace
                         immediate(static_cast<int64_t>(sourceOf(static_cast<uint8_t>(operand.value))));
                     continue;
                 }
+                if (operand.slot == Slot::Immediate && operand.a == BulkHeadImmediate)
+                {
+                    // A bulk memory operation's memories, zero and span (#541's L7).
+                    Require(_inputs.selection != nullptr && _inputs.constant.has_value());
+                    auto const memories = static_cast<std::size_t>(operand.value & 0xFF);
+                    Require(count + memories + 2 <= MaxInstructionOperands);
+                    for (auto const position: std::views::iota(std::size_t { 0 }, memories))
+                        machineOperands[count++] = immediate(_inputs.selection->operandConstantOf(position));
+                    machineOperands[count++] = (operand.value & BulkClampedZero) != 0
+                                                   ? MachineOperand { _writer.clampZero() }
+                                                   : immediate(0);
+                    machineOperands[count++] = immediate(*_inputs.constant);
+                    continue;
+                }
                 machineOperands[count++] = operandOf(operand);
+                if (operand.slot == Slot::Clobber && operand.a == HostClobber)
+                {
+                    // The fresh Defs past the host's clobbers (#541's L7).
+                    Require(count + operand.b <= MaxInstructionOperands);
+                    for ([[maybe_unused]] auto const extra: std::views::iota(uint8_t { 0 }, operand.b))
+                        machineOperands[count++] = _writer.def(_writer.general());
+                }
             }
             _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(count));
         }
@@ -641,6 +669,13 @@ namespace
                 case StepProvider::PollCallSite:
                     Require(operands.empty() && _inputs.selection != nullptr);
                     _inputs.selection->addPollCallSite();
+                    return;
+                case StepProvider::NarrowedOperand:
+                    Require(operands.size() == 2 && operands[1].slot == Slot::Immediate
+                            && _inputs.selection != nullptr);
+                    bindTo(
+                        operands[0],
+                        _inputs.selection->narrowedRegisterOf(static_cast<std::size_t>(operands[1].value)));
                     return;
                 case StepProvider::OperandRegister:
                     Require(operands.size() == 2 && operands[1].slot == Slot::Immediate

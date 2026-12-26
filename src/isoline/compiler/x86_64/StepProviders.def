@@ -70,5 +70,9 @@ ISOLINE_X86_64_STEP_PROVIDER(MemoryView, EmitsNothing,
     "The register of memory 0's view the block loaded already, where Fact::MemoryViewKnown holds "
     "(IStepSelection::memoryView()): its Def operand (#541's L2).")
 ISOLINE_X86_64_STEP_PROVIDER(PollCallSite, EmitsNothing,
-    "Records the poll just emitted as a call site of one stub word under the host convention "
-    "(IStepSelection::addPollCallSite(), #541's L2).")
+    "Records the poll or bulk memory operation just emitted as a call site of one stub word under the host "
+    "convention (IStepSelection::addPollCallSite(), #541's L2 and L7).")
+ISOLINE_X86_64_STEP_PROVIDER(NarrowedOperand, EmitsNothing,
+    "The register of the I32 the instruction's operand its Immediate operand names holds below 2^32 "
+    "(IStepSelection::narrowedRegisterOf()): the operand itself, or what its zero-extension widened, which a "
+    "bulk memory operation copies (#541's L7).")

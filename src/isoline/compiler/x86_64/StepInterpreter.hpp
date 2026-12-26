@@ -373,6 +373,27 @@ inline constexpr auto WideImmediate = uint8_t { 1 };
 /// (StepInputs::chosen): a compare branch's form operand (#541's L1).
 inline constexpr auto ChosenFormImmediate = uint8_t { 2 };
 
+/// The `a` of an Immediate operand that names a bulk memory operation's head (bulkHead(), #541's L7): not one
+/// immediate but its memories' constants (`value` & 0xFF of the instruction's operands from 0,
+/// IStepSelection::operandConstantOf()), the zero its clamps read (the function's ClampZero where `value` has
+/// BulkClampedZero, else an immediate 0) and the row's constant operand (its offset span), spread into one
+/// operand each.
+inline constexpr auto BulkHeadImmediate = uint8_t { 3 };
+
+/// The bit of a bulkHead()'s `value` that names the function's ClampZero as its zero.
+inline constexpr auto BulkClampedZero = int32_t { 0x100 };
+
+/// The zero a bulk memory operation's clamps read (bulkHead()).
+enum class BulkZero : uint8_t
+{
+    Immediate, ///< An immediate 0: no clamp reads it (the Spectre guard off).
+    ClampZero, ///< The function's zero constant (Writer::clampZero()).
+};
+
+/// The `a` of a Clobber operand that names the host convention's clobbers, whatever its `value`, then `b`
+/// Defs of fresh General registers (a shared memory.copy's rdi and rsi, which Windows x64 keeps; #541's L7).
+inline constexpr auto HostClobber = uint8_t { 1 };
+
 /// The `b` of a Pool operand that names the pool entry of an instruction's immediate (immediatePool()), not
 /// of a float constant operand's bits (floatConstantOperand()).
 inline constexpr auto ImmediatePoolEntry = uint8_t { 1 };
@@ -959,6 +980,31 @@ namespace rowSteps
         return machine::stubCallStep(stub, words, result);
     }
 
+    /// A bulk memory operation's head (BulkHeadImmediate): the constants of its @p memories leading operands,
+    /// its zero (@p zero) and its offset span.
+    [[nodiscard]] constexpr StepOperand bulkHead(uint8_t memories, BulkZero zero) noexcept
+    {
+        return { .slot = Slot::Immediate,
+                 .role = Role::Value,
+                 .a = BulkHeadImmediate,
+                 .value = memories | (zero == BulkZero::ClampZero ? BulkClampedZero : 0) };
+    }
+
+    /// The host convention's clobbers, then @p defs Defs of fresh General registers (HostClobber).
+    [[nodiscard]] constexpr StepOperand hostClobber(uint8_t defs = 0) noexcept
+    {
+        return { .slot = Slot::Clobber, .role = Role::Value, .a = HostClobber, .b = defs };
+    }
+
+    /// @p slot, the register the I32 of the instruction's operand @p position is narrowed from
+    /// (StepProvider::NarrowedOperand).
+    [[nodiscard]] constexpr Step narrowedOperand(Slot slot, uint8_t position) noexcept
+    {
+        auto step = stepOf(StepKind::Derive, 0, { def(slot), immediateValue(position) }, {}, {});
+        step.derive = std::to_underlying(StepProvider::NarrowedOperand);
+        return step;
+    }
+
     /// @p slot, the register of the instruction's operand @p position, made where the selector has not made
     /// it yet (StepProvider::OperandRegister).
     [[nodiscard]] constexpr Step operandRegister(Slot slot, uint8_t position) noexcept
@@ -1040,7 +1086,11 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::TrapIfCompare,
                                StepRowId::StoreContext,
                                StepRowId::TrapCountdown,
-                               StepRowId::PollStored });
+                               StepRowId::PollStored,
+                               StepRowId::CopyMemory,
+                               StepRowId::SharedCopyMemory,
+                               StepRowId::FillMemory,
+                               StepRowId::SharedFillMemory });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -1328,9 +1378,20 @@ class IStepSelection
     /// (Writer::trapsStore(), #541's L2).
     virtual void trapsStore(machine::VirtualRegister countdown) = 0;
 
-    /// Records the instruction just emitted, a poll, as a call site of one stub word under the host
-    /// convention: what its slow path's call needs below the stack pointer (#541's L2).
+    /// Records the instruction just emitted, a poll or a bulk memory operation, as a call site of one stub
+    /// word under the host convention: what its slow path's call needs below the stack pointer (#541's L2,
+    /// L7).
     virtual void addPollCallSite() = 0;
+
+    /// The register of the I32 the instruction's operand @p position holds below 2^32 (its narrowOf()): the
+    /// operand, or what its zero-extension widened (StepProvider::NarrowedOperand, #541's L7).
+    [[nodiscard]] virtual machine::VirtualRegister narrowedRegisterOf(std::size_t position) = 0;
+
+    /// The constant the instruction's operand @p position is (a bulk memory operation's memory, #541's L7).
+    [[nodiscard]] virtual int64_t operandConstantOf(std::size_t position) = 0;
+
+    /// The host's calling convention, whose clobbers a host call names (HostClobber, #541's L7).
+    [[nodiscard]] virtual machine::Convention hostConvention() = 0;
 
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
     /// as a memory operand (rowSteps::floatConstantOperand()).

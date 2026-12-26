@@ -237,4 +237,207 @@ ISOLINE_X86_64_EXPANSION_ROW(LoadVectorConstant,
     when(IdiomInVex, instruction(table(VectorConstantForm::Idiom), { Operand0, Operand0, Operand0 })),
     unless(Idiom, instruction(form(Mnemonic::MovdquRM), { Operand0, PoolEntry }, ExpansionAccess::Memory)))
 
+// memory.copy's ranges checked against its memories' bytes (#541's L7), Ranges(When, Unless, Slow): within one
+// memory the further of the two ends (lea, lea, cmp, cmovb), so that one cmova stands between the bound's load
+// and the count, else each range's end; each compared with its memory's bytes, Slow (ja to the slow path) past
+// them, and under the Spectre guard the count to 0 where above (cmova of the function's 0).
+#define ISOLINE_X86_64_COPY_RANGES(When, Unless, Slow)                                                           \
+    when(When, unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd }))),          \
+    when(When.with(machine::ExpansionFact::WithinOneMemory),                                                    \
+         unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkSourceEnd, SourceEnd }))),                   \
+    when(When.with(machine::ExpansionFact::WithinOneMemory),                                                    \
+         unless(Unless, instruction(form(Mnemonic::Cmp64RR), { BulkScratch, BulkSourceEnd }))),                 \
+    when(When.with(machine::ExpansionFact::WithinOneMemory),                                                    \
+         unless(Unless, instruction(form(Mnemonic::Cmovcc64RR),                                                 \
+                                    { conditionOf(ConditionCode::Below), BulkScratch, BulkSourceEnd }))),       \
+    when(When, unless(Unless, instruction(form(Mnemonic::Cmp64RM), { BulkScratch, DestinationBytes },           \
+                                          ExpansionAccess::Memory))),                                           \
+    when(When, unless(Unless, Slow)),                                                                           \
+    when(When.with(machine::ExpansionFact::CountClamped),                                                       \
+         unless(Unless, instruction(form(Mnemonic::Cmovcc64RM),                                                 \
+                                    { conditionOf(ConditionCode::Above), CopyCount, CopyZero },                 \
+                                    ExpansionAccess::Memory))),                                                 \
+    when(When, unless(Unless.with(machine::ExpansionFact::WithinOneMemory),                                     \
+                      instruction(form(Mnemonic::Lea64RM), { BulkScratch, SourceEnd }))),                       \
+    when(When, unless(Unless.with(machine::ExpansionFact::WithinOneMemory),                                     \
+                      instruction(form(Mnemonic::Cmp64RM), { BulkScratch, SourceBytes }, ExpansionAccess::Memory))), \
+    when(When, unless(Unless.with(machine::ExpansionFact::WithinOneMemory), Slow)),                             \
+    when(When.with(machine::ExpansionFact::CountClamped),                                                       \
+         unless(Unless.with(machine::ExpansionFact::WithinOneMemory),                                           \
+                instruction(form(Mnemonic::Cmovcc64RM), { conditionOf(ConditionCode::Above), CopyCount, CopyZero }, \
+                            ExpansionAccess::Memory)))
+
+// A bulk operation's out-of-line paths (#541's L7), Sections(Ranges, Stores): with the body's paths, in order,
+// the ranges past the offset span checked against the memories' bytes (Ranges, its slow path the section's
+// rejoin 1) and back into the body (rejoin 0); the borrow of the step undone, falling into the slow path; the
+// slow path, the stub's operands stored (Stores) for the helper the row's stored names (copyStored,
+// fillStored and their shared twins), called on the execution state and the instance context, a failed status
+// to the pending exit, and back.
+#define ISOLINE_X86_64_BULK_SECTIONS(Ranges, Stores)                                                             \
+    deferRejoining(DeferredOrder::Body, PastSpan, { PastSpanRejoin, BulkSlow }),                                \
+        Ranges,                                                                                                 \
+        when(Spanned, branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Rejoin, 0) })),      \
+    endDefer(),                                                                                                 \
+    defer(DeferredOrder::Body, BulkExhausted),                                                                  \
+        instruction(form(Mnemonic::Add64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory),            \
+    endDefer(),                                                                                                 \
+    defer(DeferredOrder::Body, BulkSlow),                                                                       \
+        Stores,                                                                                                 \
+        instruction(form(Mnemonic::Mov64RR), { BulkScratch, StateRegister }),                                   \
+        instruction(form(Mnemonic::Mov64RR), { BulkSourceEnd, ContextRegister }),                               \
+        instruction(form(Mnemonic::Call64M), { StoredHelper }, ExpansionAccess::Memory),                        \
+        instruction(form(Mnemonic::Test64RR), { BulkStatus, BulkStatus }),                                      \
+        branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual),                           \
+                                                functionLabel(FunctionLabel::PendingExit) }),                   \
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),                        \
+    endDefer()
+
+// The range checks' slow-path branch: out of line the section's rejoin 1, in line the slow path's entry.
+#define ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE                                                                     \
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), functionLabel(FunctionLabel::Rejoin, 1) })
+#define ISOLINE_X86_64_BULK_SLOW_IN_LINE                                                                         \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow)
+
+// memory.copy's stub operands, in RuntimeStub::MemoryCopy's order: the memories, then the destination, the
+// source and the count.
+#define ISOLINE_X86_64_COPY_STORES                                                                               \
+    instruction(form(Mnemonic::Mov64MI32), { StubOperandAt0, Operand0 }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MI32), { StubOperandAt1, Operand1 }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt2, CopyDestination }, ExpansionAccess::Memory),         \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt3, CopySource }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt4, CopyCount }, ExpansionAccess::Memory)
+
+// memory.copy's fast path up to its transfer (#541's L7): one granule (count - 1 below BulkPollBytes, a count
+// of 0 wrapping past it) and no interrupt raised, else the slow path; the memories' views (memory 0's from
+// the instance, any other's through its views); where the copy has an offset span, both ends below it (their
+// bitwise or tested against -span), else the ranges out of line, and under the Spectre guard the offsets and
+// the count masked, which changes none of them; without one, the ranges in line. Then the step charged (a
+// countdown of 0 borrows), and the addresses and the count in the transfer's registers: the source's address
+// made first, as a view may sit in the register the destination's goes to.
+#define ISOLINE_X86_64_COPY_BODY                                                                                 \
+    instruction(form(Mnemonic::Lea64RM), { BulkScratch, CountLessOne }),                                        \
+    instruction(form(Mnemonic::Cmp64RI), { BulkScratch, GranuleLessOne }),                                      \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow),                    \
+    instruction(form(Mnemonic::Mov64RM), { BulkScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::Cmp8MI), { ScratchByte, imm(0) }, ExpansionAccess::Memory),                       \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, BulkSlow),                 \
+    instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewSource }, ExpansionAccess::Memory),  \
+    unless(DestinationZero, instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewEntry },     \
+                                        ExpansionAccess::Memory)),                                              \
+    unless(Within, instruction(form(Mnemonic::Mov64RM), { SourceView, SourceViewSource }, ExpansionAccess::Memory)), \
+    unless(WithinOrSourceZero, instruction(form(Mnemonic::Mov64RM), { SourceView, SourceViewEntry },            \
+                                           ExpansionAccess::Memory)),                                           \
+    when(Spanned, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd })),                       \
+    when(Spanned, instruction(form(Mnemonic::Lea64RM), { BulkSourceEnd, SourceEnd })),                          \
+    when(Spanned, instruction(form(Mnemonic::Or64RR), { BulkScratch, BulkSourceEnd })),                         \
+    when(Spanned, instruction(form(Mnemonic::Test64RI), { BulkScratch, NegatedSpan })),                         \
+    when(Spanned, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, PastSpan)),  \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { CopyDestination, SpanLessOne })),               \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { CopySource, SpanLessOne })),                    \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { CopyCount, CountSpanLessOne })),                \
+    bind(PastSpanRejoin),                                                                                       \
+    ISOLINE_X86_64_COPY_RANGES(NoFacts, Spanned, ISOLINE_X86_64_BULK_SLOW_IN_LINE),                             \
+    instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory),                \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), label() }, BulkExhausted),               \
+    instruction(form(Mnemonic::Mov64RM), { CopyFrom, FromBase }, ExpansionAccess::Memory),                      \
+    when(Within, instruction(form(Mnemonic::Lea64RM), { CopyTo, ToPastFrom })),                                 \
+    unless(Within, instruction(form(Mnemonic::Mov64RM), { CopyTo, DestinationBase }, ExpansionAccess::Memory)), \
+    unless(Within, instruction(form(Mnemonic::Add64RR), { CopyTo, CopyDestination })),                          \
+    instruction(form(Mnemonic::Add64RR), { CopyFrom, CopySource }),                                             \
+    instruction(form(Mnemonic::Mov64RR), { CopyCountRegister, CopyCount })
+
+// memory.copy of an unshared memory (destination, source and count in r10, r11 and rax): its fast path calls
+// the row's copy helper (ExecutionState::copyBytes) on the host's argument registers.
+ISOLINE_X86_64_EXPANSION_ROW(CopyMemory,
+    ISOLINE_X86_64_BULK_SECTIONS(ISOLINE_X86_64_COPY_RANGES(Spanned, NoFacts, ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE),
+                                 ISOLINE_X86_64_COPY_STORES),
+    ISOLINE_X86_64_COPY_BODY,
+    instruction(form(Mnemonic::Call64M), { CopyHelper }, ExpansionAccess::Memory))
+
+// memory.copy of which either memory is shared: rep movsb of rcx bytes from rsi to rdi, as memmove's: a copy
+// onto itself moves nothing; forwards, or where the destination starts within the source (destination -
+// source below the count, unsigned; r10 is free, the copy clobbers it) through the row's copy helper, the
+// vector kernel, which copies from the end down, its operands moved into the host's argument registers (the
+// count first, as its register is Win64's first argument; System V's destination and source are rdi and rsi
+// already).
+ISOLINE_X86_64_EXPANSION_ROW(SharedCopyMemory,
+    ISOLINE_X86_64_BULK_SECTIONS(ISOLINE_X86_64_COPY_RANGES(Spanned, NoFacts, ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE),
+                                 ISOLINE_X86_64_COPY_STORES),
+    ISOLINE_X86_64_COPY_BODY,
+    instruction(form(Mnemonic::Mov64RR), { RepScratch, RepDestination }),
+    instruction(form(Mnemonic::Sub64RR), { RepScratch, RepSource }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, CopyDone),
+    instruction(form(Mnemonic::Cmp64RR), { RepScratch, RepCount }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::AboveOrEqual), label() }, CopyForwards),
+    instruction(form(Mnemonic::Mov64RR), { role(machine::ExpansionRole::StubArgument, 2), RepCount }),
+    when(Windows, instruction(form(Mnemonic::Mov64RR), { BulkScratch, RepDestination })),
+    when(Windows, instruction(form(Mnemonic::Mov64RR), { BulkSourceEnd, RepSource })),
+    instruction(form(Mnemonic::Call64M), { CopyHelper }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jmp), { label() }, CopyDone),
+    bind(CopyForwards),
+    instruction(form(Mnemonic::RepMovsb), {}, ExpansionAccess::Memory),
+    bind(CopyDone))
+
+// memory.fill's range against its memory's bytes (the view in the destination's view register), Slow past it,
+// the count clamped under the guard.
+#define ISOLINE_X86_64_FILL_RANGE(When, Unless, Slow)                                                            \
+    when(When, unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd }))),          \
+    when(When, unless(Unless, instruction(form(Mnemonic::Cmp64RM), { BulkScratch, DestinationBytes },           \
+                                          ExpansionAccess::Memory))),                                           \
+    when(When, unless(Unless, Slow)),                                                                           \
+    when(When.with(machine::ExpansionFact::CountClamped),                                                       \
+         unless(Unless, instruction(form(Mnemonic::Cmovcc64RM), { conditionOf(ConditionCode::Above), FillCount, FillZero }, \
+                                    ExpansionAccess::Memory)))
+
+// memory.fill (memory, zero, span, then destination, value and count in r10, r11 and rax): as memory.copy's,
+// of one range (the offset and count masked under the guard), then (base + destination, the byte
+// zero-extended, count), the fill's arguments in the host's order, and a call of the row's fill helper. Its
+// stub operands, in RuntimeStub::MemoryFill's order: the memory, the destination, the value and the count.
+#define ISOLINE_X86_64_FILL_STORES                                                                               \
+    instruction(form(Mnemonic::Mov64MI32), { StubOperandAt0, Operand0 }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt1, FillDestination }, ExpansionAccess::Memory),         \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt2, FillValue }, ExpansionAccess::Memory),               \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt3, FillCount }, ExpansionAccess::Memory)
+#define ISOLINE_X86_64_FILL_STEPS                                                                                \
+    ISOLINE_X86_64_BULK_SECTIONS(ISOLINE_X86_64_FILL_RANGE(Spanned, NoFacts, ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE), \
+                                 ISOLINE_X86_64_FILL_STORES),                                                   \
+    instruction(form(Mnemonic::Lea64RM), { BulkScratch, CountLessOne }),                                        \
+    instruction(form(Mnemonic::Cmp64RI), { BulkScratch, GranuleLessOne }),                                      \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow),                    \
+    instruction(form(Mnemonic::Mov64RM), { BulkScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::Cmp8MI), { ScratchByte, imm(0) }, ExpansionAccess::Memory),                       \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, BulkSlow),                 \
+    instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewSource }, ExpansionAccess::Memory),  \
+    unless(DestinationZero, instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewEntry },     \
+                                        ExpansionAccess::Memory)),                                              \
+    when(Spanned, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd })),                       \
+    when(Spanned, instruction(form(Mnemonic::Test64RI), { BulkScratch, NegatedSpan })),                         \
+    when(Spanned, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, PastSpan)),  \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { FillDestination, SpanLessOne })),               \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { FillCount, CountSpanLessOne })),                \
+    bind(PastSpanRejoin),                                                                                       \
+    ISOLINE_X86_64_FILL_RANGE(NoFacts, Spanned, ISOLINE_X86_64_BULK_SLOW_IN_LINE),                              \
+    instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory),                \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), label() }, BulkExhausted),               \
+    instruction(form(Mnemonic::Mov64RM), { BulkScratch, DestinationBase }, ExpansionAccess::Memory),            \
+    instruction(form(Mnemonic::Add64RR), { BulkScratch, FillDestination }),                                     \
+    instruction(form(Mnemonic::Movzx32R8), { BulkSourceEnd, FillValue }),                                       \
+    instruction(form(Mnemonic::Mov64RR), { role(machine::ExpansionRole::StubArgument, 2), FillCount }),         \
+    instruction(form(Mnemonic::Call64M), { CopyHelper }, ExpansionAccess::Memory)
+
+ISOLINE_X86_64_EXPANSION_ROW(FillMemory, ISOLINE_X86_64_FILL_STEPS)
+
+// memory.fill of a shared memory: FillMemory's, filling through the row's fill kernel (sharedFillBytes).
+ISOLINE_X86_64_EXPANSION_ROW(SharedFillMemory, ISOLINE_X86_64_FILL_STEPS)
+
+#undef ISOLINE_X86_64_FILL_STEPS
+#undef ISOLINE_X86_64_FILL_STORES
+#undef ISOLINE_X86_64_FILL_RANGE
+#undef ISOLINE_X86_64_COPY_BODY
+#undef ISOLINE_X86_64_COPY_STORES
+#undef ISOLINE_X86_64_BULK_SLOW_IN_LINE
+#undef ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE
+#undef ISOLINE_X86_64_BULK_SECTIONS
+#undef ISOLINE_X86_64_COPY_RANGES
+
 // clang-format on

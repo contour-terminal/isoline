@@ -256,9 +256,9 @@ TEST_CASE("ExpansionSteps.forEachOverSavedRegistersIsCheckedOnce")
 
 TEST_CASE("ExpansionSteps.sixteenLabels")
 {
-    // A body binds up to sixteen labels, 0 to 15, of up to 64 steps of up to six operands.
+    // A body binds up to sixteen labels, 0 to 15, of up to 96 steps (#541's L7) of up to six operands.
     STATIC_CHECK(machine::MaxExpansionLabels == 16);
-    STATIC_CHECK(machine::MaxExpansionSteps == 64);
+    STATIC_CHECK(machine::MaxExpansionSteps == 96);
     STATIC_CHECK(machine::MaxExpansionOperands == 6);
     constexpr auto Chain = [] {
         auto steps = std::array<machine::ExpansionStep, 2 * machine::MaxExpansionLabels> {};
@@ -410,6 +410,83 @@ class RecordingTrait
 constexpr auto Jump = uint16_t { 20 };
 
 } // namespace
+
+TEST_CASE("ExpansionSteps.sectionsRejoinTheBody")
+{
+    // A section goes on to labels of its body other than its Resume (#541's L7: memory.copy's checks past its
+    // offset span, back into the body before the step it charges, or on to its slow path): its Defer names
+    // them, a label the body binds or another section's entry, and FunctionLabel::Rejoin k branches to the
+    // k-th.
+    using machine::expansion::deferRejoining;
+    constexpr auto Steps = std::to_array({
+        deferRejoining(DeferredOrder::Body, 0, { 3, 1 }),
+        instruction(Second, {}),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::Rejoin, 1) }),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::Rejoin, 0) }),
+        endDefer(),
+        defer(DeferredOrder::Body, 1),
+        instruction(Third, { slot(ExpansionSlot::Operand0) }),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::Resume) }),
+        endDefer(),
+        branchTo(BranchIfNonZero, { label() }, 0),
+        bind(3),
+        branchTo(BranchIfNonZero, { label() }, 1),
+        instruction(After, {}),
+    });
+    STATIC_CHECK(isWellFormedExpansion(Steps) == ExpansionWellFormedness::Ok);
+    auto sink = RecordingSink { machine::Architecture::X64 };
+    auto const trait = RecordingTrait { sink };
+    machine::interpretExpansion<TestLabel>(Steps, trait, sink);
+    using Lines = std::vector<std::string>;
+    // Label 100 the first section's entry, 101 the body's label 3, 102 the second's entry, 103 its Resume.
+    CHECK(sink.lines()
+          == Lines {
+              "branch 5 to 100 far", "bind 101", "branch 5 to 102 far", "instruction 15 of 0", "bind 103" });
+    auto const& deferred = trait.deferred();
+    REQUIRE(deferred.size() == 2);
+    CHECK(deferred[0].rejoins[0] == std::optional { 101 });
+    CHECK(deferred[0].rejoins[1] == std::optional { 102 });
+    CHECK_FALSE(deferred[0].resume.has_value());
+    CHECK_FALSE(deferred[1].rejoins[0].has_value());
+    auto placed = RecordingSink { machine::Architecture::X64 };
+    auto const placedTrait = RecordingTrait { placed };
+    for (auto const& section: deferred)
+        machine::interpretExpansion<TestLabel>(
+            machine::deferredSectionOf(Steps, section.entry), placedTrait, placed, std::optional { section });
+    CHECK(placed.lines()
+          == Lines { "bind 100",
+                     "instruction 11 of 0",
+                     "branch 20 to 102 far",
+                     "branch 20 to 101 far",
+                     "bind 102",
+                     "instruction 12 of 1",
+                     "branch 20 to 103 far" });
+    // A Rejoin stands in a section, within its Defer's labels, at most MaxSectionRejoins of them; a label it
+    // rejoins is bound in the body, under no facts.
+    constexpr auto InBody =
+        std::to_array({ bind(3), branchToFunction(Jump, { functionLabel(FunctionLabel::Rejoin, 0) }) });
+    STATIC_CHECK(isWellFormedExpansion(InBody) == ExpansionWellFormedness::LabelCrossesSection);
+    constexpr auto PastItsLabels =
+        std::to_array({ deferRejoining(DeferredOrder::Body, 0, { 3 }),
+                        branchToFunction(Jump, { functionLabel(FunctionLabel::Rejoin, 1) }),
+                        endDefer(),
+                        bind(3) });
+    STATIC_CHECK(isWellFormedExpansion(PastItsLabels) == ExpansionWellFormedness::LabelCrossesSection);
+    constexpr auto NeverBound =
+        std::to_array({ deferRejoining(DeferredOrder::Body, 0, { 3 }),
+                        branchToFunction(Jump, { functionLabel(FunctionLabel::Rejoin, 0) }),
+                        endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(NeverBound) == ExpansionWellFormedness::LabelNeverBound);
+    constexpr auto BoundUnderFacts =
+        std::to_array({ deferRejoining(DeferredOrder::Body, 0, { 3 }),
+                        branchToFunction(Jump, { functionLabel(FunctionLabel::Rejoin, 0) }),
+                        endDefer(),
+                        when(ExpansionFacts { ExpansionFact::Leaf }, bind(3)) });
+    STATIC_CHECK(isWellFormedExpansion(BoundUnderFacts) == ExpansionWellFormedness::LabelCrossesSection);
+    constexpr auto TooMany =
+        std::to_array({ deferRejoining(DeferredOrder::Body, 0, { 1, 2, 3 }), endDefer() });
+    STATIC_CHECK(isWellFormedExpansion(TooMany) == ExpansionWellFormedness::MalformedDefer);
+}
 
 TEST_CASE("ExpansionSteps.deferredSectionsKeepTheirOrder")
 {

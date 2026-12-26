@@ -1767,6 +1767,56 @@ ISOLINE_X86_64_STEP_ROW(CountdownPastEntry,
 ISOLINE_X86_64_STEP_ROW(InterruptFlagAddress,
     instruction(Mnemonic::Mov64RM, { def(Result), executionStateAt(fixedDisplacement(FixedOffset::InterruptFlag)) }))
 
+// memory.copy(destination memory, source memory, destination, source, count) of operands below 2^32 (#541's
+// L7): the destination, source and count each a copy of the I32 it is narrowed from (mov r32, its register
+// made first), then Pseudo::CopyMemory of the memories, the zero its clamps read (the function's under the
+// Spectre guard, else an immediate), its offset span (FormChoice::CopySpan), the three copies and the host
+// convention's clobbers, a call site of one stub word: its fast path's call and its out-of-line one.
+ISOLINE_X86_64_STEP_ROW(CopyMemory,
+    reserve(General1), narrowedOperand(General0, 2), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 3), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 4), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::CopyMemory, { bulkHead(2, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber() },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::CopyMemory, { bulkHead(2, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber() },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// memory.copy of which either memory is shared: CopyMemory's, Pseudo::SharedCopyMemory, then rep movsb's
+// destination and source defined (fixed to rdi and rsi).
+ISOLINE_X86_64_STEP_ROW(SharedCopyMemory,
+    reserve(General1), narrowedOperand(General0, 2), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 3), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 4), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::SharedCopyMemory, { bulkHead(2, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber(2) },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::SharedCopyMemory, { bulkHead(2, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber(2) },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// memory.fill(memory, destination, value, count) of operands below 2^32: CopyMemory's of its one memory
+// (FormChoice::FillSpan), Pseudo::FillMemory.
+ISOLINE_X86_64_STEP_ROW(FillMemory,
+    reserve(General1), narrowedOperand(General0, 1), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 2), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 3), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::FillMemory, { bulkHead(1, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber() },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::FillMemory, { bulkHead(1, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber() },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// memory.fill of a shared memory: FillMemory's, Pseudo::SharedFillMemory.
+ISOLINE_X86_64_STEP_ROW(SharedFillMemory,
+    reserve(General1), narrowedOperand(General0, 1), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 2), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 3), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::SharedFillMemory, { bulkHead(1, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber() },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::SharedFillMemory, { bulkHead(1, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber() },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
 // poll(countdown, flag) [site]: Pseudo::Poll of a copy of the countdown, which it charges, the flag's address,
 // its site and the registers its slow path keeps (the Safepoint convention's clobbers: a loop's values stay in
 // their registers across it), a call site of one stub word; the copy is its result.

@@ -17,17 +17,13 @@ x86_64:CallIndirect
 x86_64:CallReference
 x86_64:CallStub
 x86_64:CaughtValue
-x86_64:CopyMemory
 x86_64:EnterFrame
 x86_64:EnterFrameAtEntry
-x86_64:FillMemory
 x86_64:LeaveFrame
 x86_64:Return
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect
 x86_64:ReturnCallReference
-x86_64:SharedCopyMemory
-x86_64:SharedFillMemory
 x86_64:Throw
 x86_64:ThrowReference
 
@@ -74,10 +70,6 @@ arm64:ThrowExit
 x86_64:CallDirect
 x86_64:CallDispatched
 x86_64:CallStub
-x86_64:CopyMemory
-x86_64:FillMemory
-x86_64:SharedCopyMemory
-x86_64:SharedFillMemory
 x86_64:TailCallDirect
 x86_64:TailCallDispatched
 x86_64:ThrowExit

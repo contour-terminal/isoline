@@ -1143,6 +1143,83 @@ std::vector<TextCase> pollTextCases()
     };
 }
 
+/// The text cases of the bulk memory family (#541's L7): memory.copy within one memory (memory 0, or another)
+/// and across two, past an offset span or of none (a memory of minimum 0), of a dynamic and a constant count;
+/// memory.fill of either span and count; a shared memory's copy and fill; each under the Spectre guard and
+/// without it, and the Microsoft x64 convention's clobbers.
+std::vector<TextCase> bulkMemoryTextCases()
+{
+    using enum SelectionRowId;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    // clang-format off
+    constexpr auto CopyText = std::string_view { R"((module (memory 3)
+        (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto CopyConstantText = std::string_view { R"((module (memory 3)
+        (func (param i32 i32) (memory.copy (local.get 0) (local.get 1) (i32.const 16)))))" };
+    constexpr auto CopyAcrossText = std::string_view { R"((module (memory 3) (memory $b 4)
+        (func (param i32 i32 i32) (memory.copy $b 0 (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto CopyNoSpanText = std::string_view { R"((module (memory 1) (memory $z 0)
+        (func (param i32 i32 i32) (memory.copy $z $z (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto SharedCopyText = std::string_view { R"((module (memory 3 3 shared)
+        (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto SharedCopyAcrossText = std::string_view { R"((module (memory 3) (memory $s 3 3 shared)
+        (func (param i32 i32 i32) (memory.copy 0 $s (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto FillText = std::string_view { R"((module (memory 3)
+        (func (param i32 i32 i32) (memory.fill (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto FillConstantText = std::string_view { R"((module (memory 3)
+        (func (param i32 i32) (memory.fill (local.get 0) (i32.const 7) (local.get 1)))))" };
+    constexpr auto FillNoSpanText = std::string_view { R"((module (memory 1) (memory $z 0)
+        (func (param i32 i32 i32) (memory.fill $z (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto SharedFillText = std::string_view { R"((module (memory 3 3 shared)
+        (func (param i32 i32 i32) (memory.fill (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto CopyPageText = std::string_view { R"((module (memory 1)
+        (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2)))))" };
+    // clang-format on
+    return {
+        { "bulk", "copy one page", CopyMemory, on, CopyPageText },
+        { "bulk", "copy", CopyMemory, on, CopyText },
+        { "bulk", "copy unguarded", CopyMemory, off, CopyText },
+        { "bulk",
+          "copy windows",
+          CopyMemory,
+          on,
+          CopyText,
+          GuardLayout::None,
+          {},
+          OperatingSystemAbi::Windows },
+        { "bulk", "copy constant count", CopyMemory, on, CopyConstantText },
+        { "bulk", "copy across", CopyMemory, on, CopyAcrossText },
+        { "bulk", "copy no span", CopyMemory, on, CopyNoSpanText },
+        { "bulk", "shared copy", SharedCopyMemory, on, SharedCopyText },
+        { "bulk", "shared copy unguarded", SharedCopyMemory, off, SharedCopyText },
+        { "bulk",
+          "shared copy windows",
+          SharedCopyMemory,
+          on,
+          SharedCopyText,
+          GuardLayout::None,
+          {},
+          OperatingSystemAbi::Windows },
+        { "bulk", "shared copy across", SharedCopyMemory, on, SharedCopyAcrossText },
+        { "bulk", "fill", FillMemory, on, FillText },
+        { "bulk", "fill unguarded", FillMemory, off, FillText },
+        { "bulk",
+          "fill windows",
+          FillMemory,
+          on,
+          FillText,
+          GuardLayout::None,
+          {},
+          OperatingSystemAbi::Windows },
+        { "bulk", "fill constant value", FillMemory, on, FillConstantText },
+        { "bulk", "fill no span", FillMemory, on, FillNoSpanText },
+        { "bulk", "shared fill", SharedFillMemory, on, SharedFillText },
+        { "bulk", "shared fill unguarded", SharedFillMemory, off, SharedFillText },
+    };
+}
+
 /// Every text case.
 std::vector<TextCase> textCases()
 {
@@ -1992,6 +2069,12 @@ constexpr auto OldBranchTrapEmissions = std::to_array<OldEmission>({
 /// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions).
 constexpr auto OldPollEmissions = std::to_array<OldEmission>({
 #include "testing/OldPollEmissions.inc"
+});
+
+/// What the old emitters of bulk memory selected for their text cases (bulkMemoryTextCases()), captured from
+/// the tree before their rows were converted (X86_64Steps.captureOldBulkMemoryEmissions).
+constexpr auto OldBulkMemoryEmissions = std::to_array<OldEmission>({
+#include "testing/OldBulkMemoryEmissions.inc"
 });
 
 /// Whether a stage 7 case's row is steps yet.
@@ -3513,6 +3596,7 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::TrapsStore: return derive(provider.provider, { use(Operand0) });
                 case StepProvider::MemoryView: return derive(provider.provider, { def(General0) });
                 case StepProvider::PollCallSite: return derive(provider.provider, {});
+                case StepProvider::NarrowedOperand: return narrowedOperand(General0, 0);
                 default: return std::nullopt;
             }
         }();
@@ -4430,6 +4514,36 @@ TEST_CASE("X86_64Steps.pollFamiliesEmitTheOldCode")
     // flag's address), its site and the registers its slow path keeps, a call site of one stub word.
     auto const cases = pollTextCases();
     checkStageSevenCases(cases, OldPollEmissions);
+}
+
+TEST_CASE("X86_64Steps.captureOldBulkMemoryEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldBulkMemoryEmissions: run on the tree
+    // before their rows are converted (#541's L7), and committed as testing/OldBulkMemoryEmissions.inc.
+    auto const environment = core::LiveEnvironment {};
+    auto const path = environment.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& text: bulkMemoryTextCases())
+    {
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
+TEST_CASE("X86_64Steps.bulkMemoryEmitsTheOldCode")
+{
+    // memory.copy and memory.fill are steps (#541's L7): the destination, source (or value) and count each a
+    // copy of the register it is narrowed from (mov r32), then the pseudo-instruction of its memories, the
+    // zero its clamps read (the function's under the Spectre guard, else an immediate), its offset span, the
+    // three copies and the host convention's clobbers (a shared copy's rdi and rsi defined besides), a call
+    // site of one stub word.
+    auto const cases = bulkMemoryTextCases();
+    checkStageSevenCases(cases, OldBulkMemoryEmissions);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")

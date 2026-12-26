@@ -50,7 +50,9 @@ enum class ExpansionStepKind : uint8_t
     EndForEach, ///< Closes the open ForEach.
     /// Opens an out-of-line section: the steps up to its EndDefer, emitted after the body where `order`
     /// places them (DeferredOrder), each section in the order its Defer was emitted, entered at the local
-    /// label `label`, bound at its start. Emits nothing in line.
+    /// label `label`, bound at its start. Emits nothing in line. Its operands, at most MaxSectionRejoins, are
+    /// the body's labels (ExpansionSlot::Label, `value` the label) the section rejoins (FunctionLabel::Rejoin
+    /// `index` names operand `index`; #541's L7).
     Defer,
     EndDefer, ///< Closes the open Defer.
     /// Makes the record `form` (ExpansionRecord) of the code here, its operands what that record reads; emits
@@ -99,6 +101,10 @@ enum class FunctionLabel : uint8_t
     HostResume,  ///< Where that path goes back to: past the callee's pop of its stack arguments taken back.
     ReturnSite,  ///< The return address of the call just emitted, which its host path records as its exit.
     HostAdapter, ///< The module's typed leaf adapter of the call's signature.
+    /// A label of the body that deferred the section, its Defer's operand `index` names (#541's L7): one the
+    /// body binds (a slow path's way back into the middle of the body, before the steps past it), or the
+    /// entry of another section of the body. Where a section goes on to that is not its Resume.
+    Rejoin,
 };
 
 /// A record an ExpansionStepKind::Record step makes of the code where it stands.
@@ -315,10 +321,16 @@ enum class ExpansionFact : uint8_t
     ContextAlwaysLoaded, ///< A dispatched call loads its row's context whether or not it differs.
     LeavesExitFrame,     ///< A stub may unwind: the call records the exit frame first.
     TypedLeaf,           ///< The call's signature is one a typed leaf host function may have.
+    // A bulk memory operation's (#541's L7).
+    WithinOneMemory, ///< A memory.copy's source and destination are one memory.
+    OffsetSpan,      ///< Its ends below its offset span reach no bound (a span past 0): checked by an or.
+    CountClamped,    ///< Its count is clamped to the function's 0 (the Spectre guard).
+    DestinationMemoryZero, ///< Its destination memory is memory 0, whose view the instance holds itself.
+    SourceMemoryZero,      ///< Its source memory is memory 0.
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::TypedLeaf;
+inline constexpr auto LastExpansionFact = ExpansionFact::SourceMemoryZero;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -479,8 +491,12 @@ inline constexpr auto MaxExpansionOperands = std::size_t { 6 };
 /// The most local labels one body binds.
 inline constexpr auto MaxExpansionLabels = std::size_t { 16 };
 
-/// The most steps one body has, a ForEach's body counted once.
-inline constexpr auto MaxExpansionSteps = std::size_t { 64 };
+/// The most steps one body has, a ForEach's body counted once: a shared memory.copy's, its sections, its
+/// checks in line or out of line and its rep movsb, is the longest (#541's L7).
+inline constexpr auto MaxExpansionSteps = std::size_t { 96 };
+
+/// The most body labels one out-of-line section rejoins (FunctionLabel::Rejoin, its Defer's operands).
+inline constexpr auto MaxSectionRejoins = std::size_t { 2 };
 
 /// The first form value that names a form of the target's table rather than an instruction of its own: the
 /// form the pseudo's operands choose (the access's width, the operation), expansionTableForm()'s.
@@ -613,6 +629,16 @@ namespace detail
                 if (_entryOf[label] == 0 && !sameFacts(*_bound[label], *_branched[label]))
                     return ExpansionWellFormedness::LabelConditionsDiffer;
             }
+            // A label a section rejoins is the body's: bound in it, where it is emitted under any facts.
+            for (auto const label: std::views::iota(std::size_t { 0 }, MaxExpansionLabels))
+            {
+                if ((_rejoined & (1U << label)) == 0U)
+                    continue;
+                if (!_bound[label].has_value())
+                    return ExpansionWellFormedness::LabelNeverBound;
+                if (_boundIn[label] != 0 || !_bound[label]->when.empty() || !_bound[label]->unless.empty())
+                    return ExpansionWellFormedness::LabelCrossesSection;
+            }
             return std::nullopt;
         }
 
@@ -654,8 +680,16 @@ namespace detail
                 _section = 0;
                 return std::nullopt;
             }
-            if (_section != 0 || _sections >= MaxExpansionSections)
+            if (_section != 0 || _sections >= MaxExpansionSections || step.count > MaxSectionRejoins)
                 return ExpansionWellFormedness::MalformedDefer;
+            for (auto const& rejoin: std::span { step.operands }.first(step.count))
+            {
+                if (rejoin.slot != ExpansionSlot::Label || rejoin.value < 0
+                    || std::cmp_greater_equal(rejoin.value, MaxExpansionLabels))
+                    return ExpansionWellFormedness::LabelOutOfRange;
+                _rejoined = static_cast<uint16_t>(_rejoined | (1U << rejoin.value));
+            }
+            _rejoins = step.count;
             if (step.label >= MaxExpansionLabels)
                 return ExpansionWellFormedness::LabelOutOfRange;
             if (_bound[step.label].has_value())
@@ -700,7 +734,7 @@ namespace detail
                     return std::nullopt;
                 case ExpansionStepKind::BranchTo:
                     if (namesFunctionLabel(step))
-                        return std::nullopt;
+                        return rejoinOf(step);
                     return labelOf(step);
                 case ExpansionStepKind::Bind:
                     if (namesFunctionLabel(step))
@@ -709,6 +743,20 @@ namespace detail
                                    : std::nullopt;
                     return labelOf(step);
             }
+            return std::nullopt;
+        }
+
+        /// @return What is wrong with @p step's branch to a function label: a Rejoin outside a section,
+        ///         or one past its Defer's rejoins.
+        [[nodiscard]] constexpr std::optional<ExpansionWellFormedness> rejoinOf(
+            ExpansionStep const& step) const noexcept
+        {
+            for (auto const& operand:
+                 std::span { step.operands }.first(std::min<std::size_t>(step.count, MaxExpansionOperands)))
+                if (operand.slot == ExpansionSlot::FunctionLabel
+                    && std::cmp_equal(operand.value, std::to_underlying(FunctionLabel::Rejoin))
+                    && (_section == 0 || operand.index >= _rejoins))
+                    return ExpansionWellFormedness::LabelCrossesSection;
             return std::nullopt;
         }
 
@@ -777,6 +825,8 @@ namespace detail
         std::array<uint8_t, MaxExpansionLabels> _boundIn {};      ///< Each label's section where bound.
         std::array<uint8_t, MaxExpansionLabels> _entryOf {};      ///< The section a label enters; 0 for none.
         std::array<uint8_t, MaxExpansionLabels> _branchedFrom {}; ///< The sections branching to it, by bit.
+        uint16_t _rejoined = 0; ///< The labels some section rejoins (FunctionLabel::Rejoin), by bit.
+        uint8_t _rejoins = 0;   ///< How many labels the open section rejoins.
     };
 } // namespace detail
 
@@ -1110,6 +1160,20 @@ namespace expansion
     constexpr ExpansionStep defer(DeferredOrder order, uint8_t entry) noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::Defer, .label = entry, .order = order };
+    }
+
+    /// An out-of-line section placed in @p order, entered at the local label @p entry, up to the next
+    /// endDefer(), which rejoins the body's labels @p rejoins (FunctionLabel::Rejoin k names the k-th).
+    constexpr ExpansionStep deferRejoining(DeferredOrder order,
+                                           uint8_t entry,
+                                           std::initializer_list<uint8_t> rejoins) noexcept
+    {
+        auto step = defer(order, entry);
+        for (auto const rejoin: rejoins)
+            if (step.count < MaxExpansionOperands)
+                step.operands[step.count++] =
+                    ExpansionOperand { .slot = ExpansionSlot::Label, .value = rejoin };
+        return step;
     }
 
     /// The end of the open defer().

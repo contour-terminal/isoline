@@ -23,7 +23,7 @@
 //     int64_t frameValue(FrameQuantity) const;                 FrameValue, FrameAddress's displacement
 //     MachineOperand physical(int32_t) const;                  Physical
 //     Label functionLabel(FunctionLabel, uint8_t) const;       a BranchTo's or Bind's FunctionLabel
-//                                                              (but Resume)
+//                                                              (but Resume, Rejoin)
 //     void defer(DeferredSection<Label> const&) const;         Defer: the section, for the target to place
 //     uint32_t instruction() const;                            Record ReturnAddress: the pseudo's instruction
 //     void record(ExpansionRecord, std::span<MachineOperand const>) const;
@@ -151,6 +151,8 @@ struct DeferredSection
     /// Where it returns to (FunctionLabel::Resume), bound past the in-line steps of the body; none where the
     /// section names none.
     std::optional<Label> resume {};
+    /// The body's labels it rejoins (FunctionLabel::Rejoin), by its Defer's operands; none past them.
+    std::array<std::optional<Label>, MaxSectionRejoins> rejoins {};
 };
 
 /// How far a branch reaches, for a target whose short branches reach only so far (arm64's).
@@ -361,6 +363,13 @@ template <typename Label, typename Trait>
         Require(section.has_value() && section->resume.has_value()); // a section's way back
         return *section->resume;
     }
+    if (label == FunctionLabel::Rejoin)
+    {
+        // A label of the body that deferred the section (#541's L7).
+        Require(section.has_value() && named.index < MaxSectionRejoins
+                && section->rejoins[named.index].has_value());
+        return *section->rejoins[named.index];
+    }
     if constexpr (requires { trait.functionLabel(label, named.index); })
         return trait.functionLabel(label, named.index);
     Require(false); // a trait of a body naming a function label provides it
@@ -475,6 +484,9 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                                                              .entry = step.label,
                                                              .label = labelOf(step.label) };
                     entries |= bitOf(step.label);
+                    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                        deferred.rejoins[position] =
+                            labelOf(static_cast<uint8_t>(step.operands[position].value));
                     if (sectionResumes(steps, static_cast<std::size_t>(&step - steps.data())))
                     {
                         deferred.resume = sink.label();

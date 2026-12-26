@@ -69,8 +69,9 @@ inline constexpr auto StubReserveBytes = machine::StubReserveBytes;
 /// require of every OS row.
 inline constexpr auto ProbePageBytes = uint64_t { 4096 };
 
-/// The span an inline memory.copy's count is masked to under the Spectre guard (copyMemory()): the smallest
-/// power of two past every count it copies inline (1 to BulkPollBytes), so the mask never changes one.
+/// The span an inline memory.copy's count is masked to under the Spectre guard (a bulk memory row's, #541's
+/// L7): the smallest power of two past every count it copies inline (1 to BulkPollBytes), so the mask never
+/// changes one.
 inline constexpr auto CopyCountSpan = std::bit_ceil(runtime::BulkPollBytes + 1);
 
 /// The span an inline memory.copy's offsets reach without comparing them to the memories' bytes: the
@@ -1114,8 +1115,6 @@ struct OutOfLinePath
         /// the instruction's pseudo, the section its Defer's label `section` names, placed where `order`
         /// says.
         Section,
-        CopyMemory,   ///< memory.copy's out-of-line path: the stub on the stored operands.
-        FillMemory,   ///< memory.fill's out-of-line path: the stub on the stored operands.
         HostCall,     ///< A dispatched call's host-call path.
         TailHostCall, ///< A dispatched tail call's host-call path, which returns the host's results.
         TailShuffle,  ///< A tail call's move of the frame link and its arguments, in a link-only range.
@@ -1136,10 +1135,8 @@ struct OutOfLinePath
     std::optional<machine::CodeLabel> site {};
     /// CopyMemory and FillMemory: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
-    /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
-    /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
-    /// returns to; none where it checks them inline.
-    std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
+    /// Section: the body's labels it rejoins (machine::FunctionLabel::Rejoin, #541's L7).
+    std::array<std::optional<machine::CodeLabel>, machine::MaxSectionRejoins> rejoins {};
     uint32_t instruction = 0; ///< The instruction it belongs to.
 };
 
@@ -1438,43 +1435,6 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction);
 /// stack arguments moved above it; the canonical epilogue's jumping form. The outgoing area the selection
 /// reserved (twice the callee's area) keeps the moved link clear of the arguments still to move.
 void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path);
-
-/// memory.copy of operands below 2^32 (Pseudo::CopyMemory, Pseudo::SharedCopyMemory): its count of 1 to
-/// BulkPollBytes bytes, no interrupt raised, both ranges within their memories, then its granule's step taken
-/// from the stored countdown, and the copy through ExecutionState::copyBytes, or a shared one's by rep movsb
-/// (through ExecutionState::sharedCopyBytes, the vector kernel, where the destination starts within the
-/// source, which must copy from the end down); the same checks in
-/// the same order as the MemoryCopy stub's one-granule path, which every copy that fails one of them takes
-/// out of line (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no
-/// bytes: the count is clamped to 0. Where the memories' declared minimum has an offset span
-/// (copyOffsetSpanOf()), both ends are first tested against it through their bitwise or: a copy within it
-/// reads no bound and, under the guard, masks its offsets and count instead of clamping (no mask changes
-/// them, and a mispredicted test copies within the minimum), so neither its branch nor the count the copy
-/// reads waits on its ends or a load; a copy past the span is checked against the memories' bytes out of
-/// line.
-void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
-
-/// memory.copy's out-of-line paths: the ranges of a copy past its offset span checked against
-/// their bytes and back to the fast path (where it has that tier); then the borrow of an exhausted countdown
-/// undone, the stub's operands stored
-/// in ExecutionState::stubOperands, ExecutionState::copyStored (sharedCopyStored for a shared copy) called, a
-/// failed status to the trap exit, back to the fast path's end.
-void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
-
-/// memory.fill of operands below 2^32 (Pseudo::FillMemory, Pseudo::SharedFillMemory), as copyMemory(): its
-/// count of 1 to BulkPollBytes bytes, no interrupt raised, its range within its memory (or both its ends
-/// below its offset span, masked under the guard), then its granule's step taken from the stored countdown,
-/// and the fill through ExecutionState::fillBytes (sharedFillBytes for a shared memory: the fill kernel),
-/// the byte zero-extended; the same checks in the same order as the MemoryFill stub's one-granule path,
-/// which every fill that fails one of them takes out of line (fillMemorySlowPath()). Under
-/// SpectreGuard::Enabled a mispredicted range check fills no bytes: the count is clamped to 0.
-void fillMemory(FunctionEmitter& emitter, uint32_t instruction);
-
-/// memory.fill's out-of-line paths, as copyMemorySlowPath(): the range of a fill past its offset span checked
-/// against the memory's bytes and back to the fast path; then the borrow of an exhausted countdown undone,
-/// the stub's operands stored in ExecutionState::stubOperands, ExecutionState::fillStored (sharedFillStored
-/// for a shared memory) called, a failed status to the trap exit, back to the fast path's end.
-void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 // Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
 // LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a

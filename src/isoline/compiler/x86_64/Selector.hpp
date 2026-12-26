@@ -320,10 +320,6 @@ enum class EmitterKind : uint8_t
     CallStub,         ///< callStub().
     TailCall,         ///< tailCallDirect() or tailCallImport(): return_call, by its callee (P5b Decision D7).
     TailCallIndirect, ///< tailCallIndirect(): return_call_indirect's and return_call_reference's.
-    CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    SharedCopyMemory, ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
-    FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
-    SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
     Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.

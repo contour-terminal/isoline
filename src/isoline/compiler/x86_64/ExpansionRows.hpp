@@ -19,6 +19,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
@@ -133,6 +134,98 @@ enum class VectorConstantOperand : uint8_t
     Pool, ///< Its entry in the module's pool, RIP-relative (P5b Decision D11).
 };
 
+/// How a memory.copy's fast path moves its bytes.
+enum class CopyTransfer : uint8_t
+{
+    Call,     ///< A call of the row's copy helper, in either direction.
+    RepMovsb, ///< rep movsb inline forward; the row's copy helper where the copy must run backward.
+};
+
+/// One memory.copy or memory.fill pseudo-instruction (#541's L7): how its fast path copies, the helper it
+/// calls to copy or fill, and the helper its out-of-line path calls on ExecutionState::stubOperands. Its
+/// expansion row is its steps; this table is what their table operands and its contract come from.
+struct BulkMemoryRow
+{
+    Pseudo pseudo;              ///< The pseudo-instruction.
+    CopyTransfer transfer;      ///< Its fast path's copy (a fill's is a call).
+    ExecutionStateField helper; ///< The helper its fast path calls (a copy's only backward under RepMovsb).
+    ExecutionStateField stored; ///< The helper its out-of-line path calls on ExecutionState::stubOperands.
+    uint8_t memories; ///< How many memories its leading Immediates name: a copy's two, a fill's one.
+};
+
+/// The bulk memory pseudo-instructions. A shared memory's backward copy calls the vector kernel
+/// (sharedCopyBytes): a backward rep movsb has no fast-string microcode and moves about a byte a cycle.
+inline constexpr auto BulkMemoryTable = std::to_array<BulkMemoryRow>({
+    { .pseudo = Pseudo::CopyMemory,
+      .transfer = CopyTransfer::Call,
+      .helper = ExecutionStateField::CopyBytes,
+      .stored = ExecutionStateField::CopyStored,
+      .memories = 2 },
+    { .pseudo = Pseudo::SharedCopyMemory,
+      .transfer = CopyTransfer::RepMovsb,
+      .helper = ExecutionStateField::SharedCopyBytes,
+      .stored = ExecutionStateField::SharedCopyStored,
+      .memories = 2 },
+    { .pseudo = Pseudo::FillMemory,
+      .transfer = CopyTransfer::Call,
+      .helper = ExecutionStateField::FillBytes,
+      .stored = ExecutionStateField::FillStored,
+      .memories = 1 },
+    { .pseudo = Pseudo::SharedFillMemory,
+      .transfer = CopyTransfer::Call,
+      .helper = ExecutionStateField::SharedFillBytes,
+      .stored = ExecutionStateField::SharedFillStored,
+      .memories = 1 },
+});
+
+/// @return The row of the bulk memory pseudo-instruction @p pseudo; none for any other.
+[[nodiscard]] constexpr BulkMemoryRow const* bulkMemoryRowOf(Pseudo pseudo) noexcept
+{
+    auto const row = std::ranges::find(BulkMemoryTable, pseudo, &BulkMemoryRow::pseudo);
+    return row == BulkMemoryTable.end() ? nullptr : &*row;
+}
+
+/// An immediate of a bulk memory operation's table (machine::ExpansionSlot::TableImmediate), computed of its
+/// operands (#541's L7).
+enum class BulkImmediate : uint8_t
+{
+    NegatedSpan,      ///< -span: the test of its ends' bitwise or against its offset span.
+    SpanLessOne,      ///< span - 1: the mask of an offset under the guard.
+    GranuleLessOne,   ///< runtime::BulkPollBytes - 1: count - 1 below it is one granule.
+    CountSpanLessOne, ///< CopyCountSpan - 1: the mask of the count under the guard.
+};
+
+/// An operand of a bulk memory operation's table (machine::ExpansionSlot::TableOperand), made of its fixed
+/// registers (destination r10, source or value r11, count rax), the host's argument registers its checks use
+/// (copyMemory()'s scratch, source end, source view and destination view, the first four), its memories and
+/// its row (#541's L7).
+enum class BulkOperand : uint8_t
+{
+    ScratchByte,           ///< [scratch]: the interrupt flag's byte.
+    CountLessOne,          ///< [rax - 1].
+    DestinationEnd,        ///< [r10 + rax].
+    SourceEnd,             ///< [r11 + rax].
+    DestinationViewSource, ///< [r14 + memory0] for memory 0, else [r14 + memories].
+    DestinationViewEntry,  ///< [destination view + memory × 8]: another memory's view among the memories'.
+    SourceViewSource,      ///< As DestinationViewSource, of the source memory.
+    SourceViewEntry,       ///< As DestinationViewEntry, of the source memory, into the source view.
+    DestinationBytes,      ///< [destination view + bytes].
+    SourceBytes,           ///< [source view + bytes].
+    FromBase,              ///< [view + base] of the source: the destination's view within one memory.
+    DestinationBase,       ///< [destination view + base].
+    ToPastFrom,            ///< [from + r10]: the destination's address within one memory.
+    CopyTo,                ///< The transfer's destination register: rdi under rep movsb, else argument 0.
+    CopyFrom,              ///< Its source register: rsi, else argument 1.
+    CopyCountRegister,     ///< Its count register: rcx, else argument 2.
+    Helper,                ///< [r15 + the row's helper].
+    StoredHelper,          ///< [r15 + the row's stored helper].
+    StubOperand0,          ///< ExecutionState::stubOperands[0], and on.
+    StubOperand1,
+    StubOperand2,
+    StubOperand3,
+    StubOperand4,
+};
+
 /// One pseudo-instruction's body.
 struct ExpansionRow
 {
@@ -230,6 +323,79 @@ namespace expansionRows
     inline constexpr auto KeptBytes = frameValue(machine::FrameQuantity::KeptBytes);
     inline constexpr auto StoredCountdown = stateAddress(StateField::StepsLeft);
 
+    // A bulk memory operation's (#541's L7): the host's argument registers its checks use, its operands (a
+    // copy's destination, source and count past its memories, zero and span; a fill's past its memory), its
+    // facts, and its table's operands and immediates.
+    inline constexpr auto BulkScratch = role(machine::ExpansionRole::StubArgument, 0);
+    inline constexpr auto BulkSourceEnd = role(machine::ExpansionRole::StubArgument, 1);
+    inline constexpr auto SourceView = role(machine::ExpansionRole::StubArgument, 2);
+    inline constexpr auto DestinationView = role(machine::ExpansionRole::StubArgument, 3);
+    inline constexpr auto BulkStatus =
+        machine::expansion::physical(std::to_underlying(Gpr::Rax)); ///< A stored helper's status.
+    inline constexpr auto RepScratch = machine::expansion::physical(std::to_underlying(Gpr::R10));
+    inline constexpr auto RepDestination = machine::expansion::physical(std::to_underlying(Gpr::Rdi));
+    inline constexpr auto RepSource = machine::expansion::physical(std::to_underlying(Gpr::Rsi));
+    inline constexpr auto RepCount = machine::expansion::physical(std::to_underlying(Gpr::Rcx));
+    inline constexpr auto CopyZero = slot(ExpansionSlot::Operand2);
+    inline constexpr auto CopyDestination = slot(ExpansionSlot::Operand4);
+    inline constexpr auto CopySource = slot(ExpansionSlot::Operand5);
+    inline constexpr auto CopyCount = operandList(6);
+    inline constexpr auto FillZero = slot(ExpansionSlot::Operand1);
+    inline constexpr auto FillDestination = slot(ExpansionSlot::Operand3);
+    inline constexpr auto FillValue = slot(ExpansionSlot::Operand4);
+    inline constexpr auto FillCount = slot(ExpansionSlot::Operand5);
+    inline constexpr auto NoFacts = machine::ExpansionFacts {};
+    inline constexpr auto Within = machine::ExpansionFacts { machine::ExpansionFact::WithinOneMemory };
+    inline constexpr auto Spanned = machine::ExpansionFacts { machine::ExpansionFact::OffsetSpan };
+    inline constexpr auto SpannedClamped =
+        machine::ExpansionFacts { machine::ExpansionFact::OffsetSpan, machine::ExpansionFact::CountClamped };
+    inline constexpr auto DestinationZero =
+        machine::ExpansionFacts { machine::ExpansionFact::DestinationMemoryZero };
+    inline constexpr auto WithinOrSourceZero =
+        machine::ExpansionFacts { machine::ExpansionFact::WithinOneMemory,
+                                  machine::ExpansionFact::SourceMemoryZero };
+    inline constexpr auto Windows = machine::ExpansionFacts { machine::ExpansionFact::WindowsAbi };
+
+    /// The bulk table's operand @p which.
+    constexpr machine::ExpansionOperand bulk(BulkOperand which) noexcept
+    {
+        return tableOperand(std::to_underlying(which));
+    }
+
+    /// The bulk table's immediate @p which.
+    constexpr machine::ExpansionOperand bulk(BulkImmediate which) noexcept
+    {
+        return tableImmediate(std::to_underlying(which));
+    }
+
+    inline constexpr auto ScratchByte = bulk(BulkOperand::ScratchByte);
+    inline constexpr auto CountLessOne = bulk(BulkOperand::CountLessOne);
+    inline constexpr auto DestinationEnd = bulk(BulkOperand::DestinationEnd);
+    inline constexpr auto SourceEnd = bulk(BulkOperand::SourceEnd);
+    inline constexpr auto DestinationViewSource = bulk(BulkOperand::DestinationViewSource);
+    inline constexpr auto DestinationViewEntry = bulk(BulkOperand::DestinationViewEntry);
+    inline constexpr auto SourceViewSource = bulk(BulkOperand::SourceViewSource);
+    inline constexpr auto SourceViewEntry = bulk(BulkOperand::SourceViewEntry);
+    inline constexpr auto DestinationBytes = bulk(BulkOperand::DestinationBytes);
+    inline constexpr auto SourceBytes = bulk(BulkOperand::SourceBytes);
+    inline constexpr auto FromBase = bulk(BulkOperand::FromBase);
+    inline constexpr auto DestinationBase = bulk(BulkOperand::DestinationBase);
+    inline constexpr auto ToPastFrom = bulk(BulkOperand::ToPastFrom);
+    inline constexpr auto CopyTo = bulk(BulkOperand::CopyTo);
+    inline constexpr auto CopyFrom = bulk(BulkOperand::CopyFrom);
+    inline constexpr auto CopyCountRegister = bulk(BulkOperand::CopyCountRegister);
+    inline constexpr auto CopyHelper = bulk(BulkOperand::Helper);
+    inline constexpr auto StoredHelper = bulk(BulkOperand::StoredHelper);
+    inline constexpr auto StubOperandAt0 = bulk(BulkOperand::StubOperand0);
+    inline constexpr auto StubOperandAt1 = bulk(BulkOperand::StubOperand1);
+    inline constexpr auto StubOperandAt2 = bulk(BulkOperand::StubOperand2);
+    inline constexpr auto StubOperandAt3 = bulk(BulkOperand::StubOperand3);
+    inline constexpr auto StubOperandAt4 = bulk(BulkOperand::StubOperand4);
+    inline constexpr auto NegatedSpan = bulk(BulkImmediate::NegatedSpan);
+    inline constexpr auto SpanLessOne = bulk(BulkImmediate::SpanLessOne);
+    inline constexpr auto GranuleLessOne = bulk(BulkImmediate::GranuleLessOne);
+    inline constexpr auto CountSpanLessOne = bulk(BulkImmediate::CountSpanLessOne);
+
     /// The condition code @p condition, as a jcc's immediate.
     constexpr machine::ExpansionOperand conditionOf(ConditionCode condition) noexcept
     {
@@ -316,6 +482,13 @@ namespace expansionRows
     inline constexpr auto PopDone = uint8_t { 0 };   ///< Past the shadow stack's pop.
     inline constexpr auto PopLoop = uint8_t { 1 };   ///< The pop's loop.
     inline constexpr auto PopLast = uint8_t { 2 };   ///< The pop's last chunk.
+    // A bulk memory operation's labels (#541's L7).
+    inline constexpr auto PastSpan = uint8_t { 0 };       ///< Its ranges checked out of line past the span.
+    inline constexpr auto BulkExhausted = uint8_t { 1 };  ///< Its borrow undone, falling into its slow path.
+    inline constexpr auto BulkSlow = uint8_t { 2 };       ///< Its slow path.
+    inline constexpr auto PastSpanRejoin = uint8_t { 3 }; ///< Where the checks past the span go back to.
+    inline constexpr auto CopyForwards = uint8_t { 4 };   ///< A shared copy's rep movsb.
+    inline constexpr auto CopyDone = uint8_t { 5 };       ///< Past its transfer.
 
     /// The row of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept

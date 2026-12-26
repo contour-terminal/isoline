@@ -270,6 +270,10 @@ namespace
         FoldedComparison,
         /// A branch's or a trap's folded comparison, of its operand 0 (#541's L1): as FoldedComparison's.
         FoldedComparisonFirst,
+        /// A memory.copy's (#541's L7): its constant operand the offset span of its two memories, operands 0
+        /// and 1 (copyOffsetSpanOf() of the smaller declared minimum).
+        CopySpan,
+        FillSpan, ///< A memory.fill's: its constant operand the offset span of its memory, operand 0.
     };
 
     /// One step row whose forms a FormChoice makes.
@@ -298,6 +302,10 @@ namespace
         { StepRowId::CompareSelect, FormChoice::FoldedComparison },
         { StepRowId::BranchCompare, FormChoice::FoldedComparisonFirst },
         { StepRowId::TrapIfCompare, FormChoice::FoldedComparisonFirst },
+        { StepRowId::CopyMemory, FormChoice::CopySpan },
+        { StepRowId::SharedCopyMemory, FormChoice::CopySpan },
+        { StepRowId::FillMemory, FormChoice::FillSpan },
+        { StepRowId::SharedFillMemory, FormChoice::FillSpan },
     });
 
     /// The FormChoice of @p row, if the instruction chooses its forms.
@@ -2130,54 +2138,6 @@ namespace
                 std::min(memoryMinimumOf(destination).value_or(0), memoryMinimumOf(source).value_or(0))));
         }
 
-        /// memory.copy of operands below 2^32, as @p pseudo (Pseudo::CopyMemory, or Pseudo::SharedCopyMemory,
-        /// whose rep movsb defines rdi and rsi besides): the destination, source and count zero-extended into
-        /// the registers its constraints fix, its fast path's call and its out-of-line stub call a call site
-        /// of the host convention.
-        void copyMemory(std::span<ValueId const> operands, Pseudo pseudo)
-        {
-            auto copy = std::vector<MachineOperand> {
-                immediate(static_cast<int64_t>(*constantOf(operands[0]))),
-                immediate(static_cast<int64_t>(*constantOf(operands[1]))),
-                _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
-                                                                 : immediate(0),
-                immediate(copySpanOf(*constantOf(operands[0]), *constantOf(operands[1]))),
-                _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
-                _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
-                _writer.use(copyOf(*narrowOf(operands[4]), Type::I32)),
-                MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
-            };
-            if (pseudo == Pseudo::SharedCopyMemory)
-            {
-                // rep movsb's destination and source, which its constraints fix to rdi and rsi.
-                copy.emplace_back(_writer.def(_writer.general()));
-                copy.emplace_back(_writer.def(_writer.general()));
-            }
-            auto const call = _writer.append(pseudo, copy);
-            _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
-        }
-
-        /// memory.fill of operands below 2^32, as @p pseudo (Pseudo::FillMemory, or
-        /// Pseudo::SharedFillMemory): the destination, value and count zero-extended into the registers its
-        /// constraints fix, its fast path's call and its out-of-line stub call a call site of the host
-        /// convention.
-        void fillMemory(std::span<ValueId const> operands, Pseudo pseudo)
-        {
-            auto const memory = *constantOf(operands[0]);
-            auto const fill = std::vector<MachineOperand> {
-                immediate(static_cast<int64_t>(memory)),
-                _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
-                                                                 : immediate(0),
-                immediate(copySpanOf(memory, memory)),
-                _writer.use(copyOf(*narrowOf(operands[1]), Type::I32)),
-                _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
-                _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
-                MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
-            };
-            auto const call = _writer.append(pseudo, fill);
-            _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
-        }
-
         /// The MemoryView of memory @p memory of the instance.
         [[nodiscard]] VirtualRegister memoryViewOf(uint64_t memory)
         {
@@ -2965,6 +2925,14 @@ namespace
                     facts = facts.with(machine::Fact::FoldedMemory);
                 return;
             }
+            if (choice == FormChoice::CopySpan || choice == FormChoice::FillSpan)
+            {
+                // A bulk memory operation's offset span, of its memories (#541's L7).
+                auto const destination = *constantOf(operands[0]);
+                constant = copySpanOf(
+                    destination, choice == FormChoice::CopySpan ? *constantOf(operands[1]) : destination);
+                return;
+            }
             auto const immediates = immediatesOf(index);
             auto const size = immediates[1];
             // A copy at the width the access's operation writes its register at: 64 bits for 8, else 32.
@@ -3081,7 +3049,9 @@ namespace
                     return;
                 // A select's, which has no immediates: chosen before the switch.
                 case FormChoice::FoldedComparison:
-                case FormChoice::FoldedComparisonFirst: break; // uncovered(exhaustive-switch)
+                case FormChoice::FoldedComparisonFirst:
+                case FormChoice::CopySpan:
+                case FormChoice::FillSpan: break; // uncovered(exhaustive-switch)
             }
             Require(false); // uncovered(exhaustive-switch)
         }
@@ -3246,6 +3216,25 @@ namespace
             }
 
             void trapsStore(VirtualRegister countdown) override { _selection._writer.trapsStore(countdown); }
+
+            [[nodiscard]] VirtualRegister narrowedRegisterOf(std::size_t position) override
+            {
+                auto const narrowed = _selection.narrowOf(_selection.operandsOf(_index)[position]);
+                Require(narrowed.has_value()); // the row's pattern (Narrow*) matched it
+                return _selection.registerOf(*narrowed);
+            }
+
+            [[nodiscard]] int64_t operandConstantOf(std::size_t position) override
+            {
+                auto const constant = _selection.constantOf(_selection.operandsOf(_index)[position]);
+                Require(constant.has_value()); // the row's pattern matched it
+                return static_cast<int64_t>(*constant);
+            }
+
+            [[nodiscard]] machine::Convention hostConvention() override
+            {
+                return _selection._conventions.host.convention;
+            }
 
             void addPollCallSite() override
             {
@@ -3971,10 +3960,6 @@ namespace
                                  _resultTypes);
                 recordDiscardedSite();
                 return;
-            case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
-            case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;
-            case EmitterKind::FillMemory: fillMemory(operands, Pseudo::FillMemory); return;
-            case EmitterKind::SharedFillMemory: fillMemory(operands, Pseudo::SharedFillMemory); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const value: ownOperandsOf(index))
