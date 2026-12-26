@@ -65,10 +65,12 @@ enum class MeaningOp : uint8_t
     /// a solver sees an uninterpreted function and evaluate() refuses it; evaluateWithKernels() (tests only)
     /// calls the kernel.
     Apply,
-    /// The callee `literal & 0xff` names (a compiler::RuntimeStub) called on lhs, rhs and third, as many as
-    /// `literal >> 8` (1 to 3), uninterpreted (#541's E19): the result of an operation whose effect is a call or
-    /// a runtime transition, whose contract (intermediate::OperationContract) states what else it does. Neither
-    /// evaluate() nor evaluateWithKernels() interprets it; a solver sees an uninterpreted function of the callee.
+    /// The callee `literal & 0xff` names (a compiler::RuntimeStub) called on as many operands as
+    /// `(literal >> 8) & 0xff` (1 to MaxCallOperands): lhs, rhs and third, then the nodes the literal's bits
+    /// 16 up hold, CallOperandBits each (callOperandsOf()); uninterpreted (#541's E19): the result of an
+    /// operation whose effect is a call or a runtime transition, whose contract
+    /// (intermediate::OperationContract) states what else it does. Neither evaluate() nor
+    /// evaluateWithKernels() interprets it; a solver sees an uninterpreted function of the callee.
     Call,
 };
 
@@ -118,7 +120,59 @@ using KernelEvaluator = BitVector (*)(numerics::NumericKernel, std::span<BitVect
 /// How many operands a MeaningOp::Call node of literal @p literal reads.
 [[nodiscard]] constexpr std::size_t callOperandCountOf(uint64_t literal) noexcept
 {
-    return static_cast<std::size_t>(literal >> 8U);
+    return static_cast<std::size_t>((literal >> 8U) & 0xFFU);
+}
+
+/// The width of each operand node a MeaningOp::Call's literal holds past its third: 4 of them fill its bits
+/// 16 to 63, so that a call's operand nodes past its third lie below 2^12.
+inline constexpr auto CallOperandBits = 12U;
+
+/// The most operands a MeaningOp::Call reads: lhs, rhs, third, and 4 in its literal.
+inline constexpr auto MaxCallOperands = std::size_t { 3 + ((64U - 16U) / CallOperandBits) };
+
+/// The operand nodes of the MeaningOp::Call node @p node, in order; those past its operand count are 0.
+/// @param node A Call node.
+/// @return Its operands' nodes.
+[[nodiscard]] constexpr std::array<uint16_t, MaxCallOperands> callOperandsOf(MeaningNode const& node) noexcept
+{
+    auto operands = std::array<uint16_t, MaxCallOperands> { node.lhs, node.rhs, node.third };
+    for (auto const position: std::views::iota(std::size_t { 3 }, MaxCallOperands))
+        operands[position] = static_cast<uint16_t>(
+            (node.literal >> (16U + ((position - 3U) * CallOperandBits))) & ((1U << CallOperandBits) - 1U));
+    return operands;
+}
+
+/// How many operand nodes @p node reads: none of a Variable or a Constant, its kernel's of an Apply, its
+/// count of a Call, else one, two or three by its operation.
+/// @param node The node.
+/// @return The count, at most MaxCallOperands.
+[[nodiscard]] constexpr std::size_t operandCountOf(MeaningNode const& node) noexcept
+{
+    switch (node.op)
+    {
+        case MeaningOp::Variable:
+        case MeaningOp::Constant: return 0;
+        case MeaningOp::Not:
+        case MeaningOp::Extract:
+        case MeaningOp::ZeroExtend:
+        case MeaningOp::SignExtend:
+        case MeaningOp::Load: return 1;
+        case MeaningOp::IfThenElse: return 3;
+        case MeaningOp::Apply:
+            return numerics::numericKernelRow(static_cast<numerics::NumericKernel>(node.literal)).operands;
+        case MeaningOp::Call: return callOperandCountOf(node.literal);
+        default: return 2;
+    }
+}
+
+/// The operand nodes @p node reads, in order: the first operandCountOf() of them.
+/// @param node The node.
+/// @return Its operands' nodes; those past its count are 0 or unused.
+[[nodiscard]] constexpr std::array<uint16_t, MaxCallOperands> operandsOf(MeaningNode const& node) noexcept
+{
+    if (node.op == MeaningOp::Call)
+        return callOperandsOf(node);
+    return { node.lhs, node.rhs, node.third };
 }
 
 /// A meaning built at build time: its nodes, children before parents, and the node it computes.
@@ -454,12 +508,15 @@ namespace meaning
     /// @param callee The callee: a compiler::RuntimeStub, as its underlying value.
     /// @param width The result's width.
     /// @param first Its first operand.
-    /// @param rest Its other operands, at most two.
+    /// @param rest Its other operands, at most MaxCallOperands - 1.
     /// @return Its term.
     template <std::size_t N, std::same_as<MeaningTerm<N>>... Rest>
-    [[nodiscard]] constexpr MeaningTerm<N> call(uint8_t callee, uint8_t width, MeaningTerm<N> first, Rest... rest)
+    [[nodiscard]] constexpr MeaningTerm<N> call(uint8_t callee,
+                                                uint8_t width,
+                                                MeaningTerm<N> first,
+                                                Rest... rest)
     {
-        static_assert(sizeof...(Rest) <= 2, "a call takes 1 to 3 operands");
+        static_assert(sizeof...(Rest) < MaxCallOperands, "a call takes 1 to MaxCallOperands operands");
         auto const operands = std::array<MeaningTerm<N>, 1 + sizeof...(Rest)> { first, rest... };
         for (auto const& operand: operands)
             Require(operand.builder == first.builder);
@@ -471,6 +528,12 @@ namespace meaning
             node.rhs = operands[1].index;
         if (operands.size() > 2)
             node.third = operands[2].index;
+        for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()) | std::views::drop(3))
+        {
+            Require(operands[position].index < (1U << CallOperandBits));
+            node.literal |=
+                uint64_t { operands[position].index } << (16U + ((position - 3U) * CallOperandBits));
+        }
         return first.builder->append(node);
     }
 
@@ -882,8 +945,8 @@ namespace detail
                     return truncated(value.low, value.high, width);
                 }
                 case MeaningOp::Call:
-                    // Uninterpreted: no evaluator calls a callee, so that a meaning calling one is no constant
-                    // expression (and fails this precondition at run time).
+                    // Uninterpreted: no evaluator calls a callee, so that a meaning calling one is no
+                    // constant expression (and fails this precondition at run time).
                     Require(false);
                     return {};
             }
@@ -957,7 +1020,8 @@ struct MemoryEffect
     [[nodiscard]] constexpr bool operator==(MemoryEffect const&) const noexcept = default;
 };
 
-/// The most writes one meaning makes: a store of any width, one conditional write per width, is five.
+/// The most writes one meaning makes: store_global's, its conditional writes by the type it stores, are
+/// seven.
 inline constexpr auto MaxMemoryEffects = std::size_t { 8 };
 
 /// The order a memory access gives (#528's E7): a label of what the instruction or operation promises other

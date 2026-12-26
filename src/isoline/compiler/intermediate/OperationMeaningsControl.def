@@ -10,13 +10,16 @@
 // The stub-call rows (#540, #541's E19): each operation's result, or where it has none its meaning's root, the
 // uninterpreted call of its stub (MeaningOp::Call) over the arguments the stub is passed besides its operands,
 // which cross the host scratch (P20b D18) and which the call reads there; what else it does is its contract's.
+// A variadic operation's values cross that scratch too, and no fixed variable names them: its contract says
+// CallOperands::Omitted, so that no verifier takes its call for all that decides it. An operation of a fixed operand
+// list states every operand in its call (CallOperands::Stated, which statesItsContract() checks).
 
 // allocate_struct(fields...) [type_index]: the new struct's Ref word, the AllocateObject stub's, of its type
 // (struct.new, or struct.new_default where it takes no operands). It polls at PollSite::Allocation, charging its
 // steps, may trap (an Abrupt left pending), writes the heap and may collect.
 ISOLINE_CONTRACT_OPERATION_MEANING(AllocateStruct,
     contractOf(RuntimeStub::AllocateObject, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
-                                              ContractEffect::Traps, ContractEffect::Collects }),
+                                              ContractEffect::Traps, ContractEffect::Collects }, CallOperands::Omitted),
     4, ([](auto& build) {
     return operationTerms(
         callOf(RuntimeStub::AllocateObject, 64, build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
@@ -27,7 +30,7 @@ ISOLINE_CONTRACT_OPERATION_MEANING(AllocateStruct,
 // count), as allocate_struct's.
 ISOLINE_CONTRACT_OPERATION_MEANING(AllocateArray,
     contractOf(RuntimeStub::AllocateObject, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
-                                              ContractEffect::Traps, ContractEffect::Collects }),
+                                              ContractEffect::Traps, ContractEffect::Collects }, CallOperands::Omitted),
     8, ([](auto& build) {
     return operationTerms(callOf(RuntimeStub::AllocateObject, 64,
                                  build.variable(operationVariableOf(ImmediateField::ArraySource), 64),
@@ -40,7 +43,7 @@ ISOLINE_CONTRACT_OPERATION_MEANING(AllocateArray,
 // polls at PollSite::BulkGranule, may trap and writes the heap, but never collects.
 ISOLINE_CONTRACT_OPERATION_MEANING(BulkArray,
     contractOf(RuntimeStub::BulkArray, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
-                                         ContractEffect::Traps }),
+                                         ContractEffect::Traps }, CallOperands::Omitted),
     8, ([](auto& build) {
     return transitionTerms(callOf(RuntimeStub::BulkArray, 64,
                                   build.variable(operationVariableOf(ImmediateField::BulkArray), 64),
@@ -50,17 +53,21 @@ ISOLINE_CONTRACT_OPERATION_MEANING(BulkArray,
 
 // copy_array_inline(base, destination, destination_offset, source, source_offset, count) [type_index]: 1 where it
 // copied, else 0, through the CopyElements stub between its checks (Operations.def), which no term states yet: the
-// call of CopyElements over the arrays and the destination's offset, the operands its variables reach. Where it
-// copies, it charges the granule's step and writes the destination's elements; each array's check against the
-// heap's bound traps (HeapCorrupted); it never collects.
+// call of CopyElements over every operand and the type index, which gives the elements' size: what decides the
+// addresses and the bytes it passes the stub. Where it copies, it charges the granule's step and writes the
+// destination's elements; each array's check against the heap's bound traps (HeapCorrupted); it never collects.
 ISOLINE_CONTRACT_OPERATION_MEANING(CopyArrayInline,
     contractOf(RuntimeStub::CopyElements, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
-                                            ContractEffect::Traps }),
-    4, ([](auto& build) {
+                                            ContractEffect::Traps }, CallOperands::Stated),
+    8, ([](auto& build) {
     return operationTerms(callOf(RuntimeStub::CopyElements, 32,
+                                 build.variable(operationVariableOf(0), 64),
                                  build.variable(operationVariableOf(1), 64),
                                  build.variable(operationVariableOf(2), 32),
-                                 build.variable(operationVariableOf(3), 64)));
+                                 build.variable(operationVariableOf(3), 64),
+                                 build.variable(operationVariableOf(4), 32),
+                                 build.variable(operationVariableOf(5), 32),
+                                 build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
 }))
 
 // Control flow and traps (#541's L1). A terminator's meaning is which of its successors it takes, where it

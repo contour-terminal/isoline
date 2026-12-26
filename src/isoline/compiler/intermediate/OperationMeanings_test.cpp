@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -18,6 +19,7 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/SmtLib.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/numerics/Integer.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
@@ -1010,6 +1012,44 @@ TEST_CASE("OperationMeanings.resultVariableIsNoOtherVariable")
     CHECK(operationResultVariable() < std::tuple_size_v<Variables>);
 }
 
+TEST_CASE("OperationMeanings.copyArrayInlineCallsOverEveryOperand")
+{
+    // Two lowerings of array.copy's inline path that differ only in their count (or their source offset,
+    // their base, their element type) pass the stub other bytes: the meaning's call reads each, so the two
+    // are other terms, never one.
+    using isoline::compiler::machine::testing::smtLibOf;
+    auto const meaning = meaningOf(Operation::CopyArrayInline);
+    REQUIRE(meaning.has_value());
+    REQUIRE(meaning->call.has_value());
+    auto const call = smtLibOf(meaning->nodes, *meaning->call);
+    auto const variable = [](uint16_t index) {
+        return std::format(" v{}", index);
+    };
+    for (auto const operand: std::views::iota(0U, 6U))
+    {
+        INFO(operand);
+        CHECK(call.contains(variable(operationVariableOf(operand))));
+    }
+    CHECK(call.contains(variable(operationVariableOf(ImmediateField::TypeIndex))));
+    REQUIRE(meaning->contract.has_value());
+    CHECK(meaning->contract->operands == isoline::compiler::intermediate::CallOperands::Stated);
+}
+
+TEST_CASE("OperationMeanings.variadicStubCallsSayTheyOmitOperands")
+{
+    // A variadic operation's values cross the host scratch and no fixed variable names them: its contract
+    // says so, and only such an operation's may.
+    using isoline::compiler::intermediate::CallOperands;
+    for (auto const operation: { Operation::AllocateStruct, Operation::AllocateArray, Operation::BulkArray })
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        auto const meaning = meaningOf(operation);
+        REQUIRE(meaning.has_value());
+        REQUIRE(meaning->contract.has_value());
+        CHECK(meaning->contract->operands == CallOperands::Omitted);
+    }
+}
+
 TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
 {
     // Every operation whose effect is a call and that has a meaning states it by its contract (#541's E19):
@@ -1036,7 +1076,17 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
         CHECK_FALSE(row.trapsWhen.has_value());
         CHECK(row.effects.empty());
         REQUIRE(row.call.has_value());
-        CHECK(row.call == row.result.value_or(*row.call));
+        if (row.result.has_value())
+            CHECK(*row.call == *row.result);
+        else
+            // Its meaning's root: no node reads it.
+            CHECK_FALSE(
+                std::ranges::any_of(row.nodes, [&](isoline::compiler::machine::MeaningNode const& node) {
+                    auto const children = isoline::compiler::machine::operandsOf(node);
+                    return std::ranges::contains(
+                        std::span(children).first(isoline::compiler::machine::operandCountOf(node)),
+                        *row.call);
+                }));
         auto const& call = row.nodes[*row.call];
         CHECK(call.op == MeaningOp::Call);
         CHECK(isoline::compiler::machine::calleeOf(call.literal) == std::to_underlying(row.contract->callee));

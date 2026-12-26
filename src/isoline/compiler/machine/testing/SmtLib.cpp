@@ -51,27 +51,6 @@ namespace
         return text;
     }
 
-    /// @return How many of its operand nodes @p node reads.
-    std::size_t operandCountOf(MeaningNode const& node)
-    {
-        switch (node.op)
-        {
-            case MeaningOp::Variable:
-            case MeaningOp::Constant: return 0;
-            case MeaningOp::Not:
-            case MeaningOp::Extract:
-            case MeaningOp::ZeroExtend:
-            case MeaningOp::SignExtend:
-            case MeaningOp::Load: return 1;
-            case MeaningOp::IfThenElse: return 3;
-            case MeaningOp::Apply:
-                return numerics::numericKernelRow(static_cast<numerics::NumericKernel>(node.literal))
-                    .operands;
-            case MeaningOp::Call: return callOperandCountOf(node.literal);
-            default: return 2;
-        }
-    }
-
     /// The printer's recursion over the nodes of one meaning.
     struct Printer
     {
@@ -135,7 +114,7 @@ namespace
         [[nodiscard]] std::string callSymbol(MeaningNode const& node) const
         {
             auto text = std::format("isoline.call{}", calleeOf(node.literal));
-            auto const operands = std::array { node.lhs, node.rhs, node.third };
+            auto const operands = callOperandsOf(node);
             for (auto const operand: std::span(operands).first(callOperandCountOf(node.literal)))
                 text += std::format(".{}", nodes[operand].width);
             return text + std::format(".{}", node.width);
@@ -145,7 +124,7 @@ namespace
         [[nodiscard]] std::string call(MeaningNode const& node) const
         {
             auto text = "(" + callSymbol(node);
-            auto const operands = std::array { node.lhs, node.rhs, node.third };
+            auto const operands = callOperandsOf(node);
             for (auto const operand: std::span(operands).first(callOperandCountOf(node.literal)))
                 text += " " + term(operand);
             return text + ")";
@@ -233,7 +212,7 @@ std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t ro
         if (node.op == MeaningOp::Call)
             called.push_back(index);
         auto const operands = operandCountOf(node);
-        auto const children = std::array { node.lhs, node.rhs, node.third };
+        auto const children = operandsOf(node);
         for (auto const child: std::span(children).first(operands))
             if (child < index)
                 reached[child] = 1;
@@ -258,9 +237,9 @@ std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t ro
         if (std::ranges::contains(declared, symbol))
             continue;
         text += std::format("(declare-fun {} (", symbol);
-        auto const operands = std::array { node.lhs, node.rhs, node.third };
-        for (auto const [position, operand]:
-             std::views::zip(std::views::iota(0U), std::span(operands).first(callOperandCountOf(node.literal))))
+        auto const operands = callOperandsOf(node);
+        for (auto const [position, operand]: std::views::zip(
+                 std::views::iota(0U), std::span(operands).first(callOperandCountOf(node.literal))))
             text += std::format("{}(_ BitVec {})", position == 0 ? "" : " ", nodes[operand].width);
         text += std::format(") (_ BitVec {}))\n", node.width);
         declared.push_back(std::move(symbol));

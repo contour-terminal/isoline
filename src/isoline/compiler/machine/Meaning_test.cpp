@@ -160,6 +160,20 @@ constexpr auto Called = [] {
     return builder.finish(meaning::call(7, 64, builder.variable(0, 64), builder.variable(1, 32)));
 }();
 
+/// call(9, v0 … v6) of seven operands of widths 8 to 14, 32 bits wide: every operand a call may read.
+constexpr auto CalledWithSeven = [] {
+    auto builder = MeaningBuilder<8> {};
+    return builder.finish(meaning::call(9,
+                                        32,
+                                        builder.variable(0, 8),
+                                        builder.variable(1, 9),
+                                        builder.variable(2, 10),
+                                        builder.variable(3, 11),
+                                        builder.variable(4, 12),
+                                        builder.variable(5, 13),
+                                        builder.variable(6, 14)));
+}();
+
 /// evaluate() of a Call, which it refuses.
 constexpr auto EvaluatedCall = [] {
     auto const variables = std::array { bits(0, 64), bits(0, 32) };
@@ -747,8 +761,8 @@ TEST_CASE("Meaning.memoryOrdersAreOrderedByStrength")
 
 TEST_CASE("Meaning.callIsUninterpreted")
 {
-    // A call (#541's E19) names its callee and how many operands it reads; neither evaluator interprets it, and
-    // the SMT-LIB printer states it as an uninterpreted function of its callee and widths, declared once.
+    // A call (#541's E19) names its callee and how many operands it reads; neither evaluator interprets it,
+    // and the SMT-LIB printer states it as an uninterpreted function of its callee and widths, declared once.
     using isoline::compiler::machine::evaluateInterprets;
     using isoline::compiler::machine::MeaningOp;
     STATIC_CHECK_FALSE(evaluateInterprets(MeaningOp::Call));
@@ -761,4 +775,23 @@ TEST_CASE("Meaning.callIsUninterpreted")
     CHECK(smtLibOf(Called.nodes, Called.root) == "(isoline.call7.64.32.64 v0 v1)");
     CHECK(smtLibDeclarationsOf(Called.nodes, Called.root)
           == "(declare-fun isoline.call7.64.32.64 ((_ BitVec 64) (_ BitVec 32)) (_ BitVec 64))\n");
+}
+
+TEST_CASE("Meaning.callReadsUpToSevenOperands")
+{
+    // A stub call's meaning names every operand that decides it (copy_array_inline's six and its type index):
+    // past its third, its literal holds them, and the printer states each.
+    using isoline::compiler::machine::callOperandCountOf;
+    using isoline::compiler::machine::callOperandsOf;
+    using isoline::compiler::machine::MaxCallOperands;
+    STATIC_CHECK(MaxCallOperands == 7);
+    constexpr auto const& Node = CalledWithSeven.nodes[CalledWithSeven.root];
+    STATIC_CHECK(isoline::compiler::machine::calleeOf(Node.literal) == 9);
+    STATIC_CHECK(callOperandCountOf(Node.literal) == 7);
+    STATIC_CHECK(callOperandsOf(Node) == std::array<uint16_t, 7> { 0, 1, 2, 3, 4, 5, 6 });
+    CHECK(smtLibOf(CalledWithSeven.nodes, CalledWithSeven.root)
+          == "(isoline.call9.8.9.10.11.12.13.14.32 v0 v1 v2 v3 v4 v5 v6)");
+    CHECK(smtLibDeclarationsOf(CalledWithSeven.nodes, CalledWithSeven.root)
+          == "(declare-fun isoline.call9.8.9.10.11.12.13.14.32 ((_ BitVec 8) (_ BitVec 9) (_ BitVec 10) "
+             "(_ BitVec 11) (_ BitVec 12) (_ BitVec 13) (_ BitVec 14)) (_ BitVec 32))\n");
 }

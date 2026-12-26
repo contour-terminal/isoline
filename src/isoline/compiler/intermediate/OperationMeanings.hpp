@@ -107,12 +107,23 @@ class ContractEffects
     uint8_t _bits = 0;
 };
 
+/// Whether a contract meaning's call names every operand that decides it (statesItsContract() checks which).
+enum class CallOperands : uint8_t
+{
+    /// Some are left out: a variadic operation's values, which cross the host scratch (P20b D18) and which no
+    /// fixed variable names. A verifier must not take such a call for all that decides it.
+    Omitted,
+    /// Every operand of its operation, whose operand list is fixed, beside the immediates that decide it.
+    Stated,
+};
+
 /// The contract of an operation whose effect is a call or a runtime transition (#541's E19): the callee its
 /// meaning's result applies (MeaningOp::Call), and what else it does, which no term of its meaning states.
 struct OperationContract
 {
-    RuntimeStub callee = RuntimeStub::PollSlow; ///< The runtime stub it calls.
-    ContractEffects effects {};                 ///< What it does beside its result.
+    RuntimeStub callee = RuntimeStub::PollSlow;    ///< The runtime stub it calls.
+    ContractEffects effects {};                    ///< What it does beside its result.
+    CallOperands operands = CallOperands::Omitted; ///< Whether its call names every operand that decides it.
 
     /// Whether both state the same.
     [[nodiscard]] constexpr bool operator==(OperationContract const&) const noexcept = default;
@@ -125,11 +136,21 @@ struct OperationContract
     return OperationContract { .callee = callee, .effects = ContractEffects { effects } };
 }
 
+/// The contract of an operation that calls @p callee with @p effects, its call naming @p operands.
+[[nodiscard]] constexpr OperationContract contractOf(RuntimeStub callee,
+                                                     std::initializer_list<ContractEffect> effects,
+                                                     CallOperands operands) noexcept
+{
+    return OperationContract { .callee = callee,
+                               .effects = ContractEffects { effects },
+                               .operands = operands };
+}
+
 /// The callee @p callee called on @p first and @p rest, @p width bits wide: a contract meaning's result.
 /// @param callee The stub its contract names.
 /// @param width The result's width.
 /// @param first Its first operand.
-/// @param rest Its other operands, at most two.
+/// @param rest Its other operands, at most machine::MaxCallOperands - 1.
 /// @return Its term.
 template <std::size_t N, std::same_as<machine::MeaningTerm<N>>... Rest>
 [[nodiscard]] constexpr machine::MeaningTerm<N> callOf(RuntimeStub callee,
@@ -179,8 +200,8 @@ struct OperationMeaning
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
-/// to 3.
-inline constexpr auto OperationOperandVariables = uint16_t { 4 };
+/// to 5, as many as the longest fixed operand list (copy_array_inline's).
+inline constexpr auto OperationOperandVariables = uint16_t { 6 };
 
 /// The variable of an operation's meaning that holds its operand @p operand.
 /// @param operand The operand's index, below OperationOperandVariables.
@@ -1138,14 +1159,44 @@ template <std::size_t N>
 /// @return Whether @p built states @p contract (#541's E19): its result, or where it has none its root (its
 ///         transition), a MeaningOp::Call of the contract's callee; no trap condition and no write of its
 ///         own, which the contract's effects state.
+///         Where the contract says CallOperands::Stated, @p operation's operand list is fixed and the call
+///         reads every operand of it; where it says Omitted, the list is variadic.
 template <typename Built>
-[[nodiscard]] constexpr bool statesItsContract(Built const& built, OperationContract const& contract) noexcept
+[[nodiscard]] constexpr bool statesItsContract(Built const& built,
+                                               OperationContract const& contract,
+                                               Operation operation) noexcept
 {
     if (built.trapsWhen || built.secondTrapsWhen || !built.effects.view().empty())
         return false;
-    auto const& node = built.meaning.nodes[built.result.value_or(built.meaning.root)];
-    return node.op == machine::MeaningOp::Call
-           && machine::calleeOf(node.literal) == std::to_underlying(contract.callee);
+    auto const call = built.result.value_or(built.meaning.root);
+    auto const& node = built.meaning.nodes[call];
+    if (node.op != machine::MeaningOp::Call
+        || machine::calleeOf(node.literal) != std::to_underlying(contract.callee))
+        return false;
+    auto const& signature = operandSignatureRow(operationRow(operation).operands);
+    if (contract.operands == CallOperands::Omitted)
+        return signature.tail == OperandTail::Variadic;
+    if (signature.tail != OperandTail::Fixed || signature.count > OperationOperandVariables)
+        return false;
+    // The variables the call reaches: children come before their parents, so one pass down marks them.
+    auto reached = std::array<bool, std::tuple_size_v<decltype(built.meaning.nodes)>> {};
+    auto readsOperand = std::array<bool, OperationOperandVariables> {};
+    reached[call] = true;
+    for (auto const index:
+         std::views::iota(std::size_t { 0 }, std::size_t { call } + 1U) | std::views::reverse)
+    {
+        if (!reached[index])
+            continue;
+        auto const& each = built.meaning.nodes[index];
+        if (each.op == machine::MeaningOp::Variable && each.literal < OperationOperandVariables)
+            readsOperand[each.literal] = true;
+        auto const children = machine::operandsOf(each);
+        for (auto const child: std::span(children).first(machine::operandCountOf(each)))
+            if (child < index)
+                reached[child] = true;
+    }
+    return std::ranges::all_of(std::views::iota(0U, unsigned { signature.count }),
+                               [&](unsigned operand) { return readsOperand[operand]; });
 }
 
 namespace detail
@@ -1171,13 +1222,13 @@ namespace detail
     static_assert(Name##Relaxed##Choice##Meaning.accepts.has_value()              \
                       == (machine::NanRule::Rule == machine::NanRule::AnyNan),    \
                   #Name ": a NanRule::AnyNan row states its predicate (anyNanTerms()), no other row one");
-#define ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)                                   \
-    ISOLINE_OPERATION_MEANING(Name, Nodes, Build)                                                          \
-    inline constexpr auto Name##StatedContract = (Contract);                                               \
-    static_assert(statesItsContract(Name##Meaning, Name##StatedContract),                                  \
-                  #Name                                                                                    \
-                  ": a contract meaning's result is a call of its callee, and it states no trap or write " \
-                  "of its own");
+#define ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)                                 \
+    ISOLINE_OPERATION_MEANING(Name, Nodes, Build)                                                        \
+    inline constexpr auto Name##StatedContract = (Contract);                                             \
+    static_assert(statesItsContract(Name##Meaning, Name##StatedContract, Operation::Name),               \
+                  #Name                                                                                  \
+                  ": a contract meaning's result is a call of its callee over every operand it states, " \
+                  "and it states no trap or write of its own");
 #include <isoline/compiler/intermediate/OperationMeanings.def>
 #undef ISOLINE_CONTRACT_OPERATION_MEANING
 #undef ISOLINE_RELAXED_FLOAT_OPERATION_MEANING
