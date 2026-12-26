@@ -1241,32 +1241,21 @@ namespace
     /// A row's compiled steps (compiledSteps()).
     using CompiledStepRow = void (*)(StepRun&, machine::Facts);
 
-    /// The compiled steps of @p Row, of @p Steps, where it is one of CompiledStepRowIds; none otherwise.
-    template <StepRowId Row, auto const& Steps>
-    [[nodiscard]] consteval CompiledStepRow compiledRowOf() noexcept
-    {
-        if constexpr (isCompiledStepRow(Row))
-            return &compiledSteps<Steps>;
-        else
-            return nullptr;
-    }
-
-    /// Every row's compiled steps, at the index of its StepRowId; none for a row the interpreter runs.
+    /// Every row's compiled steps, at the index of its StepRowId.
     constexpr auto CompiledStepRows = std::to_array<CompiledStepRow>({
-#define ISOLINE_X86_64_STEP_ROW(Name, ...) compiledRowOf<StepRowId::Name, rowSteps::Name##Steps>(),
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) &compiledSteps<rowSteps::Name##Steps>,
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
     });
+
+    static_assert(CompiledStepRows.size() == StepRowTable.size(), "every row has its compiled steps");
 } // namespace
 
 StepBindings emitStepRow(Writer const& writer, StepRowId row, StepInputs const& inputs)
 {
-    auto const compiled = CompiledStepRows[std::to_underlying(row)];
-    if (compiled == nullptr)
-        return emitSteps(writer, stepsOf(row), inputs);
     auto bindings = StepBindings {};
     auto run = StepRun { writer, inputs, bindings };
-    compiled(run, inputs.facts);
+    CompiledStepRows[std::to_underlying(row)](run, inputs.facts);
     return bindings;
 }
 

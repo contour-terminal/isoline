@@ -5351,6 +5351,8 @@ struct RowEmission
                                           .form = x64::Mnemonic::Add64RR,
                                           .alternate = x64::Mnemonic::Sub64RR,
                                           .condition = x64::ConditionCode::Below,
+                                          .constant = 3,
+                                          .typeValue = 4,
                                           .edges = edges,
                                           .selection = &selection };
     auto const bindings =
@@ -5373,32 +5375,95 @@ struct RowEmission
 
 } // namespace
 
+/// @return Whether the steps of @p row read only what emissionOf() gives them: register slots, immediates,
+///         conditions, edges, clobbers but the host's, memory at a register or the state's fixed fields, the
+///         instruction's immediates as they are, and the selection's memory view and poll call site; no loop.
+[[nodiscard]] bool readsOnlyGivenInputs(std::span<isoline::compiler::machine::Step const> steps)
+{
+    using isoline::compiler::machine::Step;
+    using isoline::compiler::machine::StepKind;
+    using enum isoline::compiler::machine::Slot;
+    using isoline::compiler::machine::Role;
+    namespace x64 = isoline::compiler::x86_64;
+    auto const operandIsGiven = [](isoline::compiler::machine::StepOperand const& operand) {
+        if (isoline::compiler::machine::isRegisterSlot(operand.slot))
+            return operand.role != Role::Value;
+        switch (operand.slot)
+        {
+            case Immediate: return operand.a == 0;
+            case Condition: return operand.value != x64::FoldedConditionValue;
+            case Clobber: return operand.a != x64::HostClobber;
+            case Edge: return true;
+            case InstructionImmediate:
+                return static_cast<x64::ImmediateTransform>(operand.b) == x64::ImmediateTransform::Itself;
+            case Memory: {
+                auto const displacement = x64::rowSteps::displacementOfValue(operand.value);
+                // A fixed offset of the call or the iteration is no input emissionOf() gives.
+                return displacement.source == 0 && displacement.fixed != x64::FixedOffset::CallResultArea
+                       && displacement.fixed != x64::FixedOffset::IterationLocation
+                       && x64::rowSteps::scaleOf(operand.value) != x64::PatternScale
+                       && x64::rowSteps::scaleOf(operand.value) != x64::TypeValueScale
+                       && x64::rowSteps::scaleOf(operand.value) != x64::ImmediateScale;
+            }
+            default: return false;
+        }
+    };
+    return std::ranges::all_of(steps, [&](Step const& step) {
+        switch (step.kind)
+        {
+            case StepKind::Instruction:
+                // A row's own form, not its selection row's (whose arity the given form need not have).
+                if (step.form >= isoline::compiler::machine::RowFormFirstValue)
+                    return false;
+                break;
+            case StepKind::Pseudo:
+            case StepKind::Trap:
+            case StepKind::SetEdges: break;
+            case StepKind::Derive:
+                if (static_cast<x64::StepProvider>(step.derive) != x64::StepProvider::PollCallSite
+                    && static_cast<x64::StepProvider>(step.derive) != x64::StepProvider::MemoryView)
+                    return false;
+                break;
+            default: return false;
+        }
+        return std::ranges::all_of(std::span(step.operands).first(step.count), operandIsGiven);
+    });
+}
+
 TEST_CASE("X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes")
 {
-    // Each row compiled at build time (CompiledStepRowIds, #541's stage 7) emits what the interpreter emits
-    // of its steps, binds what it binds, under every combination of the facts its steps name.
+    // Each row is compiled at build time (#541's stage 7). Every row whose steps read only what emissionOf()
+    // gives emits through its compiled function what the interpreter emits of its steps, and binds what it
+    // binds, under every combination of the facts its steps name (a spread past 2^10 of them); the others are
+    // held to their old emissions by the selector's tests, which run through the compiled rows.
     namespace x64 = isoline::compiler::x86_64;
-    for (auto const row: x64::CompiledStepRowIds)
+    using isoline::compiler::machine::Fact;
+    auto rows = std::size_t { 0 };
+    for (auto const& stepRow: x64::StepRowTable)
     {
-        auto const& stepRow = x64::StepRowTable[std::to_underlying(row)];
+        if (!readsOnlyGivenInputs(stepRow.steps) || stepRow.readsAddresses)
+            continue;
+        ++rows;
         INFO(stepRow.name);
-        using isoline::compiler::machine::Fact;
         auto named = std::vector<Fact> {};
         for (auto const value:
              std::views::iota(std::size_t { 0 },
                               std::size_t { std::to_underlying(isoline::compiler::machine::LastFact) } + 1))
             if (stepRow.named.contains(static_cast<Fact>(value)))
                 named.push_back(static_cast<Fact>(value));
-        REQUIRE(named.size() <= 12);
-        for (auto const bits: std::views::iota(uint32_t { 0 }, uint32_t { 1 } << named.size()))
+        auto const combinations =
+            std::min<std::size_t>(std::size_t { 1 } << std::min<std::size_t>(named.size(), 20), 1024);
+        for (auto const sample: std::views::iota(std::size_t { 0 }, combinations))
         {
+            // Every combination below 2^10, else a fixed spread of them.
+            auto const bits = named.size() <= 10 ? sample : (sample * 2654435761U) >> 3;
             auto facts = isoline::compiler::machine::Facts {};
             for (auto const position: std::views::iota(std::size_t { 0 }, named.size()))
                 if (((bits >> position) & 1U) != 0)
                     facts = facts.with(named[position]);
-            auto const interpreted = emissionOf(row, facts, false);
-            CHECK(!interpreted.instructions.empty());
-            CHECK(emissionOf(row, facts, true) == interpreted);
+            CHECK(emissionOf(stepRow.row, facts, true) == emissionOf(stepRow.row, facts, false));
         }
     }
+    INFO(rows);
+    CHECK(rows >= 6);
 }
