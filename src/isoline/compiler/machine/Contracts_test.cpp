@@ -18,6 +18,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/arm64/ExpansionRows.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
@@ -113,6 +114,7 @@ struct TargetPieces
     std::size_t pseudoCount = 0; ///< How many pseudo-instructions it has.
     std::optional<std::size_t> (*pseudoOf)(uint16_t opcode) = nullptr; ///< An opcode's pseudo, by index.
     std::size_t entry = 0;                                             ///< Its Entry pseudo's index.
+    std::array<std::size_t, 2> tailCalls {};                           ///< Its tail call pseudos' indices.
 };
 
 /// Records into @p observed what @p target records encoding each function of @p wat under @p config.
@@ -205,6 +207,12 @@ void observe(Observations& observed,
             mark(pad.instruction, ContractRecord::ExceptionSite);
         for (auto const& safepoint: function.safepoints())
             mark(safepoint.instruction, ContractRecord::Safepoint);
+        // A tail call's branch lies in a range that says the frame is gone, the only one without a record.
+        if (std::ranges::contains(buffer.frames(), 0U, &isoline::compiler::FrameDescription::recordCount))
+            for (auto const instruction: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (auto const pseudo = pseudoAt(instruction);
+                    pseudo && std::ranges::contains(pieces.tailCalls, *pseudo))
+                    mark(instruction, ContractRecord::UnwindStep);
         // The prologue, Entry's expansion, describes the frame; the encoding rows make no unwind record.
         if (!buffer.unwindRecords().empty())
             observed.made[pieces.entry][std::to_underlying(ContractRecord::UnwindStep)] = true;
@@ -295,7 +303,9 @@ TEST_CASE("Contracts.recordsMatchTheEmitter")
         checkRecords(*target,
                      TargetPieces { .pseudoCount = x64::PseudoCount,
                                     .pseudoOf = &x64PseudoOf,
-                                    .entry = std::to_underlying(x64::Pseudo::Entry) },
+                                    .entry = std::to_underlying(x64::Pseudo::Entry),
+                                    .tailCalls = { std::to_underlying(x64::Pseudo::TailCallDirect),
+                                                   std::to_underlying(x64::Pseudo::TailCallDispatched) } },
                      x64::PseudoContractTable,
                      x64Names,
                      config);
@@ -309,7 +319,9 @@ TEST_CASE("Contracts.recordsMatchTheEmitter")
         checkRecords(*target,
                      TargetPieces { .pseudoCount = arm64::PseudoCount,
                                     .pseudoOf = &arm64PseudoOf,
-                                    .entry = std::to_underlying(arm64::Pseudo::Entry) },
+                                    .entry = std::to_underlying(arm64::Pseudo::Entry),
+                                    .tailCalls = { std::to_underlying(arm64::Pseudo::TailCallDirect),
+                                                   std::to_underlying(arm64::Pseudo::TailCallDispatched) } },
                      arm64::PseudoContractTable,
                      arm64Names,
                      config);

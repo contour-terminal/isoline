@@ -33,7 +33,7 @@
 // x29 (none without a body, sp being x29 already), the saves, ldp x29, x30, [sp], #N, then the stack
 // arguments the caller passed popped (StackArgumentCleanup::Callee: add sp after the autiasp, so that it
 // authenticates at the sp the entry signed against), ret. A caller subtracts them again after its call. A
-// tail call (P5b Decision D7, FunctionLowering::tailCall()) restores the saves and the frame record the same
+// tail call (P5b Decision D7, its rows of ExpansionRows.def) restores the saves and the frame record the same
 // way, moves its stack arguments into its caller's incoming area from the top down, and branches with sp
 // where its callee's caller expects it: b to a function of the module, br x16 to a row's code, moved into x16
 // right before it (verifyTailBranches()); the code from the restored frame to the branch is a frame
@@ -396,6 +396,9 @@ class FunctionLowering final: public IPseudoExpander
     class VectorConstantTrait;
     class CallTrait;
     class HostCallTrait;
+    class TailCallTrait;
+    class UntailedRowTrait;
+    class HostTailTrait;
 
     /// What a poll's slow path keeps around PollSlow (#541's L2), the same for every poll of the function:
     /// the General registers by pairs, the Float ones by pairs, or one q each in a function of vectors, each
@@ -469,53 +472,29 @@ class FunctionLowering final: public IPseudoExpander
     /// Whether the function records exception sites, so that its stub calls that may unwind record the exit
     /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
     [[nodiscard]] bool recordsExits() const noexcept { return !_function->safepoints().empty(); }
-    /// Calls stub @p stub, its arguments in x0–x2 already, as one that may unwind (P5b Decisions D15, D17):
-    /// the exit frame recorded first (x29 and the call's own return address), then the call, whose return
-    /// address is instruction @p site's site where given. A tail call's host path's (#541's L5); every other
-    /// call is steps.
-    void callUnwindingStub(IAssembler& assembler, RuntimeStub stub, std::optional<uint32_t> site);
     void resumeSequence(IAssembler& assembler);
-    /// Emits the epilogue (its OS ABI's frame row's): a return's, or a tail call's that returned here
-    /// instead.
+    /// Emits the epilogue (its OS ABI's frame row's): a return's.
     void leaveFrame(IAssembler& assembler);
-    /// Moves sp from the body's bottom back to x29, at the save area: mov sp, x29, nothing when the frame has
-    /// no body (sp is x29 already).
-    void releaseBody(IAssembler& assembler) const;
     /// Emits the prologue's out-of-line section @p path (OutOfLinePath::Kind::FrameSection).
     void emitFrameSection(IAssembler& assembler, OutOfLinePath const& path);
-    void dispatchedTailTarget(IAssembler& assembler, uint32_t instruction);
-    void untailedRowPath(IAssembler& assembler, OutOfLinePath const& path);
     void tailEntry(IAssembler& assembler);
     void tailEntryOf(IAssembler& assembler, machine::TailEntryKind kind, machine::CodeLabel entry);
     void moveTailEnteredCounts(IAssembler& assembler, machine::TailEntryKind kind, LocalLabel slow) const;
-    void releasePendingFrame(IAssembler& assembler,
-                             std::optional<uint64_t> cost,
-                             machine::TailEntryKind kind);
+    /// Gives back the frame a tail caller left to this function's tail entry of @p kind.
+    void releaseCallersFrame(IAssembler& assembler, machine::TailEntryKind kind);
     /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
     /// row, where its order placed it.
     void emitSection(IAssembler& assembler, OutOfLinePath const& path);
     /// Emits a dispatched call's host path @p path (OutOfLinePath::Kind::HostCall): HostCallBody's steps.
     void emitHostCall(IAssembler& assembler, OutOfLinePath const& path);
-    /// Emits a dispatched tail call's host path @p path (OutOfLinePath::Kind::HostTailCall, #541's L5).
-    void hostTailPath(IAssembler& assembler, OutOfLinePath const& path);
+    /// Emits a dispatched tail call's path @p path (#541's L5): HostTailBody's steps for a HostTailCall,
+    /// UntailedRowBody's for an UntailedRow.
+    void emitTailPath(IAssembler& assembler, OutOfLinePath const& path);
     /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
     /// V128s alone (runtime::IsTypedHostSignature).
     [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
                                                  std::span<intermediate::Type const> results);
-    /// A host-call path's typed leaf branch (docs/design/typed-host-functions.md): when the row's context is
-    /// a runtime::TypedHostRecord, bl to the module's adapter of the signature (emitHostAdapter()), then on
-    /// to
-    /// @p cellResults (results in cells), the path's end, the generic path @p generic or the pending exit, as
-    /// its status says; otherwise on to @p generic.
-    void typedLeafSite(IAssembler& assembler,
-                       std::span<intermediate::Type const> parameters,
-                       std::span<intermediate::Type const> results,
-                       LocalLabel cellResults,
-                       LocalLabel generic);
-    void tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo);
-    void moveTailArguments(IAssembler& assembler, uint64_t outgoing);
     void describeBuiltFrame(IAssembler& assembler);
-    void authenticateAwayFromEntry(IAssembler& assembler);
     void reloadContext(IAssembler& assembler);
     /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the
     /// function has safepoints (P5b Decision D16).

@@ -201,7 +201,7 @@ ISOLINE_ARM64_FRAME_SEQUENCE(BuiltFrame,
 
 // Every OS ABI's frame: the prologue (PrologueRecord, the CallTarget hardening, Prologue), what a tail entry repeats of
 // it (NativeCheckAndSaves, Allocation, ContextStore) and the epilogue Pseudo::Return expands to; a tail call's leave is
-// still C++ (tailCall(), #541's L5).
+// its own rows' (ExpansionRows.def).
 ISOLINE_ARM64_FRAME_ROW(SystemV)
 ISOLINE_ARM64_FRAME_ROW(Windows)
 ISOLINE_ARM64_FRAME_ROW(Apple)

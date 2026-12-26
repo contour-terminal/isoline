@@ -105,6 +105,9 @@ enum class FunctionLabel : uint8_t
     /// body binds (a slow path's way back into the middle of the body, before the steps past it), or the
     /// entry of another section of the body. Where a section goes on to that is not its Resume.
     Rejoin,
+    // A dispatched tail call's (#541's L5).
+    UntailedPath, ///< Its path for a row without a tail entry, which releases the frame itself.
+    TargetKnown,  ///< Where that path goes back to: the callee's code known.
 };
 
 /// A record an ExpansionStepKind::Record step makes of the code where it stands.
@@ -330,10 +333,17 @@ enum class ExpansionFact : uint8_t
     CountClamped,    ///< Its count is clamped to the function's 0 (the Spectre guard).
     DestinationMemoryZero, ///< Its destination memory is memory 0, whose view the instance holds itself.
     SourceMemoryZero,      ///< Its source memory is memory 0.
+    // A tail call (#541's L5).
+    LeavesRelease,  ///< It leaves its frame's release to its callee's tail entry.
+    ReleasesFrame,  ///< It releases its frame itself, its cost and one call given back, before it leaves.
+    NamesFrameCost, ///< It makes a cost in a register: what it gives back, or what it hands that entry.
+    MovesArguments, ///< It moves stack arguments into its caller's incoming area.
+    CoversFrame,    ///< They may move over its saves and its frame record, which is read first.
+    ElementLowPart, ///< An element's offset has low bits, which its address adds last.
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::SourceMemoryZero;
+inline constexpr auto LastExpansionFact = ExpansionFact::ElementLowPart;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -466,6 +476,10 @@ enum class ExpansionIteration : uint8_t
     /// One element, the exit a host path records (FunctionLabel::ReturnSite): its address from where the walk
     /// stands, which its facts say how to reach (#541's L4).
     ExitAddress,
+    // A tail call's addresses (#541's L5), each an element's base register moved by an offset.
+    TailMoveEnds, ///< The ends its stack arguments move from and to, none where it moves none.
+    EntryStack,   ///< The stack pointer its function was entered with, which signed its return address.
+    CalleeStack,  ///< The stack pointer its callee enters with, none where it is that already.
 };
 
 /// What an ExpansionStep does to memory: what isWellFormedExpansion() judges a body by.

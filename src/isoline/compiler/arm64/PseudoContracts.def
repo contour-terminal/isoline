@@ -89,15 +89,16 @@ ISOLINE_ARM64_PSEUDO_CONTRACT(ExclusiveCompareExchange,
     (general(Early), general(Use), general(Use), general(Use), notRead(), memory()),
     noClobbers(), noStubs(), None, None, None, (FaultSite))
 // A tail call's operands end in one that is not read: its trailing Immediates (the stack arguments' bytes, a
-// dispatched one's types) follow the clobber set, whose row takes nothing else.
+// dispatched one's types) follow the clobber set, whose row takes nothing else. Its branch, and what follows it, lie in
+// frame ranges of their own.
 ISOLINE_ARM64_PSEUDO_CONTRACT(TailCallDirect,
     (notRead(), notRead(), notRead(), fixedTo(Use, TailCountdown), arguments(InternalRow, IntegerThenFloat),
      resultAreaPointer(InternalRow), clobber(), notRead()),
-    clobbersOf(InternalRow), noStubs(), None, Settles, ReleasesFrame, ())
+    clobbersOf(InternalRow), noStubs(), None, Settles, ReleasesFrame, (UnwindStep))
 ISOLINE_ARM64_PSEUDO_CONTRACT(TailCallDispatched,
     (fixedTo(Use, DispatchRowRegister), notRead(), fixedTo(Use, TailCountdown), arguments(InternalRow, IntegerThenFloat),
      resultAreaPointer(InternalRow), clobber(), notRead()),
     clobbersOf(InternalRow), calls({ CallHost, PollSlow, TypedHostFailed }), None, Settles, ReleasesFrame,
-    (Safepoint, ReturnAddress))
+    (Safepoint, ReturnAddress, UnwindStep))
 ISOLINE_ARM64_PSEUDO_CONTRACT(ThrowExit, (result(Use, HostRow, General, 0)),
     noClobbers(), noStubs(), TrapExit, None, None, ())

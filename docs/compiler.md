@@ -1611,7 +1611,12 @@ target or instruction form is a matter of rows.
   hardening rows are held to `Hardening.hpp`'s policy tables at build time; and its calls (#541's L4): `CallDirect`,
   `CallDispatched` and `CallStub`, a dispatched one's host path a shared body (`HostCallBody`: the typed leaf branch,
   `ForEach` over the `Parameters` to their cells, CallHost with the call's return address as its exit, `ExitAddress`,
-  and the `ResultCells` back), a routine's length rather than a row's; x86-64's atomic loop
+  and the `ResultCells` back), a routine's length rather than a row's; and its tail calls (#541's L5): `TailCallDirect`
+  and `TailCallDispatched`, whose facts say what becomes of the frame's release (`LeavesRelease` to the callee's tail
+  entry, `ReleasesFrame` here) and whether stack arguments move (`MovesArguments`, by `ForEach` over the `TailWords`,
+  `CoversFrame`), an address made of a base and an offset a list's element (`TailMoveEnds`, `EntryStack`,
+  `CalleeStack`), and the two paths of a dispatched one shared bodies: `HostTailBody`, `HostCallBody`'s call with the
+  function's own epilogue after it, and `UntailedRowBody`; x86-64's atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a
