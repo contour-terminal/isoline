@@ -722,7 +722,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'cxx26')
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # Each shard builds the whole C++26 debug tree first (about 90 minutes on a hosted runner) and then runs its
+    # third of the tests, which took longer than the other 90 on #551's run: 180 minutes cancelled shards 2 and 3.
+    timeout-minutes: 300
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
     # Updating a pin: docs/language-features.md, "Updating an image pin".
     container:
