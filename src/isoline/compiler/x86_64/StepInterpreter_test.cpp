@@ -3690,7 +3690,8 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::CheckedObject:
                     return derive(provider.provider, { def(General0), def(General1) });
                 case StepProvider::TrapsStore: return derive(provider.provider, { use(Operand0) });
-                case StepProvider::MemoryView: return derive(provider.provider, { def(General0) });
+                case StepProvider::MemoryView:
+                case StepProvider::ResultArea: return derive(provider.provider, { def(General0) });
                 case StepProvider::PollCallSite: return derive(provider.provider, {});
                 case StepProvider::NarrowedOperand: return narrowedOperand(General0, 0);
                 default: return std::nullopt;
