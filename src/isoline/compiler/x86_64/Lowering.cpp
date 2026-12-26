@@ -90,7 +90,8 @@ namespace
     {
         auto const* value = std::get_if<machine::Immediate>(&operand);
         ISOLINE_INVARIANT(value != nullptr);
-        return value->value;
+        // GCC 16 sees a contract assertion return when it fails (-Wnull-dereference), hence the test.
+        return value != nullptr ? value->value : 0;
     }
 
     /// The register operand of physical @p reg.

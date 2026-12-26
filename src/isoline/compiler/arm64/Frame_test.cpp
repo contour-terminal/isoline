@@ -521,7 +521,8 @@ TEST_CASE("Arm64Lowering.pollSlowPathKeepsWhatTheHostClobbers")
     auto restore = std::vector<Mnemonic> {};
     restore.insert(restore.end(), 8, Mnemonic::LdpX);
     restore.insert(restore.end(), 12, Mnemonic::LdpD);
-    restore.insert(restore.end(), { Mnemonic::AddImmediateX, Mnemonic::LdrX, Mnemonic::B });
+    for (auto const last: { Mnemonic::AddImmediateX, Mnemonic::LdrX, Mnemonic::B })
+        restore.push_back(last);
     auto const restored = function.find(restore);
     REQUIRE(restored.has_value());
     CHECK(*restored > *saved);
