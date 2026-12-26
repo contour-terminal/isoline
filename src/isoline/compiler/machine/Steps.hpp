@@ -247,8 +247,8 @@ enum class Fact : uint8_t
     FrameCostFitsByte, ///< The frame's cost (its immediate 0) fits a signed 8-bit immediate.
     FrameCostFitsWord, ///< It fits a signed 32-bit immediate.
     // x86-64's calls (#541's L4).
-    /// The element of one iteration of a ForEach over a spread (IterationFacts) is a 32-bit value, an i32 or an
-    /// f32, which a load reads at its own width.
+    /// The element of one iteration of a ForEach over a spread (IterationFacts) is a 32-bit value, an i32 or
+    /// an f32, which a load reads at its own width.
     IsNarrow,
     /// The module reloads its instance context after every call (machine::ContextReload::AfterEveryCall): a
     /// dispatched call keeps no copy of the caller's across it.
@@ -394,12 +394,20 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
 /// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew
 /// for each iteration, from what the iteration's source gives it, and only a step of a ForEach's body may
 /// test them.
-inline constexpr auto IterationFacts =
-    Facts { Fact::WordInPlace,        Fact::WordWhole,     Fact::WordLowOdd,
-            Fact::WordHighOdd,        Fact::WordLowSecond, Fact::WordHighSecond,
-            Fact::InRegister,         Fact::OnStack,       Fact::IsFloat,
-            Fact::IsVector,           Fact::IsReference,   Fact::LocationPastReach,
-            Fact::LocationPastAddress, Fact::IsNarrow };
+inline constexpr auto IterationFacts = Facts { Fact::WordInPlace,
+                                               Fact::WordWhole,
+                                               Fact::WordLowOdd,
+                                               Fact::WordHighOdd,
+                                               Fact::WordLowSecond,
+                                               Fact::WordHighSecond,
+                                               Fact::InRegister,
+                                               Fact::OnStack,
+                                               Fact::IsFloat,
+                                               Fact::IsVector,
+                                               Fact::IsReference,
+                                               Fact::LocationPastReach,
+                                               Fact::LocationPastAddress,
+                                               Fact::IsNarrow };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
 ///         holds without what it implies, where the row tests that too (@p implications). A fact the row

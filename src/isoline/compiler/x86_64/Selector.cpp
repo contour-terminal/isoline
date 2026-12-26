@@ -328,11 +328,12 @@ namespace
     struct StepRowPrelude
     {
         StepRowId row;                     ///< The row.
-        std::array<StepRowId, 2> preludes; ///< The rows before it; the first `count`.
+        std::array<StepRowId, 4> preludes; ///< The rows before it; the first `count`.
         std::size_t count = 0;             ///< How many.
     };
 
-    /// Every step row that has rows before it.
+    /// Every step row that has rows before it: an array's check, and what a call passes on the stack, in
+    /// memory and of its caller's (#541's L4).
     inline constexpr auto StepRowPreludes = std::to_array<StepRowPrelude>({
         { .row = StepRowId::CheckArrayIndex,
           .preludes = { StepRowId::ArrayCheck, StepRowId::ArrayCheck },
@@ -343,15 +344,87 @@ namespace
         { .row = StepRowId::CopyArrayInline,
           .preludes = { StepRowId::ArrayCheck, StepRowId::SourceArrayCheck },
           .count = 2 },
+        { .row = StepRowId::Call,
+          .preludes = { StepRowId::PassArguments, StepRowId::PassResultArea },
+          .count = 2 },
+        { .row = StepRowId::CallImport,
+          .preludes = { StepRowId::ImportRow,
+                        StepRowId::SaveContext,
+                        StepRowId::PassArguments,
+                        StepRowId::PassResultArea },
+          .count = 4 },
+        { .row = StepRowId::CallThroughRow,
+          .preludes = { StepRowId::SaveContext, StepRowId::PassArguments, StepRowId::PassResultArea },
+          .count = 3 },
+        { .row = StepRowId::CallStub,
+          .preludes = { StepRowId::StubWords, StepRowId::PassResultArea },
+          .count = 2 },
     });
+
+    /// The rows the selector emits after a call's row (#541's L4): its results in memory loaded, then after a
+    /// dispatched call the caller's instance context restored, after a stub's call its status tested.
+    [[nodiscard]] constexpr std::span<StepRowId const> postludesOf(StepRowId row) noexcept
+    {
+        constexpr static auto AfterDispatched =
+            std::to_array({ StepRowId::LoadResults, StepRowId::RestoreContext });
+        constexpr static auto AfterStub = std::to_array({ StepRowId::LoadResults, StepRowId::StubStatus });
+        switch (row)
+        {
+            case StepRowId::Call: return std::span { AfterDispatched }.first(1);
+            case StepRowId::CallImport:
+            case StepRowId::CallThroughRow: return AfterDispatched;
+            case StepRowId::CallStub: return AfterStub;
+            default: return {};
+        }
+    }
+
+    /// Whether @p row of a call's sequence emits anything for @p call: a row each of whose steps stores,
+    /// makes or loads what a call passes on the stack or in memory emits nothing for one that passes nothing
+    /// there, and the selector skips it rather than interpret it to no effect (#541's L4: most calls pass all
+    /// in registers).
+    [[nodiscard]] constexpr bool emitsFor(StepRowId row, CallSpreads const& call) noexcept
+    {
+        switch (row)
+        {
+            case StepRowId::PassArguments: return call.stackArguments != 0;
+            case StepRowId::PassResultArea: return call.resultAreaOffset.has_value();
+            case StepRowId::LoadResults: return call.stackResults != 0;
+            default: return true;
+        }
+    }
+
+    /// Whether step row @p row is a call's, whose lists (CallSpreads) the selector makes for its instruction
+    /// (#541's L4).
+    [[nodiscard]] constexpr bool readsCallSpreads(StepRowId row) noexcept
+    {
+        return row == StepRowId::Call || row == StepRowId::CallImport || row == StepRowId::CallThroughRow
+               || row == StepRowId::CallStub;
+    }
+
+    /// A step row's entry in PreludeIndices that has no row of StepRowPreludes.
+    inline constexpr auto NoPreludes = uint8_t { 0xFF };
+
+    /// Each step row's index in StepRowPreludes, NoPreludes for a row that has none: what preludesOf() reads,
+    /// made at build time rather than searched for each instruction (#541's L4, whose calls made the table
+    /// longer).
+    inline constexpr auto PreludeIndices = [] {
+        auto indices = std::array<uint8_t, StepRowTable.size()> {};
+        indices.fill(NoPreludes);
+        for (auto const [index, prelude]: core::views::enumerate(StepRowPreludes))
+            indices[std::to_underlying(prelude.row)] = static_cast<uint8_t>(index);
+        return indices;
+    }();
+
+    static_assert(StepRowPreludes.size() < NoPreludes, "PreludeIndices holds each row's index in a byte");
 
     /// The rows the selector emits before @p row (StepRowPreludes); none for most.
     [[nodiscard]] constexpr std::span<StepRowId const> preludesOf(StepRowId row) noexcept
     {
-        auto const found = std::ranges::find(StepRowPreludes, row, &StepRowPrelude::row);
-        return found == StepRowPreludes.end()
-                   ? std::span<StepRowId const> {}
-                   : std::span<StepRowId const>(found->preludes).first(found->count);
+        auto const index = PreludeIndices[std::to_underlying(row)];
+        if (index == NoPreludes)
+            return {};
+        auto const& found = StepRowPreludes[index];
+        return std::span<StepRowId const>(found.preludes).first(found.count);
     }
 
     /// How the instruction chooses its stub row among the rows from the one its selection row names: by an
@@ -2763,6 +2836,18 @@ namespace
                    && guardedAddressOf(operandsOf(index)[0]).has_value();
         }
 
+        /// What holds of the call being emitted (FactSource::Call, #541's L4): whether it passes a result
+        /// area's address, and whether the module reloads its instance context after every call.
+        [[nodiscard]] machine::Facts callFactsOf() const
+        {
+            auto facts = machine::Facts {};
+            if (_call && _call->resultAreaOffset)
+                facts = facts.with(machine::Fact::PassesResultArea);
+            if (_machine.contextReload() == machine::ContextReload::AfterEveryCall)
+                facts = facts.with(machine::Fact::ContextReloaded);
+            return facts;
+        }
+
         /// What holds of the frame enter_frame or leave_frame at @p index accounts for (FactSource::Frame,
         /// #541's L3): the function's accounting, and whether its cost fits an 8-bit or a 32-bit immediate.
         [[nodiscard]] machine::Facts frameFactsOf(uint32_t index) const
@@ -2938,8 +3023,13 @@ namespace
             auto chosenFacts = machine::Facts {};
             if (auto const choice = formChoiceOf(stepRow))
                 chooseForms(*choice, index, emitter, constant, chosen, chosenFacts);
+            // A call's lists, made once for its sequence of rows, its arguments' registers first (#541's L4).
+            auto const isCall = readsCallSpreads(stepRow);
+            if (isCall)
+                _call.emplace(callSpreadsOf(stepRow, index));
             for (auto const prelude: preludesOf(stepRow))
-                std::ignore = emitStepRow(prelude, index);
+                if (!isCall || emitsFor(prelude, *_call))
+                    keepBindings(prelude, index, emitStepRow(prelude, index));
             auto const bindings = emitStepRow(stepRow,
                                               index,
                                               emitter,
@@ -2948,6 +3038,137 @@ namespace
                                               chosen,
                                               chosenFacts);
             keepBindings(stepRow, index, bindings);
+            if (!isCall)
+                return;
+            for (auto const postlude: postludesOf(stepRow))
+                if (emitsFor(postlude, *_call))
+                    std::ignore = emitStepRow(postlude, index);
+            // The results the call defined or LoadResults loaded; a stub's value, past its status.
+            auto const call = std::exchange(_call, std::nullopt);
+            auto const results = std::span { call->results }.subspan(stepRow == StepRowId::CallStub ? 1 : 0);
+            for (auto const [value, result]:
+                 std::views::zip(_function.operands(_function.instruction(index).results), results))
+                bind(value, *result.reg);
+        }
+
+        /// The element of a call's list of a value of @p type in @p reg, passed at @p location (#541's L4):
+        /// its position among the layout's by @p positionOf where that is a register, else its stack offset
+        /// past @p stackBase; its facts those of its place and of @p factsType, the value's own.
+        template <typename PositionOf>
+        [[nodiscard]] static SpreadElement elementAt(std::optional<VirtualRegister> reg,
+                                                     Type type,
+                                                     Type factsType,
+                                                     machine::ValueLocation const& location,
+                                                     uint32_t stackBase,
+                                                     PositionOf const& positionOf)
+        {
+            using machine::Fact;
+            auto element = SpreadElement { .reg = reg, .type = type };
+            if (factsType == Type::V128)
+                element.facts = element.facts.with(Fact::IsVector);
+            else if (machine::registerClassOf(factsType) == RegisterClass::Float)
+                element.facts = element.facts.with(Fact::IsFloat);
+            if (factsType == Type::I32 || factsType == Type::F32)
+                element.facts = element.facts.with(Fact::IsNarrow);
+            if (factsType == Type::Ref)
+                element.facts = element.facts.with(Fact::IsReference);
+            if (auto const* const passed = std::get_if<PhysicalRegister>(&location))
+            {
+                element.position = positionOf(*passed);
+                element.facts = element.facts.with(Fact::InRegister);
+                return element;
+            }
+            element.location = stackBase + std::get<machine::StackOffset>(location).bytes;
+            element.facts = element.facts.with(Fact::OnStack);
+            return element;
+        }
+
+        /// The lists of the call at @p index, whose sequence's row is @p row (#541's L4): each argument's
+        /// register and place by its convention's assignment (a stub's words', each a 64-bit word, after its
+        /// two pointers), each result's place, the result area's, and what the call's pseudo-instruction
+        /// names of its callee.
+        [[nodiscard]] CallSpreads callSpreadsOf(StepRowId row, uint32_t index)
+        {
+            auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                         .results = std::pmr::vector<SpreadElement> { &_memory },
+                                         .clobbers = _writer.callClobbers(),
+                                         .host = _conventions.host.convention };
+            auto const isStub = row == StepRowId::CallStub;
+            auto const& convention = isStub ? _conventions.host : _conventions.internal;
+            // A call through a row a check gave (GuardedUseTable): its first operand is that row's.
+            auto const isThroughRow = row == StepRowId::CallThroughRow;
+            if (isThroughRow)
+                Require(definitionOf(operandsOf(index)[0]).has_value());
+            auto const values = ownOperandsOf(index).subspan(isThroughRow ? 1 : 0);
+            // A stub's first two words are the execution state and the instance context.
+            auto const lead = isStub ? std::size_t { 2 } : std::size_t { 0 };
+            auto types = std::pmr::vector<Type>(lead, Type::Pointer, &_memory);
+            for (auto const value: values)
+                types.push_back(isStub ? Type::I64 : _function.typeOf(value));
+            auto const resultTypes =
+                isStub ? std::pmr::vector<Type>(2, Type::I64, &_memory) : resultTypesOf(index);
+            auto const assignment = machine::assignCall(convention, types, resultTypes, _memory);
+            auto const argumentPositionOf = [&](PhysicalRegister reg) {
+                return argumentIndexOf(convention, reg);
+            };
+            auto const resultPositionOf = [&](PhysicalRegister reg) {
+                auto const position = resultIndexOf(convention, reg);
+                Require(position.has_value()); // a result register is one of the row's
+                return *position;
+            };
+            // The result area's pointer, which comes first, passed in a register.
+            auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+            auto const resultArea = assignment.arguments.memoryBytes;
+            if (assignment.resultPointer)
+            {
+                auto const* const passed = std::get_if<PhysicalRegister>(&*assignment.resultPointer);
+                Require(passed != nullptr);
+                spreads.pointerPosition = argumentPositionOf(*passed);
+                spreads.resultAreaOffset = resultArea;
+            }
+            auto const passed = std::span { assignment.arguments.locations }.subspan(hidden);
+            for (auto const position: std::views::iota(std::size_t { 0 }, lead))
+                spreads.pointers[position] = elementAt(
+                    std::nullopt, Type::Pointer, Type::Pointer, passed[position], 0, argumentPositionOf);
+            for (auto const [value, location]: std::views::zip(values, passed.subspan(lead)))
+            {
+                auto const type = _function.typeOf(value);
+                spreads.arguments.push_back(elementAt(
+                    registerOf(value), isStub ? Type::I64 : type, type, location, 0, argumentPositionOf));
+                if (!spreads.arguments.back().position)
+                    ++spreads.stackArguments;
+            }
+            for (auto const [type, location]: std::views::zip(resultTypes, assignment.results.locations))
+            {
+                spreads.results.push_back(
+                    elementAt(std::nullopt, type, type, location, resultArea, resultPositionOf));
+                if (!spreads.results.back().position)
+                    ++spreads.stackResults;
+            }
+            auto const floats = !isStub;
+            spreads.argumentPositions =
+                convention.integerArguments.size() + (floats ? convention.floatArguments.size() : 0);
+            spreads.resultPositions =
+                convention.integerResults.size() + (floats ? convention.floatResults.size() : 0);
+            // A dispatched call's host-call path calls CallHost under the host convention from the same frame
+            // bottom.
+            auto const isDispatched = isThroughRow || row == StepRowId::CallImport;
+            spreads.outgoingBytes =
+                std::max(isDispatched ? stubOutgoingBytes(_conventions.host, 1, _memory) : uint32_t { 0 },
+                         resultArea + assignment.results.memoryBytes);
+            if (row == StepRowId::Call)
+            {
+                auto const function = immediatesOf(index)[0];
+                Require(function >= _context.importedFunctions); // an import's call is a CallImport
+                spreads.codeIndex = static_cast<uint32_t>(function - _context.importedFunctions);
+                // Unknown (no per-function table) is MayDiffer: the call reloads.
+                spreads.onReturn = spreads.codeIndex < _context.contextOnReturn.size()
+                                       ? _context.contextOnReturn[spreads.codeIndex]
+                                       : machine::ContextOnReturn::MayDiffer;
+                spreads.poppedBytes =
+                    convention.stackArgumentCleanup == machine::StackArgumentCleanup::Caller ? 0 : resultArea;
+            }
+            return spreads;
         }
 
         /// The form an atomic read-modify-write of @p width that @p lowering lowers emits: a compare-exchange
@@ -3313,6 +3534,13 @@ namespace
                                     stubOutgoingBytes(_selection._conventions.host, 1, _selection._memory));
             }
 
+            void addCallSite(uint32_t outgoingBytes) override
+            {
+                auto& machine = _selection._machine;
+                Require(machine.instructionCount() != 0);
+                machine.addCallSite(machine.instructionCount() - 1, outgoingBytes);
+            }
+
             [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) override
             {
                 Require(rule
@@ -3458,12 +3686,11 @@ namespace
             {
                 case FactSource::None: break;
                 case FactSource::Instruction:
-                    facts = factsOf(index,
-                                    StepRowTable[std::to_underlying(row)].named,
-                                    static_cast<uint8_t>(read),
-                                    used);
+                    facts = factsOf(
+                        index, StepRowTable[std::to_underlying(row)].named, static_cast<uint8_t>(read), used);
                     break;
                 case FactSource::Frame: facts = frameFactsOf(index); break;
+                case FactSource::Call: facts = callFactsOf(); break;
             }
             if (constant && fitsByte(*constant))
                 facts = facts.with(machine::Fact::ImmediateEncodes);
@@ -3496,7 +3723,8 @@ namespace
                              .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
                              .scale = pattern ? pattern->scale : uint8_t { 1 },
                              .result = resultClassOf(_function.instruction(index).type),
-                             .selection = &folded };
+                             .selection = &folded,
+                             .call = _call ? &*_call : nullptr };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
             if (StepRowTable[std::to_underlying(row)].result == machine::RowResult::None)
                 return bindings;
@@ -3801,6 +4029,7 @@ namespace
         /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
         /// every reader is dominated by its load.
         std::optional<VirtualRegister> _memory0View {};
+        std::optional<CallSpreads> _call {}; ///< The lists of the call being emitted (#541's L4).
         /// Per IR value, the GC heap's registers its heapBase loaded (P20b): what the accesses of that base
         /// check their objects against. A heapBase's value dominates its uses, so its registers do too.
         std::pmr::vector<std::optional<HeapRegisters>> _heaps;
@@ -3926,6 +4155,12 @@ namespace
                                     .bound = registerAt(machine::Slot::General2) };
             }
                 return;
+            // What a call's row keeps for a later row of its sequence (#541's L4).
+            case StepRowId::ImportRow: _call->row = registerAt(machine::Slot::General4); return;
+            case StepRowId::SaveContext: _call->context = registerAt(machine::Slot::General0); return;
+            case StepRowId::PassResultArea:
+                _call->resultArea = bindings.registers[std::to_underlying(machine::Slot::General0)];
+                return;
             case StepRowId::LoadContext:
                 // Memory 0's view, which the block's later loads of its base or bound reuse (MemoryView).
                 if (auto const& view = bindings.registers[std::to_underlying(machine::Slot::General0)])
@@ -4000,45 +4235,11 @@ namespace
 
     void FunctionSelection::emitControl(SelectionRow const& row, uint32_t index)
     {
-        auto const& instruction = _function.instruction(index);
         auto const& emitter = row.emitter;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::Call: {
-                Require(immediates[0] >= _context.importedFunctions);
-                auto const codeIndex = static_cast<uint32_t>(immediates[0] - _context.importedFunctions);
-                // Unknown (no per-function table) is MayDiffer: the call reloads.
-                auto const onReturn = codeIndex < _context.contextOnReturn.size()
-                                          ? _context.contextOnReturn[codeIndex]
-                                          : machine::ContextOnReturn::MayDiffer;
-                defineAll(index,
-                          callDirect(_writer,
-                                     _conventions,
-                                     DirectCallee { .codeIndex = codeIndex, .onReturn = onReturn },
-                                     callArguments(index, 0),
-                                     resultTypesOf(index)));
-            }
-                return;
-            case EmitterKind::CallIndirect:
-                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
-                Require(definitionOf(operands[0]).has_value());
-                defineAll(index,
-                          callIndirect(_writer,
-                                       _conventions,
-                                       registerOf(operands[0]),
-                                       callArguments(index, 1),
-                                       resultTypesOf(index)));
-                return;
-            case EmitterKind::CallImport:
-                defineAll(index,
-                          callImport(_writer,
-                                     _conventions,
-                                     static_cast<uint32_t>(immediates[0]),
-                                     callArguments(index, 0),
-                                     resultTypesOf(index)));
-                return;
             case EmitterKind::TailCall: {
                 auto const function = static_cast<uint32_t>(immediates[0]);
                 auto const frame =
@@ -4072,21 +4273,6 @@ namespace
                                  callArguments(index, 1),
                                  _resultTypes);
                 recordDiscardedSite();
-                return;
-            case EmitterKind::CallStub: {
-                auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
-                for (auto const value: ownOperandsOf(index))
-                {
-                    // Every operand is one 64-bit word: an I32 constant index is zero-extended.
-                    auto const reg = registerOf(value);
-                    stubOperands.push_back(_function.typeOf(value) == Type::I32 ? copyOf(value, Type::I32)
-                                                                                : reg);
-                }
-                auto const value =
-                    callStub(_writer, _conventions, static_cast<RuntimeStub>(immediates[0]), stubOperands);
-                if (instruction.results.count != 0)
-                    define(index, value);
-            }
                 return;
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:

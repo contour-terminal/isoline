@@ -518,21 +518,20 @@ CounterStep counterStepOf(IntegerWidth width, CounterAdjustment adjustment, uint
 
 // --- Calls ------------------------------------------------------------------------------------------------
 
+std::size_t argumentIndexOf(ConventionRow const& row, PhysicalRegister reg) noexcept
+{
+    for (auto const [index, candidate]: core::views::enumerate(row.integerArguments))
+        if (candidate == reg)
+            return static_cast<std::size_t>(index);
+    for (auto const [index, candidate]: core::views::enumerate(row.floatArguments))
+        if (candidate == reg)
+            return row.integerArguments.size() + static_cast<std::size_t>(index);
+    ISOLINE_INVARIANT(false); // uncovered(argument-register-of-another-row)
+    return 0;                 // uncovered(argument-register-of-another-row)
+}
+
 namespace
 {
-    /// The position among @p row's argument registers (General, then Float when @p floats) of @p reg.
-    [[nodiscard]] std::size_t argumentIndexOf(ConventionRow const& row, PhysicalRegister reg) noexcept
-    {
-        for (auto const [index, candidate]: core::views::enumerate(row.integerArguments))
-            if (candidate == reg)
-                return static_cast<std::size_t>(index);
-        for (auto const [index, candidate]: core::views::enumerate(row.floatArguments))
-            if (candidate == reg)
-                return row.integerArguments.size() + static_cast<std::size_t>(index);
-        ISOLINE_INVARIANT(false); // uncovered(argument-register-of-another-row)
-        return 0;                 // uncovered(argument-register-of-another-row)
-    }
-
     /// The store of @p reg to the outgoing area at @p offset: its 8-byte slot, or a V128's 16 bytes.
     void storeOutgoing(Writer const& writer, VirtualRegister reg, uint32_t offset)
     {
@@ -657,70 +656,6 @@ namespace
     }
 } // namespace
 
-std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
-                                             CallConventions const& conventions,
-                                             DirectCallee const& callee,
-                                             std::span<CallValue const> arguments,
-                                             std::span<Type const> results)
-{
-    auto& memory = writer.function().memory();
-    auto const popped = poppedBytesOf(conventions.internal, typesOf(arguments, memory), results, memory);
-    auto const lead = std::array { immediate(callee.codeIndex),
-                                   immediate(popped),
-                                   immediate(std::to_underlying(callee.onReturn)) };
-    return emitCall(
-        writer,
-        CallShape { .pseudo = Pseudo::CallDirect,
-                    .layout = callLayoutOf(lead.size(), conventions.internal, ArgumentFiles::GeneralAndFloat),
-                    .convention = conventions.internal,
-                    .lead = lead,
-                    .arguments = arguments,
-                    .results = results });
-}
-
-namespace
-{
-    /// A dispatched call of the row @p row, then r14 restored.
-    std::pmr::vector<VirtualRegister> callThroughRow(Writer const& writer,
-                                                     CallConventions const& conventions,
-                                                     VirtualRegister row,
-                                                     std::span<CallValue const> arguments,
-                                                     std::span<Type const> results)
-    {
-        // A module that reloads its context after every call reloads it from its frame's slot
-        // (afterWasmCall()); any other keeps the caller's in a register across the call.
-        auto const reloads = writer.function().contextReload() == machine::ContextReload::AfterEveryCall;
-        auto const saved = writer.general();
-        if (!reloads)
-            writer.emit(Mnemonic::Mov64RR, { writer.def(saved), physicalOperand(Gpr::R14) });
-        auto const lead = std::array { writer.use(row) };
-        static_assert(lead.size() == DispatchedLead);
-        auto values = emitCall(
-            writer,
-            CallShape {
-                .pseudo = Pseudo::CallDispatched,
-                .layout = callLayoutOf(DispatchedLead, conventions.internal, ArgumentFiles::GeneralAndFloat),
-                .convention = conventions.internal,
-                .lead = lead,
-                .arguments = arguments,
-                .results = results,
-                .types = TrailingTypes::Yes,
-                .minimumOutgoing = stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
-        if (!reloads)
-            writer.emit(Pseudo::RestoreInstanceContext, { writer.use(saved) });
-        return values;
-    }
-} // namespace
-
-std::pmr::vector<VirtualRegister> callIndirect(Writer const& writer,
-                                               CallConventions const& conventions,
-                                               VirtualRegister row,
-                                               std::span<CallValue const> arguments,
-                                               std::span<Type const> results)
-{
-    return callThroughRow(writer, conventions, row, arguments, results);
-}
-
 namespace
 {
     /// Imported function @p function's dispatch row: through its address in the instance's function table
@@ -741,15 +676,6 @@ namespace
         return dispatchRowOf(writer, rows, address);
     }
 } // namespace
-
-std::pmr::vector<VirtualRegister> callImport(Writer const& writer,
-                                             CallConventions const& conventions,
-                                             uint32_t function,
-                                             std::span<CallValue const> arguments,
-                                             std::span<Type const> results)
-{
-    return callThroughRow(writer, conventions, importRowOf(writer, function), arguments, results);
-}
 
 namespace
 {

@@ -312,10 +312,6 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    Call,             ///< callDirect().
-    CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
-    CallImport,       ///< callImport().
-    CallStub,         ///< callStub().
     TailCall,         ///< tailCallDirect() or tailCallImport(): return_call, by its callee (P5b Decision D7).
     TailCallIndirect, ///< tailCallIndirect(): return_call_indirect's and return_call_reference's.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch

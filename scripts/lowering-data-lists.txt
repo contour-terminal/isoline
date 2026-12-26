@@ -11,11 +11,6 @@ arm64:ReturnCallIndirect
 arm64:ReturnCallReference
 arm64:Throw
 arm64:ThrowReference
-x86_64:Call
-x86_64:CallImport
-x86_64:CallIndirect
-x86_64:CallReference
-x86_64:CallStub
 x86_64:CaughtValue
 x86_64:ReturnCall
 x86_64:ReturnCallIndirect

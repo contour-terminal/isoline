@@ -2255,7 +2255,8 @@ constexpr auto OldFrameEmissions = std::to_array<OldEmission>({
 });
 
 /// What the old emitters of the calls' selection rows selected for their text cases (callTextCases()),
-/// captured from the tree before their rows were converted (X86_64Steps.captureOldCallEmissions).
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldCallEmissions, removed
+/// with their conversion).
 constexpr auto OldCallEmissions = std::to_array<OldEmission>({
 #include "testing/OldCallEmissions.inc"
 });
@@ -3779,8 +3780,15 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::TrapsStore: return derive(provider.provider, { use(Operand0) });
                 case StepProvider::MemoryView:
                 case StepProvider::ResultArea: return derive(provider.provider, { def(General0) });
-                case StepProvider::PollCallSite: return derive(provider.provider, {});
+                case StepProvider::PollCallSite:
+                case StepProvider::CallSite: return derive(provider.provider, {});
                 case StepProvider::NarrowedOperand: return narrowedOperand(General0, 0);
+                case StepProvider::CallRow:
+                case StepProvider::CallContext: return derive(provider.provider, { def(General0) });
+                case StepProvider::StubPointers:
+                    return derive(provider.provider, { use(Operand0), use(Operand0) });
+                case StepProvider::StubResult:
+                    return derive(provider.provider, { def(General0), def(General1) });
                 default: return std::nullopt;
             }
         }();
@@ -3797,6 +3805,13 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
             isoline::compiler::x86_64::CheckedObject {
                 .offset = writer.general(), .relative = writer.general(), .reach = 8, .length = std::nullopt }
         };
+        // A call's lists: an import's row and the caller's context made, a stub's status and value defined.
+        auto call = isoline::compiler::x86_64::CallSpreads {
+            .arguments = std::pmr::vector<isoline::compiler::x86_64::SpreadElement> { &memory },
+            .results = std::pmr::vector<isoline::compiler::x86_64::SpreadElement>(2, &memory),
+            .row = writer.general(),
+            .context = writer.general()
+        };
         std::ignore = isoline::compiler::x86_64::emitSteps(
             writer,
             std::span { &*row, 1 },
@@ -3804,7 +3819,8 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                                                     .immediates = immediates,
                                                     .addresses = addresses,
                                                     .sharedLimit = writer.general(),
-                                                    .selection = &selection });
+                                                    .selection = &selection,
+                                                    .call = &call });
         CHECK(function.instructions(block).empty());
     }
 }
@@ -4126,24 +4142,6 @@ TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
     {
         if (findOldEmission(text.name))
             continue;
-        INFO(text.name);
-        auto const selected = selectedOf(text);
-        CHECK(selected->statistics.hitsOf(text.row) >= 1);
-        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
-TEST_CASE("X86_64Steps.captureOldCallEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldCallEmissions: run on the tree before the
-    // calls' selection rows are converted (#541's L4), and committed as testing/OldCallEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& text: callTextCases())
-    {
         INFO(text.name);
         auto const selected = selectedOf(text);
         CHECK(selected->statistics.hitsOf(text.row) >= 1);
@@ -4673,10 +4671,10 @@ TEST_CASE("X86_64Steps.frameFamiliesEmitTheOldCode")
 TEST_CASE("X86_64Steps.callFamiliesEmitTheOldCode")
 {
     // The calls' selection rows (#541's L4): a direct call's arguments and results by the internal
-    // convention, a host import's, call_indirect's and call_ref's dispatched call, and a runtime stub's call.
-    // Their rows are still C++ (RowConversion::Pending): the record pins their code until L4 converts them.
+    // convention, a host import's, call_indirect's and call_ref's dispatched call, and a runtime stub's call,
+    // each a sequence of step rows over the call's lists, as the C++ emitters the record holds selected them.
     auto const cases = callTextCases();
-    checkStageSevenCases(cases, OldCallEmissions, RowConversion::Pending);
+    checkStageSevenCases(cases, OldCallEmissions);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")

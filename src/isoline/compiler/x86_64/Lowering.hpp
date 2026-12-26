@@ -763,6 +763,13 @@ enum class TrailingTypes : uint8_t
     Yes, ///< The parameter count, each parameter's type, then each result's (CallDispatched's host path).
 };
 
+/// The position of @p reg among @p row's argument registers (General, then Float): a call's operand at it.
+/// @param row The convention.
+/// @param reg One of its argument registers.
+/// @return Its position.
+[[nodiscard]] std::size_t argumentIndexOf(machine::ConventionRow const& row,
+                                          machine::PhysicalRegister reg) noexcept;
+
 /// What a call sequence emits around its pseudo-instruction.
 struct CallShape
 {
@@ -784,38 +791,6 @@ struct CallShape
 /// and the results in memory loaded after it.
 /// @return The results' registers, in order.
 std::pmr::vector<machine::VirtualRegister> emitCall(Writer const& writer, CallShape const& shape);
-
-/// A direct call's callee: a function of the module.
-struct DirectCallee
-{
-    uint32_t codeIndex = 0; ///< Its code index.
-    /// Whether it returns with the caller's InstanceContext (translation::contextOnReturnOf()): Kept spares
-    /// the call its reload in an AfterEveryCall module.
-    machine::ContextOnReturn onReturn = machine::ContextOnReturn::MayDiffer;
-};
-
-/// callDirect: a call of the module's function @p callee.
-std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
-                                                      CallConventions const& conventions,
-                                                      DirectCallee const& callee,
-                                                      std::span<CallValue const> arguments,
-                                                      std::span<intermediate::Type const> results);
-
-/// callIndirect: a call through the dispatch row @p row (loadTableRow's or checkFunctionReference's), whose
-/// host-call path reads the function address from the row; then r14 restored.
-std::pmr::vector<machine::VirtualRegister> callIndirect(Writer const& writer,
-                                                        CallConventions const& conventions,
-                                                        machine::VirtualRegister row,
-                                                        std::span<CallValue const> arguments,
-                                                        std::span<intermediate::Type const> results);
-
-/// callImport: a call of imported function @p function, through its address in the instance's function
-/// table and its dispatch row; then r14 restored.
-std::pmr::vector<machine::VirtualRegister> callImport(Writer const& writer,
-                                                      CallConventions const& conventions,
-                                                      uint32_t function,
-                                                      std::span<CallValue const> arguments,
-                                                      std::span<intermediate::Type const> results);
 
 /// How the prologue accounts for the frame (Pseudo::Entry's second Immediate): not at all, charged and given
 /// back at every exit, or only checked, which stores nothing (intermediate::FrameAccounting::CheckedOnly).

@@ -287,6 +287,8 @@ class GivenSelection final: public IStepSelection
     /// System V's: no guard row calls the host.
     [[nodiscard]] machine::Convention hostConvention() override { return machine::Convention::SystemV; }
 
+    void addCallSite(uint32_t /*outgoingBytes*/) override {}
+
     [[nodiscard]] std::size_t spreadSizeOf(isoline::compiler::machine::SpreadRule /*rule*/) override
     {
         return 0;

@@ -1896,3 +1896,113 @@ ISOLINE_X86_64_STEP_ROW(Return,
     endForEach(),
     setEdges(),
     pseudo(Pseudo::Return, { resultRegister(0), resultRegister(1), resultRegister(2), resultRegister(3), poppedBytes() }))
+
+// Calls (#541's L4). A call is a sequence of rows over the call's lists (CallSpreads), which the selector makes
+// once, before the first (Selector.cpp's StepRowPreludes and postludesOf()): for an import its dispatch row
+// (ImportRow), for a dispatched call the caller's instance context kept (SaveContext), the stack arguments stored
+// (PassArguments), the result area's address (PassResultArea), the call itself, the results in memory loaded
+// (LoadResults) and the context restored (RestoreContext). A register argument or result is an operand of the
+// call's pseudo-instruction, at its register's position (SpreadRule::WasmArguments, Results), the result area's
+// pointer at its own.
+
+// The dispatch row of import [function]: its address from the instance's functions, the row from the store's.
+ISOLINE_X86_64_STEP_ROW(ImportRow,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextFunctions)) }),
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesFunctionAddress)) }),
+    instruction(Mnemonic::Mov64RM, { def(General2), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(None, General1, 4, NoDisplacement) }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General2, General3, 8, NoDisplacement) }))
+
+// r14 kept across a dispatched call, whose callee may set its own instance's; a module that reloads it after every
+// call reloads it from its frame's slot instead, and keeps no copy.
+ISOLINE_X86_64_STEP_ROW(SaveContext,
+    instruction(Mnemonic::Mov64RR, { def(General0), physicalRegister(Gpr::R14, Role::Use) }, {}, Facts { ContextReloaded }),
+    derive(Unused, { def(General0) }, Facts { ContextReloaded }))
+
+// Each argument the convention passes on the stack stored to its slot of the outgoing area, whole: a word (mov), a
+// float's 8 bytes (movsd) or a v128's 16 (movups).
+ISOLINE_X86_64_STEP_ROW(PassArguments,
+    forEachOperand(SpreadRule::WasmArguments),
+    instruction(Mnemonic::Mov64MR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack }, Facts { IsFloat, IsVector }),
+    instruction(Mnemonic::MovsdMR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack, IsFloat }),
+    instruction(Mnemonic::MovupsMR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack, IsVector }),
+    endForEach())
+
+// The address of the area the call's results in memory lie in, past its stack arguments, which it passes in an
+// argument register.
+ISOLINE_X86_64_STEP_ROW(PassResultArea,
+    instruction(Mnemonic::Lea64RM, { def(General0), stackAt(fixedDisplacement(FixedOffset::CallResultArea)) },
+                Facts { PassesResultArea }))
+
+// call [function]: Pseudo::CallDirect of its code index, the bytes of its stack arguments it pops and whether it
+// returns with the caller's instance context, every register the internal convention does not preserve clobbered
+// (every register for a call with exception edges, P5b Decision D15), a call site of the outgoing bytes it needs.
+ISOLINE_X86_64_STEP_ROW(Call,
+    pseudo(Pseudo::CallDirect, { immediateOf(0, CallCodeIndex), immediateOf(0, CallPoppedBytes), immediateOf(0, CallContextOnReturn),
+                                 spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal), spread(SpreadRule::Results) }),
+    derive(CallSite, {}))
+
+// call of an import, and call_indirect and call_ref through the row a check gave (operand 0): Pseudo::CallDispatched of
+// the row, its signature's types last for its host-call path (the parameters' count, each one's, then each result's),
+// whose call of CallHost from the same frame bottom its call site's outgoing bytes cover.
+ISOLINE_X86_64_STEP_ROW(CallImport,
+    derive(CallRow, { def(General0) }),
+    pseudo(Pseudo::CallDispatched, { use(General0), spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal),
+                                     spread(SpreadRule::Results), spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }),
+    derive(CallSite, {}))
+ISOLINE_X86_64_STEP_ROW(CallThroughRow,
+    pseudo(Pseudo::CallDispatched, { use(Operand0), spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal),
+                                     spread(SpreadRule::Results), spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }),
+    derive(CallSite, {}))
+
+// Each result the convention returns in memory loaded from its slot of the result area, by its type's load.
+ISOLINE_X86_64_STEP_ROW(LoadResults,
+    forEachOperand(SpreadRule::Results),
+    instruction(Mnemonic::Mov64RM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack }, Facts { IsFloat, IsVector, IsNarrow }),
+    instruction(Mnemonic::Mov32RM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsNarrow }, Facts { IsFloat, IsVector }),
+    instruction(Mnemonic::MovsdRM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsFloat }, Facts { IsVector, IsNarrow }),
+    instruction(Mnemonic::MovssRM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsFloat, IsNarrow }, Facts { IsVector }),
+    instruction(Mnemonic::MovdquRM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsVector }, Facts { IsFloat, IsNarrow }),
+    endForEach())
+
+// The caller's instance context back in r14 (Pseudo::RestoreInstanceContext of SaveContext's copy).
+ISOLINE_X86_64_STEP_ROW(RestoreContext,
+    derive(CallContext, { def(General0) }, {}, Facts { ContextReloaded }),
+    pseudo(Pseudo::RestoreInstanceContext, { use(General0) }, {}, Facts { ContextReloaded }))
+
+// call_stub [stub](words...): each word one 64-bit word, an i32's copied by a mov r32, which zero-extends it; the
+// execution state and the instance context copied, the pointers before the words (StubPointers); and each word the
+// host convention passes on the stack stored to its slot of the outgoing area.
+ISOLINE_X86_64_STEP_ROW(StubWords,
+    forEachOperand(SpreadRule::StubArguments),
+    elementInto(General0, Facts { IsNarrow }),
+    instruction(Mnemonic::Mov32RR, { iterationOperand(Role::Def), use(General0) }, Facts { IsNarrow }),
+    endForEach(),
+    instruction(Mnemonic::Mov64RR, { def(General1), physicalRegister(Gpr::R15, Role::Use) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), physicalRegister(Gpr::R14, Role::Use) }),
+    derive(StubPointers, { use(General1), use(General2) }),
+    forEachOperand(SpreadRule::StubArguments),
+    instruction(Mnemonic::Mov64MR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack }),
+    endForEach())
+
+// Pseudo::CallStub of [stub], its pointers and words at their positions under the host convention, every register
+// it does not preserve clobbered, its status and value its results; a call site of the outgoing bytes it needs.
+ISOLINE_X86_64_STEP_ROW(CallStub,
+    pseudo(Pseudo::CallStub, { immediateOf(0), spread(SpreadRule::StubArguments), hostClobber(), spread(SpreadRule::Results) }),
+    derive(CallSite, {}))
+
+// The stub's status, a pending exit where it is not StubSucceeded (its value is the instruction's result, where it
+// has one).
+ISOLINE_X86_64_STEP_ROW(StubStatus,
+    derive(StubResult, { def(General0), def(General1) }),
+    instruction(Mnemonic::Test64RR, { use(General0), use(General0) }),
+    pseudo(Pseudo::TrapIfPending, { condition(NotEqual) }))

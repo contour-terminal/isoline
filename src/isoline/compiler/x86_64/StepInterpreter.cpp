@@ -150,15 +150,19 @@ namespace
         /// element's, its register Slot::IterationOperand's and its stack offset Slot::IterationLocation's.
         void loopOverSpread(Step const& step, std::span<Step const> body)
         {
-            Require(_inputs.selection != nullptr);
             auto const rule = machine::spreadRuleOf(step.operands[0]);
-            auto const size = _inputs.selection->spreadSizeOf(rule);
+            auto* const list = callListOf(rule);
+            Require(list != nullptr || _inputs.selection != nullptr);
+            auto const size = list != nullptr ? list->size() : _inputs.selection->spreadSizeOf(rule);
             auto const carries = step.count == 3;
             auto const carry = step.operands[1].slot;
             auto const next = step.operands[2].slot;
             for (auto const element: std::views::iota(std::size_t { step.operands[0].a }, size))
             {
-                auto const taken = _inputs.selection->spreadElementOf(rule, element);
+                // A call's list is the selector's own, whose elements a step may define (#541's L4).
+                auto const taken =
+                    list != nullptr ? (*list)[element] : _inputs.selection->spreadElementOf(rule, element);
+                _element = list != nullptr ? &(*list)[element] : nullptr;
                 _iteration = element;
                 _location = taken.location;
                 _bindings.registers.bind(Slot::IterationOperand, taken.reg);
@@ -171,16 +175,122 @@ namespace
                 if (carries && _bindings.registers.contains(next))
                     _bindings.registers.bind(carry, _bindings.registers[std::to_underlying(next)]);
             }
+            _element = nullptr;
             _bindings.registers.unbind(Slot::IterationOperand);
         }
 
       private:
-        /// How many elements the instruction's list of @p rule has: its edges (SpreadRule::Edges), the one
-        /// list a row of x86-64's spreads yet.
+        /// The call's list of @p rule a ForEach visits and a spread places (CallSpreads, #541's L4): its
+        /// arguments, a stub's words or its results; none of another rule.
+        [[nodiscard]] std::pmr::vector<SpreadElement>* callListOf(machine::SpreadRule rule) const noexcept
+        {
+            switch (rule)
+            {
+                case machine::SpreadRule::WasmArguments:
+                case machine::SpreadRule::StubArguments:
+                    ISOLINE_PRECONDITION(_inputs.call != nullptr); // the selector makes a call row's lists
+                    return &_inputs.call->arguments;
+                case machine::SpreadRule::Results:
+                    ISOLINE_PRECONDITION(_inputs.call != nullptr);
+                    return &_inputs.call->results;
+                default: return nullptr;
+            }
+        }
+
+        /// How many elements the instruction's list of @p rule has: its edges (SpreadRule::Edges), or a
+        /// call's arguments, words, results or their types (TrailingTypes).
         [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) const
         {
-            Require(rule == machine::SpreadRule::Edges);
-            return _inputs.edges.size();
+            if (rule == machine::SpreadRule::Edges)
+                return _inputs.edges.size();
+            if (auto const* const list = callListOf(rule))
+                return list->size();
+            Require(rule == machine::SpreadRule::TrailingTypes && _inputs.call != nullptr);
+            return _inputs.call->arguments.size() + _inputs.call->results.size();
+        }
+
+        /// How many operands @p rule's list spreads into: one per element, but one per register position of
+        /// a call's layout for its arguments (the result area's pointer and a stub's pointers at theirs) and
+        /// its results (#541's L4).
+        [[nodiscard]] std::size_t positionsOf(machine::SpreadRule rule) const
+        {
+            switch (rule)
+            {
+                case machine::SpreadRule::WasmArguments:
+                case machine::SpreadRule::StubArguments:
+                    Require(_inputs.call != nullptr);
+                    return _inputs.call->argumentPositions;
+                case machine::SpreadRule::Results:
+                    Require(_inputs.call != nullptr);
+                    return _inputs.call->resultPositions;
+                default: return spreadSizeOf(rule);
+            }
+        }
+
+        /// The element of a call's list a step defines (an IterationOperand Def): a register of its type,
+        /// which the element and the iteration then hold (#541's L4).
+        [[nodiscard]] MachineOperand definedElement()
+        {
+            Require(_element != nullptr);
+            auto const reg = _writer.create(_element->type);
+            _element->reg = reg;
+            _bindings.registers.bind(Slot::IterationOperand, reg);
+            return _writer.def(reg);
+        }
+
+        /// The register of @p element, created of its type where a call's result has none yet.
+        [[nodiscard]] VirtualRegister registerOf(SpreadElement& element) const
+        {
+            if (!element.reg)
+                element.reg = _writer.create(element.type);
+            return *element.reg;
+        }
+
+        /// Appends the operands @p operand, a spread from its element `a` on, stands for to @p operands.
+        void appendSpread(StepOperand const& operand, std::pmr::vector<MachineOperand>& operands)
+        {
+            auto const rule = machine::spreadRuleOf(operand);
+            auto* const list = callListOf(rule);
+            if (list == nullptr)
+            {
+                if (rule == machine::SpreadRule::Edges)
+                {
+                    for (auto const successor:
+                         std::views::iota(std::size_t { operand.a }, spreadSizeOf(rule)))
+                        operands.push_back(labelOf(successor));
+                    return;
+                }
+                // The parameters' types, then the results' (a dispatched call's host-call path).
+                Require(rule == machine::SpreadRule::TrailingTypes && operand.a == 0);
+                for (auto const* const types: { &_inputs.call->arguments, &_inputs.call->results })
+                    for (auto const& element: *types)
+                        operands.push_back(immediate(std::to_underlying(element.type)));
+                return;
+            }
+            // Each passed in a register at its position, in the elements' order, which the registers'
+            // creation is: a result's created here, as the pseudo-instruction defines it.
+            Require(operand.a == 0);
+            auto const isResults = rule == machine::SpreadRule::Results;
+            auto const first = operands.size();
+            operands.resize(first + positionsOf(rule), immediate(0));
+            auto const place = [&](SpreadElement& element) {
+                if (!element.position)
+                    return;
+                auto const isDefined = !element.reg.has_value();
+                Require(isResults || !isDefined); // an argument has its register
+                auto const reg = registerOf(element);
+                operands[first + *element.position] = isDefined ? _writer.def(reg) : _writer.use(reg);
+            };
+            if (rule == machine::SpreadRule::StubArguments)
+                for (auto& pointer: _inputs.call->pointers)
+                    place(pointer);
+            for (auto& element: *list)
+                place(element);
+            if (!isResults && _inputs.call->resultArea)
+            {
+                Require(_inputs.call->pointerPosition.has_value()); // the convention passes it in a register
+                operands[first + *_inputs.call->pointerPosition] = _writer.use(*_inputs.call->resultArea);
+            }
         }
 
         /// The label of the instruction's successor @p successor.
@@ -357,6 +467,15 @@ namespace
                     return uint64_t {
                         std::to_underlying(validate::HeapTable[static_cast<std::size_t>(value)].bottom)
                     } << intermediate::RefWordHeapKindShift;
+                case ImmediateTransform::CallCodeIndex:
+                    Require(_inputs.call != nullptr);
+                    return _inputs.call->codeIndex;
+                case ImmediateTransform::CallPoppedBytes:
+                    Require(_inputs.call != nullptr);
+                    return _inputs.call->poppedBytes;
+                case ImmediateTransform::CallContextOnReturn:
+                    Require(_inputs.call != nullptr);
+                    return std::to_underlying(_inputs.call->onReturn);
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -386,9 +505,14 @@ namespace
         {
             auto const displacement = rowSteps::displacementOfValue(value);
             if (displacement.fixed != FixedOffset::None)
-                return displacement.fixed == FixedOffset::IterationLocation
-                           ? _location
-                           : FixedOffsetValues[std::to_underlying(displacement.fixed)];
+            {
+                if (displacement.fixed == FixedOffset::IterationLocation)
+                    return _location;
+                if (displacement.fixed != FixedOffset::CallResultArea)
+                    return FixedOffsetValues[std::to_underlying(displacement.fixed)];
+                Require(_inputs.call != nullptr && _inputs.call->resultAreaOffset.has_value());
+                return *_inputs.call->resultAreaOffset;
+            }
             if (displacement.source == 0)
                 return 0;
             auto const which = static_cast<uint8_t>(displacement.source - 1U);
@@ -442,6 +566,8 @@ namespace
             {
                 case Role::Def:
                 case Role::Early: {
+                    if (operand.slot == Slot::IterationOperand)
+                        return definedElement();
                     auto const reg = created(operand.slot);
                     _bindings.registers.bind(operand.slot, reg);
                     return operand.role == Role::Def ? _writer.def(reg) : _writer.early(reg);
@@ -453,14 +579,20 @@ namespace
             switch (operand.slot)
             {
                 case Slot::Condition: return conditionOperand(conditionOf(operand.value));
-                case Slot::Clobber:
-                    if (operand.a == HostClobber)
-                    {
-                        Require(_inputs.selection != nullptr);
-                        return machine::ClobberOperand { .convention = _inputs.selection->hostConvention() };
-                    }
-                    return machine::ClobberOperand { .convention =
-                                                         static_cast<machine::Convention>(operand.value) };
+                case Slot::Clobber: {
+                    // A call's clobbers by its scope (#541's L4); the host convention's, a stub call's or a
+                    // bulk memory operation's (#541's L7).
+                    auto const scope =
+                        _inputs.call != nullptr ? _inputs.call->clobbers : machine::ClobberOperand {}.scope;
+                    if (operand.a != HostClobber)
+                        return machine::ClobberOperand { .convention =
+                                                             static_cast<machine::Convention>(operand.value),
+                                                         .scope = scope };
+                    if (_inputs.call != nullptr)
+                        return machine::ClobberOperand { .convention = _inputs.call->host, .scope = scope };
+                    Require(_inputs.selection != nullptr);
+                    return machine::ClobberOperand { .convention = _inputs.selection->hostConvention() };
+                }
                 case Slot::FoldedLoad:
                     Require(_inputs.selection != nullptr);
                     return _inputs.selection->foldedLoadAt(operand.a);
@@ -513,9 +645,12 @@ namespace
                     return _inputs.selection->accessAt(operand.a);
                 case Slot::Memory: {
                     auto const displacement = displacementOf(operand.value);
-                    if (operand.a == ExecutionStateBase || operand.a == InstanceContextBase)
+                    if (operand.a == ExecutionStateBase || operand.a == InstanceContextBase
+                        || operand.a == StackPointerBase)
                     {
                         Require(static_cast<Slot>(operand.b) == Slot::None);
+                        if (operand.a == StackPointerBase)
+                            return at(Gpr::Rsp, displacement);
                         return at(operand.a == ExecutionStateBase ? Gpr::R15 : Gpr::R14, displacement);
                     }
                     // An index without a base: [index × scale].
@@ -593,15 +728,18 @@ namespace
         template <typename Form>
         void emitSpread(Form form, std::span<StepOperand const> operands)
         {
-            auto const sizeOf = [this](machine::SpreadRule rule) {
-                return spreadSizeOf(rule);
-            };
+            auto count = std::size_t { 0 };
+            for (auto const& operand: operands)
+                count += machine::isSpread(operand) ? positionsOf(machine::spreadRuleOf(operand)) - operand.a
+                                                    : std::size_t { 1 };
             auto machineOperands = std::pmr::vector<MachineOperand> { &_writer.function().memory() };
-            machineOperands.reserve(machine::expandedCountOf(operands, sizeOf));
-            machine::forEachExpandedOperand(
-                operands, sizeOf, [&](StepOperand const& operand, std::optional<std::size_t> element) {
-                    machineOperands.push_back(element ? labelOf(*element) : operandOf(operand));
-                });
+            machineOperands.reserve(count);
+            for (auto const& operand: operands)
+                if (machine::isSpread(operand))
+                    appendSpread(operand, machineOperands);
+                else
+                    machineOperands.push_back(operandOf(operand));
+            Require(machineOperands.size() == count);
             _writer.emit(form, machineOperands);
         }
 
@@ -723,6 +861,30 @@ namespace
                     bindTo(
                         operands[0],
                         _inputs.selection->narrowedRegisterOf(static_cast<std::size_t>(operands[1].value)));
+                    return;
+                case StepProvider::CallRow:
+                    Require(operands.size() == 1 && _inputs.call != nullptr && _inputs.call->row.has_value());
+                    bindTo(operands[0], *_inputs.call->row);
+                    return;
+                case StepProvider::CallContext:
+                    Require(operands.size() == 1 && _inputs.call != nullptr
+                            && _inputs.call->context.has_value());
+                    bindTo(operands[0], *_inputs.call->context);
+                    return;
+                case StepProvider::CallSite:
+                    Require(operands.empty() && _inputs.call != nullptr && _inputs.selection != nullptr);
+                    _inputs.selection->addCallSite(_inputs.call->outgoingBytes);
+                    return;
+                case StepProvider::StubPointers:
+                    Require(operands.size() == 2 && _inputs.call != nullptr);
+                    for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+                        _inputs.call->pointers[position].reg = registerOf(operands[position].slot);
+                    return;
+                case StepProvider::StubResult:
+                    Require(operands.size() == 2 && _inputs.call != nullptr
+                            && _inputs.call->results.size() == 2);
+                    for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+                        bindTo(operands[position], registerOf(_inputs.call->results[position]));
                     return;
                 case StepProvider::OperandRegister:
                     Require(operands.size() == 2 && operands[1].slot == Slot::Immediate
@@ -862,6 +1024,9 @@ namespace
         std::size_t _iteration = 0; ///< The index of the ForEach iteration that runs, in a loop's body.
         int64_t _location =
             0; ///< The stack offset of the element a ForEach over a spread takes, in its body.
+        /// The element of a call's list the ForEach iteration over it takes, which a step may define (#541's
+        /// L4); none otherwise.
+        SpreadElement* _element = nullptr;
     };
 } // namespace
 
