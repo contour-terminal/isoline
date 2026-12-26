@@ -3225,13 +3225,12 @@ void checkVectorFamily(std::string_view family)
 
 TEST_CASE("X86_64Steps.rowsAreWellFormed")
 {
-    // Checked at build time (StepInterpreter.hpp's static_assert); here row by row, so a failure names one.
-    using isoline::compiler::x86_64::StepRowCheckPart;
+    // Checked at build time (StepInterpreter.hpp's static_asserts, in parts cut by work, which cover the
+    // table); here row by row, so a failure names one.
+    using isoline::compiler::x86_64::StepRowCheckBounds;
     using isoline::compiler::x86_64::stepRowsAreWellFormed;
-    STATIC_REQUIRE(stepRowsAreWellFormed(0 * StepRowCheckPart, 1 * StepRowCheckPart));
-    STATIC_REQUIRE(stepRowsAreWellFormed(1 * StepRowCheckPart, 2 * StepRowCheckPart));
-    STATIC_REQUIRE(stepRowsAreWellFormed(2 * StepRowCheckPart, 3 * StepRowCheckPart));
-    STATIC_REQUIRE(stepRowsAreWellFormed(3 * StepRowCheckPart, 4 * StepRowCheckPart));
+    STATIC_REQUIRE(StepRowCheckBounds.front() == 0);
+    STATIC_REQUIRE(StepRowCheckBounds.back() == isoline::compiler::x86_64::StepRowTable.size());
     CHECK(stepRowsAreWellFormed());
     for (auto const& row: isoline::compiler::x86_64::StepRowTable)
     {

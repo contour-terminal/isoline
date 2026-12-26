@@ -380,10 +380,13 @@ inline constexpr auto IterationFacts =
 [[nodiscard]] constexpr bool isPossible(
     Facts facts, Facts named, std::span<FactImplication const> implications = FactImplications) noexcept
 {
-    return std::ranges::none_of(implications, [facts, named](FactImplication const& implication) {
-        return facts.contains(implication.fact) && named.contains(implication.implied)
-               && !facts.contains(implication.implied);
-    });
+    // A loop, not std::ranges::none_of(): isWellFormed() asks once a combination, at build time, where each
+    // call through a standard algorithm costs constexpr steps (libstdc++'s more than libc++'s).
+    for (auto const& implication: implications)
+        if (facts.contains(implication.fact) && named.contains(implication.implied)
+            && !facts.contains(implication.implied))
+            return false;
+    return true;
 }
 
 /// What a Derive step's provider does to the code. A provider is C++ a step calls, not data: each target's
@@ -1047,7 +1050,7 @@ enum class RowResult : uint8_t
     None,    ///< It has none (a check that only traps): no step defines Slot::Result.
 };
 
-/// The most steps one row may have: isWellFormed() keeps a flag per step.
+/// The most steps one row may have: isWellFormed() keeps a bit per step, in one word.
 inline constexpr auto MaxSteps = std::size_t { 64 };
 
 /// The most facts one row's steps may name: isWellFormed() checks 2^k combinations, which bounds its work.
@@ -1212,15 +1215,19 @@ template <typename SizeOf>
 ///         E14). A SetEdges step of none (a trap's block) names none: the block has no successor to make.
 [[nodiscard]] constexpr bool namesEdges(std::span<Step const> steps) noexcept
 {
-    return std::ranges::any_of(steps, [](Step const& step) {
-        return (step.kind == StepKind::SetEdges && step.count != 0)
-               || std::ranges::any_of(std::span(step.operands).first(step.count),
-                                      [](StepOperand const& operand) {
-                                          return operand.slot == Slot::Edge
-                                                 || ((isSpread(operand) || operand.slot == Slot::SpreadCount)
-                                                     && spreadRuleOf(operand) == SpreadRule::Edges);
-                                      });
-    });
+    // Loops, not std::ranges::any_of(): the targets' step-row tables ask this of every row in one constant
+    // evaluation, where each call through a standard algorithm costs steps (libstdc++'s more than libc++'s).
+    for (auto const& step: steps)
+    {
+        if (step.kind == StepKind::SetEdges && step.count != 0)
+            return true;
+        for (auto const& operand: std::span(step.operands).first(step.count))
+            if (operand.slot == Slot::Edge
+                || ((isSpread(operand) || operand.slot == Slot::SpreadCount)
+                    && spreadRuleOf(operand) == SpreadRule::Edges))
+                return true;
+    }
+    return false;
 }
 
 /// The step that sets the block's successors to the edges @p operands name (Slot::Edge, EdgeList), none for
@@ -1285,12 +1292,50 @@ namespace detail
         return defines && isRegisterSlot(operand.slot) ? SlotSet { operand.slot } : SlotSet {};
     }
 
-    /// @return The fault of @p steps, of a row whose result is @p result, under the facts @p facts, Ok if
-    ///         none; records in @p applied the steps that apply.
-    [[nodiscard]] constexpr WellFormedness faultUnder(std::span<Step const> steps,
+    /// What isWellFormed() reads of one step under each combination of facts, found once a step, not once a
+    /// combination: the step and its bit, the registers its operands read and define anew (readsOf(),
+    /// definitionsOf()), and its facts as bits of the combination (bit k for the row's k-th named fact).
+    struct StepShape
+    {
+        Step const* step = nullptr; ///< The step.
+        uint64_t bit = 0;           ///< Its bit among the row's steps (bit k for step k).
+        SlotSet reads;              ///< The registers its operands read.
+        SlotSet definitions;        ///< The registers its operands define anew.
+        uint32_t when = 0;          ///< The combination's bits that must all be set for it to apply.
+        uint32_t unless = 0;        ///< The combination's bits none of which may be set for it to apply.
+    };
+
+    /// @return The shape of @p step, the row's step @p index, of a row whose named facts are @p namedFacts,
+    ///         one fact each, in order.
+    [[nodiscard]] constexpr StepShape shapeOf(Step const& step,
+                                              std::size_t index,
+                                              std::span<Facts const> namedFacts) noexcept
+    {
+        auto shape = StepShape {};
+        shape.step = &step;
+        shape.bit = uint64_t { 1 } << index;
+        for (auto const& operand: std::span(step.operands).first(step.count))
+        {
+            shape.reads = shape.reads.unitedWith(readsOf(operand));
+            shape.definitions = shape.definitions.unitedWith(definitionsOf(operand));
+        }
+        for (auto const position: std::views::iota(std::size_t { 0 }, namedFacts.size()))
+        {
+            if (step.when.containsAll(namedFacts[position]))
+                shape.when |= 1U << position;
+            if (step.unless.containsAll(namedFacts[position]))
+                shape.unless |= 1U << position;
+        }
+        return shape;
+    }
+
+    /// @return The fault of a row's steps, their shapeOf() in order @p shapes, of a row whose result is
+    ///         @p result, under the combination @p mask of its named facts, Ok if none; records in @p applied
+    ///         (bit k for step k) the steps that apply.
+    [[nodiscard]] constexpr WellFormedness faultUnder(std::span<StepShape const> shapes,
                                                       RowResult result,
-                                                      Facts facts,
-                                                      std::span<bool> applied,
+                                                      uint32_t mask,
+                                                      uint64_t& applied,
                                                       std::optional<uint16_t> reserveProvider) noexcept
     {
         auto defined = OperandSlots;
@@ -1299,12 +1344,12 @@ namespace detail
         // The registers defined when the ForEach the steps are in, if any, began its body: each iteration
         // begins with them, and its own are undefined at its end.
         auto beforeBody = SlotSet {};
-        for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
+        for (auto const& shape: shapes)
         {
-            auto const& step = steps[index];
-            if (!appliesUnder(step, facts))
+            if ((mask & shape.when) != shape.when || (mask & shape.unless) != 0)
                 continue;
-            applied[index] = true;
+            auto const& step = *shape.step;
+            applied |= shape.bit;
             if (step.kind == StepKind::ForEach)
             {
                 // The carry is read at the first iteration and is the next register's at the end of each:
@@ -1334,20 +1379,12 @@ namespace detail
                 reserved = reserved.with(static_cast<Slot>(step.operands[0].value));
                 continue;
             }
-            auto const operands = std::span(step.operands).first(step.count);
-            auto reads = SlotSet {};
-            auto definitions = SlotSet {};
-            for (auto const& operand: operands)
-            {
-                reads = reads.unitedWith(readsOf(operand));
-                definitions = definitions.unitedWith(definitionsOf(operand));
-            }
-            if (!reads.minus(defined).empty())
+            if (!shape.reads.minus(defined).empty())
                 return WellFormedness::ReadBeforeDefined;
-            if (definitions.intersects(defined))
+            if (shape.definitions.intersects(defined))
                 return WellFormedness::DefinedTwice;
-            defined = defined.unitedWith(definitions);
-            reserved = reserved.minus(definitions);
+            defined = defined.unitedWith(shape.definitions);
+            reserved = reserved.minus(shape.definitions);
         }
         if (!reserved.empty())
             return WellFormedness::ReserveUnconsumed;
@@ -1530,23 +1567,29 @@ namespace detail
 
     if (steps.size() > MaxSteps)
         return WellFormedness::TooManySteps;
-    // One flag per step: whether it applied under some combination.
-    auto applied = std::array<bool, MaxSteps> {};
+    auto const facts = std::span(namedFacts).first(factCount);
+    auto shapes = std::array<detail::StepShape, MaxSteps> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
+        shapes[index] = detail::shapeOf(steps[index], index, facts);
+    // One bit per step: whether it applied under some combination.
+    auto applied = uint64_t { 0 };
     for (auto const mask: std::views::iota(0U, 1U << factCount))
     {
-        auto facts = Facts {};
+        auto combination = Facts {};
         for (auto const position: std::views::iota(0U, factCount))
             if ((mask & (1U << position)) != 0)
-                facts = facts.unitedWith(namedFacts[position]);
-        if (!isPossible(facts, named, implications))
+                combination = combination.unitedWith(namedFacts[position]);
+        if (!isPossible(combination, named, implications))
             continue;
-        if (auto const fault = detail::faultUnder(steps, result, facts, applied, reserveProvider);
+        if (auto const fault = detail::faultUnder(
+                std::span(shapes).first(steps.size()), result, mask, applied, reserveProvider);
             fault != WellFormedness::Ok)
             return fault;
     }
-    for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
-        if (!applied[index])
-            return WellFormedness::NeverApplies;
+    // Every step applied: the low steps.size() bits all set.
+    auto const every = steps.size() == MaxSteps ? ~uint64_t { 0 } : (uint64_t { 1 } << steps.size()) - 1U;
+    if (applied != every)
+        return WellFormedness::NeverApplies;
     return WellFormedness::Ok;
 }
 

@@ -1255,7 +1255,10 @@ namespace stepRows
         result.step.kind = kind;
         result.step.form = form;
         result.step.count = static_cast<uint8_t>(operands.size());
-        std::ranges::copy(operands, result.step.operands.begin());
+        // A loop, not std::ranges::copy(): StepRowTable makes every row in one constant evaluation.
+        auto copied = std::size_t { 0 };
+        for (auto const& operand: operands)
+            result.step.operands[copied++] = operand;
         return result;
     }
 
@@ -1458,9 +1461,13 @@ inline constexpr auto HeapDerivations = std::to_array<uint16_t>({
 constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps) noexcept
 {
     auto row = StepRow { .row = name, .count = static_cast<uint8_t>(steps.size()) };
-    std::ranges::copy(steps | std::views::transform(&RowStep::step), row.steps.begin());
+    // Copied in this loop, not by std::ranges::copy() through a transform: StepRowTable makes every row in
+    // one constant evaluation, within the build's constexpr budget, where each call through a standard
+    // algorithm or view costs steps (libstdc++'s more than libc++'s).
+    auto copied = std::size_t { 0 };
     for (auto const& [step]: steps)
     {
+        row.steps[copied++] = step;
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
         if (step.kind == machine::StepKind::Derive && std::ranges::contains(HeapDerivations, step.derive))
         {
@@ -1507,15 +1514,22 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     return row;
 }
 
-/// Every row of StepRows.def, in StepRowId order.
-inline constexpr auto StepRowTable = [] {
-    using namespace stepRows;
-    return std::to_array<StepRow>({
-#define ISOLINE_ARM64_STEP_ROW(name, ...) stepRowOf(StepRowId::name, { __VA_ARGS__ }),
+namespace stepRows
+{
+    // Each row its own constant, made in its own constant evaluation: one evaluation of every row would
+    // outgrow the build's constexpr budget (Clang's -fconstexpr-steps) as rows are added, libstdc++'s first.
+#define ISOLINE_ARM64_STEP_ROW(name, ...) \
+    inline constexpr auto name##Row = stepRowOf(StepRowId::name, { __VA_ARGS__ });
 #include <isoline/compiler/arm64/StepRows.def>
 #undef ISOLINE_ARM64_STEP_ROW
-    });
-}();
+} // namespace stepRows
+
+/// Every row of StepRows.def, in StepRowId order.
+inline constexpr auto StepRowTable = std::to_array<StepRow>({
+#define ISOLINE_ARM64_STEP_ROW(name, ...) stepRows::name##Row,
+#include <isoline/compiler/arm64/StepRows.def>
+#undef ISOLINE_ARM64_STEP_ROW
+});
 
 /// The row @p row.
 [[nodiscard]] constexpr StepRow const& stepRow(StepRowId row) noexcept
