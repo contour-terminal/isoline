@@ -328,4 +328,57 @@ ISOLINE_ARM64_EXPANSION_ROW(AllocateStack, Only,
     endForEach(),
     when(AllocatesWide, instruction(form(Mnemonic::AddImmediateX), { StackRegister, AddressScratch, imm(0), imm(0) })))
 
+// The stack arguments a callee popped (StackArgumentCleanup::Callee) taken back: sub sp by one or two immediates, past
+// 16 MiB by w17.
+#define ISOLINE_ARM64_RETAKE_ARGUMENTS                                                                                \
+    when(PopsWide, instruction(form(Mnemonic::MovzW), { CountScratch, PoppedLow, imm(0) })),                          \
+    when(PopsWide, instruction(form(Mnemonic::MovkW), { CountScratch, PoppedHigh, imm(1) })),                         \
+    when(PopsWide, instruction(form(Mnemonic::SubExtendedX),                                                          \
+                               { StackRegister, StackRegister, CountScratch, imm(UnsignedExtendWordOption) })),       \
+    forEach(machine::ExpansionIteration::PoppedParts),                                                                \
+        instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift }),       \
+    endForEach()
+
+// A direct call (its code index first; #541's L4): bl, its return address a safepoint's where the function has any (P5b
+// Decision D16), and x27 reloaded from the context slot, unless the callee returns with its caller's context
+// (KeepsContext only where it may not: ContextOnReturn).
+ISOLINE_ARM64_EXPANSION_ROW(CallDirect, Only,
+    branchToFunction(form(Mnemonic::Bl), { functionLabel(FunctionLabel::Callee, 0) }),
+    when(ExitsRecorded, record(ExpansionRecord::ReturnAddress)),
+    ISOLINE_ARM64_RETAKE_ARGUMENTS,
+    when(HasContextSlot, instruction(form(Mnemonic::LdrX), { ContextRegister, CallContextSlot }, ExpansionAccess::Memory)))
+
+// A call through the dispatch row in x9: x16 its code, null for a host function's row, which the host path calls
+// (HostCallBody). Then x27 the row's context: loaded, one instruction, where the policy says so
+// (ContextAlwaysLoaded: the strict one's); else, the default, loaded into x17 and moved only where it differs, so that a
+// same-instance callee's loads from x27 wait on no row load. The host path pops nothing, so it goes back past the
+// stack arguments' retaking.
+ISOLINE_ARM64_EXPANSION_ROW(CallDispatched, Only,
+    instruction(form(Mnemonic::LdrX), { AddressScratch, RowCode }, ExpansionAccess::Memory),
+    branchToFunction(form(Mnemonic::CbzX), { AddressScratch, functionLabel(FunctionLabel::HostPath) }),
+    when(LoadsContext, instruction(form(Mnemonic::LdrX), { ContextRegister, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, instruction(form(Mnemonic::LdrX), { CountScratch, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, instruction(form(Mnemonic::SubsX), { Zero, CountScratch, ContextRegister })),
+    unless(LoadsContext, branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Equal), label() }, SameContext)),
+    unless(LoadsContext, instruction(form(Mnemonic::OrrX), { ContextRegister, Zero, CountScratch })),
+    unless(LoadsContext, bind(SameContext)),
+    instruction(form(Mnemonic::Blr), { AddressScratch }),
+    when(ExitsRecorded, record(ExpansionRecord::ReturnAddress)),
+    bindFunction(FunctionLabel::ReturnSite),
+    ISOLINE_ARM64_RETAKE_ARGUMENTS,
+    bindFunction(FunctionLabel::HostResume))
+#undef ISOLINE_ARM64_RETAKE_ARGUMENTS
+
+// A stub's call, its words in place (the stub first): its entry from the execution state's table, called. One that may
+// unwind (LeavesExitFrame: a throw, a wait, an allocation) records its exit frame first (P5b Decision D17): x29 and the
+// call's own return address, the five words to it from the adr, as one pair; its call is a safepoint.
+ISOLINE_ARM64_EXPANSION_ROW(CallStub, Only,
+    when(ExitLeft, instruction(form(Mnemonic::Adr), { CountScratch, imm(20) })),
+    when(ExitLeft, instruction(form(Mnemonic::StpX), { FrameRegister, CountScratch, stateAddress(StateField::ExitFramePointer) },
+                               ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::Stubs) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, StubEntry }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Blr), { AddressScratch }),
+    when(ExitLeftAndRecorded, record(ExpansionRecord::ReturnAddress)))
+
 // clang-format on

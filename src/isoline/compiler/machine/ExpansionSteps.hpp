@@ -93,6 +93,12 @@ enum class FunctionLabel : uint8_t
     PastSigning,    ///< The prologue past its call target's hardening: the entry's poll (#541's L3).
     NativeCheck,    ///< The prologue's check of the native stack, past the frame's charge.
     VectorConstant, ///< The pseudo's constant in the module's pool.
+    // A call's (#541's L4).
+    Callee,      ///< The entry of the module's function its operand `index` names by its code index.
+    HostPath,    ///< A dispatched call's path for a host function's row, placed with the body's paths.
+    HostResume,  ///< Where that path goes back to: past the callee's pop of its stack arguments taken back.
+    ReturnSite,  ///< The return address of the call just emitted, which its host path records as its exit.
+    HostAdapter, ///< The module's typed leaf adapter of the call's signature.
 };
 
 /// A record an ExpansionStepKind::Record step makes of the code where it stands.
@@ -136,7 +142,9 @@ enum class StateField : uint8_t
     /// The native stack's floor, the limit with the stubs' reserve folded in (ExecutionStateField::
     /// NativeStackFloor, #541's L3).
     NativeStackFloor,
-    CallDepthLeft, ///< The call depth left (ExecutionStateField::CallDepthLeft).
+    CallDepthLeft,    ///< The call depth left (ExecutionStateField::CallDepthLeft).
+    ExitFramePointer, ///< The exit frame an unwinder starts at, its return address the next word (#541's L4).
+    HostScratch,      ///< The host scratch's cells' address (ExecutionStateField::HostScratch).
 };
 
 /// A value an ExpansionStep's operand names.
@@ -301,10 +309,16 @@ enum class ExpansionFact : uint8_t
     // Facts of one element of a ForEach (a trait's elementFacts()), which hold for its iteration alone.
     PairedElement, ///< The element is two registers in adjacent slots (arm64's stp and ldp).
     FloatElement,  ///< The element is of the Float file.
+    /// The element's cell is past what the cells' base reaches: the base moves on first (#541's L4).
+    ElementAdvances,
+    // A call (#541's L4).
+    ContextAlwaysLoaded, ///< A dispatched call loads its row's context whether or not it differs.
+    LeavesExitFrame,     ///< A stub may unwind: the call records the exit frame first.
+    TypedLeaf,           ///< The call's signature is one a typed leaf host function may have.
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::FloatElement;
+inline constexpr auto LastExpansionFact = ExpansionFact::TypedLeaf;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };
@@ -406,6 +420,9 @@ enum class ExpansionIteration : uint8_t
     ProbePageParts,  ///< The count of the pages its probe touches: what makes it, past its first instruction.
     PoppedParts,     ///< The bytes of the stack arguments a return pops.
     ConstantParts,   ///< A constant's: what makes it, past its first instruction.
+    /// One element, the exit a host path records (FunctionLabel::ReturnSite): its address from where the walk
+    /// stands, which its facts say how to reach (#541's L4).
+    ExitAddress,
 };
 
 /// What an ExpansionStep does to memory: what isWellFormedExpansion() judges a body by.

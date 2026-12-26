@@ -1602,7 +1602,10 @@ target or instruction form is a matter of rows.
   `FloatElement`); a number no immediate holds is a list of its parts (`CostParts`, `FrameParts`, `AllocationParts`,
   `ProbePageParts`, `PoppedParts`, `ConstantParts`: its immediates, or the `movk`s past the first instruction that
   makes it); a `Bind` of a function label says where a tail entry goes on in the prologue (`PastSigning`, `NativeCheck`). The
-  hardening rows are held to `Hardening.hpp`'s policy tables at build time; x86-64's atomic loop
+  hardening rows are held to `Hardening.hpp`'s policy tables at build time; and its calls (#541's L4): `CallDirect`,
+  `CallDispatched` and `CallStub`, a dispatched one's host path a shared body (`HostCallBody`: the typed leaf branch,
+  `ForEach` over the `Parameters` to their cells, CallHost with the call's return address as its exit, `ExitAddress`,
+  and the `ResultCells` back), a routine's length rather than a row's; x86-64's atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a

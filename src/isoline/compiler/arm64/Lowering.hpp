@@ -394,6 +394,8 @@ class FunctionLowering final: public IPseudoExpander
     class FrameTrait;
     class IncomingTrait;
     class VectorConstantTrait;
+    class CallTrait;
+    class HostCallTrait;
 
     /// What a poll's slow path keeps around PollSlow (#541's L2), the same for every poll of the function:
     /// the General registers by pairs, the Float ones by pairs, or one q each in a function of vectors, each
@@ -468,12 +470,10 @@ class FunctionLowering final: public IPseudoExpander
     /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
     [[nodiscard]] bool recordsExits() const noexcept { return !_function->safepoints().empty(); }
     /// Calls stub @p stub, its arguments in x0–x2 already, as one that may unwind (P5b Decisions D15, D17):
-    /// the exit frame recorded first (x29, and the return address at offset @p exit of the assembler, or the
-    /// call's own where none), then the call, whose return address is instruction @p site's site where given.
-    void callUnwindingStub(IAssembler& assembler,
-                           RuntimeStub stub,
-                           std::optional<uint64_t> exit,
-                           std::optional<uint32_t> site);
+    /// the exit frame recorded first (x29 and the call's own return address), then the call, whose return
+    /// address is instruction @p site's site where given. A tail call's host path's (#541's L5); every other
+    /// call is steps.
+    void callUnwindingStub(IAssembler& assembler, RuntimeStub stub, std::optional<uint32_t> site);
     void resumeSequence(IAssembler& assembler);
     /// Emits the epilogue (its OS ABI's frame row's): a return's, or a tail call's that returned here
     /// instead.
@@ -494,8 +494,10 @@ class FunctionLowering final: public IPseudoExpander
     /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
     /// row, where its order placed it.
     void emitSection(IAssembler& assembler, OutOfLinePath const& path);
-    void callDispatched(IAssembler& assembler, uint32_t instruction);
-    void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
+    /// Emits a dispatched call's host path @p path (OutOfLinePath::Kind::HostCall): HostCallBody's steps.
+    void emitHostCall(IAssembler& assembler, OutOfLinePath const& path);
+    /// Emits a dispatched tail call's host path @p path (OutOfLinePath::Kind::HostTailCall, #541's L5).
+    void hostTailPath(IAssembler& assembler, OutOfLinePath const& path);
     /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
     /// V128s alone (runtime::IsTypedHostSignature).
     [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
@@ -506,7 +508,6 @@ class FunctionLowering final: public IPseudoExpander
     /// @p cellResults (results in cells), the path's end, the generic path @p generic or the pending exit, as
     /// its status says; otherwise on to @p generic.
     void typedLeafSite(IAssembler& assembler,
-                       OutOfLinePath const& path,
                        std::span<intermediate::Type const> parameters,
                        std::span<intermediate::Type const> results,
                        LocalLabel cellResults,
@@ -581,13 +582,6 @@ void emitHostAdapter(IAssembler& assembler,
 
 /// Calls runtime stub @p stub as callStubNow() does, its third argument the register @p operand.
 void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed);
-
-/// Puts the address @p displacement bytes from here into x17: one adr within its 1 MiB reach, else an adr of
-/// here less the distance, through x16 (a function past 1 MiB of code, whose sites lie behind).
-/// @param assembler The function's assembler.
-/// @param displacement The address's distance from the instruction emitted here.
-/// @param memory Where a long constant's expansion lives.
-void addressAt(IAssembler& assembler, int64_t displacement, std::pmr::memory_resource& memory);
 
 /// The label of code label @p label, as a branch's target through IAssembler::branchTo().
 [[nodiscard]] constexpr LocalLabel localOf(machine::CodeLabel label) noexcept

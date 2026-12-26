@@ -875,44 +875,23 @@ LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
     return *_unwoundExit;
 }
 
-void addressAt(IAssembler& assembler, int64_t displacement, std::pmr::memory_resource& memory)
-{
-    constexpr auto AdrReach = int64_t { 1 } << 20;
-    if (displacement > -AdrReach && displacement < AdrReach)
-    {
-        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
-        return;
-    }
-    // A function past 1 MiB of code: the distance from this adr's own address, through x16.
-    Require(displacement < 0);
-    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(0) });
-    expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, memory);
-    emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
-}
-
 void FunctionLowering::callUnwindingStub(IAssembler& assembler,
                                          RuntimeStub stub,
-                                         std::optional<uint64_t> exit,
                                          std::optional<uint32_t> site)
 {
     // P5b Decision D17: x29 and the return address the walk starts at, as one pair (exitFramePointer, then
-    // exitReturnAddress), through x17, which nothing else holds here: adr of the call's own return address
-    // (the five words to it), or of the site at offset @p exit, emitted before (a dispatched call's in-line
-    // call, whose host path this is), as far back as the function's code reaches.
+    // exitReturnAddress), through x17, which nothing else holds here: adr of the call's own return address,
+    // the five words to it.
     constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
-    static_assert(layoutOf(ExecutionStateField::ExitReturnAddress).offset == ExitAt + WordBytes
-                      && ExitAt % WordBytes == 0 && ExitAt <= 504,
-                  "the exit frame's two words are one stp's pair from x28");
     constexpr auto ToTheReturn = int64_t { 5 } * int64_t { 4 };
     auto const adrAt = assembler.offset();
-    auto const displacement = exit ? static_cast<int64_t>(*exit) - static_cast<int64_t>(adrAt) : ToTheReturn;
-    addressAt(assembler, displacement, *_memory);
+    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(ToTheReturn) });
     emit(assembler,
          Mnemonic::StpX,
          { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
     callStubEntry(assembler, stub);
     // The adr named the call's own return address: right here, the words it skipped all emitted.
-    Require(exit.has_value() || assembler.offset() == adrAt + static_cast<uint64_t>(ToTheReturn));
+    Require(assembler.offset() == adrAt + static_cast<uint64_t>(ToTheReturn));
     if (site)
         recordReturnAddress(assembler, *site);
 }
@@ -1974,52 +1953,481 @@ void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instr
         assembler.recordReturnAddress(instruction);
 }
 
-void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instruction)
+namespace
 {
-    // x9 holds the row (the instruction's fixed operand); x16 the code.
-    auto const host = assembler.label();
-    auto const resume = assembler.label();
-    auto const row = generalOf(DispatchRowRegister);
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(row, layoutOf(FunctionDispatchField::Code).offset) });
-    branch(assembler, Mnemonic::CbzX, { reg(Scratch), label() }, host);
-    enterRowContext(assembler,
-                    rowContextEntryOf(_function->speculationBarrier(), _function->rowContextEntry()));
-    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
-    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
-    // records this one as its exit instead (P5b Decision D15).
-    recordReturnAddress(assembler, instruction);
-    auto const site = recordsExits() ? std::optional { assembler.offset() } : std::nullopt;
-    // The callee popped its stack arguments (StackArgumentCleanup::Callee); the host path, which read them
-    // where they lie, pops nothing, so it resumes past their subtraction.
-    auto const signature =
-        trailingSignatureOf(_function->operands(instruction), pseudoRows::DispatchedLayout.size(), *_memory);
-    auto const assignment =
-        machine::assignCall(pseudoRows::Internal, signature.parameters, signature.results, *_memory);
-    moveStackPointer(assembler, assignment.arguments.memoryBytes, StackDirection::Down);
-    assembler.bind(resume);
-    _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
-                                        .label = host,
-                                        .resume = resume,
-                                        .site = site,
-                                        .instruction = instruction });
+    /// The load or store of @p type's stack slot, an 8-byte word, or a v128's 16 bytes.
+    [[nodiscard]] Mnemonic slotFormOf(Type type, SaveTransfer transfer)
+    {
+        if (type == Type::V128)
+            return transfer == SaveTransfer::Save ? Mnemonic::StrQ : Mnemonic::LdrQ;
+        auto const& forms = saveFormsOf(machine::registerClassOf(type));
+        return transfer == SaveTransfer::Save ? forms.store : forms.load;
+    }
+
+    /// A stub's entry in the table x16 holds the address of: [x16, #8 * stub].
+    [[nodiscard]] MachineOperand stubEntryAt(int64_t stub) noexcept
+    {
+        return at(Scratch, stub * static_cast<int64_t>(sizeof(void const*)));
+    }
+
+    /// The operand @p which of a call's table, @p stub the stub it calls.
+    [[nodiscard]] MachineOperand callOperandOf(int32_t which, int64_t stub) noexcept
+    {
+        auto const rowAt = [](FunctionDispatchField field) {
+            return at(DispatchRowRegister, static_cast<int64_t>(layoutOf(field).offset));
+        };
+        switch (static_cast<CallOperand>(which))
+        {
+            case CallOperand::RowCode: return rowAt(FunctionDispatchField::Code);
+            case CallOperand::RowContext: return rowAt(FunctionDispatchField::Context);
+            case CallOperand::RowAddress: return rowAt(FunctionDispatchField::Address);
+            case CallOperand::StubEntry: return stubEntryAt(stub);
+            case CallOperand::ContextSlot:
+                return at(GeneralRegister::FramePointer,
+                          contextSlot(machine::Architecture::Arm64).frameOffset);
+        }
+        ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+        return {};                // uncovered(exhaustive-switch)
+    }
+
+    /// The register of @p role a call's steps name: x28, x27, sp, x29, or x16 and x17 (Scratch 0 and 1).
+    [[nodiscard]] MachineOperand callRoleOf(machine::ExpansionRole role, uint8_t index) noexcept
+    {
+        switch (role)
+        {
+            case machine::ExpansionRole::ExecutionState: return reg(ExecutionStateRegister);
+            case machine::ExpansionRole::InstanceContext: return reg(InstanceContextRegister);
+            case machine::ExpansionRole::StackPointer: return reg(GeneralRegister::StackPointer);
+            case machine::ExpansionRole::FramePointer: return reg(GeneralRegister::FramePointer);
+            default: break;
+        }
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2);
+        return reg(index == 0 ? Scratch : SecondValue);
+    }
+} // namespace
+
+/// What a call's slots are (CallDirect's, CallDispatched's and CallStub's rows, #541's L4): its operands, the
+/// bytes of the stack arguments its callee popped, its registers and table, and a dispatched one's host path,
+/// deferred where the row branches to it.
+class FunctionLowering::CallTrait
+{
+  public:
+    /// The trait of call @p pseudo, instruction @p instruction of @p operands, lowered by @p lowering into @p
+    /// assembler.
+    CallTrait(FunctionLowering& lowering,
+              IAssembler& assembler,
+              uint32_t instruction,
+              Pseudo pseudo,
+              std::span<MachineOperand const> operands):
+        _lowering { &lowering },
+        _assembler { &assembler },
+        _instruction { instruction },
+        _operands { operands }
+    {
+        using machine::ExpansionFact;
+        auto const add = [this](bool holds, ExpansionFact fact) {
+            if (holds)
+                _facts = _facts.with(fact);
+        };
+        add(lowering.recordsExits(), ExpansionFact::RecordsExits);
+        if (pseudo == Pseudo::CallStub)
+        {
+            _stub = immediateOf(operands[0]);
+            add(recordsExitFrame(static_cast<uint64_t>(_stub)), ExpansionFact::LeavesExitFrame);
+            return;
+        }
+        if (pseudo == Pseudo::CallDirect)
+        {
+            auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
+            Require(codeIndex < lowering._labels->functions.size());
+            // The bytes follow the layout's operands where it passed any.
+            if (operands.size() > pseudoRows::DirectLayout.size())
+                _popped = static_cast<uint64_t>(immediateOf(operands[pseudoRows::DirectLayout.size()]));
+            auto const& onReturn = lowering._labels->contextOnReturn;
+            add(lowering._frame->contextSlotBytes != 0
+                    && (codeIndex >= onReturn.size()
+                        || onReturn[codeIndex] != machine::ContextOnReturn::Kept),
+                ExpansionFact::KeepsContext);
+        }
+        else
+        {
+            auto const signature =
+                trailingSignatureOf(operands, pseudoRows::DispatchedLayout.size(), *lowering._memory);
+            _popped = machine::assignCall(
+                          pseudoRows::Internal, signature.parameters, signature.results, *lowering._memory)
+                          .arguments.memoryBytes;
+            add(rowContextEntryOf(lowering._function->speculationBarrier(),
+                                  lowering._function->rowContextEntry())
+                    == RowContextEntry::AlwaysLoaded,
+                ExpansionFact::ContextAlwaysLoaded);
+        }
+        Require(_popped <= UINT32_MAX);
+        add(_popped >= NumberParts::ImmediateReach, ExpansionFact::LargeCleanup);
+        if (_popped < NumberParts::ImmediateReach)
+            _parts = NumberParts::ofImmediates(_popped);
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+    /// @return The Mnemonic of @p form: the rows name no table form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+        return static_cast<Mnemonic>(form);
+    }
+
+    [[nodiscard]] static MachineOperand role(machine::ExpansionRole role, uint8_t index) noexcept
+    {
+        return callRoleOf(role, index);
+    }
+
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        return callOperandOf(which, _stub);
+    }
+
+    /// @return A halfword of the bytes its callee popped.
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        auto const isLow = static_cast<FrameImmediate>(which) == FrameImmediate::PoppedLow;
+        ISOLINE_PRECONDITION(isLow || static_cast<FrameImmediate>(which) == FrameImmediate::PoppedHigh);
+        return static_cast<int64_t>(isLow ? _popped & 0xFFFFU : _popped >> 16U);
+    }
+
+    /// @return How many immediates take back what its callee popped.
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+    {
+        ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::PoppedParts);
+        return _parts.size();
+    }
+
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const noexcept
+    {
+        return _parts.element(element);
+    }
+
+    [[nodiscard]] uint32_t instruction() const noexcept { return _instruction; }
+
+    /// @return A direct call's callee; or, of a dispatched one, its host path, deferred here, the label its
+    /// return
+    ///         address is noted at for that path, and where the path goes back to.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t index) const
+    {
+        auto& deferred = _lowering->_deferred;
+        switch (label)
+        {
+            case machine::FunctionLabel::Callee:
+                return localOf(
+                    _lowering->_labels->functions[static_cast<std::size_t>(immediateOf(_operands[index]))]);
+            case machine::FunctionLabel::HostPath:
+                deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
+                                                   .label = _assembler->label(),
+                                                   .resume = _assembler->label(),
+                                                   .instruction = _instruction });
+                return deferred.back().label;
+            case machine::FunctionLabel::ReturnSite:
+                // The compiled callee's return address is the safepoint's; the host path's inner CallHost has
+                // none, and records this one as its exit instead (P5b Decision D15).
+                deferred.back().site = _assembler->offset();
+                return _assembler->label();
+            default: break;
+        }
+        Require(label == machine::FunctionLabel::HostResume);
+        return deferred.back().resume;
+    }
+
+  private:
+    FunctionLowering* _lowering;
+    IAssembler* _assembler;
+    uint32_t _instruction;
+    std::span<MachineOperand const> _operands;
+    machine::ExpansionFacts _facts {};
+    int64_t _stub = 0;     ///< The stub a CallStub calls.
+    uint64_t _popped = 0;  ///< The bytes of the stack arguments its callee popped.
+    NumberParts _parts {}; ///< Them, as the immediates that take them back.
+};
+
+/// What a dispatched call's host path's slots are (HostCallBody, #541's L4): its signature's parameters and
+/// results as elements, each with its place under the internal convention and its cell; the exit it records,
+/// the dispatched call's return address; and the typed leaf adapter of its signature, where one may be
+/// called.
+class FunctionLowering::HostCallTrait
+{
+  public:
+    /// The trait of the host path @p path, lowered by @p lowering into @p assembler.
+    HostCallTrait(FunctionLowering& lowering, IAssembler& assembler, OutOfLinePath const& path):
+        _lowering { &lowering },
+        _assembler { &assembler },
+        _path { &path },
+        _signature { trailingSignatureOf(lowering._function->operands(path.instruction),
+                                         pseudoRows::DispatchedLayout.size(),
+                                         *lowering._memory) },
+        _assignment { machine::assignCall(
+            pseudoRows::Internal, _signature.parameters, _signature.results, *lowering._memory) },
+        _hidden { _assignment.arguments.locations.size() - _signature.parameters.size() }
+    {
+        using machine::ExpansionFact;
+        if (lowering.recordsExits())
+            _facts = _facts.with(ExpansionFact::RecordsExits);
+        if (_signature.results.size() > 1)
+            _facts = _facts.with(ExpansionFact::ResultsInCells);
+        if (lowering._labels->hostAdapters != nullptr
+            && typedLeafSignature(_signature.parameters, _signature.results))
+            _facts = _facts.with(ExpansionFact::TypedLeaf);
+    }
+
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+    /// @return The Mnemonic of @p form; a table form's is its element's (elementForm()).
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+        return static_cast<Mnemonic>(form);
+    }
+
+    /// @return The form of @p form for @p element: its slot's or its cell's access by its type, or the first
+    /// instruction
+    ///         that makes the exit's distance.
+    [[nodiscard]] uint16_t elementForm(uint16_t form, machine::ExpansionElement element) const
+    {
+        auto const mnemonic = [&] {
+            switch (static_cast<CallForm>(form - machine::ExpansionTableFormBase))
+            {
+                case CallForm::LoadSlot: return slotFormOf(typeOf(element), SaveTransfer::Restore);
+                case CallForm::StoreSlot: return slotFormOf(typeOf(element), SaveTransfer::Save);
+                case CallForm::LoadCell: return valueFormOf(typeOf(element)).load;
+                case CallForm::StoreCell: return valueFormOf(typeOf(element)).store;
+                case CallForm::ExitFirst: break;
+            }
+            return _exitDistance.firstForm();
+        }();
+        return std::to_underlying(mnemonic);
+    }
+
+    [[nodiscard]] static MachineOperand role(machine::ExpansionRole role, uint8_t index) noexcept
+    {
+        return callRoleOf(role, index);
+    }
+
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+    /// @return The General register numbered @p number: x0 to x2, or x10 to x14, which the call clobbers.
+    [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+    {
+        return reg(static_cast<GeneralRegister>(number));
+    }
+
+    [[nodiscard]] static MachineOperand tableOperand(int32_t which) noexcept
+    {
+        return callOperandOf(which, std::to_underlying(RuntimeStub::CallHost));
+    }
+
+    /// @return How many parameters or results it has, or the one exit, whose distance from here it takes now.
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const
+    {
+        switch (iteration)
+        {
+            case machine::ExpansionIteration::Parameters: return _signature.parameters.size();
+            case machine::ExpansionIteration::ResultCells: return _signature.results.size();
+            default: break;
+        }
+        Require(iteration == machine::ExpansionIteration::ExitAddress);
+        if (!_facts.contains(machine::ExpansionFact::RecordsExits))
+            return 0;
+        // The site lies behind: adr's 1 MiB, or, in a function past it, an adr of here less the distance.
+        constexpr auto AdrReach = int64_t { 1 } << 20;
+        _displacement = static_cast<int64_t>(*_path->site) - static_cast<int64_t>(_assembler->offset());
+        _isFar = _displacement <= -AdrReach;
+        if (_isFar)
+        {
+            _exitDistance = NumberParts::synthesized(
+                static_cast<uint64_t>(-_displacement), OperandWidth::X64, *_lowering->_memory);
+            Require(_exitDistance.size() <= MostExitParts);
+        }
+        return 1;
+    }
+
+    /// @return How the exit is reached (SlotPastReach, SwitchCountWide); or an element's type, place and
+    /// cell.
+    [[nodiscard]] machine::ExpansionFacts elementFacts(machine::ExpansionElement element) const
+    {
+        using machine::ExpansionFact;
+        auto facts = machine::ExpansionFacts {};
+        if (element.iteration == machine::ExpansionIteration::ExitAddress)
+        {
+            if (_isFar)
+                facts = facts.with(ExpansionFact::SlotPastReach);
+            if (_isFar && _exitDistance.size() == MostExitParts)
+                facts = facts.with(ExpansionFact::SwitchCountWide);
+            return facts;
+        }
+        auto const type = typeOf(element);
+        if (type == Type::Ref)
+            facts = facts.with(ExpansionFact::ElementReference);
+        if (type == Type::V128)
+            facts = facts.with(ExpansionFact::ElementVector);
+        if (element.index != 0 && element.index % CellWindow == 0)
+            facts = facts.with(ExpansionFact::ElementAdvances);
+        if (std::holds_alternative<PhysicalRegister>(locationOf(element)))
+            return facts.with(ExpansionFact::ElementInRegister);
+        // An access scales its 12-bit offset by its slot's bytes, add's 12 bits are shifted by 12
+        // (slotAddress()).
+        auto const offset = offsetOf(element);
+        auto const scale = uint64_t { type == Type::V128 ? 16U : 8U };
+        auto const isScaled = offset % scale == 0;
+        if (isScaled && offset <= 4095 * scale)
+            return facts;
+        return facts.with(isScaled && offset < NumberParts::ImmediateReach ? ExpansionFact::SlotPastReach
+                                                                           : ExpansionFact::SlotAddressWhole);
+    }
+
+    /// @return The part of @p element its step names (ExitPart, CallElement).
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const
+    {
+        if (element.iteration == machine::ExpansionIteration::ExitAddress)
+            return exitPartOf(static_cast<ExitPart>(element.part));
+        auto const cell = static_cast<int64_t>(element.index % CellWindow) * CellBytes;
+        switch (static_cast<CallElement>(element.part))
+        {
+            case CallElement::Value: return valueOf(element);
+            case CallElement::Slot: return slotOf(element);
+            case CallElement::SlotHigh:
+                return immediate(
+                    static_cast<int64_t>(offsetOf(element) >> (addressesWhole(element) ? 16U : 12U)));
+            case CallElement::SlotLow: return immediate(static_cast<int64_t>(offsetOf(element) & 0xFFFFU));
+            case CallElement::Cell: return at(HostCells, cell);
+            case CallElement::CellHigh: return at(HostCells, cell + WordBytes);
+        }
+        Require(false); // uncovered(exhaustive-switch)
+        return {};      // uncovered(exhaustive-switch)
+    }
+
+    /// @return The pending or unwound exit, or the module's adapter of its signature.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
+    {
+        switch (label)
+        {
+            case machine::FunctionLabel::PendingExit: return _lowering->pendingExit(*_assembler);
+            case machine::FunctionLabel::UnwoundExit: return _lowering->unwoundExit(*_assembler);
+            default: break;
+        }
+        Require(label == machine::FunctionLabel::HostAdapter);
+        return localOf(_lowering->_labels->hostAdapters->labelOf(_signature.parameters, _signature.results));
+    }
+
+  private:
+    static constexpr auto HostCells = GeneralRegister::X11; ///< The host scratch's cells' base.
+
+    [[nodiscard]] static bool isParameter(machine::ExpansionElement element) noexcept
+    {
+        return element.iteration == machine::ExpansionIteration::Parameters;
+    }
+
+    [[nodiscard]] Type typeOf(machine::ExpansionElement element) const
+    {
+        return (isParameter(element) ? _signature.parameters : _signature.results)[element.index];
+    }
+
+    [[nodiscard]] machine::ValueLocation const& locationOf(machine::ExpansionElement element) const
+    {
+        return isParameter(element) ? _assignment.arguments.locations[_hidden + element.index]
+                                    : _assignment.results.locations[element.index];
+    }
+
+    /// @return The offset from sp of @p element's slot: its argument's, or its result's in the area past
+    /// them.
+    [[nodiscard]] uint64_t offsetOf(machine::ExpansionElement element) const
+    {
+        auto const offset = uint64_t { std::get<machine::StackOffset>(locationOf(element)).bytes };
+        return isParameter(element) ? offset : _assignment.arguments.memoryBytes + offset;
+    }
+
+    [[nodiscard]] bool addressesWhole(machine::ExpansionElement element) const
+    {
+        return elementFacts(element).contains(machine::ExpansionFact::SlotAddressWhole);
+    }
+
+    /// @return The register @p element is passed in; for one on the stack x12, or v16 for a float.
+    [[nodiscard]] MachineOperand valueOf(machine::ExpansionElement element) const
+    {
+        if (auto const* passed = std::get_if<PhysicalRegister>(&locationOf(element)))
+            return operandOf(*passed);
+        auto const isFloat = machine::registerClassOf(typeOf(element)) == RegisterClass::Float;
+        return operandOf(isFloat ? arm64::physical(FloatRegister::V16)
+                                 : arm64::physical(GeneralRegister::X12));
+    }
+
+    [[nodiscard]] MachineOperand slotOf(machine::ExpansionElement element) const
+    {
+        auto const facts = elementFacts(element);
+        if (facts.contains(machine::ExpansionFact::SlotAddressWhole))
+            return at(Scratch);
+        auto const offset = static_cast<int64_t>(offsetOf(element));
+        return facts.contains(machine::ExpansionFact::SlotPastReach)
+                   ? at(Scratch, offset & 0xFFF)
+                   : at(GeneralRegister::StackPointer, offset);
+    }
+
+    [[nodiscard]] MachineOperand exitPartOf(ExitPart part) const
+    {
+        using machine::ExpansionElement;
+        auto const second = [this](int32_t which) {
+            return _exitDistance.element(ExpansionElement {
+                .iteration = machine::ExpansionIteration::ExitAddress, .index = 0, .part = which });
+        };
+        switch (part)
+        {
+            case ExitPart::Displacement: return immediate(_isFar ? 0 : _displacement);
+            case ExitPart::FirstValue: return _exitDistance.firstOperand(1);
+            case ExitPart::FirstShift: return _exitDistance.firstOperand(2);
+            case ExitPart::SecondValue: return second(0);
+            case ExitPart::SecondShift: return second(1);
+        }
+        Require(false); // uncovered(exhaustive-switch)
+        return {};      // uncovered(exhaustive-switch)
+    }
+
+    FunctionLowering* _lowering;
+    IAssembler* _assembler;
+    OutOfLinePath const* _path;
+    TrailingSignature _signature;
+    machine::CallAssignment _assignment;
+    std::size_t
+        _hidden; ///< The arguments' locations before the first parameter's: the result area's pointer's.
+    machine::ExpansionFacts _facts {};
+    // The exit, as the walk reaches the loop that names it (countOf()): its distance is from there.
+    mutable int64_t _displacement = 0;    ///< Its distance from the adr.
+    mutable bool _isFar = false;          ///< Whether that is past adr's reach.
+    mutable NumberParts _exitDistance {}; ///< It negated, as the instructions that make it, where it is.
+};
+
+void FunctionLowering::emitHostCall(IAssembler& assembler, OutOfLinePath const& path)
+{
+    expandSection(assembler,
+                  HostCallBody,
+                  machine::DeferredSection<LocalLabel> { .order = machine::DeferredOrder::Body,
+                                                         .entry = expansionRows::HostEntry,
+                                                         .label = path.label,
+                                                         .resume = path.resume },
+                  HostCallTrait { *this, assembler, path });
 }
 
-void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& path)
+void FunctionLowering::hostTailPath(IAssembler& assembler, OutOfLinePath const& path)
 {
     // Every register but the pinned ones and those the internal convention preserves is free here: the call
     // declared them clobbered. x11 holds the scratch's address, x12 a value read from the stack (v16 a
     // float's), x13 and x14 a Ref's temporaries, x10 the function address throughout, read from the row in
     // x9. A tail call's path returns this function's results once the host function returned them (D7): those
     // in memory through the result area's pointer it was passed, kept in x8 across the call below the frame.
-    auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
     auto const operands = _function->operands(path.instruction);
-    auto const [parameters, results] = trailingSignatureOf(operands,
-                                                           tail ? pseudoRows::TailDispatchedLayout.size()
-                                                                : pseudoRows::DispatchedLayout.size(),
-                                                           *_memory);
+    auto const [parameters, results] =
+        trailingSignatureOf(operands, pseudoRows::TailDispatchedLayout.size(), *_memory);
     auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, *_memory);
     auto const hidden = assignment.arguments.locations.size() - parameters.size();
-    auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
     constexpr auto Cells = GeneralRegister::X11;
     constexpr auto Value = GeneralRegister::X12;
     constexpr auto First = GeneralRegister::X13;
@@ -2035,7 +2443,7 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
     if (_labels->hostAdapters != nullptr && typedLeafSignature(parameters, results))
     {
         auto const generic = assembler.label();
-        typedLeafSite(assembler, path, parameters, results, cellResults, generic);
+        typedLeafSite(assembler, parameters, results, cellResults, generic);
         assembler.bind(generic);
     }
     emit(assembler,
@@ -2077,20 +2485,16 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
     }
     auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
     constexpr auto KeptBytes = int64_t { 16 };
-    if (tail)
-        emit(assembler,
-             Mnemonic::StpXPreIndex,
-             { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, -KeptBytes) });
+    emit(assembler,
+         Mnemonic::StpXPreIndex,
+         { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, -KeptBytes) });
     if (recordsExits())
     {
         // A host that throws unwinds from the dispatched call's site, or, on a tail call's path, from this
         // call's own Discarded one (P5b Decisions D7, D15): its exit recorded, and Resume taken.
         moveGeneral(assembler, GeneralRegister::X2, generalOf(DispatchAddressRegister));
         passContext(assembler);
-        callUnwindingStub(assembler,
-                          RuntimeStub::CallHost,
-                          tail ? std::nullopt : path.site,
-                          tail ? std::optional { path.instruction } : std::nullopt);
+        callUnwindingStub(assembler, RuntimeStub::CallHost, path.instruction);
         branch(assembler,
                Mnemonic::CbnzW,
                { operandOf(pseudoRows::Host.integerResults[0]), label() },
@@ -2099,10 +2503,9 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
     else
         callStubWith(
             assembler, RuntimeStub::CallHost, generalOf(DispatchAddressRegister), pendingExit(assembler));
-    if (tail)
-        emit(assembler,
-             Mnemonic::LdpXPostIndex,
-             { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, KeptBytes) });
+    emit(assembler,
+         Mnemonic::LdpXPostIndex,
+         { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, KeptBytes) });
     assembler.bind(cellResults);
     emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
     auto resultCells = CellCursor { Cells };
@@ -2116,7 +2519,7 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
             refWordFromCell(assembler, generalOf(target), Cells, cell, First);
         else
             emit(assembler, valueFormOf(type).load, { operandOf(target), at(Cells, cell) });
-        if (inRegister == nullptr && tail)
+        if (inRegister == nullptr)
         {
             // The caller's caller's area, which the tail call's callee would have filled.
             // Within a word's scaled reach from x8; past it (a signature of thousands of results, under
@@ -2135,19 +2538,8 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
                  type == Type::V128 ? valueFormOf(type).store : saveFormsOf(target.registerClass).store,
                  { operandOf(target), at(base, displacement) });
         }
-        else if (inRegister == nullptr)
-            transferSlot(assembler,
-                         target,
-                         resultArea + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
-                         SaveTransfer::Save,
-                         machine::valueWidthOf(type));
     }
-    if (tail)
-    {
-        leaveFrame(assembler);
-        return;
-    }
-    branch(assembler, Mnemonic::B, { label() }, path.resume);
+    leaveFrame(assembler);
 }
 
 bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std::span<Type const> results)
@@ -2159,7 +2551,6 @@ bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std:
 }
 
 void FunctionLowering::typedLeafSite(IAssembler& assembler,
-                                     OutOfLinePath const& path,
                                      std::span<Type const> parameters,
                                      std::span<Type const> results,
                                      LocalLabel cellResults,
@@ -2167,43 +2558,25 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
 {
     // x13 the record, which no argument uses (the internal convention passes them in x0–x7 and v0–v7); the
     // adapter's status comes back in x17 (HostAdapterStatus).
-    auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
     auto const slow = assembler.label();
     emit(assembler,
          Mnemonic::LdrX,
          { reg(HostAdapterRecord),
            at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
     branch(assembler, Mnemonic::CbzX, { reg(HostAdapterRecord), label() }, generic);
-    // A context callable may throw: where the function records exception sites, its exit, as the generic
-    // path's CallHost records it (callUnwindingStub()), which the executor's frame around the call spends. A
-    // leaf records none, so that no pair outlives its call.
-    if (recordsExits() && tail)
+    if (recordsExits())
     {
         // A tail call's exit would be its own return address, which the generic path's CallHost records as
         // the instruction's one Discarded site: a context callable's tail call takes the generic path.
         branch(assembler, Mnemonic::Tbnz, { reg(HostAdapterRecord), immediate(0), label() }, generic);
-    }
-    if (recordsExits() && !tail)
-    {
-        constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
-        auto const leaf = assembler.label();
-        branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, leaf);
-        auto const adrAt = assembler.offset();
-        addressAt(assembler, static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt), *_memory);
-        emit(assembler,
-             Mnemonic::StpX,
-             { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
-        assembler.bind(leaf);
     }
     branch(
         assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
     branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
     if (results.size() > 1)
         branch(assembler, Mnemonic::B, { label() }, cellResults);
-    else if (tail)
-        leaveFrame(assembler);
     else
-        branch(assembler, Mnemonic::B, { label() }, path.resume);
+        leaveFrame(assembler);
     // Not taken: the generic path, nothing done yet, or the pending exit.
     assembler.bind(slow);
     emit(assembler,
@@ -2897,40 +3270,15 @@ void FunctionLowering::expand(IAssembler& assembler,
         }
             return;
         case Pseudo::Return: leaveFrame(assembler); return;
-        case Pseudo::CallDirect: {
-            auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
-            Require(codeIndex < _labels->functions.size());
-            branch(assembler, Mnemonic::Bl, { label() }, localOf(_labels->functions[codeIndex]));
-            recordReturnAddress(assembler, instruction);
-            // The callee popped its stack arguments (StackArgumentCleanup::Callee): their bytes follow the
-            // layout's operands where it passed any.
-            if (operands.size() > pseudoRows::DirectLayout.size())
-                moveStackPointer(
-                    assembler,
-                    static_cast<uint64_t>(immediateOf(operands[pseudoRows::DirectLayout.size()])),
-                    StackDirection::Down);
-            // A callee that returns with its caller's context (ContextOnReturn::Kept) leaves x27 as it was.
-            if (codeIndex >= _labels->contextOnReturn.size()
-                || _labels->contextOnReturn[codeIndex] != machine::ContextOnReturn::Kept)
-                reloadContext(assembler);
-        }
+        case Pseudo::CallDirect:
+        case Pseudo::CallDispatched:
+        case Pseudo::CallStub:
+            expandSteps(assembler,
+                        expansionRowOf(pseudo).used(),
+                        CallTrait { *this, assembler, instruction, pseudo, operands });
             return;
-        case Pseudo::CallDispatched: callDispatched(assembler, instruction); return;
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched: tailCall(assembler, instruction, pseudo); return;
-        case Pseudo::CallStub:
-            // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17); so is
-            // a wait's, which may suspend its fiber while another of the store sweeps (ExitRecordingStubs).
-            if (recordsExitFrame(static_cast<uint64_t>(immediateOf(operands[0]))))
-            {
-                callUnwindingStub(assembler,
-                                  static_cast<RuntimeStub>(immediateOf(operands[0])),
-                                  std::nullopt,
-                                  recordsExits() ? std::optional { instruction } : std::nullopt);
-                return;
-            }
-            callStubEntry(assembler, static_cast<RuntimeStub>(immediateOf(operands[0])));
-            return;
         case Pseudo::ThrowExit:
             // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.
             branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
@@ -2954,8 +3302,8 @@ void FunctionLowering::finish(IAssembler& assembler)
                     emitSection(assembler, path);
                 break;
             case OutOfLinePath::Kind::FrameSection: break; // last, in a range of its own
-            case OutOfLinePath::Kind::HostCall:
-            case OutOfLinePath::Kind::HostTailCall: hostCallPath(assembler, path); break;
+            case OutOfLinePath::Kind::HostCall: emitHostCall(assembler, path); break;
+            case OutOfLinePath::Kind::HostTailCall: hostTailPath(assembler, path); break;
             case OutOfLinePath::Kind::UntailedRow: untailedRowPath(assembler, path); break;
         }
     }

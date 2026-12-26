@@ -68,9 +68,6 @@ x86_64:ThrowReference
 [provider]
 
 [expansion]
-arm64:CallDirect
-arm64:CallDispatched
-arm64:CallStub
 arm64:TailCallDirect
 arm64:TailCallDispatched
 arm64:ThrowExit
