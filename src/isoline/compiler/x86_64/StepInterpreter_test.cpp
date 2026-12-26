@@ -4525,6 +4525,34 @@ TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
     checkIntegerFamily("constant");
 }
 
+TEST_CASE("X86_64Steps.constantSignExtendsTheLeastThirtyTwoBitValue")
+{
+    // -2^31, the least i64.const a sign-extended imm32 holds, is mov r64, imm32, as -1 is; 2^31 (the constant
+    // family's last case) is past it, and mov r32, imm32 zero-extends it. -2^31 is no case of the family: the
+    // old emitters' capture (OldIntegerEmissions) predates it.
+    auto const least = int64_t { std::numeric_limits<int32_t>::min() };
+    auto const integer = IntegerCase { .family = "constant",
+                                       .name = "i64.const -2147483648",
+                                       .row = SelectionRowId::I64Const,
+                                       .type = 0x7E,
+                                       .result = 0x7E,
+                                       .body = isoline::binary::testing::i64Const(least) };
+    auto const selected = selectOf(moduleOf(integer), optionsOf(integer));
+    CHECK(selected->statistics.hitsOf(SelectionRowId::I64Const) == 1);
+    CHECK(textOf(*selected->function) == R"text(B0:
+  entry #1 #2 #4
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RI32 v3:def #-2147483648
+  return v3:use #0 #0 #0 #0
+constants:
+register constants: 0xffffffff80000000
+)text");
+}
+
 TEST_CASE("X86_64Steps.twoAddressEmitsTheOldCode")
 {
     // sub, mul, and, or, xor, the shifts and the rotates of two registers at both widths: mov r64 of operand

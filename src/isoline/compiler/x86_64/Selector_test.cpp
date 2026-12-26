@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -1952,6 +1953,17 @@ TEST_CASE("Selector.storesAConstantAsAnImmediate")
           code({ localGet(2), i64Const(-7), memoryAccess(0x37, 0, 0) }),
           "Mov64MI32",
           false },
+        // -2^31, the least a sign-extended imm32 holds, and 2^31, the least past it.
+        { "i64.store of -2^31",
+          code({ localGet(2),
+                 i64Const(int64_t { std::numeric_limits<int32_t>::min() }),
+                 memoryAccess(0x37, 0, 0) }),
+          "Mov64MI32",
+          false },
+        { "i64.store of 2^31",
+          code({ localGet(2), i64Const(int64_t { 1 } << 31), memoryAccess(0x37, 0, 0) }),
+          "Mov64MR",
+          true },
         { "i64.store of 2^40",
           code({ localGet(2), i64Const(int64_t { 1 } << 40), memoryAccess(0x37, 0, 0) }),
           "Mov64MR",
