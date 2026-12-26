@@ -1212,6 +1212,7 @@ if(ISOLINE_TESTING)
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
         "X86_64Expansion"
+        "X86_64Frames"
         "X86_64Gc|300"
         "X86_64MachineVerifier"
         "X86_64Meanings"
