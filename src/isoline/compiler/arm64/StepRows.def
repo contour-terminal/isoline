@@ -1957,3 +1957,39 @@ ISOLINE_ARM64_STEP_ROW(PollStored,
     pseudo(Pseudo::PollStored, { immediateOf(0), clobber(machine::Convention::Safepoint) }),
     derive(Derivation::PollCallSite, {}),
     noResult())
+
+// enter_frame [cost] at the function's entry (#541's L3): the prologue charges the frame (FrameRows.def), or only
+// checks it, by its Entry pseudo-instruction's operands 1 (EntryFrame) and 2 (the cost).
+ISOLINE_ARM64_STEP_ROW(EnterFrameAtEntry,
+    entryOperandOf(1, imm(std::to_underlying(EntryFrame::Charge))).when(FrameCharged),
+    entryOperandOf(1, imm(std::to_underlying(EntryFrame::Check))).unless(FrameCharged),
+    entryOperandOf(2, immediateOf(0)),
+    noResult())
+
+// enter_frame [cost] anywhere else: the two counts one pair of words (FrameCountPair), the stack values and the call
+// depth, by one ldp; in the reference's order the depth charged by one, then the stack values by the cost, an
+// immediate where it encodes (ImmediateEncodes), else a constant, each trapping on a borrow (lo); both stored by one
+// stp where the frame is charged, nowhere where it is only checked (FrameAccounting::CheckedOnly).
+ISOLINE_ARM64_STEP_ROW(EnterFrame,
+    instruction(LdpX, { def(General0), def(General1), stateAt(FrameCountPair[0]) }),
+    instruction(SubsImmediateW, { def(General2), use(General1), imm(1), imm(0) }),
+    trap(Pseudo::TrapIf, runtime::TrapCode::CallStackExhausted, { cond(CarryClear) }),
+    instruction(SubsImmediateX, { def(General3), use(General0), immediateOf(0, ImmediateTransform::ArithmeticImmediate12), immediateOf(0, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    reserve(General3).unless(ImmediateEncodes),
+    pseudo(Pseudo::MoveConstant, { def(General4), immediateOf(0), imm(X64) }).unless(ImmediateEncodes),
+    instruction(SubsX, { def(General3), use(General0), use(General4) }).unless(ImmediateEncodes),
+    trap(Pseudo::TrapIf, runtime::TrapCode::CallStackExhausted, { cond(CarryClear) }),
+    instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }).when(FrameCharged),
+    noResult())
+
+// leave_frame [cost] of a charged frame: both counts given back, by adds that cannot overflow what was charged. A
+// frame only checked selects LeaveCheckedFrame, which gives nothing back.
+ISOLINE_ARM64_STEP_ROW(LeaveFrame,
+    instruction(LdpX, { def(General0), def(General1), stateAt(FrameCountPair[0]) }),
+    instruction(AddImmediateW, { def(General2), use(General1), imm(1), imm(0) }),
+    instruction(AddImmediateX, { def(General3), use(General0), immediateOf(0, ImmediateTransform::ArithmeticImmediate12), immediateOf(0, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    reserve(General3).unless(ImmediateEncodes),
+    pseudo(Pseudo::MoveConstant, { def(General4), immediateOf(0), imm(X64) }).unless(ImmediateEncodes),
+    instruction(AddX, { def(General3), use(General0), use(General4) }).unless(ImmediateEncodes),
+    instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }),
+    noResult())

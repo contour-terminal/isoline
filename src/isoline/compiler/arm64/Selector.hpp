@@ -276,9 +276,6 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 enum class EmitterKind : uint8_t
 {
     Nothing,      ///< Emits nothing: a removed instruction.
-    EnterFrame,   ///< The call depth, then the stack values, each trapping CallStackExhausted.
-    EntryCharge,  ///< The frame's charge, run by the prologue: Pseudo::Entry's.
-    LeaveFrame,   ///< The depth and the stack values given back.
     Call,         ///< A direct call (Pseudo::CallDirect).
     CallImport,   ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
     CallStub,     ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
