@@ -966,6 +966,10 @@ and one that deletes a registered table's row, which must fail.
 - `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
 - `compiler/arm64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
 - `compiler/x86_64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
+- `compiler/arm64/Selector.cpp`: `PredicatesOf`, indexed by StepRowId, the FactPredicates each step row's facts need (#541), which only the selector's factsOf() reads
+- `compiler/arm64/Selector.cpp`: `masks`, the lambda's working copy that becomes PredicatesOf
+- `compiler/x86_64/Selector.cpp`: `FormChoices`, indexed by StepRowId, each step row's FormChoiceTable choice (#541), which only the selector's formChoiceOf() reads
+- `compiler/x86_64/Selector.cpp`: `choices`, the lambda's working copy that becomes FormChoices
 - `compiler/intermediate/Guards.hpp`: `rows`, RowsByOperation's build-time lambda local, indexed by Operation: each operation's first row in a guard table, which guardRowOf() and guardedUseOf() read
 - `compiler/intermediate/Verifier.hpp`: `rules`, CountdownRules' build-time lambda local, indexed by Operation: each operation's CountdownRule, which countdownRuleOf() reads
 <!-- source-local-tables:end -->

@@ -315,11 +315,19 @@ namespace
         { StepRowId::SharedFillMemory, FormChoice::FillSpan },
     });
 
+    /// Each step row's FormChoice, by its StepRowId, none for a row whose instruction chooses no forms: what
+    /// formChoiceOf() reads, made at build time rather than searched for each instruction.
+    inline constexpr auto FormChoices = [] {
+        auto choices = std::array<std::optional<FormChoice>, StepRowTable.size()> {};
+        for (auto const& row: FormChoiceTable)
+            choices[std::to_underlying(row.row)] = row.choice;
+        return choices;
+    }();
+
     /// The FormChoice of @p row, if the instruction chooses its forms.
     [[nodiscard]] constexpr std::optional<FormChoice> formChoiceOf(StepRowId row) noexcept
     {
-        auto const found = std::ranges::find(FormChoiceTable, row, &FormChoiceRow::row);
-        return found == FormChoiceTable.end() ? std::nullopt : std::optional { found->choice };
+        return FormChoices[std::to_underlying(row)];
     }
 
     /// The step rows the selector emits before a step row, for the same instruction, in order (#541's L9):
@@ -2748,6 +2756,21 @@ namespace
             return supertypeDepthOf(module, static_cast<uint32_t>(immediates[1]));
         }
 
+        /// Every fact of ImmediateFacts, and of TypeFacts: factsOf() reads a table only for a row that names
+        /// one of its facts.
+        static constexpr auto ImmediateFactsNamed = [] {
+            auto facts = machine::Facts {};
+            for (auto const& row: ImmediateFacts)
+                facts = facts.with(row.fact);
+            return facts;
+        }();
+        static constexpr auto TypeFactsNamed = [] {
+            auto facts = machine::Facts {};
+            for (auto const& row: TypeFacts)
+                facts = facts.with(row.fact);
+            return facts;
+        }();
+
         /// Every value of the module's types an operation's row's steps read.
         static constexpr auto TypeValues = std::to_array<TypeValue>({
             { .operation = Operation::TestCast, .of = castDepthOf },
@@ -2877,9 +2900,12 @@ namespace
             using machine::Facts;
             auto const& instruction = _function.instruction(index);
             auto facts = Facts {};
+            // The instruction's GuardTable row, looked up only for a row that names a fact of it.
+            auto const guard = named.intersects(Facts { Fact::SpectreGuard, Fact::Index64 })
+                                   ? intermediate::guardRowOf(instruction.operation)
+                                   : std::nullopt;
             // A guard that needs no select (checkMemoryContained's) emits none, as on arm64; x86-64's stores
             // never tear, so translation emits none for it today.
-            auto const guard = intermediate::guardRowOf(instruction.operation);
             if (named.contains(Fact::SpectreGuard) && _context.config.spectre == SpectreGuard::Enabled
                 && !(guard && intermediate::needsNoSelect(*guard)))
                 facts = facts.with(Fact::SpectreGuard);
@@ -2918,14 +2944,16 @@ namespace
             if (named.contains(Fact::Index64) && guard && guard->indexOperand != intermediate::NoIndexOperand
                 && _function.typeOf(operands[guard->indexOperand]) == Type::I64)
                 facts = facts.with(Fact::Index64);
-            for (auto const& row: ImmediateFacts)
-                if (named.contains(row.fact) && row.operation == instruction.operation
-                    && row.holds(immediatesOf(index)))
-                    facts = facts.with(row.fact);
-            for (auto const& row: TypeFacts)
-                if (named.contains(row.fact) && row.operation == instruction.operation
-                    && row.holds(_context.module.module(), immediatesOf(index)))
-                    facts = facts.with(row.fact);
+            if (named.intersects(ImmediateFactsNamed))
+                for (auto const& row: ImmediateFacts)
+                    if (named.contains(row.fact) && row.operation == instruction.operation
+                        && row.holds(immediatesOf(index)))
+                        facts = facts.with(row.fact);
+            if (named.intersects(TypeFactsNamed))
+                for (auto const& row: TypeFacts)
+                    if (named.contains(row.fact) && row.operation == instruction.operation
+                        && row.holds(_context.module.module(), immediatesOf(index)))
+                        facts = facts.with(row.fact);
             facts = facts.unitedWith(fieldFactsOf(index, named));
             // A switch's index its own computation keeps within its targets (SwitchGuard::Bounded).
             if (instruction.operation == Operation::Switch && named.contains(Fact::SwitchIndexBounded)

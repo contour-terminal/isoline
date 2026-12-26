@@ -2830,9 +2830,9 @@ namespace
             machine::Facts (FunctionSelection::*holdsOfRow)(StepRowId, uint32_t) const = nullptr;
         };
 
-        /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
-        /// once, before the row's first step, by the predicates of FactPredicates whose facts the row names.
-        [[nodiscard]] machine::Facts factsOf(StepRowId row, machine::Facts named, uint32_t index) const
+        /// The facts row @p row names that hold of the instruction at @p index its steps emit: computed once,
+        /// before the row's first step, by the predicates of FactPredicates whose facts the row names.
+        [[nodiscard]] machine::Facts factsOf(StepRowId row, uint32_t index) const
         {
             /// Every fact arm64's rows test, by the predicate that computes it (ComputedFacts, which
             /// StepRows.hpp holds every row's facts to): factsOf() runs a predicate only for a row that names
@@ -2941,14 +2941,25 @@ namespace
                     return computed.containsAll(ComputedFacts);
                 }(),
                 "every fact a row may name has a predicate in FactPredicates");
+            static_assert(FactPredicates.size() <= 64, "PredicatesOf holds a row's predicates in 64 bits");
+            /// Bit k for each predicate k of FactPredicates that computes a fact the row of that index names:
+            /// the predicates factsOf() runs, found at build time rather than tested per instruction.
+            static constexpr auto PredicatesOf = [] {
+                auto masks = std::array<uint64_t, StepRowTable.size()> {};
+                for (auto const& named: StepRowTable)
+                    for (auto const [position, predicate]: core::views::enumerate(FactPredicates))
+                        if (named.named.intersects(predicate.facts))
+                            masks[std::to_underlying(named.row)] |= uint64_t { 1 } << position;
+                return masks;
+            }();
             auto facts = machine::Facts {};
-            if (named.empty())
-                return facts;
-            for (auto const& predicate: FactPredicates)
-                if (named.intersects(predicate.facts))
-                    facts = facts.unitedWith(predicate.holdsOfRow != nullptr
-                                                 ? (this->*predicate.holdsOfRow)(row, index)
-                                                 : (this->*predicate.holds)(index));
+            for (auto mask = PredicatesOf[std::to_underlying(row)]; mask != 0; mask &= mask - 1)
+            {
+                auto const& predicate = FactPredicates[static_cast<std::size_t>(std::countr_zero(mask))];
+                facts = facts.unitedWith(predicate.holdsOfRow != nullptr
+                                             ? (this->*predicate.holdsOfRow)(row, index)
+                                             : (this->*predicate.holds)(index));
+            }
             return facts;
         }
 
@@ -3104,7 +3115,7 @@ namespace
                 Require(compare != operands.end()); // the row's pattern folded a comparison
                 foldedCondition = emitFlags(*definitionOf(*compare));
             }
-            auto const facts = factsOf(row, named.named, index);
+            auto const facts = factsOf(row, index);
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, FoldedConstantBase + 2> {};
             auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
