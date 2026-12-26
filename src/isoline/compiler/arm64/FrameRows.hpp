@@ -152,7 +152,8 @@ static_assert(
     }(),
     "the hardening rows must place what the policy tables say, which the verifier checks the code against");
 
-/// Every OS ABI's frame (FrameRows.def), at its index. A tail call's leave is still C++ (#541's L5).
+/// Every OS ABI's frame (FrameRows.def), at its index. A tail call's leave is its own rows'
+/// (ExpansionRows.def).
 inline constexpr auto FrameRowTable = std::to_array<machine::FrameRow>({
 #define ISOLINE_ARM64_HARDENING_ROW(Name, Site, Facts, ...)
 #define ISOLINE_ARM64_FRAME_SEQUENCE(Name, ...)

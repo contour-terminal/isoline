@@ -240,8 +240,7 @@ namespace
     /// host-call path reads the function address into (x10), so that x16 is written once, by the move right
     /// before the br (P5b Decision D7).
     constexpr auto TailTarget = GeneralRegister::X11;
-    /// The source and destination cursors of a tail call's stack arguments as they move
-    /// (moveTailArguments()).
+    /// The source and destination cursors of a tail call's stack arguments as they move (ExpansionRows.def).
     constexpr auto TailSource = GeneralRegister::X12;
     constexpr auto TailDestination = GeneralRegister::X13; ///< @copydoc TailSource
 
@@ -433,41 +432,12 @@ namespace
         return alignSixteen(alignSixteen(words) + floats);
     }
 
-    /// x27 the context of the dispatch row in x9, for a call or tail call through it, as @p entry says
-    /// (rowContextEntryOf()): AlwaysLoaded, the strict policy's, loads it into x27, one
-    /// instruction; SameInstanceKept, the default, loads it into x17 and moves it into x27 only where it
-    /// differs, so that a same-instance callee's loads from x27 wait on no row load.
-    void enterRowContext(IAssembler& assembler, RowContextEntry entry)
-    {
-        if (entry == RowContextEntry::AlwaysLoaded)
-        {
-            emit(assembler,
-                 Mnemonic::LdrX,
-                 { reg(InstanceContextRegister),
-                   at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
-            return;
-        }
-        auto const same = assembler.label();
-        emit(assembler,
-             Mnemonic::LdrX,
-             { reg(SecondValue),
-               at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
-        emit(assembler,
-             Mnemonic::SubsX,
-             { reg(GeneralRegister::Zero), reg(SecondValue), reg(InstanceContextRegister) });
-        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, same);
-        emit(assembler,
-             Mnemonic::OrrX,
-             { reg(InstanceContextRegister), reg(GeneralRegister::Zero), reg(SecondValue) });
-        assembler.bind(same);
-    }
-
 } // namespace
 
 // The callee pops its stack arguments (P5b Decision D7), which five sites lower without reading the row:
-// leaveFrame()'s epilogue (the pop before ret), tailCall() (sp straight to the callee's entry, which
-// pops what this function's caller expects popped), callDispatched() and Expand's CallDirect (the caller's
-// subtraction after the call) and the entry adapter (Trampoline.cpp). The row must say so.
+// ExpansionRows.def's epilogue (the pop before ret), its tail calls (sp straight to the callee's entry, which
+// pops what this function's caller expects popped), CallDispatched and CallDirect (the caller's subtraction
+// after the call) and the entry adapter (Trampoline.cpp). The row must say so.
 static_assert(pseudoRows::Internal.stackArgumentCleanup == machine::StackArgumentCleanup::Callee,
               "arm64's lowering pops stack arguments in the callee: the internal row must be callee-pop");
 
@@ -875,27 +845,6 @@ LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
     return *_unwoundExit;
 }
 
-void FunctionLowering::callUnwindingStub(IAssembler& assembler,
-                                         RuntimeStub stub,
-                                         std::optional<uint32_t> site)
-{
-    // P5b Decision D17: x29 and the return address the walk starts at, as one pair (exitFramePointer, then
-    // exitReturnAddress), through x17, which nothing else holds here: adr of the call's own return address,
-    // the five words to it.
-    constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
-    constexpr auto ToTheReturn = int64_t { 5 } * int64_t { 4 };
-    auto const adrAt = assembler.offset();
-    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(ToTheReturn) });
-    emit(assembler,
-         Mnemonic::StpX,
-         { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
-    callStubEntry(assembler, stub);
-    // The adr named the call's own return address: right here, the words it skipped all emitted.
-    Require(assembler.offset() == adrAt + static_cast<uint64_t>(ToTheReturn));
-    if (site)
-        recordReturnAddress(assembler, *site);
-}
-
 void FunctionLowering::resumeSequence(IAssembler& assembler)
 {
     // A stub's status in w0 other than StubSucceeded: Resume to the landing pad the unwinder chose (P5b
@@ -943,17 +892,6 @@ void FunctionLowering::reloadContext(IAssembler& assembler)
              Mnemonic::LdrX,
              { reg(InstanceContextRegister),
                at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
-}
-
-void FunctionLowering::releaseBody(IAssembler& assembler) const
-{
-    // sp is at the body's bottom wherever a frame is left: x29 − bodyBytes, the slow paths' saves popped, the
-    // outgoing area the caller's again, and a landing pad resumed there (resumeIn(), frameBodyBytes()). A
-    // frame without a body has sp at x29 already. With a body, sp comes from x29 rather than by add sp, sp,
-    // #bodyBytes: off the chain of sp updates the prologue's sub starts, which measured faster on Apple M1
-    // (#248's arm64 counterpart).
-    if (_shape.bodyBytes != 0)
-        moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
 }
 
 FunctionLowering::FrameValues const& FunctionLowering::frameValues()
@@ -1970,6 +1908,17 @@ namespace
         return at(Scratch, stub * static_cast<int64_t>(sizeof(void const*)));
     }
 
+    /// @return Whether the table operand @p which is a call's or a tail call's (CallOperand, TailOperand),
+    /// past a frame's.
+    [[nodiscard]] constexpr bool isPastFrameOperands(int32_t which) noexcept
+    {
+        return std::cmp_greater_equal(which, std::to_underlying(CallOperand::RowCode));
+    }
+
+    /// What a tail call's host path keeps the result area's pointer in, below the frame: a pair of words
+    /// (#541's L5).
+    constexpr auto KeptPointerBytes = int64_t { 16 };
+
     /// The operand @p which of a call's table, @p stub the stub it calls.
     [[nodiscard]] MachineOperand callOperandOf(int32_t which, int64_t stub) noexcept
     {
@@ -1981,6 +1930,9 @@ namespace
             case CallOperand::RowCode: return rowAt(FunctionDispatchField::Code);
             case CallOperand::RowContext: return rowAt(FunctionDispatchField::Context);
             case CallOperand::RowAddress: return rowAt(FunctionDispatchField::Address);
+            case CallOperand::RowTailCode: return rowAt(FunctionDispatchField::TailCode);
+            case CallOperand::PushPointer: return at(GeneralRegister::StackPointer, -KeptPointerBytes);
+            case CallOperand::PoppedPointer: return at(GeneralRegister::StackPointer, KeptPointerBytes);
             case CallOperand::StubEntry: return stubEntryAt(stub);
             case CallOperand::ContextSlot:
                 return at(GeneralRegister::FramePointer,
@@ -2159,13 +2111,16 @@ class FunctionLowering::HostCallTrait
 {
   public:
     /// The trait of the host path @p path, lowered by @p lowering into @p assembler.
-    HostCallTrait(FunctionLowering& lowering, IAssembler& assembler, OutOfLinePath const& path):
+    /// @p lead is how many operands its instruction has before its signature's types.
+    HostCallTrait(FunctionLowering& lowering,
+                  IAssembler& assembler,
+                  OutOfLinePath const& path,
+                  std::size_t lead):
         _lowering { &lowering },
         _assembler { &assembler },
         _path { &path },
-        _signature { trailingSignatureOf(lowering._function->operands(path.instruction),
-                                         pseudoRows::DispatchedLayout.size(),
-                                         *lowering._memory) },
+        _signature { trailingSignatureOf(
+            lowering._function->operands(path.instruction), lead, *lowering._memory) },
         _assignment { machine::assignCall(
             pseudoRows::Internal, _signature.parameters, _signature.results, *lowering._memory) },
         _hidden { _assignment.arguments.locations.size() - _signature.parameters.size() }
@@ -2265,15 +2220,10 @@ class FunctionLowering::HostCallTrait
                 facts = facts.with(ExpansionFact::SwitchCountWide);
             return facts;
         }
+        facts = valueFacts(element);
+        if (facts.contains(ExpansionFact::ElementInRegister))
+            return facts;
         auto const type = typeOf(element);
-        if (type == Type::Ref)
-            facts = facts.with(ExpansionFact::ElementReference);
-        if (type == Type::V128)
-            facts = facts.with(ExpansionFact::ElementVector);
-        if (element.index != 0 && element.index % CellWindow == 0)
-            facts = facts.with(ExpansionFact::ElementAdvances);
-        if (std::holds_alternative<PhysicalRegister>(locationOf(element)))
-            return facts.with(ExpansionFact::ElementInRegister);
         // An access scales its 12-bit offset by its slot's bytes, add's 12 bits are shifted by 12
         // (slotAddress()).
         auto const offset = offsetOf(element);
@@ -2283,6 +2233,36 @@ class FunctionLowering::HostCallTrait
             return facts;
         return facts.with(isScaled && offset < NumberParts::ImmediateReach ? ExpansionFact::SlotPastReach
                                                                            : ExpansionFact::SlotAddressWhole);
+    }
+
+    /// @return Of a parameter or result, its type's facts, whether its cell needs the cells' base moved on,
+    /// and whether it is in a register.
+    [[nodiscard]] machine::ExpansionFacts valueFacts(machine::ExpansionElement element) const
+    {
+        using machine::ExpansionFact;
+        auto facts = machine::ExpansionFacts {};
+        auto const type = typeOf(element);
+        if (type == Type::Ref)
+            facts = facts.with(ExpansionFact::ElementReference);
+        if (type == Type::V128)
+            facts = facts.with(ExpansionFact::ElementVector);
+        if (element.index != 0 && element.index % CellWindow == 0)
+            facts = facts.with(ExpansionFact::ElementAdvances);
+        if (std::holds_alternative<PhysicalRegister>(locationOf(element)))
+            facts = facts.with(ExpansionFact::ElementInRegister);
+        return facts;
+    }
+
+    [[nodiscard]] Type typeOf(machine::ExpansionElement element) const
+    {
+        return (isParameter(element) ? _signature.parameters : _signature.results)[element.index];
+    }
+
+    /// @return Where the convention puts @p element: a register, or an offset in its area.
+    [[nodiscard]] machine::ValueLocation const& locationOf(machine::ExpansionElement element) const
+    {
+        return isParameter(element) ? _assignment.arguments.locations[_hidden + element.index]
+                                    : _assignment.results.locations[element.index];
     }
 
     /// @return The part of @p element its step names (ExitPart, CallElement).
@@ -2325,17 +2305,6 @@ class FunctionLowering::HostCallTrait
     [[nodiscard]] static bool isParameter(machine::ExpansionElement element) noexcept
     {
         return element.iteration == machine::ExpansionIteration::Parameters;
-    }
-
-    [[nodiscard]] Type typeOf(machine::ExpansionElement element) const
-    {
-        return (isParameter(element) ? _signature.parameters : _signature.results)[element.index];
-    }
-
-    [[nodiscard]] machine::ValueLocation const& locationOf(machine::ExpansionElement element) const
-    {
-        return isParameter(element) ? _assignment.arguments.locations[_hidden + element.index]
-                                    : _assignment.results.locations[element.index];
     }
 
     /// @return The offset from sp of @p element's slot: its argument's, or its result's in the area past
@@ -2413,133 +2382,513 @@ void FunctionLowering::emitHostCall(IAssembler& assembler, OutOfLinePath const& 
                                                          .entry = expansionRows::HostEntry,
                                                          .label = path.label,
                                                          .resume = path.resume },
-                  HostCallTrait { *this, assembler, path });
+                  HostCallTrait { *this, assembler, path, pseudoRows::DispatchedLayout.size() });
 }
 
-void FunctionLowering::hostTailPath(IAssembler& assembler, OutOfLinePath const& path)
+namespace
 {
-    // Every register but the pinned ones and those the internal convention preserves is free here: the call
-    // declared them clobbered. x11 holds the scratch's address, x12 a value read from the stack (v16 a
-    // float's), x13 and x14 a Ref's temporaries, x10 the function address throughout, read from the row in
-    // x9. A tail call's path returns this function's results once the host function returned them (D7): those
-    // in memory through the result area's pointer it was passed, kept in x8 across the call below the frame.
-    auto const operands = _function->operands(path.instruction);
-    auto const [parameters, results] =
-        trailingSignatureOf(operands, pseudoRows::TailDispatchedLayout.size(), *_memory);
-    auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, *_memory);
-    auto const hidden = assignment.arguments.locations.size() - parameters.size();
-    constexpr auto Cells = GeneralRegister::X11;
-    constexpr auto Value = GeneralRegister::X12;
-    constexpr auto First = GeneralRegister::X13;
-    constexpr auto Second = GeneralRegister::X14;
-    auto const floatValue = physical(FloatRegister::V16);
-    auto const scratchOf = [&](Type type) {
-        return machine::registerClassOf(type) == RegisterClass::Float ? floatValue : physical(Value);
-    };
-    assembler.bind(path.label);
-    // A typed leaf host function's row holds its record: called natively, its cell results (if any) read by
-    // the generic path's tail below (docs/design/typed-host-functions.md).
-    auto const cellResults = assembler.label();
-    if (_labels->hostAdapters != nullptr && typedLeafSignature(parameters, results))
+    /// A register made of another moved up by an offset (AddressPart, #541's L5), as offsetRegister() does
+    /// it: by two adds' immediates, or past them by the offset whole in x17.
+    class OffsetAddress
     {
-        auto const generic = assembler.label();
-        typedLeafSite(assembler, parameters, results, cellResults, generic);
-        assembler.bind(generic);
-    }
-    emit(assembler,
-         Mnemonic::LdrW,
-         { reg(generalOf(DispatchAddressRegister)),
-           at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Address).offset) });
-    emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
-    auto arguments = CellCursor { Cells };
-    for (auto const [index, type]: core::views::enumerate(parameters))
-    {
-        auto const cell = arguments.displacementOf(assembler, static_cast<std::size_t>(index));
-        auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-        auto const* inRegister = std::get_if<PhysicalRegister>(&location);
-        auto const source = inRegister != nullptr ? *inRegister : scratchOf(type);
-        if (inRegister == nullptr)
-            transferSlot(assembler,
-                         source,
-                         static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
-                         SaveTransfer::Restore,
-                         machine::valueWidthOf(type));
-        // The cell as machine::HostCellTable's row of the type says.
-        switch (machine::hostCellFormOf(type))
+      public:
+        /// @p target made of @p base moved up by @p bytes (Require: a 32-bit offset, not 0).
+        OffsetAddress(GeneralRegister target, GeneralRegister base, uint64_t bytes):
+            _target { target }, _base { base }, _bytes { bytes }
         {
-            case machine::HostCellForm::ReferenceWords:
-                refWordToCell(assembler, generalOf(source), Cells, cell, First, Second);
-                break;
-            case machine::HostCellForm::LowWord:
-                // Its bits in word 0, zero-extended, and 0 in word 1.
-                emit(assembler,
-                     Mnemonic::StpX,
-                     { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
-                emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
-                break;
-            case machine::HostCellForm::TwoWords:
-                // Both words at once, the low 64 bits first (P5b Decision D4).
-                emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
-                break;
+            Require(bytes != 0 && bytes <= UINT32_MAX);
         }
-    }
-    auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
-    constexpr auto KeptBytes = int64_t { 16 };
-    emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, -KeptBytes) });
-    if (recordsExits())
-    {
-        // A host that throws unwinds from the dispatched call's site, or, on a tail call's path, from this
-        // call's own Discarded one (P5b Decisions D7, D15): its exit recorded, and Resume taken.
-        moveGeneral(assembler, GeneralRegister::X2, generalOf(DispatchAddressRegister));
-        passContext(assembler);
-        callUnwindingStub(assembler, RuntimeStub::CallHost, path.instruction);
-        branch(assembler,
-               Mnemonic::CbnzW,
-               { operandOf(pseudoRows::Host.integerResults[0]), label() },
-               unwoundExit(assembler));
-    }
-    else
-        callStubWith(
-            assembler, RuntimeStub::CallHost, generalOf(DispatchAddressRegister), pendingExit(assembler));
-    emit(assembler,
-         Mnemonic::LdpXPostIndex,
-         { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, KeptBytes) });
-    assembler.bind(cellResults);
-    emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
-    auto resultCells = CellCursor { Cells };
-    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
-    {
-        auto const type = results[static_cast<std::size_t>(index)];
-        auto const cell = resultCells.displacementOf(assembler, static_cast<std::size_t>(index));
-        auto const* inRegister = std::get_if<PhysicalRegister>(&location);
-        auto const target = inRegister != nullptr ? *inRegister : scratchOf(type);
-        if (type == Type::Ref)
-            refWordFromCell(assembler, generalOf(target), Cells, cell, First);
-        else
-            emit(assembler, valueFormOf(type).load, { operandOf(target), at(Cells, cell) });
-        if (inRegister == nullptr)
+
+        /// @return SlotAddressWhole, or which of its two parts it has: SlotPastReach the high one,
+        /// ElementLowPart the low.
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
         {
-            // The caller's caller's area, which the tail call's callee would have filled.
-            // Within a word's scaled reach from x8; past it (a signature of thousands of results, under
-            // raised DecodeLimits) through its address in x14, which x17 alone helps compute.
-            // A V128 stores its 16 bytes (str q, whose offset scales by 16), through x14 alike.
-            auto const offset = uint64_t { std::get<machine::StackOffset>(location).bytes };
-            auto base = generalOf(resultPointer);
-            auto displacement = static_cast<int64_t>(offset);
-            if (offset > ScaledWordReach || (type == Type::V128 && offset != 0))
+            using machine::ExpansionFact;
+            if (_bytes >= NumberParts::ImmediateReach)
+                return machine::ExpansionFacts { ExpansionFact::SlotAddressWhole };
+            auto facts = machine::ExpansionFacts {};
+            if (hasHigh())
+                facts = facts.with(ExpansionFact::SlotPastReach);
+            if ((_bytes & 0xFFFU) != 0)
+                facts = facts.with(ExpansionFact::ElementLowPart);
+            return facts;
+        }
+
+        /// @return The operand @p part names.
+        [[nodiscard]] MachineOperand operandOf(AddressPart part) const noexcept
+        {
+            auto const number = [](uint64_t value) {
+                return immediate(static_cast<int64_t>(value));
+            };
+            switch (part)
             {
-                offsetRegister(assembler, Second, base, offset, StackDirection::Up);
-                base = Second;
-                displacement = 0;
+                case AddressPart::Target: return reg(_target);
+                case AddressPart::Base: return reg(_base);
+                case AddressPart::High: return number(_bytes >> 12U);
+                case AddressPart::LowBase: return reg(hasHigh() ? _target : _base);
+                case AddressPart::Low: return number(_bytes & 0xFFFU);
+                case AddressPart::LowHalf: return number(_bytes & 0xFFFFU);
+                case AddressPart::HighHalf: return number(_bytes >> 16U);
             }
-            emit(assembler,
-                 type == Type::V128 ? valueFormOf(type).store : saveFormsOf(target.registerClass).store,
-                 { operandOf(target), at(base, displacement) });
+            ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+            return {};                // uncovered(exhaustive-switch)
+        }
+
+      private:
+        [[nodiscard]] bool hasHigh() const noexcept { return (_bytes >> 12U) != 0; }
+
+        GeneralRegister _target;
+        GeneralRegister _base;
+        uint64_t _bytes;
+    };
+} // namespace
+
+/// What a tail call's steps read (ExpansionRows.def's TailCallDirect and TailCallDispatched, UntailedRowBody;
+/// #541's L5): the frame's saves from x29, the cost it hands on or gives back, and the addresses its
+/// arguments and sp move by.
+class FunctionLowering::TailCallTrait
+{
+  public:
+    /// The trait of tail call @p pseudo, instruction @p instruction of @p operands, lowered by @p lowering
+    /// into @p assembler.
+    TailCallTrait(FunctionLowering& lowering,
+                  IAssembler& assembler,
+                  uint32_t instruction,
+                  Pseudo pseudo,
+                  std::span<MachineOperand const> operands):
+        _lowering { &lowering },
+        _assembler { &assembler },
+        _frame { lowering, assembler },
+        _instruction { instruction },
+        _operands { operands },
+        _facts { _frame.facts() }
+    {
+        using machine::ExpansionFact;
+        auto const add = [this](bool holds, ExpansionFact fact) {
+            if (holds)
+                _facts = _facts.with(fact);
+        };
+        auto const isDispatched = pseudo == Pseudo::TailCallDispatched;
+        if (isDispatched)
+        {
+            auto const signature =
+                trailingSignatureOf(operands, pseudoRows::TailDispatchedLayout.size(), *lowering._memory);
+            _outgoing = machine::assignCall(
+                            pseudoRows::Internal, signature.parameters, signature.results, *lowering._memory)
+                            .arguments.memoryBytes;
+            add(rowContextEntryOf(lowering._function->speculationBarrier(),
+                                  lowering._function->rowContextEntry())
+                    == RowContextEntry::AlwaysLoaded,
+                ExpansionFact::ContextAlwaysLoaded);
+        }
+        else if (operands.size() > pseudoRows::TailDirectLayout.size())
+            _outgoing = static_cast<uint64_t>(immediateOf(operands[pseudoRows::TailDirectLayout.size()]));
+        Require(_outgoing % 16 == 0);
+        add(_outgoing != 0, ExpansionFact::MovesArguments);
+        add(_outgoing > lowering._incomingStackBytes, ExpansionFact::CoversFrame);
+        if (auto const release = immediateOf(operands[1]); release != NoPendingRelease)
+            releaseOf(static_cast<uint64_t>(release),
+                      isDispatched ? std::nullopt
+                                   : std::optional { static_cast<uint64_t>(immediateOf(operands[2])) });
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+    /// @return The Mnemonic of @p form: for the one table form, the first instruction that makes the cost.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        return machine::isExpansionTableForm(form) ? _cost.firstForm() : static_cast<Mnemonic>(form);
+    }
+
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        return _frame.role(role, index);
+    }
+
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+    /// @return The General register numbered @p number: x11 to x14, which nothing the call passes is in.
+    [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+    {
+        return reg(static_cast<GeneralRegister>(number));
+    }
+
+    /// @return A TailOperand, a CallOperand of the dispatch row, or the frame record's pop.
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        constexpr auto Pair = int64_t { 16 };
+        if (!isPastFrameOperands(which))
+            return _frame.tableOperand(which);
+        switch (static_cast<TailOperand>(which))
+        {
+            case TailOperand::CostRegister:
+                return reg(_facts.contains(machine::ExpansionFact::LeavesRelease) ? EntryCountdown
+                                                                                  : GeneralRegister::X14);
+            case TailOperand::CostFirstValue: return _cost.firstOperand(1);
+            case TailOperand::CostFirstShift: return _cost.firstOperand(2);
+            case TailOperand::FrameRecord: return at(GeneralRegister::FramePointer);
+            case TailOperand::MoveSource: return at(TailSource, -Pair);
+            case TailOperand::MoveTarget: return at(TailDestination, -Pair);
+        }
+        return callOperandOf(which, 0);
+    }
+
+    /// @return How many saves, parts of the cost, pairs of stack arguments or addresses @p iteration has.
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+    {
+        auto const isMoving = _outgoing != 0;
+        switch (iteration)
+        {
+            case machine::ExpansionIteration::CostParts: return _cost.size();
+            case machine::ExpansionIteration::TailWords: return _outgoing / 16;
+            case machine::ExpansionIteration::TailMoveEnds: return isMoving ? 2 : 0;
+            case machine::ExpansionIteration::EntryStack:
+                return isMoving && _facts.contains(machine::ExpansionFact::ArmPac) ? 1 : 0;
+            case machine::ExpansionIteration::CalleeStack: return calleeStackBytes() != 0 ? 1 : 0;
+            default: return _frame.countOf(iteration);
         }
     }
-    leaveFrame(assembler);
+
+    [[nodiscard]] machine::ExpansionFacts elementFacts(machine::ExpansionElement element) const
+    {
+        if (isAddress(element.iteration))
+            return addressOf(element).facts();
+        return element.iteration == machine::ExpansionIteration::RestoredRegisters
+                   ? _frame.elementFacts(element)
+                   : machine::ExpansionFacts {};
+    }
+
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const
+    {
+        if (isAddress(element.iteration))
+            return addressOf(element).operandOf(static_cast<AddressPart>(element.part));
+        return element.iteration == machine::ExpansionIteration::CostParts ? _cost.element(element)
+                                                                           : _frame.element(element);
+    }
+
+    /// @return A run of saves' slot, from x29: sp is still at the frame's bottom.
+    [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const
+    {
+        element.part = 2; // its offset
+        return at(GeneralRegister::FramePointer, immediateOf(_frame.element(element)));
+    }
+
+    /// @return A direct call's callee, its entry or its tail entry of the kind the costs say; or, of a
+    /// dispatched one, its host path or its untailed one, deferred here, and where the latter goes back to.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t index) const
+    {
+        auto& deferred = _lowering->_deferred;
+        auto const isLeaving = _facts.contains(machine::ExpansionFact::LeavesRelease);
+        auto const hostPath = [&] {
+            deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::HostTailCall,
+                                               .label = _assembler->label(),
+                                               .instruction = _instruction });
+            return deferred.back().label;
+        };
+        switch (label)
+        {
+            case machine::FunctionLabel::HostPath: return hostPath();
+            case machine::FunctionLabel::UntailedPath: {
+                // The untailed path names the host path, for a host function's row: placed before it.
+                auto const host = hostPath();
+                deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::UntailedRow,
+                                                   .label = _assembler->label(),
+                                                   .resume = _assembler->label(),
+                                                   .host = host,
+                                                   .instruction = _instruction });
+                return deferred.back().label;
+            }
+            case machine::FunctionLabel::TargetKnown:
+                return isLeaving ? deferred.back().resume : _assembler->label();
+            default: break;
+        }
+        Require(label == machine::FunctionLabel::Callee);
+        // The branch comes next, and is one instruction.
+        _lowering->_directTailBranches.push_back(_assembler->offset());
+        auto const& labels = *_lowering->_labels;
+        auto const codeIndex = static_cast<std::size_t>(immediateOf(_operands[index]));
+        Require(codeIndex < labels.functions.size());
+        if (!isLeaving)
+            return localOf(labels.functions[codeIndex]);
+        auto const entry = (codeIndex * machine::TailEntryKinds) + std::to_underlying(_kind);
+        Require(entry < labels.tailEntries.size());
+        return localOf(labels.tailEntries[entry]);
+    }
+
+  private:
+    /// Notes what becomes of the release of @p cost the function left to the call: handed to the callee's
+    /// tail entry where the module has them, else given back here. The entry of a callee whose cost is @p
+    /// callee takes the two costs' difference, never negative, by its kind (machine::TailEntryKind), none
+    /// where they are equal; one entered through its row, this function's cost itself.
+    void releaseOf(uint64_t cost, std::optional<uint64_t> callee)
+    {
+        using machine::ExpansionFact;
+        auto const isLeaving = !_lowering->_labels->tailEntries.empty();
+        _facts = _facts.with(isLeaving ? ExpansionFact::LeavesRelease : ExpansionFact::ReleasesFrame);
+        if (isLeaving && callee)
+        {
+            if (cost == *callee)
+            {
+                _kind = machine::TailEntryKind::Equal;
+                return;
+            }
+            _kind = cost > *callee ? machine::TailEntryKind::Releasing : machine::TailEntryKind::Charging;
+            cost = cost > *callee ? cost - *callee : *callee - cost;
+        }
+        _facts = _facts.with(ExpansionFact::NamesFrameCost);
+        _cost = NumberParts::synthesized(cost, OperandWidth::X64, *_lowering->_memory);
+    }
+
+    [[nodiscard]] static constexpr bool isAddress(machine::ExpansionIteration iteration) noexcept
+    {
+        using enum machine::ExpansionIteration;
+        return iteration == TailMoveEnds || iteration == EntryStack || iteration == CalleeStack;
+    }
+
+    /// @return How far sp moves to the callee's entry: past the stack arguments that came in, from the
+    /// entry's sp, or from the frame's bottom to below those that go out.
+    [[nodiscard]] uint64_t calleeStackBytes() const noexcept
+    {
+        return _outgoing == 0 ? _lowering->_incomingStackBytes
+                              : _lowering->_frame->totalBytes + _lowering->_incomingStackBytes - _outgoing;
+    }
+
+    [[nodiscard]] OffsetAddress addressOf(machine::ExpansionElement element) const
+    {
+        constexpr auto Stack = GeneralRegister::StackPointer;
+        auto const frameBytes = _lowering->_frame->totalBytes;
+        switch (element.iteration)
+        {
+            case machine::ExpansionIteration::EntryStack: return OffsetAddress { Scratch, Stack, frameBytes };
+            case machine::ExpansionIteration::CalleeStack:
+                return OffsetAddress { Stack, Stack, calleeStackBytes() };
+            default: break;
+        }
+        // The outgoing area's end, then the incoming one's: the destination is never below the source.
+        return element.index == 0
+                   ? OffsetAddress { TailSource, Stack, _outgoing }
+                   : OffsetAddress { TailDestination, Stack, frameBytes + _lowering->_incomingStackBytes };
+    }
+
+    FunctionLowering* _lowering;
+    IAssembler* _assembler;
+    FrameTrait _frame;
+    uint32_t _instruction;
+    std::span<MachineOperand const> _operands;
+    machine::ExpansionFacts _facts;
+    uint64_t _outgoing = 0; ///< The bytes of its stack arguments.
+    NumberParts _cost {};   ///< The cost it hands on or gives back, where NamesFrameCost.
+    machine::TailEntryKind _kind = machine::TailEntryKind::Releasing; ///< The entry a direct one takes.
+};
+
+/// What UntailedRowBody's steps read: the frame's cost, given back in x14, and the call's host path.
+class FunctionLowering::UntailedRowTrait
+{
+  public:
+    /// The trait of the untailed path @p path, lowered by @p lowering.
+    UntailedRowTrait(FunctionLowering& lowering, OutOfLinePath const& path):
+        _host { path.host },
+        _cost { NumberParts::synthesized(
+            static_cast<uint64_t>(immediateOf(lowering._function->operands(path.instruction)[1])),
+            OperandWidth::X64,
+            *lowering._memory) }
+    {
+    }
+
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        return machine::isExpansionTableForm(form) ? _cost.firstForm() : static_cast<Mnemonic>(form);
+    }
+
+    [[nodiscard]] static MachineOperand role(machine::ExpansionRole role, uint8_t index) noexcept
+    {
+        return callRoleOf(role, index);
+    }
+
+    [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+    {
+        return reg(static_cast<GeneralRegister>(number));
+    }
+
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        switch (static_cast<TailOperand>(which))
+        {
+            case TailOperand::CostRegister: return reg(GeneralRegister::X14);
+            case TailOperand::CostFirstValue: return _cost.firstOperand(1);
+            case TailOperand::CostFirstShift: return _cost.firstOperand(2);
+            default: return callOperandOf(which, 0);
+        }
+    }
+
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+    {
+        ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::CostParts);
+        return _cost.size();
+    }
+
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const noexcept
+    {
+        return _cost.element(element);
+    }
+
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
+    {
+        Require(label == machine::FunctionLabel::HostPath);
+        return _host;
+    }
+
+  private:
+    LocalLabel _host;
+    NumberParts _cost;
+};
+
+/// What HostTailBody's steps read (#541's L5): the host call's lists (HostCallTrait), its results in memory
+/// from the caller's area's pointer instead, and the frame it returns from (FrameTrait).
+class FunctionLowering::HostTailTrait
+{
+  public:
+    /// The trait of the tail call's host path @p path, lowered by @p lowering into @p assembler.
+    HostTailTrait(FunctionLowering& lowering, IAssembler& assembler, OutOfLinePath const& path):
+        _call { lowering, assembler, path, pseudoRows::TailDispatchedLayout.size() },
+        _frame { lowering, assembler },
+        _instruction { path.instruction }
+    {
+    }
+
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+    {
+        return _frame.facts().unitedWith(_call.facts());
+    }
+
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept { return _call.formOf(form); }
+
+    [[nodiscard]] uint16_t elementForm(uint16_t form, machine::ExpansionElement element) const
+    {
+        return _call.elementForm(form, element);
+    }
+
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        return _frame.role(role, index);
+    }
+
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+    /// @return The General register numbered @p number: x0 to x2, x8, or x10 to x14.
+    [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+    {
+        return HostCallTrait::physical(number);
+    }
+
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        return isPastFrameOperands(which) ? HostCallTrait::tableOperand(which) : _frame.tableOperand(which);
+    }
+
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        return _frame.tableImmediate(which);
+    }
+
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const
+    {
+        return isOfCall(iteration) ? _call.countOf(iteration) : _frame.countOf(iteration);
+    }
+
+    /// @return A parameter's facts; a result's, with those of its address in x14 where it is not stored from
+    /// x8 itself; or a run of saves'.
+    [[nodiscard]] machine::ExpansionFacts elementFacts(machine::ExpansionElement element) const
+    {
+        if (element.iteration == machine::ExpansionIteration::Parameters)
+            return _call.elementFacts(element);
+        if (element.iteration != machine::ExpansionIteration::ResultCells)
+            return _frame.elementFacts(element);
+        auto const facts = _call.valueFacts(element);
+        auto const address = addressOf(element);
+        return address ? facts.unitedWith(address->facts()) : facts;
+    }
+
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const
+    {
+        if (!isOfCall(element.iteration))
+            return _frame.element(element);
+        auto const isResult = element.iteration == machine::ExpansionIteration::ResultCells;
+        if (isResult && std::cmp_greater_equal(element.part, std::to_underlying(AddressPart::Target)))
+        {
+            auto const address = addressOf(element);
+            Require(address.has_value()); // its facts say which parts it has
+            return address->operandOf(static_cast<AddressPart>(element.part));
+        }
+        if (isResult && static_cast<CallElement>(element.part) == CallElement::Slot)
+            return addressOf(element) ? at(ResultAddress)
+                                      : at(ResultPointer, static_cast<int64_t>(offsetOf(element)));
+        return _call.element(element);
+    }
+
+    [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const noexcept
+    {
+        return _frame.elementAddress(element);
+    }
+
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t index) const
+    {
+        return _call.functionLabel(label, index);
+    }
+
+    [[nodiscard]] uint32_t instruction() const noexcept { return _instruction; }
+
+  private:
+    static constexpr auto ResultPointer = GeneralRegister::X8; ///< The caller's result area's.
+    static constexpr auto ResultAddress =
+        GeneralRegister::X14; ///< A result's address past an access's reach.
+
+    static_assert(*pseudoRows::Internal.resultAreaPointer == arm64::physical(ResultPointer));
+
+    [[nodiscard]] static constexpr bool isOfCall(machine::ExpansionIteration iteration) noexcept
+    {
+        return iteration == machine::ExpansionIteration::Parameters
+               || iteration == machine::ExpansionIteration::ResultCells;
+    }
+
+    [[nodiscard]] uint64_t offsetOf(machine::ExpansionElement element) const
+    {
+        return std::get<machine::StackOffset>(_call.locationOf(element)).bytes;
+    }
+
+    /// @return The address of the result @p element in memory: none where one access reaches it from x8, a
+    /// word within its scaled offset, a v128 only at the area's start (str q scales its offset by 16, so one
+    /// is made for any other).
+    [[nodiscard]] std::optional<OffsetAddress> addressOf(machine::ExpansionElement element) const
+    {
+        if (std::holds_alternative<PhysicalRegister>(_call.locationOf(element)))
+            return std::nullopt;
+        auto const offset = offsetOf(element);
+        if (offset <= ScaledWordReach && (_call.typeOf(element) != Type::V128 || offset == 0))
+            return std::nullopt;
+        return OffsetAddress { ResultAddress, ResultPointer, offset };
+    }
+
+    HostCallTrait _call;
+    FrameTrait _frame;
+    uint32_t _instruction;
+};
+
+void FunctionLowering::emitTailPath(IAssembler& assembler, OutOfLinePath const& path)
+{
+    auto const isHost = path.kind == OutOfLinePath::Kind::HostTailCall;
+    auto const section = machine::DeferredSection<LocalLabel> {
+        .order = machine::DeferredOrder::Body,
+        .entry = expansionRows::HostEntry,
+        .label = path.label,
+        .resume = isHost ? std::nullopt : std::optional { path.resume },
+    };
+    if (isHost)
+        expandSection(assembler, HostTailBody, section, HostTailTrait { *this, assembler, path });
+    else
+        expandSection(assembler, UntailedRowBody, section, UntailedRowTrait { *this, path });
 }
 
 bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std::span<Type const> results)
@@ -2548,62 +2897,6 @@ bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std:
         return type != Type::Ref;
     };
     return std::ranges::all_of(parameters, typed) && std::ranges::all_of(results, typed);
-}
-
-void FunctionLowering::typedLeafSite(IAssembler& assembler,
-                                     std::span<Type const> parameters,
-                                     std::span<Type const> results,
-                                     LocalLabel cellResults,
-                                     LocalLabel generic)
-{
-    // x13 the record, which no argument uses (the internal convention passes them in x0–x7 and v0–v7); the
-    // adapter's status comes back in x17 (HostAdapterStatus).
-    auto const slow = assembler.label();
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(HostAdapterRecord),
-           at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
-    branch(assembler, Mnemonic::CbzX, { reg(HostAdapterRecord), label() }, generic);
-    if (recordsExits())
-    {
-        // A tail call's exit would be its own return address, which the generic path's CallHost records as
-        // the instruction's one Discarded site: a context callable's tail call takes the generic path.
-        branch(assembler, Mnemonic::Tbnz, { reg(HostAdapterRecord), immediate(0), label() }, generic);
-    }
-    branch(
-        assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
-    branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
-    if (results.size() > 1)
-        branch(assembler, Mnemonic::B, { label() }, cellResults);
-    else
-        leaveFrame(assembler);
-    // Not taken: the generic path, nothing done yet, or the pending exit.
-    assembler.bind(slow);
-    emit(assembler,
-         Mnemonic::SubsImmediateX,
-         { reg(GeneralRegister::Zero),
-           reg(SecondValue),
-           immediate(static_cast<int64_t>(std::to_underlying(HostAdapterStatus::Generic))),
-           immediate(0) });
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, generic);
-    if (recordsExits())
-    {
-        // An exception a Wasm frame catches: the resume sequence, as after CallHost (StubResumed in w0).
-        emit(assembler,
-             Mnemonic::SubsImmediateX,
-             { reg(GeneralRegister::Zero),
-               reg(SecondValue),
-               immediate(static_cast<int64_t>(std::to_underlying(HostAdapterStatus::Resumed))),
-               immediate(0) });
-        branch(assembler,
-               Mnemonic::BCond,
-               { condition(ConditionCode::NotEqual), label() },
-               pendingExit(assembler));
-        expandConstant(assembler, GeneralRegister::X0, StubResumed, OperandWidth::X64, *_memory);
-        branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
-        return;
-    }
-    branch(assembler, Mnemonic::B, { label() }, pendingExit(assembler));
 }
 
 namespace
@@ -2991,222 +3284,10 @@ void emitHostAdapter(IAssembler& assembler,
     leave(HostAdapterStatus::Generic);
 }
 
-void FunctionLowering::moveTailArguments(IAssembler& assembler, uint64_t outgoing)
-{
-    // The outgoing area [sp, sp + outgoing) to the top of the caller's incoming area, which ends where this
-    // function's caller's stack arguments end: sp + totalBytes + incoming. The destination is never below the
-    // source (the frame holds the outgoing area), so the pairs move from the top down, as a memmove, every
-    // write at or above sp (P5b Decision D7). x16 and x17 carry each pair: nothing has moved into x16 yet.
-    Require(outgoing % 16 == 0);
-    offsetRegister(assembler, TailSource, GeneralRegister::StackPointer, outgoing, StackDirection::Up);
-    offsetRegister(assembler,
-                   TailDestination,
-                   GeneralRegister::StackPointer,
-                   _frame->totalBytes + _incomingStackBytes,
-                   StackDirection::Up);
-    for ([[maybe_unused]] auto const pair: std::views::iota(uint64_t { 0 }, outgoing / 16))
-    {
-        emit(assembler, Mnemonic::LdpXPreIndex, { reg(Scratch), reg(SecondValue), at(TailSource, -16) });
-        emit(assembler, Mnemonic::StpXPreIndex, { reg(Scratch), reg(SecondValue), at(TailDestination, -16) });
-    }
-}
-
 void FunctionLowering::describeBuiltFrame(IAssembler& assembler)
 {
     // The range is entered with the frame built.
     expandSteps(assembler, frameRows::BuiltFrameSteps, FrameTrait { *this, assembler });
-}
-
-void FunctionLowering::authenticateAwayFromEntry(IAssembler& assembler)
-{
-    // At sp = the frame's bottom: x16 = the entry's sp (sp + totalBytes, through w17 past 2^24), the modifier
-    // paciasp signed x30 with; x17 = x30, authenticated by autia1716 (key A, x16 the modifier: a HINT, a NOP
-    // without PAC), and moved back. x16 is written again only by the target's move right before br x16.
-    auto const form = tailAuthenticationOf(_hardening.signing);
-    if (!form)
-        return;
-    offsetRegister(assembler, Scratch, GeneralRegister::StackPointer, _frame->totalBytes, StackDirection::Up);
-    moveGeneral(assembler, SecondValue, GeneralRegister::LinkRegister);
-    emit(assembler, *form, {});
-    moveGeneral(assembler, GeneralRegister::LinkRegister, SecondValue);
-}
-
-void FunctionLowering::dispatchedTailTarget(IAssembler& assembler, uint32_t instruction)
-{
-    // Where a dispatched tail call enters, into x11 (TailTarget). With its frame's release left pending
-    // (TailCallDispatched's second operand) and tail entries in the module: the row's tailCode, its callee's
-    // Dispatched tail entry, which releases this frame with its own charge as one, x15 this frame's cost and
-    // x14 the live countdown (its third operand, placed by the allocation); a row without one (tailCode null:
-    // a host function's, another target's code) takes the untailed path, which releases the frame here and
-    // goes on as below. Otherwise the frame released here first if it is pending, then the row's code; a host
-    // row's (code null) to the host path, which calls it and returns.
-    auto const operands = _function->operands(instruction);
-    auto const row = generalOf(DispatchRowRegister);
-    auto pending = std::optional<uint64_t> {};
-    if (auto const release = immediateOf(operands[1]); release != NoPendingRelease)
-        pending = static_cast<uint64_t>(release);
-    auto const host = assembler.label();
-    _deferred.push_back(OutOfLinePath {
-        .kind = OutOfLinePath::Kind::HostTailCall, .label = host, .instruction = instruction });
-    if (pending && !_labels->tailEntries.empty())
-    {
-        auto const untailed = assembler.label();
-        auto const resume = assembler.label();
-        emit(assembler,
-             Mnemonic::LdrX,
-             { reg(TailTarget), at(row, layoutOf(FunctionDispatchField::TailCode).offset) });
-        branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, untailed);
-        expandConstant(assembler, EntryCountdown, *pending, OperandWidth::X64, *_memory);
-        _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::UntailedRow,
-                                            .label = untailed,
-                                            .resume = resume,
-                                            .host = host,
-                                            .instruction = instruction });
-        assembler.bind(resume);
-        return;
-    }
-    if (pending)
-        releasePendingFrame(assembler, pending, machine::TailEntryKind::Releasing);
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(TailTarget), at(row, layoutOf(FunctionDispatchField::Code).offset) });
-    branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, host);
-}
-
-void FunctionLowering::untailedRowPath(IAssembler& assembler, OutOfLinePath const& path)
-{
-    // A dispatched tail call that left its release pending, through a row without a tail entry: the frame
-    // released here, as D7's leaveFrame would have, then the row's code; a host row's to the host path.
-    assembler.bind(path.label);
-    auto const cost = static_cast<uint64_t>(immediateOf(_function->operands(path.instruction)[1]));
-    releasePendingFrame(assembler, cost, machine::TailEntryKind::Releasing);
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(TailTarget),
-           at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Code).offset) });
-    branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, path.host);
-    branch(assembler, Mnemonic::B, { label() }, path.resume);
-}
-
-void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo)
-{
-    // P5b Decision D7's shuffle on arm64. A dispatched callee's code into x11 first, a host row's (code null)
-    // to the host path, which calls it and returns. Then the callee-saved registers restored from their
-    // slots, and the frame record into x29 and x30; the stack arguments moved into the caller's incoming
-    // area; sp back at the entry's, where autiasp authenticates x30 against what paciasp signed; sp moved to
-    // the callee's entry, which pops what this function's caller expects popped; then the branch: b to a
-    // function of the module, br x16 to a row's code, moved into x16 as the last instruction before it (x16
-    // and x17 are the expansions' scratch: BTYPE 01, which bti c and paciasp accept).
-    auto const operands = _function->operands(instruction);
-    auto const dispatched = pseudo == Pseudo::TailCallDispatched;
-    auto outgoing = uint64_t { 0 };
-    if (dispatched)
-    {
-        auto const signature =
-            trailingSignatureOf(operands, pseudoRows::TailDispatchedLayout.size(), *_memory);
-        outgoing =
-            machine::assignCall(pseudoRows::Internal, signature.parameters, signature.results, *_memory)
-                .arguments.memoryBytes;
-        dispatchedTailTarget(assembler, instruction);
-    }
-    else if (operands.size() > pseudoRows::TailDirectLayout.size())
-        outgoing = static_cast<uint64_t>(immediateOf(operands[pseudoRows::TailDirectLayout.size()]));
-    // A direct tail call whose leaveFrame the selector left pending (TailCallDirect's second operand, the
-    // callee's frame cost its third): the difference of the two costs into x15, never negative, for the
-    // callee's tail entry of its kind (machine::TailEntryKind) to release this frame with its own charge as
-    // one, the live countdown in x14 (its fourth, placed by the allocation); or, where the module has no tail
-    // entries (a lowering outside a module's compile), released here as
-    // D7's leaveFrame would have.
-    auto pending = std::optional<uint64_t> {};
-    if (!dispatched)
-        if (auto const release = immediateOf(operands[1]); release != NoPendingRelease)
-            pending = static_cast<uint64_t>(release);
-    auto const toTailEntry = pending && !_labels->tailEntries.empty();
-    auto kind = machine::TailEntryKind::Releasing;
-    if (pending && !toTailEntry)
-        releasePendingFrame(assembler, pending, kind);
-    else if (toTailEntry)
-    {
-        auto const callee = static_cast<uint64_t>(immediateOf(operands[2]));
-        if (*pending == callee)
-            kind = machine::TailEntryKind::Equal;
-        else if (*pending < callee)
-            kind = machine::TailEntryKind::Charging;
-        if (kind != machine::TailEntryKind::Equal)
-            expandConstant(assembler,
-                           EntryCountdown,
-                           *pending > callee ? *pending - callee : callee - *pending,
-                           OperandWidth::X64,
-                           *_memory);
-    }
-    transferSaves(assembler,
-                  _shape.saves,
-                  GeneralRegister::FramePointer,
-                  SaveTransfer::Restore,
-                  UnwindRecording::Omitted);
-    if (dispatched)
-        enterRowContext(assembler,
-                        rowContextEntryOf(_function->speculationBarrier(), _function->rowContextEntry()));
-    if (outgoing == 0)
-    {
-        // The canonical epilogue's: nothing moves into the frame. sp is the entry's after the ldp, where
-        // autiasp authenticates x30, then moves up to the callee's entry: never below where it ends.
-        releaseBody(assembler);
-        emit(assembler,
-             Mnemonic::LdpXPostIndex,
-             { reg(GeneralRegister::FramePointer),
-               reg(GeneralRegister::LinkRegister),
-               at(GeneralRegister::StackPointer, static_cast<int64_t>(_shape.saveAreaBytes)) });
-        placeHardening(assembler, _hardening, HardeningSite::BeforeReturn);
-        moveStackPointer(assembler, _incomingStackBytes, StackDirection::Up);
-    }
-    else
-    {
-        // The arguments end where the incoming area ends; past it toward the frame (more of them than came
-        // in) they may move over the saves and the frame record, which is then read first. Otherwise x29 is
-        // kept, and the range describes the frame, until they are in place (S3 of #79's review).
-        auto const overFrame = outgoing > _incomingStackBytes;
-        auto const readRecord = [&] {
-            emit(assembler,
-                 Mnemonic::LdpX,
-                 { reg(GeneralRegister::FramePointer),
-                   reg(GeneralRegister::LinkRegister),
-                   at(GeneralRegister::FramePointer) });
-        };
-        if (overFrame)
-            readRecord();
-        moveTailArguments(assembler, outgoing);
-        if (!overFrame)
-            readRecord();
-        // sp goes from the frame's bottom straight to the callee's entry, totalBytes + incoming − outgoing up
-        // (at least the frame record's 16, the outgoing area being the frame's): it never passes that entry,
-        // so no argument is below sp at any instruction (D7). The entry's sp, which paciasp signed against,
-        // is then never sp: x30 is authenticated against it in x16 first.
-        authenticateAwayFromEntry(assembler);
-        moveStackPointer(assembler, _frame->totalBytes + _incomingStackBytes - outgoing, StackDirection::Up);
-    }
-    // The frame is restored: x29 and x30 the caller's, x30 authenticated, sp the callee's entry. Its own
-    // range says so (no record: the return address in x30, sp as the callee finds it), up to the branch.
-    assembler.recordFrame(ReturnAddressSigning::None);
-    if (dispatched)
-    {
-        moveGeneral(assembler, Scratch, TailTarget);
-        emit(assembler, Mnemonic::Br, { reg(Scratch) });
-    }
-    else
-    {
-        auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
-        Require(codeIndex < _labels->functions.size());
-        _directTailBranches.push_back(assembler.offset());
-        auto const tailEntryIndex = (codeIndex * machine::TailEntryKinds) + std::to_underlying(kind);
-        Require(!toTailEntry || tailEntryIndex < _labels->tailEntries.size());
-        branch(assembler,
-               Mnemonic::B,
-               { label() },
-               localOf(toTailEntry ? _labels->tailEntries[tailEntryIndex] : _labels->functions[codeIndex]));
-    }
-    // What follows is the function's again, entered with its frame built.
-    describeBuiltFrame(assembler);
 }
 
 void FunctionLowering::expand(IAssembler& assembler,
@@ -3278,7 +3359,13 @@ void FunctionLowering::expand(IAssembler& assembler,
                         CallTrait { *this, assembler, instruction, pseudo, operands });
             return;
         case Pseudo::TailCallDirect:
-        case Pseudo::TailCallDispatched: tailCall(assembler, instruction, pseudo); return;
+        case Pseudo::TailCallDispatched:
+            expandSteps(assembler,
+                        expansionRowOf(pseudo).used(),
+                        TailCallTrait { *this, assembler, instruction, pseudo, operands });
+            // What follows is the function's again, entered with its frame built.
+            describeBuiltFrame(assembler);
+            return;
         case Pseudo::ThrowExit:
             // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.
             branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
@@ -3303,8 +3390,8 @@ void FunctionLowering::finish(IAssembler& assembler)
                 break;
             case OutOfLinePath::Kind::FrameSection: break; // last, in a range of its own
             case OutOfLinePath::Kind::HostCall: emitHostCall(assembler, path); break;
-            case OutOfLinePath::Kind::HostTailCall: hostTailPath(assembler, path); break;
-            case OutOfLinePath::Kind::UntailedRow: untailedRowPath(assembler, path); break;
+            case OutOfLinePath::Kind::HostTailCall:
+            case OutOfLinePath::Kind::UntailedRow: emitTailPath(assembler, path); break;
         }
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _trapSites.size()))
@@ -3340,25 +3427,22 @@ void FunctionLowering::finish(IAssembler& assembler)
     tailEntry(assembler);
 }
 
-void FunctionLowering::releasePendingFrame(IAssembler& assembler,
-                                           std::optional<uint64_t> cost,
-                                           machine::TailEntryKind kind)
+void FunctionLowering::releaseCallersFrame(IAssembler& assembler, machine::TailEntryKind kind)
 {
-    // D7's leaveFrame of a tail caller whose release was left pending (Pseudo::TailCallDirect's second
-    // operand): its cost back to the stack values and one call back to the depth, by one ldp and one stp of
-    // FrameCountPair, in x12 and x13, which nothing passes at an entry and a tail call reads no more. The
-    // cost is the constant @p cost, or, at a tail entry of @p kind, this function's cost and x15's
-    // difference: their sum where the caller's frame cost more (Releasing), x15 less where it cost less
-    // (Charging), this function's alone where they cost the same (Equal), made in x14.
+    // D7's leaveFrame of a tail caller whose release was left to this entry of @p kind: its cost back to the
+    // stack values and one call back to the depth, by one ldp and one stp of FrameCountPair, in x12 and x13,
+    // which nothing passes at an entry. The cost is this function's and x15's difference: their sum where the
+    // caller's frame cost more (Releasing), x15 less where it cost less (Charging), this function's alone
+    // where they cost the same (Equal), made in x14; at a Dispatched entry x15 is the caller's cost itself.
+    // What a tail call gives back itself is steps (ReleasesFrame).
     constexpr auto Values = GeneralRegister::X12;
     constexpr auto Depth = GeneralRegister::X13;
     constexpr auto Cost = GeneralRegister::X14;
     auto const pair = stateAt(FrameCountPair[0]);
-    // At a Dispatched entry, x15 is the caller's cost itself.
-    auto const released = !cost && kind == machine::TailEntryKind::Dispatched ? EntryCountdown : Cost;
+    auto const released = kind == machine::TailEntryKind::Dispatched ? EntryCountdown : Cost;
     if (released == Cost)
-        expandConstant(assembler, Cost, cost.value_or(_entry.cost), OperandWidth::X64, *_memory);
-    if (!cost && kind != machine::TailEntryKind::Equal && kind != machine::TailEntryKind::Dispatched)
+        expandConstant(assembler, Cost, _entry.cost, OperandWidth::X64, *_memory);
+    if (kind != machine::TailEntryKind::Equal && kind != machine::TailEntryKind::Dispatched)
         emit(assembler,
              kind == machine::TailEntryKind::Releasing ? Mnemonic::AddX : Mnemonic::SubX,
              { reg(Cost), reg(Cost), reg(EntryCountdown) });
@@ -3437,7 +3521,7 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
         branch(assembler, Mnemonic::B, { label() }, _entry.nativeCheck);
     }
     assembler.bind(slow);
-    releasePendingFrame(assembler, std::nullopt, kind);
+    releaseCallersFrame(assembler, kind);
     branch(assembler, Mnemonic::B, { label() }, _entry.pastSigning);
 }
 

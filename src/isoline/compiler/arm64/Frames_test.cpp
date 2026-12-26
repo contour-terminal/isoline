@@ -532,17 +532,20 @@ class FrameHarness
         for (auto const pending: { int64_t { 0 }, int64_t { 5 }, int64_t { 0x1'2345'6789 } })
             dispatched(plain, pending, callees);
     }
-    // Its branches relaxed, and the row's context always loaded.
+    // The row's context entered by each policy, and the branches relaxed. A kept context's one branch spans
+    // one instruction, which no layout relaxes: relaxed under the other policy alone.
     for (auto const pending: { None, int64_t { 5 } })
-        for (auto const form: { arm64::BranchForm::Short, arm64::BranchForm::Relaxed })
-            for (auto const context: { RowContextEntry::SameInstanceKept, RowContextEntry::AlwaysLoaded })
-                dispatched({ .layout = area,
-                             .hardening = hardenings.back(),
-                             .outgoing = 16,
-                             .form = form,
-                             .context = context },
-                           pending,
-                           TailEntries::Bound);
+        for (auto const& [form, context]:
+             { std::pair { arm64::BranchForm::Short, RowContextEntry::SameInstanceKept },
+               std::pair { arm64::BranchForm::Short, RowContextEntry::AlwaysLoaded },
+               std::pair { arm64::BranchForm::Relaxed, RowContextEntry::AlwaysLoaded } })
+            dispatched({ .layout = area,
+                         .hardening = hardenings.back(),
+                         .outgoing = 16,
+                         .form = form,
+                         .context = context },
+                       pending,
+                       TailEntries::Bound);
     return texts;
 }
 
@@ -818,5 +821,10 @@ TEST_CASE("Arm64Frames.tailCallsEmitTheOldBytes")
     constexpr auto OldTails = std::to_array<OldBytes>({
 #include "testing/OldTailCallUnitBytes.inc"
     });
+    for (auto const pseudo: { arm64::Pseudo::TailCallDirect, arm64::Pseudo::TailCallDispatched })
+    {
+        INFO(std::to_underlying(pseudo));
+        CHECK(arm64::hasExpansionRow(pseudo));
+    }
     checkAgainst(OldTails, "tail ", tailCallTexts());
 }

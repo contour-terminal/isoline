@@ -248,27 +248,7 @@ ISOLINE_ARM64_EXPANSION_ROW(Entry, Only)
 // the saves, a pair by ldp and one alone by ldr, and the frame record. sp is the caller's again, what the entry
 // signed against: the BeforeReturn site's hardening (FrameRows.hpp holds it to its HardeningRow). Then the stack
 // arguments the caller passed popped (StackArgumentCleanup::Callee, P5b Decision D7), past 16 MiB through w17; ret.
-ISOLINE_ARM64_EXPANSION_ROW(Return, Only,
-    unless(NoBody, instruction(form(Mnemonic::AddImmediateX), { StackRegister, FrameRegister, imm(0), imm(0) })),
-    forEach(machine::ExpansionIteration::RestoredRegisters),
-        when(Paired, unless(OfFloats, instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() },
-                                                          ExpansionAccess::Memory))),
-        unless(PairOrFloats, instruction(form(Mnemonic::LdrX), { element(), elementAddress() }, ExpansionAccess::Memory)),
-        when(PairOfFloats, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() },
-                                       ExpansionAccess::Memory)),
-        when(OfFloats, unless(Paired, instruction(form(Mnemonic::LdrD), { element(), elementAddress() },
-                                                          ExpansionAccess::Memory))),
-    endForEach(),
-    instruction(form(Mnemonic::LdpXPostIndex), { FrameRegister, LinkRegister, PushedRecord }, ExpansionAccess::Memory),
-    when(ArmPacCode, instruction(form(Mnemonic::Autiasp), {})),
-    when(PopsWide, instruction(form(Mnemonic::MovzW), { CountScratch, PoppedLow, imm(0) })),
-    when(PopsWide, instruction(form(Mnemonic::MovkW), { CountScratch, PoppedHigh, imm(1) })),
-    when(PopsWide, instruction(form(Mnemonic::AddExtendedX),
-                               { StackRegister, StackRegister, CountScratch, imm(UnsignedExtendWordOption) })),
-    forEach(machine::ExpansionIteration::PoppedParts),
-        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift }),
-    endForEach(),
-    instruction(form(Mnemonic::Ret), {}))
+ISOLINE_ARM64_EXPANSION_ROW(Return, Only, ISOLINE_ARM64_EPILOGUE(ISOLINE_ARM64_ALWAYS))
 
 // A stack parameter (its register, then its offset among the incoming arguments): its slot class's load from above
 // the frame, [sp, #frame + offset]; past the load's scaled reach [x16, #low] after add x16, sp, #high, lsl #12; and
@@ -380,5 +360,96 @@ ISOLINE_ARM64_EXPANSION_ROW(CallStub, Only,
     instruction(form(Mnemonic::LdrX), { AddressScratch, StubEntry }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::Blr), { AddressScratch }),
     when(ExitLeftAndRecorded, record(ExpansionRecord::ReturnAddress)))
+
+// A tail call (P5b Decision D7; #541's L5): the callee's code known, its frame's release handed on or made, the saves
+// restored from x29 and, of a dispatched one, the row's context entered; then the frame left, one of two ways.
+//
+// Without stack arguments, the canonical epilogue's: sp by x29, the frame record popped, x30 authenticated at the entry's
+// sp, and sp up to the callee's entry. With them (Moves) they move from the outgoing area to the top of the caller's
+// incoming one, from the top down, as a memmove, every write at or above sp: x12 and x13 the ends, x16 and x17 each pair.
+// Where there are more than came in (OverFrame) they may cover the frame record, which is read first; else x29 is kept,
+// and the frame description true, until they are in place. sp then goes from the frame's bottom straight to the callee's
+// entry, so that no argument is ever below it: it is never the entry's, against which x30 is authenticated in x16 first.
+//
+// The branch lies in a range of its own, whose frame record says that the frame is gone: x29 and x30 the caller's.
+#define ISOLINE_ARM64_IF_GIVES_BACK(...) when(GivesBack, __VA_ARGS__)
+#define ISOLINE_ARM64_TAIL_COST                                                                                       \
+    when(NamesCost, instruction(table(TailForm::CostFirst), { CostRegister, TailCostValue, TailCostShift })),          \
+    forEach(machine::ExpansionIteration::CostParts),                                                                  \
+        instruction(form(Mnemonic::MovkX), { CostRegister, PartImmediate, PartShift }),                               \
+    endForEach()
+#define ISOLINE_ARM64_RESTORE_SAVES                                                                                   \
+    forEach(machine::ExpansionIteration::RestoredRegisters),                                                          \
+        when(Paired, unless(OfFloats, instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() }, \
+                                                  ExpansionAccess::Memory))),                                         \
+        unless(PairOrFloats, instruction(form(Mnemonic::LdrX), { element(), elementAddress() }, ExpansionAccess::Memory)), \
+        when(PairOfFloats, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() },            \
+                                       ExpansionAccess::Memory)),                                                     \
+        when(OfFloats, unless(Paired, instruction(form(Mnemonic::LdrD), { element(), elementAddress() },              \
+                                                  ExpansionAccess::Memory))),                                         \
+    endForEach()
+#define ISOLINE_ARM64_LEAVE_FOR_CALLEE                                                                                \
+    unless(factsOf(MovesArguments, EmptyFrame), instruction(form(Mnemonic::AddImmediateX),                            \
+                                                            { StackRegister, FrameRegister, imm(0), imm(0) })),       \
+    unless(Moves, instruction(form(Mnemonic::LdpXPostIndex), { FrameRegister, LinkRegister, PushedRecord },           \
+                              ExpansionAccess::Memory)),                                                              \
+    when(ArmPacCode, unless(Moves, instruction(form(Mnemonic::Autiasp), {}))),                                        \
+    when(OverFrame, instruction(form(Mnemonic::LdpX), { FrameRegister, LinkRegister, SavedRecord }, ExpansionAccess::Memory)), \
+    forEach(machine::ExpansionIteration::TailMoveEnds),                                                               \
+        ISOLINE_ARM64_ELEMENT_ADDRESS,                                                                                \
+    endForEach(),                                                                                                     \
+    forEach(machine::ExpansionIteration::TailWords),                                                                  \
+        instruction(form(Mnemonic::LdpXPreIndex), { AddressScratch, CountScratch, MoveSource }, ExpansionAccess::Memory), \
+        instruction(form(Mnemonic::StpXPreIndex), { AddressScratch, CountScratch, MoveTarget }, ExpansionAccess::Memory), \
+    endForEach(),                                                                                                     \
+    when(Moves, unless(OverFrame, instruction(form(Mnemonic::LdpX), { FrameRegister, LinkRegister, SavedRecord },     \
+                                              ExpansionAccess::Memory))),                                             \
+    forEach(machine::ExpansionIteration::EntryStack),                                                                 \
+        ISOLINE_ARM64_ELEMENT_ADDRESS,                                                                                \
+    endForEach(),                                                                                                     \
+    when(MovesAndSigned, instruction(form(Mnemonic::OrrX), { CountScratch, Zero, LinkRegister })),                    \
+    when(MovesAndSigned, instruction(form(Mnemonic::Autia1716), {})),                                                 \
+    when(MovesAndSigned, instruction(form(Mnemonic::OrrX), { LinkRegister, Zero, CountScratch })),                    \
+    forEach(machine::ExpansionIteration::CalleeStack),                                                                \
+        ISOLINE_ARM64_ELEMENT_ADDRESS,                                                                                \
+    endForEach(),                                                                                                     \
+    record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) })
+
+// To a function of the module, by b: its tail entry of the kind the two frames' costs say (machine::TailEntryKind), their
+// difference in x15 and the live countdown in x14, where this frame's release is left to it; else its entry, the frame's
+// release, if one is pending, made here.
+ISOLINE_ARM64_EXPANSION_ROW(TailCallDirect, Only,
+    ISOLINE_ARM64_TAIL_COST,
+    ISOLINE_ARM64_GIVE_BACK_FRAME(ISOLINE_ARM64_IF_GIVES_BACK),
+    ISOLINE_ARM64_RESTORE_SAVES,
+    ISOLINE_ARM64_LEAVE_FOR_CALLEE,
+    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Callee, 0) }))
+
+// Through the dispatch row in x9, by br x16: x11 its Dispatched tail entry, this frame's cost in x15, where the release is
+// left to it; a row without one (a host function's, another target's code) takes the untailed path (UntailedRowBody). Else
+// x11 its code, null for a host function's row, which the host path calls (HostTailBody) before the frame is left. x16 is
+// written by the move right before the br (BTYPE 01, which bti c and paciasp accept).
+ISOLINE_ARM64_EXPANSION_ROW(TailCallDispatched, Only,
+    when(LeavesItsRelease, instruction(form(Mnemonic::LdrX), { general(GeneralRegister::X11), RowTailCode }, ExpansionAccess::Memory)),
+    when(LeavesItsRelease, branchToFunction(form(Mnemonic::CbzX), { general(GeneralRegister::X11), functionLabel(FunctionLabel::UntailedPath) })),
+    ISOLINE_ARM64_TAIL_COST,
+    ISOLINE_ARM64_GIVE_BACK_FRAME(ISOLINE_ARM64_IF_GIVES_BACK),
+    bindFunction(FunctionLabel::TargetKnown),
+    unless(LeavesItsRelease, instruction(form(Mnemonic::LdrX), { general(GeneralRegister::X11), RowCode }, ExpansionAccess::Memory)),
+    unless(LeavesItsRelease, branchToFunction(form(Mnemonic::CbzX), { general(GeneralRegister::X11), functionLabel(FunctionLabel::HostPath) })),
+    ISOLINE_ARM64_RESTORE_SAVES,
+    when(LoadsContext, instruction(form(Mnemonic::LdrX), { ContextRegister, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, instruction(form(Mnemonic::LdrX), { CountScratch, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, instruction(form(Mnemonic::SubsX), { Zero, CountScratch, ContextRegister })),
+    unless(LoadsContext, branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Equal), label() }, SameContext)),
+    unless(LoadsContext, instruction(form(Mnemonic::OrrX), { ContextRegister, Zero, CountScratch })),
+    unless(LoadsContext, bind(SameContext)),
+    ISOLINE_ARM64_LEAVE_FOR_CALLEE,
+    instruction(form(Mnemonic::OrrX), { AddressScratch, Zero, general(GeneralRegister::X11) }),
+    instruction(form(Mnemonic::Br), { AddressScratch }))
+#undef ISOLINE_ARM64_LEAVE_FOR_CALLEE
+#undef ISOLINE_ARM64_RESTORE_SAVES
+#undef ISOLINE_ARM64_TAIL_COST
+#undef ISOLINE_ARM64_IF_GIVES_BACK
 
 // clang-format on

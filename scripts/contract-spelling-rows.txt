@@ -293,7 +293,6 @@ compiler/arm64/Immediates.cpp | synthesizeConstant | 1 | allocates (std::bad_all
 compiler/arm64/Lowering.cpp | Writer::emitTrap | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | CellCursor::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | FunctionLowering::callUnwindingStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::enterBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::expand | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::emitSection | 2 | calls a function that may throw
@@ -309,11 +308,14 @@ compiler/arm64/LoweringFrame.cpp | HostCallTrait::countOf | 2 | calls a function
 compiler/arm64/LoweringFrame.cpp | HostCallTrait::element | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | HostCallTrait::functionLabel | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | HostCallTrait::exitPartOf | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | OffsetAddress::OffsetAddress | 1 | a throwing interface
+compiler/arm64/LoweringFrame.cpp | TailCallTrait::TailCallTrait | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | TailCallTrait::functionLabel | 3 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | UntailedRowTrait::functionLabel | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | HostTailTrait::element | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | PollTrait::frameValue | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | PollTrait::stubCall | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | moveThunkArguments | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | FunctionLowering::moveTailArguments | 1 | calls a function that may throw
-compiler/arm64/LoweringFrame.cpp | FunctionLowering::tailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | callStubWith | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | frameShapeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | generalOf | 1 | a throwing interface
