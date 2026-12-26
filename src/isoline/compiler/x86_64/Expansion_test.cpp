@@ -475,6 +475,162 @@ constexpr auto ReloadCallModule = std::string_view { R"((module
     return texts;
 }
 
+/// A module of every tail call an expansion makes (#541's L5): to a function of the module whose stack
+/// arguments take as many bytes as the caller's (equal), more (growing: the frame link moves down) and fewer
+/// (shrinking: it moves up), to the function itself, and with the caller's result area forwarded; through a
+/// table and a reference, growing; and to imports of every class, whose host path calls them from the frame
+/// not yet left: of stack arguments, of results in the cells and in the forwarded area, of floats and of a
+/// v128.
+constexpr auto TailCallModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (type $wide (func (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i64)))
+  (type $narrow (func (param i64 i64 i64 i64 i64 i64 i64 i64) (result i64)))
+  (type $single (func (param i64) (result i64)))
+  (type $many (func (param i32 i64 f32 f64 v128 funcref i32 i32 i32 i32 i32 i32 f64 f64 f64 f64 f64 f64 f64 v128)
+    (result i32 i64 f32 f64 v128 funcref)))
+  (type $floats (func (param f32 f64) (result f64)))
+  (type $vector (func (param v128) (result v128)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (import "h" "wide" (func $hostWide (type $wide)))
+  (import "h" "many" (func $hostMany (type $many)))
+  (import "h" "floats" (func $hostFloats (type $floats)))
+  (import "h" "vector" (func $hostVector (type $vector)))
+  (table $t 4 funcref)
+  (elem (table $t) (i32.const 0) func $leaf $wideLeaf $hostWide $many)
+  (func $leaf (type $one) (local.get 0))
+  (func $wideLeaf (type $wide) (local.get 11))
+  (func $narrowLeaf (type $narrow) (local.get 7))
+  (func $many (type $many)
+    (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5))
+  (func (type $wide)
+    (return_call $wideLeaf (local.get 11) (local.get 10) (local.get 9) (local.get 8) (local.get 7) (local.get 6)
+      (local.get 5) (local.get 4) (local.get 3) (local.get 2) (local.get 1) (local.get 0)))
+  (func (type $single)
+    (return_call $wideLeaf (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+  (func (type $wide)
+    (return_call $narrowLeaf (local.get 11) (local.get 10) (local.get 9) (local.get 8) (local.get 7) (local.get 6)
+      (local.get 5) (local.get 4)))
+  (func $self (type $wide)
+    (return_call $self (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5) (local.get 6)
+      (local.get 7) (local.get 8) (local.get 9) (local.get 10) (local.get 11) (local.get 0)))
+  (func (type $one) (return_call $leaf (local.get 0)))
+  (func (type $many)
+    (return_call $many (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+      (local.get 6) (local.get 7) (local.get 8) (local.get 9) (local.get 10) (local.get 11) (local.get 12)
+      (local.get 13) (local.get 14) (local.get 15) (local.get 16) (local.get 17) (local.get 18) (local.get 19)))
+  (func (type $one) (return_call $hostOne (local.get 0)))
+  (func (type $wide)
+    (return_call $hostWide (local.get 11) (local.get 10) (local.get 9) (local.get 8) (local.get 7) (local.get 6)
+      (local.get 5) (local.get 4) (local.get 3) (local.get 2) (local.get 1) (local.get 0)))
+  (func (type $single)
+    (return_call $hostWide (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+  (func (type $many)
+    (return_call $hostMany (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+      (local.get 6) (local.get 7) (local.get 8) (local.get 9) (local.get 10) (local.get 11) (local.get 12)
+      (local.get 13) (local.get 14) (local.get 15) (local.get 16) (local.get 17) (local.get 18) (local.get 19)))
+  (func (type $floats) (return_call $hostFloats (local.get 0) (local.get 1)))
+  (func (type $vector) (return_call $hostVector (local.get 0)))
+  (func (type $one) (return_call_indirect $t (type $one) (local.get 0) (local.get 0)))
+  (func (param i64 i32) (result i64)
+    (return_call_indirect $t (type $wide) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 1)))
+  (func (param i64 (ref $wide)) (result i64)
+    (return_call_ref $wide (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 1)))
+))" };
+
+/// Tail calls of a module with exception handling (#541's L5): their host paths record the call's site as a
+/// Discarded one and take Resume where a host throws; a context callable takes the generic path.
+constexpr auto TailCatchModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (type $wide (func (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i64)))
+  (type $pair (func (param i32) (result i32 i64)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (import "h" "wide" (func $hostWide (type $wide)))
+  (import "h" "pair" (func $hostPair (type $pair)))
+  (tag $e (param i32))
+  (table $t 2 funcref)
+  (elem (table $t) (i32.const 0) func $leaf $hostOne)
+  (func $leaf (type $one) (if (local.get 0) (then (throw $e (local.get 0)))) (local.get 0))
+  (func (param i32) (result i32)
+    (block $h (result i32)
+      (try_table (result i32) (catch $e $h) (call $leaf (local.get 0)))))
+  (func (type $one) (return_call $hostOne (local.get 0)))
+  (func (type $pair) (return_call $hostPair (local.get 0)))
+  (func (param i64) (result i64)
+    (return_call $hostWide (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+  (func (type $one) (return_call_indirect $t (type $one) (local.get 0) (local.get 0)))
+))" };
+
+/// The FNV-1a hash of @p text.
+[[nodiscard]] uint64_t hashOf(std::string_view text) noexcept
+{
+    auto hash = uint64_t { 0xcbf29ce484222325 };
+    for (auto const character: text)
+        hash = (hash ^ static_cast<uint8_t>(character)) * uint64_t { 0x100000001b3 };
+    return hash;
+}
+
+/// What each tail call module compiles to under each OS ABI as a whole (#541's L5): its code's bytes and
+/// hash, and its frame descriptions' and unwind records' count and hash, so that the link-only range a
+/// resizing tail call's shuffle lies in is held too; then each function under each OS ABI and execution mode.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> tailCallTexts()
+{
+    using machine::OperatingSystemAbi;
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    for (auto const& [name, wat]:
+         { std::pair { "tails", TailCallModule }, std::pair { "tailcatch", TailCatchModule } })
+    {
+        auto const module = isoline::execution::testing::moduleOf(wat);
+        for (auto const& [abi, abiName]: { std::pair { OperatingSystemAbi::SystemV, "SystemV" },
+                                           std::pair { OperatingSystemAbi::Windows, "Windows" },
+                                           std::pair { OperatingSystemAbi::Apple, "Apple" } })
+        {
+            auto config = isoline::execution::testing::configFor(
+                machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+            config.target.abi = abi;
+            auto const code = isoline::execution::testing::compileModule(*module, config);
+            REQUIRE(code.has_value());
+            auto const& compiled = (*code)->compiled();
+            auto frames = std::string {};
+            for (auto const& frame: compiled.frames)
+                frames += std::format("{} {} {} {} {} {} {} {};",
+                                      frame.functionOffset,
+                                      frame.functionBytes,
+                                      frame.prologueBytes,
+                                      frame.firstRecord,
+                                      frame.recordCount,
+                                      std::to_underlying(frame.signing),
+                                      frame.spillOffset,
+                                      frame.spillBytes);
+            for (auto const& record: compiled.unwindRecords)
+                frames += std::format("{} {} {} {} {};",
+                                      record.function,
+                                      record.prologueOffset,
+                                      std::to_underlying(record.operation),
+                                      record.registerNumber,
+                                      record.size);
+            auto const bytes = std::as_bytes(std::span { compiled.code });
+            auto const hex = isoline::compiler::testing::hexOfBytes(bytes);
+            texts.emplace_back(std::format("{} {} module", name, abiName),
+                               std::format("code {} {:016x} frames {} records {} {:016x}",
+                                           bytes.size(),
+                                           hashOf(hex),
+                                           compiled.frames.size(),
+                                           compiled.unwindRecords.size(),
+                                           hashOf(frames)));
+        }
+        for (auto& [function, hex]:
+             isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::X64))
+            texts.emplace_back(std::format("{} {}", name, function), std::move(hex));
+    }
+    return texts;
+}
+
 } // namespace
 
 TEST_CASE("X86_64Expansion.atomicLoopBodyEmitsTheOldBytes")
@@ -547,6 +703,31 @@ TEST_CASE("X86_64Expansion.callsEmitTheOldBytes")
 #include "testing/OldCallBytes.inc"
     });
     auto const texts = callTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("X86_64Expansion.captureOldTailCallBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: tailCallTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Expansion.tailCallsEmitTheOldBytes")
+{
+    // The tail calls' expansions (#541's L5) emit what tailCall(), tailShufflePath(), leaveByJump() and
+    // tailHostCallPath() emitted, within whole functions under every OS ABI and execution mode, with every
+    // module's frame descriptions: equal, growing and shrinking stack arguments, the function itself, the
+    // forwarded result area, dispatched tail calls and their host paths.
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldTailCallBytes.inc"
+    });
+    auto const texts = tailCallTexts();
     REQUIRE(texts.size() == Old.size());
     for (auto const& [old, text]: std::views::zip(Old, texts))
     {
