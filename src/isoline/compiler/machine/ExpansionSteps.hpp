@@ -1005,6 +1005,32 @@ constexpr void measure(std::span<ExpansionStep> steps) noexcept
     }
 }
 
+/// @return Whether each ForEach's and Defer's measurement in @p steps, a well-formed body, is what a walk
+///         finds without it: its extent unmade (0) or its body's length up to its end, and its section's
+///         return unmade (SectionReturn::Unknown) or whether a step of the section names
+///         FunctionLabel::Resume.
+[[nodiscard]] constexpr bool isMeasuredAlike(std::span<ExpansionStep const> steps) noexcept
+{
+    for (auto const position: std::views::iota(std::size_t { 0 }, steps.size()))
+    {
+        auto const& step = steps[position];
+        if (step.kind != ExpansionStepKind::ForEach && step.kind != ExpansionStepKind::Defer)
+            continue;
+        auto const rest = steps.subspan(position + 1);
+        auto const end = step.kind == ExpansionStepKind::Defer ? ExpansionStepKind::EndDefer
+                                                               : ExpansionStepKind::EndForEach;
+        auto const scanned =
+            static_cast<std::size_t>(std::ranges::find(rest, end, &ExpansionStep::kind) - rest.begin());
+        if (step.extent != 0 && step.extent != scanned)
+            return false;
+        if (step.kind == ExpansionStepKind::Defer && step.sectionReturn != SectionReturn::Unknown
+            && (step.sectionReturn == SectionReturn::Resumes)
+                   != namesFunctionLabel(rest.first(scanned), FunctionLabel::Resume))
+            return false;
+    }
+    return true;
+}
+
 /// @return @p steps, measured (measure()).
 template <std::size_t Count>
 [[nodiscard]] constexpr std::array<ExpansionStep, Count> measured(

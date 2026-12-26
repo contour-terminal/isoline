@@ -29,13 +29,15 @@ struct RoutineRow
 };
 
 /// @return Whether @p rows are a target's routine rows: each kind at most once, each body well formed
-///         (isWellFormedExpansion()) of at most MaxRoutineSteps steps.
+///         (isWellFormedExpansion()) of at most MaxRoutineSteps steps, and measured, where it is, as a walk
+///         finds it (isMeasuredAlike()).
 template <typename Kind>
 [[nodiscard]] constexpr bool isWellFormedRoutineTable(std::span<RoutineRow<Kind> const> rows) noexcept
 {
     return std::ranges::all_of(rows, [rows](RoutineRow<Kind> const& row) {
         return std::ranges::count(rows, row.kind, &RoutineRow<Kind>::kind) == 1
-               && isWellFormedExpansion(row.steps, MaxRoutineSteps) == ExpansionWellFormedness::Ok;
+               && isWellFormedExpansion(row.steps, MaxRoutineSteps) == ExpansionWellFormedness::Ok
+               && isMeasuredAlike(row.steps);
     });
 }
 

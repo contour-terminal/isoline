@@ -634,6 +634,34 @@ TEST_CASE("ExpansionSteps.measuredBodiesAreWalkedAlike")
     CHECK(machine::deferredSectionOf(Measured, 1).size() == machine::deferredSectionOf(Spelled, 1).size());
 }
 
+TEST_CASE("ExpansionSteps.measurementsAreWhatAWalkFinds")
+{
+    // A table that measures its rows (x86-64's routines) holds each measurement to what a walk of the row as
+    // spelled finds (isMeasuredAlike()): an unmeasured row passes, a wrong extent or section return fails.
+    constexpr auto Spelled = std::to_array({
+        defer(DeferredOrder::Body, 1),
+        instruction(Second, {}),
+        branchToFunction(Jump, { functionLabel(FunctionLabel::Resume) }),
+        endDefer(),
+        forEach(ExpansionIteration::SavedRegisters),
+        instruction(First, {}),
+        endForEach(),
+    });
+    STATIC_CHECK(machine::isMeasuredAlike(Spelled));
+    constexpr auto Measured = machine::measured(Spelled);
+    STATIC_CHECK(machine::isMeasuredAlike(Measured));
+    constexpr auto LongLoop = [](auto steps) {
+        steps[4].extent = 2;
+        return steps;
+    }(Measured);
+    STATIC_CHECK_FALSE(machine::isMeasuredAlike(LongLoop));
+    constexpr auto NeverBack = [](auto steps) {
+        steps[0].sectionReturn = machine::SectionReturn::Never;
+        return steps;
+    }(Measured);
+    STATIC_CHECK_FALSE(machine::isMeasuredAlike(NeverBack));
+}
+
 TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
 {
     // A section is closed, alone, unconditional, outside loops and exclusive pairs, and names of the body's

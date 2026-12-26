@@ -248,6 +248,9 @@ namespace routineRows
     {
         auto row = RoutineSteps { .kind = kind, .count = static_cast<uint8_t>(steps.size()) };
         std::ranges::copy(steps, row.steps.begin());
+        // Measured at build time, as the expansion rows are: emitting one skips its sections and empty loops
+        // without a scan, and reads each section's resume instead of rescanning it per Defer.
+        machine::measure(std::span { row.steps }.first(row.count));
         return row;
     }
 } // namespace routineRows
