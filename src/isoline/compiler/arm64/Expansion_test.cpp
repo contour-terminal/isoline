@@ -840,6 +840,63 @@ constexpr auto CatchTailModule = std::string_view { R"((module
 
 } // namespace
 
+namespace
+{
+/// Throws, catches and what follows them (#541's L6): payloads of every class, throw_ref, handlers whose pads
+/// take values and a reference, a pad entered from a call, from a stub's wait and from a throw of its own
+/// function, and a function that throws without a handler.
+constexpr auto ExceptionModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (import "h" "one" (func $host (type $one)))
+  (tag $e (param i32))
+  (tag $wide (param i32 i64 f32 f64 v128 funcref exnref))
+  (tag $none)
+  (func $throws (type $one) (if (local.get 0) (then (throw $e (local.get 0)))) (local.get 0))
+  (func (param i32 i64 f32 f64 v128 funcref exnref)
+    (throw $wide (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5) (local.get 6)))
+  (func (param exnref) (throw_ref (local.get 0)))
+  (func (param i32) (result i32)
+    (block $h (result i32) (try_table (result i32) (catch $e $h) (throw $e (local.get 0)))))
+  (func (param i32) (result i32) (local i64 f64)
+    (local.set 1 (i64.extend_i32_s (local.get 0))) (local.set 2 (f64.convert_i32_s (local.get 0)))
+    (block $h (try_table (catch_all $h) (drop (call $throws (local.get 0))) (drop (call $host (local.get 0)))))
+    (i32.add (i32.wrap_i64 (local.get 1)) (i32.trunc_f64_s (local.get 2))))
+  (func (param i32) (result i32 i64 f32 f64 v128 funcref exnref)
+    (block $h (result i32 i64 f32 f64 v128 funcref exnref)
+      (try_table (catch $wide $h) (drop (call $throws (local.get 0)))) (unreachable)))
+  (func (param i32) (result i32) (local $caught exnref)
+    (block $outer (result i32)
+      (try_table (catch $e $outer)
+        (block $h (result i32 exnref)
+          (try_table (catch_ref $e $h) (drop (call $throws (local.get 0))))
+          (return (i32.const 0)))
+        (local.set $caught) (drop) (throw_ref (local.get $caught)))
+      (unreachable)))
+  (func (param i32)
+    (block $a (block $b (try_table (catch $none $a) (catch_all $b) (throw $none))) (throw $e (local.get 0))))
+))" };
+
+/// Each function of the exception module under each OS ABI and execution mode, then its whole code under each
+/// ABI.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> exceptionTexts()
+{
+    auto texts = isoline::compiler::testing::functionTextsOf(ExceptionModule, machine::Architecture::Arm64);
+    for (auto const abi: { machine::OperatingSystemAbi::SystemV,
+                           machine::OperatingSystemAbi::Windows,
+                           machine::OperatingSystemAbi::Apple })
+        texts.emplace_back(std::format("code {}", std::to_underlying(abi)),
+                           codeHashOf(ExceptionModule, abi, isoline::runtime::ExecutionMode::Production));
+    return texts;
+}
+} // namespace
+
+TEST_CASE("Arm64Expansion.captureOldExceptionBytes", "[.capture]")
+{
+    // Run on the tree before the exceptions became steps (#541's L6): testing/OldExceptionBytes.inc.
+    for (auto const& [name, text]: exceptionTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
+}
+
 TEST_CASE("Arm64Expansion.captureOldTailCallBytes", "[.capture]")
 {
     for (auto const& [name, text]: tailCallTexts())
@@ -1039,6 +1096,23 @@ TEST_CASE("Arm64Expansion.tailCallsEmitTheOldBytes")
 #include "testing/OldTailCallBytes.inc"
     });
     auto const texts = tailCallTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("Arm64Expansion.landingPadsEmitTheOldBytes")
+{
+    // Throws and handlers within whole functions: a throw's exit, the resume sequence, landing pads, the
+    // pending exit.
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldExceptionBytes.inc"
+    });
+    auto const texts = exceptionTexts();
     REQUIRE(texts.size() == Old.size());
     for (auto const& [old, text]: std::views::zip(Old, texts))
     {
