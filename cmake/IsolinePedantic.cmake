@@ -162,8 +162,9 @@ list(APPEND ISOLINE_LINK_OPTIONS ${_isolineSanitizerFlags})
 if(ISOLINE_FUZZING)
     list(APPEND ISOLINE_COMPILE_OPTIONS -fsanitize=fuzzer-no-link)
     list(APPEND ISOLINE_LINK_OPTIONS -fsanitize=fuzzer-no-link)
-    # Vendored core-cpp too, whose code the engine runs: its compiled libraries, as for the sanitizers below.
-    if(ISOLINE_VENDORED_CORE_CPP)
+    # core-cpp too, whose code the engine runs, where this build compiles it: its compiled libraries, as for the
+    # sanitizers below.
+    if(ISOLINE_CORE_CPP_FROM_SOURCE)
         get_property(_isolineFuzzedCoreCppTargets GLOBAL PROPERTY CORE_CPP_TARGETS)
         foreach(coreCppTarget IN LISTS _isolineFuzzedCoreCppTargets)
             target_compile_options(${coreCppTarget} PRIVATE -fsanitize=fuzzer-no-link)
@@ -171,11 +172,11 @@ if(ISOLINE_FUZZING)
     endif()
 endif()
 
-# The vendored core-cpp is compiled with the same sanitizers, so no core-cpp code runs uninstrumented
+# A core-cpp this build compiles is compiled with the same sanitizers, so no core-cpp code runs uninstrumented
 # beside Isoline's (the mix that makes TSan report races that are not there). As a subproject
 # core-cpp refuses CORE_CPP_SANITIZERS; it names its compiled libraries in the global property
 # CORE_CPP_TARGETS for a parent to instrument instead.
-if(_isolineSanitizerFlags AND ISOLINE_VENDORED_CORE_CPP)
+if(_isolineSanitizerFlags AND ISOLINE_CORE_CPP_FROM_SOURCE)
     get_property(_isolineCoreCppTargets GLOBAL PROPERTY CORE_CPP_TARGETS)
     foreach(coreCppTarget IN LISTS _isolineCoreCppTargets)
         target_compile_options(${coreCppTarget} PRIVATE ${_isolineSanitizerFlags})

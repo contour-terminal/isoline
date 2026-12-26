@@ -28,12 +28,13 @@ import posixpath
 import re
 import sys
 
-# Changes that can change any unit's findings: the check set, the flags every unit compiles with.
+# Changes that can change any unit's findings: the check set, the flags every unit compiles with, another core-cpp,
+# whose headers no graph of this tree's files holds.
 ALL_TRIGGERS = (
     re.compile(r"^\.clang-tidy$"),
     re.compile(r"^CMakeLists\.txt$"),
     re.compile(r"^CMakePresets\.json$"),
-    re.compile(r"^cmake/Isoline(Pedantic|LanguageFeatures|Options)\.cmake$"),
+    re.compile(r"^cmake/Isoline(Pedantic|LanguageFeatures|Options|CoreCppPin)\.cmake$"),
 )
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc", ".def", ".ipp", ".cppm")

@@ -265,13 +265,15 @@ offline `ctest` need none of them.
   per target by `isoline_apply_target_policy()` so that dependencies are never built with `-Werror`).
 - `scripts/` — the tooling around the build (tool pins, spec-test import, coverage ratchet, README
   badges, the C++ module export lint).
-- `vendor/core-cpp/` — [core-cpp](https://github.com/contour-terminal/core-cpp), the shared C++23
-  foundation of the Contour Terminal projects, as a verbatim copy of its release v0.27.0 (commit 5e398f2), which
-  brings P14b's termination requests and IP-literal TLS (core-cpp#150), `core::text`'s IDNA on libunicode
-  0.10.0 (core-cpp#151) and a connector's refusal by its code in `HttpError::transport` (core-cpp#153)
-  (Contour vendors core-cpp too, and follows on its next re-vendor). The modules are
-  `fs;http;text` and what they pull in; `core::text` brings libunicode, fetched by core-cpp's own row. When a
+- [core-cpp](https://github.com/contour-terminal/core-cpp), the shared C++23 foundation of the Contour Terminal
+  projects, is an external dependency. `cmake/IsolineCoreCppPin.cmake` pins its release by version and SHA-256, and
+  `cmake/IsolineCoreCpp.cmake` decides between an installed one and that release (`ISOLINE_CORE_CPP`,
+  [docs/building.md](docs/building.md#where-core-cpp-comes-from)); every preset and CI lane fetches the pinned
+  release. For work on both at once, `ISOLINE_CORE_CPP_SOURCE_DIR` names a core-cpp checkout. The modules used
+  are `fs;http;text` and what they pull in; `core::text` brings libunicode, fetched by core-cpp's own row. When a
   parent project already defines `core::base`, Isoline uses the parent's core-cpp instead.
+- `vendor/core-cpp/` — a verbatim copy of the pinned release, which the build no longer uses; it is removed once the
+  fetch has proven itself (docs/design/external-core-cpp.md, step 3).
 
 **Never edit `vendor/core-cpp`.** It is checked byte for byte against its `MANIFEST`:
 
@@ -279,7 +281,7 @@ offline `ctest` need none of them.
 cmake -DMODE=check -DDEST=vendor/core-cpp -P vendor/core-cpp/cmake/CoreCppVendor.cmake
 ```
 
-A defect there is fixed in core-cpp, released, and re-vendored with `MODE=sync` (see
+A defect in core-cpp is fixed in core-cpp and released; then the pin moves, and the copy with it (`MODE=sync`, see
 `vendor/core-cpp/cmake/CoreCppVendor.cmake`).
 
 # Building

@@ -204,6 +204,18 @@ function(isoline_pic_twins)
             list(APPEND absoluteSources "${source}")
         endforeach()
         add_library(${twin} STATIC EXCLUDE_FROM_ALL ${absoluteSources})
+        # A header the build generates (libunicode's tables) is made by a rule of its original's directory, which
+        # nothing in the twin's waits for: the twin is compiled after its original, which has waited for it.
+        # Only then, as the wait keeps the two from being compiled side by side.
+        foreach(source IN LISTS absoluteSources)
+            if(NOT source MATCHES "^[$]<")
+                get_property(isGenerated SOURCE "${source}" TARGET_DIRECTORY ${target} PROPERTY GENERATED)
+                if(isGenerated)
+                    add_dependencies(${twin} ${target})
+                    break()
+                endif()
+            endif()
+        endforeach()
         # A source's own options are properties of its target's directory, which the twin's is not: each is
         # copied there, so that the twin compiles every source as its original does. COMPILE_FLAGS is the
         # older, string-valued spelling of COMPILE_OPTIONS, still used by dependencies: libunicode gives

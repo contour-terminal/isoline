@@ -1328,9 +1328,9 @@ if(ISOLINE_TESTING)
          "${PROJECT_SOURCE_DIR}/src\n${isolineIdentityGeneratedRoot}\n")
     # What a source is compiled with besides the roots: the contracts seam's forwarder and core-cpp's headers; the
     # seam's own headers are the one thing a source may read that the header set does not hold.
+    list(JOIN ISOLINE_CORE_CPP_INCLUDE_DIRECTORIES "\n" isolineIdentityCoreCppIncludes)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-includes.txt"
-         "${ISOLINE_PRIVATE_INCLUDE_DIR}\n${PROJECT_SOURCE_DIR}/vendor/core-cpp/src\n"
-         "${PROJECT_BINARY_DIR}/vendor/core-cpp/include\n")
+         "${ISOLINE_PRIVATE_INCLUDE_DIR}\n${isolineIdentityCoreCppIncludes}\n")
     isoline_language_feature_compile(isolineIdentityStandard isolineIdentityFeatureOptions)
     list(JOIN isolineIdentityFeatureOptions "\n" isolineIdentityFeatureLines)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-flags.txt"
@@ -1508,12 +1508,9 @@ if(ISOLINE_TESTING)
                                           PROGRAM isoline_meta_surface_reflection)
     # The C API's private headers include its C headers (wasm.h among them): reached through its static
     # library where the C API is built, and left out where it is not.
-    set(isolineEnumTablesLinks isoline::cli isoline::cache isoline::dwarf isoline::json isoline::symbols)
-    set(isolineEnumTablesExcludes "/testing/" "^isoline/meta/reflection/" "^isoline/meta/(fallback/)?contracts/")
+    set(isolineDeclarationContractsLinks isoline::cli isoline::cache isoline::dwarf isoline::json isoline::symbols)
     if(TARGET isoline::c_static)
-        list(APPEND isolineEnumTablesLinks isoline::c_static)
-    else()
-        list(APPEND isolineEnumTablesExcludes "^isoline/c/")
+        list(APPEND isolineDeclarationContractsLinks isoline::c_static)
     endif()
     # The C API's enum mirrors and struct members (P19 Task 13), where the C API is built: its C headers read as
     # C++ beside the tables of the C layer that convert them.
@@ -1543,7 +1540,7 @@ if(ISOLINE_TESTING)
     endif()
     isoline_add_declaration_contracts_proof(isoline_declaration_contracts_check
         SOURCES meta/reflection/DeclarationContractsCheck.cpp
-        LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
+        LINK_LIBRARIES ${isolineDeclarationContractsLinks} Catch2::Catch2
         HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache isoline_dwarf isoline_json isoline_symbols
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
@@ -1580,13 +1577,17 @@ endif()
 # passes a CI runner's memory, so a layer is a row here. Each row: target|scope header|header targets|links|
 # excludes, the lists ;-separated within a column.
 if(ISOLINE_TESTING)
-    list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
-    list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json,isoline_symbols|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json,isoline_symbols|isoline::cli,isoline::cache,isoline::dwarf,isoline::json,isoline::symbols|/testing/,^isoline/meta/reflection/,^isoline/meta/(fallback/)?contracts/,^isoline/c/,^isoline/component/,^isoline/wasi/,^isoline/wit/"
         "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/"
-        "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/"
+        "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/,/HttpTestRig[.]hpp$"
         "isoline_wit_enum_tables_check|isoline/meta/reflection/WitEnumTablesScope.hpp|isoline_wit,isoline_wit_component,isoline_wit_generator,isoline_wit_loader|isoline::wit,isoline::wit_component,isoline::wit_generator,isoline::wit_loader|/testing/")
+    # The C API's scope, where it is built (its directory precedes this block): its private C++ headers include
+    # its C headers, wasm.h among them, which its static library's include path reaches.
+    if(TARGET isoline::c_static)
+        list(APPEND isolineEnumTablesChecks
+             "isoline_c_enum_tables_check|isoline/meta/reflection/CEnumTablesScope.hpp|isoline_c_static|isoline::c_static,isoline::core,isoline::wit_component,isoline::wasi_http|/testing/")
+    endif()
     foreach(row IN LISTS isolineEnumTablesChecks)
         string(REPLACE "|" ";" columns "${row}")
         list(GET columns 0 checkTarget)
@@ -1614,6 +1615,10 @@ endif()
 # defined its targets and their link libraries, since the identity covers every isoline_* target linked
 # into isoline_core (D3 of the AOT cache plan), and core-cpp through its MANIFEST and generated core/Config.hpp (spec §14 rule 4).
 isoline_build_identity(TARGET isoline_cache ROOT isoline_core INPUTS ${ISOLINE_CORE_CPP_IDENTITY_INPUTS})
+if(TARGET isoline_core_cpp_manifest)
+    # A core-cpp somebody works in (ISOLINE_CORE_CPP_SOURCE_DIR): each build takes its digests first.
+    add_dependencies(isoline_cache isoline_core_cpp_manifest)
+endif()
 
 # Engine-free (P8 rule 0): checked last, so that a link edge any directory adds to isoline_cache is seen.
 isoline_check_engine_free_closure(isoline_cache)
