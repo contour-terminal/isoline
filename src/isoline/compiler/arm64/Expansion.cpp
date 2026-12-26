@@ -240,7 +240,7 @@ namespace
         [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
         {
             ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::AllocatedBytes);
-            return static_cast<int64_t>(_allocation->bytes());
+            return static_cast<int64_t>(_allocation->allocatedBytes());
         }
 
         [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept

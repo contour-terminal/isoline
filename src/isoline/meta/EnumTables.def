@@ -623,7 +623,6 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringAtomics.cpp", ExclusiveRoleTa
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringFrame.cpp", SaveFormTable, "keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringMemory.cpp", SubjectTrapCodes, "a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.cpp", ContextValueTable, "indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value")
-ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.cpp", CountFormTable, "indexed by OperandWidth; its rows name the bit-count forms only the selector emits")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.cpp", ZeroTestFormTable, "indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.cpp", StubChoiceTable, "keyed by StubRowId, the first stub row of each run an instruction chooses from (StubRows.def's GC rows): its StubChoice, which only the selector reads")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.cpp", StepChoiceTable, "keyed by StepRowId, the first step row of each run an instruction chooses from: its StepChoice, which only the selector reads")

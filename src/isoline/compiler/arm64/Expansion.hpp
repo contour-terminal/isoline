@@ -366,7 +366,7 @@ class StackAllocation
     [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
 
     /// @return Its bytes.
-    [[nodiscard]] uint64_t bytes() const noexcept { return _bytes; }
+    [[nodiscard]] uint64_t allocatedBytes() const noexcept { return _bytes; }
 
     /// @return Its parts: ProbePageParts', or AllocationParts', which past ImmediateReach are what remains
     /// past its
