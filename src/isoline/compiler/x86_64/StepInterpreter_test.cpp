@@ -3974,7 +3974,10 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::ResultArea: return derive(provider.provider, { def(General0) });
                 case StepProvider::PollCallSite:
                 case StepProvider::CallSite:
-                case StepProvider::DiscardedSite: return derive(provider.provider, {});
+                case StepProvider::DiscardedSite:
+                case StepProvider::ExceptionEdges: return derive(provider.provider, {});
+                case StepProvider::StubWord: return derive(provider.provider, { use(Operand0) });
+                case StepProvider::ElementReserved: return derive(provider.provider, {});
                 case StepProvider::NarrowedOperand: return narrowedOperand(General0, 0);
                 case StepProvider::CallRow:
                 case StepProvider::CallContext: return derive(provider.provider, { def(General0) });
@@ -3998,16 +4001,25 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
             isoline::compiler::x86_64::CheckedObject {
                 .offset = writer.general(), .relative = writer.general(), .reach = 8, .length = std::nullopt }
         };
-        // A call's lists: an import's row and the caller's context made, a stub's status and value defined.
+        // A call's lists: a throw's one word, an import's row and the caller's context made, a stub's status
+        // and value defined, a caught value's element.
         auto call = isoline::compiler::x86_64::CallSpreads {
-            .arguments = std::pmr::vector<isoline::compiler::x86_64::SpreadElement> { &memory },
+            .arguments = std::pmr::vector<isoline::compiler::x86_64::SpreadElement>(1, &memory),
             .results = std::pmr::vector<isoline::compiler::x86_64::SpreadElement>(2, &memory),
             .row = writer.general(),
-            .context = writer.general()
+            .context = writer.general(),
+            .payload = std::pmr::vector<isoline::compiler::x86_64::SpreadElement>(1, &memory),
         };
+        // ElementReserved reserves the element of the ForEach it stands in.
+        auto const steps =
+            provider.provider == StepProvider::ElementReserved
+                ? std::vector { forEachOperand(isoline::compiler::machine::SpreadRule::Payload),
+                                *row,
+                                endForEach() }
+                : std::vector { *row };
         std::ignore = isoline::compiler::x86_64::emitSteps(
             writer,
-            std::span { &*row, 1 },
+            std::span { steps },
             isoline::compiler::x86_64::StepInputs { .operands = operands,
                                                     .immediates = immediates,
                                                     .addresses = addresses,
@@ -4924,11 +4936,11 @@ TEST_CASE("X86_64Steps.exceptionFamiliesEmitTheOldCode")
 {
     // The exceptions' selection rows (#541's L6): a throw's payload to the host scratch's cells, the Throw or
     // ThrowReference stub, the throw's exit and its exception edges; a landing pad's caught values from their
-    // cells. Their rows are still C++ (RowConversion::Pending): the record pins their code until L6 converts
-    // them.
+    // cells. Each is a sequence of step rows over its lists, the throw's stub call L4's rows, as the C++
+    // emitters the record holds selected them.
     auto const cases = exceptionTextCases();
     auto const old = std::span { OldExceptionEmissions }.first(cases.size());
-    checkStageSevenCases(cases, old, RowConversion::Pending);
+    checkStageSevenCases(cases, old);
 }
 
 TEST_CASE("X86_64Steps.stubCallsEmitTheOldCode")

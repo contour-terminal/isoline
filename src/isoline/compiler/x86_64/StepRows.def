@@ -2029,7 +2029,7 @@ ISOLINE_X86_64_STEP_ROW(StubWords,
 // Pseudo::CallStub of [stub], its pointers and words at their positions under the host convention, every register
 // it does not preserve clobbered, its status and value its results; a call site of the outgoing bytes it needs.
 ISOLINE_X86_64_STEP_ROW(CallStub,
-    pseudo(Pseudo::CallStub, { immediateOf(0), spread(SpreadRule::StubArguments), hostClobber(), spread(SpreadRule::Results) }),
+    pseudo(Pseudo::CallStub, { immediateOf(0, CallStub), spread(SpreadRule::StubArguments), hostClobber(), spread(SpreadRule::Results) }),
     derive(CallSite, {}))
 
 // The stub's status, a pending exit where it is not StubSucceeded (its value is the instruction's result, where it
@@ -2038,3 +2038,75 @@ ISOLINE_X86_64_STEP_ROW(StubStatus,
     derive(StubResult, { def(General0), def(General1) }),
     instruction(Mnemonic::Test64RR, { use(General0), use(General0) }),
     pseudo(Pseudo::TrapIfPending, { condition(NotEqual) }))
+
+// Exceptions (#541's L6, P5b Decision D15). A throw is a sequence of rows over its lists (CallSpreads): its own row,
+// which passes its payload through the host scratch's cells and names its stub's one word (StubWord), then L4's stub
+// call rows (StubWords, PassResultArea, CallStub, LoadResults) and ThrowStatus. Each payload value has a cell of 16
+// bytes at its location past the cells' base (General0, loaded only for a throw of a value: HasPayload).
+#define ISOLINE_X86_64_CELL(Displacement) memory(General0, None, 1, fixedDisplacement(FixedOffset::Displacement))
+
+// throw [tag]: each value to its cell, a Ref's kinds and address its two words (refWordToCell()), any other's bits
+// over a cell of zeros; then the tag, the Throw stub's word.
+ISOLINE_X86_64_STEP_ROW(Throw,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::HostScratch)) },
+                Facts { HasPayload }),
+    forEachOperand(SpreadRule::Payload),
+    instruction(Mnemonic::Movzx32R16, { def(General1), iterationOperand() }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64MR, { ISOLINE_X86_64_CELL(IterationLocation), use(General1) }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64RR, { def(General2), iterationOperand() }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), immediateValue(intermediate::RefWordAddressShift) },
+                Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64MR, { ISOLINE_X86_64_CELL(IterationLocationHigh), use(General2) }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64MI32, { ISOLINE_X86_64_CELL(IterationLocation), immediateValue(0) },
+                Facts { HasPayload }, Facts { IsReference }),
+    instruction(Mnemonic::Mov64MI32, { ISOLINE_X86_64_CELL(IterationLocationHigh), immediateValue(0) },
+                Facts { HasPayload }, Facts { IsReference }),
+    instruction(Mnemonic::Mov32MR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsNarrow }, Facts { IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::Mov64MR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload }, Facts { IsNarrow, IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::MovssMR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsFloat, IsNarrow }, Facts { IsVector }),
+    instruction(Mnemonic::MovsdMR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsFloat }, Facts { IsNarrow, IsVector }),
+    instruction(Mnemonic::MovdquMR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsVector }),
+    endForEach(),
+    constantOfWidth(Bits64, General3, 0),
+    derive(StubWord, { use(General3) }))
+
+// throw_ref of an exnref (operand 0), the ThrowReference stub's word, whose null the stub refuses.
+ISOLINE_X86_64_STEP_ROW(ThrowReference, derive(StubWord, { use(Operand0) }))
+
+// A throw's end, past its stub's call: the block's successors its exception edges, and Pseudo::ThrowExit of its
+// status, never StubSucceeded (the resume sequence's or the trap exit's).
+ISOLINE_X86_64_STEP_ROW(ThrowStatus,
+    derive(StubResult, { def(General0), def(General1) }),
+    derive(ExceptionEdges, {}),
+    pseudo(Pseudo::ThrowExit, { use(General0) }))
+
+// caught_value [cell, type]: a landing pad's caught value from its cell, where the unwinder wrote it, its register
+// made before the cells' base: a Ref's word from the cell's two (refWordFromCell(), whose second temporary the
+// C++ the row replaced made unread), any other's by its load.
+ISOLINE_X86_64_STEP_ROW(CaughtValue,
+    forEachOperand(SpreadRule::Payload),
+    derive(ElementReserved, {}),
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::HostScratch)) }),
+    instruction(Mnemonic::Movzx32M16, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsReference }),
+    instruction(Mnemonic::Mov32RM, { def(General1), ISOLINE_X86_64_CELL(IterationLocationHigh) }, Facts { IsReference }),
+    derive(Unused, { def(General2) }, Facts { IsReference }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General1), immediateValue(intermediate::RefWordAddressShift) },
+                Facts { IsReference }),
+    instruction(Mnemonic::Or64RR, { iterationOperand(Role::UseDef), use(General1) }, Facts { IsReference }),
+    instruction(Mnemonic::Mov32RM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsNarrow }, Facts { IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::Mov64RM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                {}, Facts { IsNarrow, IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::MovssRM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsFloat, IsNarrow }, Facts { IsVector }),
+    instruction(Mnemonic::MovsdRM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsFloat }, Facts { IsNarrow, IsVector }),
+    instruction(Mnemonic::MovdquRM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) }, Facts { IsVector }),
+    endForEach())
+#undef ISOLINE_X86_64_CELL

@@ -193,6 +193,9 @@ namespace
                 case machine::SpreadRule::Results:
                     ISOLINE_PRECONDITION(_inputs.call != nullptr);
                     return &_inputs.call->results;
+                case machine::SpreadRule::Payload:
+                    ISOLINE_PRECONDITION(_inputs.call != nullptr);
+                    return &_inputs.call->payload;
                 default: return nullptr;
             }
         }
@@ -234,7 +237,9 @@ namespace
         [[nodiscard]] MachineOperand definedElement()
         {
             Require(_element != nullptr);
-            auto const reg = _writer.create(_element->type);
+            // An element whose register a step reserved (StepProvider::ElementReserved) is defined into it.
+            auto const reg = _reservedElement ? *std::exchange(_reservedElement, std::nullopt)
+                                              : _writer.create(_element->type);
             _element->reg = reg;
             _bindings.registers.bind(Slot::IterationOperand, reg);
             return _writer.def(reg);
@@ -419,6 +424,12 @@ namespace
         /// The instruction's immediate @p which through @p transform.
         [[nodiscard]] uint64_t immediateValueOf(uint8_t which, ImmediateTransform transform) const
         {
+            // A stub call's stub is its lists', whatever the instruction's immediates are (#541's L6).
+            if (transform == ImmediateTransform::CallStub)
+            {
+                Require(_inputs.call != nullptr);
+                return std::to_underlying(_inputs.call->stub);
+            }
             auto const value = sourceOf(which);
             auto const countMask = _inputs.width == IntegerWidth::Bits32 ? uint64_t { 31 } : uint64_t { 63 };
             switch (transform)
@@ -488,6 +499,7 @@ namespace
                 case ImmediateTransform::TailCallJump:
                     Require(_inputs.call != nullptr);
                     return std::to_underlying(_inputs.call->tailJump);
+                case ImmediateTransform::CallStub: break; // above
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -520,6 +532,8 @@ namespace
             {
                 if (displacement.fixed == FixedOffset::IterationLocation)
                     return _location;
+                if (displacement.fixed == FixedOffset::IterationLocationHigh)
+                    return _location + static_cast<int64_t>(sizeof(uint64_t));
                 if (displacement.fixed != FixedOffset::CallResultArea)
                     return FixedOffsetValues[std::to_underlying(displacement.fixed)];
                 Require(_inputs.call != nullptr && _inputs.call->resultAreaOffset.has_value());
@@ -896,6 +910,19 @@ namespace
                     for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
                         _inputs.call->pointers[position].reg = registerOf(operands[position].slot);
                     return;
+                case StepProvider::StubWord:
+                    Require(operands.size() == 1 && _inputs.call != nullptr
+                            && _inputs.call->arguments.size() == 1);
+                    _inputs.call->arguments[0].reg = registerOf(operands[0].slot);
+                    return;
+                case StepProvider::ExceptionEdges:
+                    Require(operands.empty() && _inputs.selection != nullptr);
+                    _inputs.selection->setExceptionEdges();
+                    return;
+                case StepProvider::ElementReserved:
+                    Require(operands.empty() && _element != nullptr && !_reservedElement);
+                    _reservedElement = _writer.create(_element->type);
+                    return;
                 case StepProvider::StubResult:
                     Require(operands.size() == 2 && _inputs.call != nullptr
                             && _inputs.call->results.size() == 2);
@@ -1043,6 +1070,8 @@ namespace
         /// The element of a call's list the ForEach iteration over it takes, which a step may define (#541's
         /// L4); none otherwise.
         SpreadElement* _element = nullptr;
+        /// The register StepProvider::ElementReserved made for the element a later step defines (#541's L6).
+        std::optional<VirtualRegister> _reservedElement {};
     };
 } // namespace
 

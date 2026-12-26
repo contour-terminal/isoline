@@ -312,14 +312,6 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
-    /// cell.
-    CaughtValue,
-    /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then
-    /// Pseudo::ThrowExit.
-    Throw,
-    /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
-    ThrowReference,
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row is one today (the tail-call terminators'
     /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a

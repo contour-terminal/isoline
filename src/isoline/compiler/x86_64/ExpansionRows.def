@@ -94,6 +94,11 @@ ISOLINE_X86_64_EXPANSION_ROW(TrapIf,
 ISOLINE_X86_64_EXPANSION_ROW(TrapIfPending,
     branchToFunction(form(Mnemonic::Jcc), { TrapCondition, functionLabel(FunctionLabel::PendingExit) }))
 
+// A throw's end (its stub's status, in rax; #541's L6): never StubSucceeded, so on to the unwound exit (the resume
+// sequence, FrameRows.def's ResumeTest).
+ISOLINE_X86_64_EXPANSION_ROW(ThrowExit,
+    branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::UnwoundExit) }))
+
 // A poll (countdown, flag, site, the registers its slow path keeps; #541's L2): cmp byte [flag], 0 and jne to its
 // slow path, then where its site charges a step the countdown decremented and tested at once (sub, jb), a
 // countdown of 0 borrowing, else (an Atomic poll) tested for 0 (test, je), left as it is. rax is what a poll

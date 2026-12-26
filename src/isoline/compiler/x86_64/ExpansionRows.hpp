@@ -112,6 +112,8 @@ enum class FrameOperand : uint8_t
     AtStack,     ///< [rsp]: the new stack pointer, touched below the frame.
     BelowPushes, ///< [rbp − pushed]: the pushes' bottom, which an allocation past INT32_MAX goes back to.
     AtFrame,     ///< [rbp]: the frame link, which a tail call's leave makes rsp (#541's L5).
+    /// [rbp − 8]: the context slot a landing pad reloads r14 from (contextSlot(), #541's L6).
+    ContextSlot,
 };
 
 /// A form of a stack parameter's load (Pseudo::LoadIncoming*): the slot class's load into its register.
@@ -478,6 +480,10 @@ namespace expansionRows
     inline constexpr auto AtStack = tableOperand(std::to_underlying(FrameOperand::AtStack));
     inline constexpr auto BelowPushes = tableOperand(std::to_underlying(FrameOperand::BelowPushes));
     inline constexpr auto AtFrame = tableOperand(std::to_underlying(FrameOperand::AtFrame));
+    inline constexpr auto ContextSlotAddress = tableOperand(std::to_underlying(FrameOperand::ContextSlot));
+    /// rax: the unwound exit's status, then the shadow stack's entries to pop and the landing pad's address
+    /// (#541's L6).
+    inline constexpr auto ResumeScratch = role(machine::ExpansionRole::Scratch, 0);
     /// The pre-frame trap site of CallStackExhausted, which every check of the entry branches to.
     inline constexpr auto PreFrameTrap = functionLabel(FunctionLabel::TrapSite);
     inline constexpr auto PopCount = role(machine::ExpansionRole::Scratch, 0); ///< rax: the entries to pop.

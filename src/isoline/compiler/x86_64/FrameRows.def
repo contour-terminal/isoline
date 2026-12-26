@@ -179,6 +179,31 @@ ISOLINE_X86_64_FRAME_SEQUENCE(TailLeave,
     when(ToCallee, branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Callee, 0) })),
     unless(ToCallee, instruction(form(Mnemonic::RexWJmp64R), { RowScratch })))
 
+// An exception's way back into a frame that catches it (P5b Decision D15; #541's L6).
+//
+// ContextReload is what a landing pad does after its hardening (LandingPad, endbr64, which IBT requires of the
+// resume sequence's indirect jmp): this frame's own InstanceContext into r14 from its context slot, which a function
+// with handlers keeps, before the edge's moves and anything that reads it. rbp and rsp are this frame's; no other
+// register is.
+ISOLINE_X86_64_FRAME_SEQUENCE(ContextReload,
+    instruction(form(Mnemonic::Mov64RM), { ContextRegister, ContextSlotAddress }, ExpansionAccess::Memory))
+// The unwound exit, a stub's status in rax other than StubSucceeded: Resume to the landing pad the unwinder chose,
+// anything else to the pending exit. The shadow stack pops exactly the native frames left (rax their count, ResumePop's
+// hardening, between the two sequences; nothing without a shadow stack), then rbp and rsp are the catching frame's,
+// and an indirect jmp enters its pad. r15 is the store's in every frame; the pad reloads r14 itself.
+ISOLINE_X86_64_FRAME_SEQUENCE(ResumeTest,
+    instruction(form(Mnemonic::Cmp64RI8), { ResumeScratch, imm(static_cast<int32_t>(StubResumed)) }),
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), functionLabel(FunctionLabel::PendingExit) }),
+    instruction(form(Mnemonic::Mov32RM), { ResumeScratch, stateAddress(StateField::ResumePhysicalFrames) },
+                ExpansionAccess::Memory))
+ISOLINE_X86_64_FRAME_SEQUENCE(ResumeEntry,
+    instruction(form(Mnemonic::Mov64RM), { FrameRegister, stateAddress(StateField::ResumeFramePointer) },
+                ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64RM), { StackRegister, stateAddress(StateField::ResumeStackPointer) },
+                ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64RM), { ResumeScratch, stateAddress(StateField::ResumeLandingPad) },
+                ExpansionAccess::Memory),
+    instruction(form(Mnemonic::RexWJmp64R), { ResumeScratch }))
 // Every OS ABI's frame: the prologue (PrologueRecord, the FunctionEntry hardening, Prologue), BodyEntry, the epilogue
 // Pseudo::Return expands to, and the TailLeave a tail call's rows end in.
 ISOLINE_X86_64_FRAME_ROW(SystemV)

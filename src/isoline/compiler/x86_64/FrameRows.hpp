@@ -73,6 +73,14 @@ namespace frameRows
     /// The prologue: the frame's record, the FunctionEntry site's hardening where its facts hold, the rest.
     inline constexpr auto PrologueSequence =
         joined(PrologueRecordSteps, under(IntelCetCode, FunctionEntryHardening), PrologueSteps);
+
+    /// What a landing pad opens with (#541's L6): the LandingPad site's hardening, then the frame's context.
+    inline constexpr auto LandingPadSequence = joined(std::array<machine::ExpansionStep, 0> {},
+                                                      under(IntelCetCode, LandingPadHardening),
+                                                      ContextReloadSteps);
+    /// The unwound exit, which goes on at a landing pad (#541's L6): its hardening the ResumePop site's.
+    inline constexpr auto ResumeSequence =
+        joined(ResumeTestSteps, under(IntelCetCode, ResumePopHardening), ResumeEntrySteps);
 } // namespace frameRows
 
 /// Every hardening row (FrameRows.def), each site's steps where its facts hold.
@@ -127,6 +135,12 @@ inline constexpr auto FrameRowTable = std::to_array<machine::FrameRow>({
 
 static_assert(machine::isWellFormedFrameTable(FrameRowTable),
               "x86-64's frame rows must be one per OS ABI, at its index, each sequence well formed");
+
+static_assert(machine::isWellFormedExpansion(frameRows::LandingPadSequence)
+                      == machine::ExpansionWellFormedness::Ok
+                  && machine::isWellFormedExpansion(frameRows::ResumeSequence)
+                         == machine::ExpansionWellFormedness::Ok,
+              "a landing pad's sequence and the resume sequence must be well formed bodies");
 
 /// One out-of-line section of the prologue, as the encoder places it: its steps, whether it goes back past
 /// the poll (FunctionLabel::Resume), and the facts every step of it that emits anything needs, so that a

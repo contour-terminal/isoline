@@ -697,16 +697,6 @@ VirtualRegister callStub(Writer const& writer,
     return results[1];
 }
 
-void throwStub(Writer const& writer,
-               CallConventions const& conventions,
-               RuntimeStub stub,
-               std::span<VirtualRegister const> operands)
-{
-    Require(isThrowingStub(std::to_underlying(stub)));
-    auto const results = callStubOnly(writer, conventions, stub, operands);
-    writer.emit(Pseudo::ThrowExit, { writer.use(results[0]) });
-}
-
 uint32_t stubOutgoingBytes(ConventionRow const& host, std::size_t operands, std::pmr::memory_resource& memory)
 {
     auto const parameters = std::pmr::vector<Type>(2 + operands, Type::I64, &memory);
@@ -817,58 +807,6 @@ void Assembler::callTo(CodeLabel label)
 
 // --- Encode-time sequences --------------------------------------------------------------------------------
 
-namespace
-{
-    /// The trait of a hardening row (FrameRows.def, #541's L3): Intel CET's, whose code every function
-    /// carries (endbr64 is a NOP, and the shadow stack's pop a test, where CET is off); the pop's count in
-    /// rax, its chunk in rcx.
-    class HardeningTrait
-    {
-      public:
-        /// @return IntelCet: x86-64's code is CET's.
-        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
-        {
-            return machine::ExpansionFacts { machine::ExpansionFact::IntelCet };
-        }
-
-        /// @return The Mnemonic of @p form: the rows name no table form.
-        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
-        {
-            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
-            return static_cast<Mnemonic>(form);
-        }
-
-        /// @return rax, the pop's count.
-        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
-        {
-            ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index == 0);
-            return physicalOperand(Gpr::Rax);
-        }
-
-        /// @return The General register numbered @p number.
-        [[nodiscard]] MachineOperand physical(int32_t number) const noexcept
-        {
-            return physicalOperand(static_cast<Gpr>(number));
-        }
-
-        /// @return The most entries one incsspq pops (P7's CET row).
-        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
-        {
-            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(FrameImmediate::MostPops)));
-            return machine::shadowStackRow(machine::Architecture::X64).mostPopsPerInstruction;
-        }
-    };
-
-    /// Emits the hardening of @p site where its facts hold.
-    void expandHardening(Assembler& assembler, HardeningSite site)
-    {
-        auto const trait = HardeningTrait {};
-        auto const& row = hardeningRowOf(site);
-        if (trait.facts().containsAll(row.when))
-            expandSteps(assembler, row.steps, trait);
-    }
-} // namespace
-
 FunctionEmitter::FunctionEmitter(Assembler& assembler,
                                  machine::MachineFunction const& function,
                                  machine::FrameLayout const& frame,
@@ -897,47 +835,6 @@ CodeLabel FunctionEmitter::unwoundExit()
     if (!_unwoundExit)
         _unwoundExit = _assembler->label();
     return *_unwoundExit;
-}
-
-void FunctionEmitter::enterBlock(machine::BlockId block)
-{
-    if (!isLandingPad(block))
-        return;
-    // The resume sequence's jmp lands here (P5b Decision D15): endbr64, which IBT requires of an indirect
-    // jump's target (a NOP where it is off), then this frame's own InstanceContext from its context slot,
-    // before the edge's moves and anything that reads it. rbp and rsp are this frame's; no other register is.
-    Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
-    expandHardening(*_assembler, HardeningSite::LandingPad);
-    _assembler->emit(
-        Mnemonic::Mov64RM,
-        { physicalOperand(Gpr::R14), at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset) });
-}
-
-void FunctionEmitter::resumeSequence()
-{
-    // A stub's status in rax other than StubSucceeded: Resume to the landing pad the unwinder chose (P5b
-    // Decision D15), anything else to the pending exit. The shadow stack pops exactly the native frames left
-    // (physicalFrames, P7's CET row's pop; nothing without a shadow stack), then rbp and rsp are the catching
-    // frame's, and an indirect jmp enters its pad, which starts with endbr64. r15 is the store's in every
-    // frame; the pad reloads r14 itself.
-    auto& assembler = *_assembler;
-    auto const resume = [](ResumeTargetField field) {
-        return static_cast<int64_t>(offsetOf(ExecutionStateField::Resume) + layoutOf(field).offset);
-    };
-    assembler.bind(*_unwoundExit);
-    assembler.emit(Mnemonic::Cmp64RI8,
-                   { physicalOperand(Gpr::Rax), immediate(static_cast<int64_t>(StubResumed)) });
-    assembler.jumpTo(pendingExit(FramePhase::Body), ConditionCode::NotEqual);
-    assembler.emit(Mnemonic::Mov32RM,
-                   { physicalOperand(Gpr::Rax), at(Gpr::R15, resume(ResumeTargetField::PhysicalFrames)) });
-    expandHardening(assembler, HardeningSite::ResumePop);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { physicalOperand(Gpr::Rbp), at(Gpr::R15, resume(ResumeTargetField::FramePointer)) });
-    assembler.emit(Mnemonic::Mov64RM,
-                   { physicalOperand(Gpr::Rsp), at(Gpr::R15, resume(ResumeTargetField::StackPointer)) });
-    assembler.emit(Mnemonic::Mov64RM,
-                   { physicalOperand(Gpr::Rax), at(Gpr::R15, resume(ResumeTargetField::LandingPad)) });
-    assembler.emit(Mnemonic::RexWJmp64R, { physicalOperand(Gpr::Rax) });
 }
 
 CodeLabel FunctionEmitter::trapSiteOf(TrapCode code,
@@ -1394,7 +1291,8 @@ namespace
                 case FrameImmediate::AllocationOperation:
                     return std::to_underlying(x86AllocationOf(_values->allocated));
                 case FrameImmediate::ProbePage: return static_cast<int64_t>(ProbePageBytes);
-                case FrameImmediate::MostPops: break;
+                case FrameImmediate::MostPops:
+                    return machine::shadowStackRow(machine::Architecture::X64).mostPopsPerInstruction;
             }
             ISOLINE_INVARIANT(false); // uncovered(frame-immediate-of-no-row)
             return 0;                 // uncovered(frame-immediate-of-no-row)
@@ -1410,16 +1308,27 @@ namespace
                 case FrameOperand::BelowPushes:
                     return at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(_values->pushed.size())));
                 case FrameOperand::AtFrame: return at(Gpr::Rbp, 0);
+                case FrameOperand::ContextSlot:
+                    return at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset);
             }
             ISOLINE_INVARIANT(false); // uncovered(frame-operand-of-no-row)
             return {};                // uncovered(frame-operand-of-no-row)
         }
 
-        /// @return The pre-frame trap site of CallStackExhausted: the only function label a frame names.
+        /// @return The pre-frame trap site of CallStackExhausted, or the body's pending exit, which the
+        /// resume sequence takes for any status but Resume (#541's L6).
         [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
         {
+            if (label == machine::FunctionLabel::PendingExit)
+                return _emitter->pendingExit(FramePhase::Body);
             ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapSite && _exhausted.has_value());
             return *_exhausted;
+        }
+
+        /// @return The General register numbered @p number: the shadow stack's pop's chunk.
+        [[nodiscard]] MachineOperand physical(int32_t number) const noexcept
+        {
+            return physicalOperand(static_cast<Gpr>(number));
         }
 
         /// Calls PollSlow of its words (the execution state, the instance context, its site) as callStubNow()
@@ -1476,6 +1385,22 @@ namespace
         std::optional<CodeLabel> _exhausted;
     };
 } // namespace
+
+void FunctionEmitter::enterBlock(machine::BlockId block)
+{
+    if (!isLandingPad(block))
+        return;
+    // The resume sequence's jmp lands here (P5b Decision D15): FrameRows.def's landing pad sequence.
+    Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
+    expandSteps(*_assembler, frameRows::LandingPadSequence, FrameTrait { *this, frameRows::IntelCetCode });
+}
+
+void FunctionEmitter::resumeSequence()
+{
+    // A stub's status in rax other than StubSucceeded (P5b Decision D15): FrameRows.def's resume sequence.
+    _assembler->bind(*_unwoundExit);
+    expandSteps(*_assembler, frameRows::ResumeSequence, FrameTrait { *this, frameRows::IntelCetCode });
+}
 
 void enterFrame(FunctionEmitter& emitter)
 {
@@ -2588,6 +2513,31 @@ namespace
         std::span<MachineOperand const> _operands;
     };
 
+    /// The trait of a throw's exit (Pseudo::ThrowExit, #541's L6): its one label the unwound exit.
+    class ThrowExitTrait
+    {
+      public:
+        /// The trait of a throw's exit in @p emitter's function.
+        explicit ThrowExitTrait(FunctionEmitter& emitter) noexcept: _emitter { &emitter } {}
+
+        /// @return The Mnemonic of @p form: the row names no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The unwound exit, where the resume sequence goes on (FunctionEmitter::unwoundExit()).
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
+        {
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::UnwoundExit);
+            return _emitter->unwoundExit();
+        }
+
+      private:
+        FunctionEmitter* _emitter;
+    };
+
     /// What a shared trap site's slots are (TrapSiteBody, #541's L1): the countdown it stores first, if any,
     /// as its operand 0, its code's pending word, the execution state's register and the module's trap exit.
     class TrapSiteTrait
@@ -3359,8 +3309,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         }
             return;
         case Pseudo::ThrowExit:
-            // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.
-            assembler.jumpTo(unwoundExit());
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), ThrowExitTrait { *this });
             return;
         case Pseudo::Entry: return; // its row is empty: the prologue read its operands (enterFrame())
         case Pseudo::RestoreInstanceContext:

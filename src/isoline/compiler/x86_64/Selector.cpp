@@ -396,12 +396,20 @@ namespace
         constexpr static auto AfterDispatched =
             std::to_array({ StepRowId::LoadResults, StepRowId::RestoreContext });
         constexpr static auto AfterStub = std::to_array({ StepRowId::LoadResults, StepRowId::StubStatus });
+        // A throw's stub call, L4's rows over its one word, then its status to the throw's exit (#541's L6).
+        constexpr static auto AfterThrow = std::to_array({ StepRowId::StubWords,
+                                                           StepRowId::PassResultArea,
+                                                           StepRowId::CallStub,
+                                                           StepRowId::LoadResults,
+                                                           StepRowId::ThrowStatus });
         switch (row)
         {
             case StepRowId::Call: return std::span { AfterDispatched }.first(1);
             case StepRowId::CallImport:
             case StepRowId::CallThroughRow: return AfterDispatched;
             case StepRowId::CallStub: return AfterStub;
+            case StepRowId::Throw:
+            case StepRowId::ThrowReference: return AfterThrow;
             default: return {};
         }
     }
@@ -428,12 +436,18 @@ namespace
                || row == StepRowId::TailCallThroughRow;
     }
 
+    /// Whether step row @p row throws an exception or reads a caught one's value (#541's L6).
+    [[nodiscard]] constexpr bool isOfException(StepRowId row) noexcept
+    {
+        return row == StepRowId::Throw || row == StepRowId::ThrowReference || row == StepRowId::CaughtValue;
+    }
+
     /// Whether step row @p row is a call's, whose lists (CallSpreads) the selector makes for its instruction
-    /// (#541's L4).
+    /// (#541's L4), or an exception's (#541's L6).
     [[nodiscard]] constexpr bool readsCallSpreads(StepRowId row) noexcept
     {
         return row == StepRowId::Call || row == StepRowId::CallImport || row == StepRowId::CallThroughRow
-               || row == StepRowId::CallStub || isTailCall(row);
+               || row == StepRowId::CallStub || isTailCall(row) || isOfException(row);
     }
 
     /// A step row's entry in PreludeIndices that has no row of StepRowPreludes.
@@ -587,13 +601,6 @@ namespace
     {
         No,  ///< It is no root.
         Yes, ///< Some safepoint's roots name it.
-    };
-
-    /// Which way a value moves between its register and a host-scratch cell (P5b Decision D15).
-    enum class CellTransfer : uint8_t
-    {
-        Load,  ///< A landing pad's caught value, from its cell.
-        Store, ///< A throw's payload value, into its cell.
     };
 
     /// One function's selection.
@@ -2498,11 +2505,10 @@ namespace
             return false; // uncovered(countdown-rule-without-case)
         }
 
-        /// The value @p value of @p type moved between its register and the host-scratch cell at
-        /// [@p cells + @p offset]: as the stubs encode values (runtime::encodeValue()), its bits
-        /// zero-extended in word 0 and 0 in word 1; a Ref in both words (refWordFromCell(), refWordToCell()).
-        void transferCell(
-            VirtualRegister value, Type type, VirtualRegister cells, int64_t offset, CellTransfer transfer)
+        /// The value @p value of @p type stored to the host-scratch cell at [@p cells + @p offset]: as the
+        /// stubs encode values (runtime::encodeValue()), its bits zero-extended in word 0 and 0 in word 1; a
+        /// Ref in both words (refWordToCell()).
+        void storeToCell(VirtualRegister value, Type type, VirtualRegister cells, int64_t offset)
         {
             if (type == Type::Ref)
             {
@@ -2518,15 +2524,7 @@ namespace
                 auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> list) {
                     _writer.emit(mnemonic, list);
                 };
-                if (transfer == CellTransfer::Load)
-                    refWordFromCell(emit, reg, _writer.at(cells, offset), _writer.at(cells, offset + 8));
-                else
-                    refWordToCell(emit, reg, _writer.at(cells, offset), _writer.at(cells, offset + 8));
-                return;
-            }
-            if (transfer == CellTransfer::Load)
-            {
-                _writer.emit(valueFormOf(type).load, { _writer.def(value), _writer.at(cells, offset) });
+                refWordToCell(emit, reg, _writer.at(cells, offset), _writer.at(cells, offset + 8));
                 return;
             }
             _writer.emit(Mnemonic::Mov64MI32, { _writer.at(cells, offset), immediate(0) });
@@ -2542,56 +2540,6 @@ namespace
                 Mnemonic::Mov64RM,
                 { _writer.def(cells), at(Gpr::R15, layoutOf(ExecutionStateField::HostScratch).offset) });
             return cells;
-        }
-
-        /// caughtValue (P5b Decision D15): a landing pad's caught value, from the host-scratch cell its
-        /// immediate names, where the unwinder wrote it.
-        void emitCaughtValue(uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const type = static_cast<Type>(immediates[1]);
-            auto const value = _writer.create(type);
-            transferCell(value,
-                         type,
-                         hostScratchCells(),
-                         static_cast<int64_t>(immediates[0] * sizeof(runtime::RawValue)),
-                         CellTransfer::Load);
-            define(index, value);
-        }
-
-        /// throw or throw_ref (P5b Decision D15), a terminator: a throw's payload to the host scratch, one
-        /// value a cell, where the Throw stub reads it; then the stub (Throw of the tag, or ThrowReference of
-        /// the exnref), its call the safepoint, and Pseudo::ThrowExit on its status. Its exception edges, to
-        /// landing pads of this frame, are its block's only edges.
-        void emitThrow(EmitterKind kind, uint32_t index)
-        {
-            auto const operands = ownOperandsOf(index);
-            if (kind == EmitterKind::Throw)
-            {
-                if (!operands.empty())
-                {
-                    auto const cells = hostScratchCells();
-                    for (auto const [cell, value]: core::views::enumerate(operands))
-                        transferCell(registerOf(value),
-                                     _function.typeOf(value),
-                                     cells,
-                                     static_cast<int64_t>(cell)
-                                         * static_cast<int64_t>(sizeof(runtime::RawValue)),
-                                     CellTransfer::Store);
-                }
-                auto const tag = materializeInteger(_writer, IntegerWidth::Bits64, immediatesOf(index)[0]);
-                throwStub(_writer, _conventions, RuntimeStub::Throw, std::array { tag });
-            }
-            else
-                throwStub(_writer,
-                          _conventions,
-                          RuntimeStub::ThrowReference,
-                          std::array { registerOf(operands[0]) });
-            auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
-            auto passed = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
-            passed.reserve(_function.targets(_function.instruction(index)).size());
-            appendExceptionEdges(index, edges, passed);
-            _machine.setEdges(_writer.block(), edges);
         }
 
         void emitRow(SelectionRow const& row, uint32_t index);
@@ -2863,12 +2811,15 @@ namespace
         }
 
         /// What holds of the call being emitted (FactSource::Call, #541's L4): whether it passes a result
-        /// area's address, and whether the module reloads its instance context after every call.
+        /// area's address, whether the module reloads its instance context after every call, and whether a
+        /// throw passes values (#541's L6).
         [[nodiscard]] machine::Facts callFactsOf() const
         {
             auto facts = machine::Facts {};
             if (_call && _call->resultAreaOffset)
                 facts = facts.with(machine::Fact::PassesResultArea);
+            if (_call && !_call->payload.empty())
+                facts = facts.with(machine::Fact::HasPayload);
             if (_machine.contextReload() == machine::ContextReload::AfterEveryCall)
                 facts = facts.with(machine::Fact::ContextReloaded);
             return facts;
@@ -3071,7 +3022,8 @@ namespace
             // A call's lists, made once for its sequence of rows, its arguments' registers first (#541's L4).
             auto const isCall = readsCallSpreads(stepRow);
             if (isCall)
-                _call.emplace(callSpreadsOf(stepRow, index));
+                _call.emplace(isOfException(stepRow) ? exceptionSpreadsOf(stepRow, index)
+                                                     : callSpreadsOf(stepRow, index));
             for (auto const prelude: preludesOf(stepRow))
                 if (!isCall || emitsFor(prelude, *_call))
                     keepBindings(prelude, index, emitStepRow(prelude, index));
@@ -3087,9 +3039,15 @@ namespace
                 return;
             for (auto const postlude: postludesOf(stepRow))
                 if (emitsFor(postlude, *_call))
-                    std::ignore = emitStepRow(postlude, index);
-            // The results the call defined or LoadResults loaded; a stub's value, past its status.
+                    keepBindings(postlude, index, emitStepRow(postlude, index));
+            // The results the call defined or LoadResults loaded; a stub's value, past its status; a landing
+            // pad's caught value, which its row loaded.
             auto const call = std::exchange(_call, std::nullopt);
+            if (stepRow == StepRowId::CaughtValue)
+            {
+                define(index, *call->payload[0].reg);
+                return;
+            }
             auto const results = std::span { call->results }.subspan(stepRow == StepRowId::CallStub ? 1 : 0);
             for (auto const [value, result]:
                  std::views::zip(_function.operands(_function.instruction(index).results), results))
@@ -3126,15 +3084,7 @@ namespace
                                                      PositionOf const& positionOf)
         {
             using machine::Fact;
-            auto element = SpreadElement { .reg = reg, .type = type };
-            if (factsType == Type::V128)
-                element.facts = element.facts.with(Fact::IsVector);
-            else if (machine::registerClassOf(factsType) == RegisterClass::Float)
-                element.facts = element.facts.with(Fact::IsFloat);
-            if (factsType == Type::I32 || factsType == Type::F32)
-                element.facts = element.facts.with(Fact::IsNarrow);
-            if (factsType == Type::Ref)
-                element.facts = element.facts.with(Fact::IsReference);
+            auto element = SpreadElement { .reg = reg, .facts = typeFactsOf(factsType), .type = type };
             if (auto const* const passed = std::get_if<PhysicalRegister>(&location))
             {
                 element.position = positionOf(*passed);
@@ -3146,34 +3096,155 @@ namespace
             return element;
         }
 
+        /// The iteration facts of a value of @p type: a v128's, a scalar float's, a 32-bit one's, a Ref's.
+        [[nodiscard]] static machine::Facts typeFactsOf(Type type) noexcept
+        {
+            using machine::Fact;
+            auto facts = machine::Facts {};
+            if (type == Type::V128)
+                facts = facts.with(Fact::IsVector);
+            else if (machine::registerClassOf(type) == RegisterClass::Float)
+                facts = facts.with(Fact::IsFloat);
+            if (type == Type::I32 || type == Type::F32)
+                facts = facts.with(Fact::IsNarrow);
+            if (type == Type::Ref)
+                facts = facts.with(Fact::IsReference);
+            return facts;
+        }
+
+        /// One word of a stub call: its register, where it has one yet, and the type whose facts it has.
+        struct StubWordValue
+        {
+            std::optional<VirtualRegister> reg; ///< Its register; none of a word a step names (StubWord).
+            Type type = Type::I64;              ///< Its facts' type: an I32's is zero-extended to a word.
+        };
+
+        /// The lists of a call of runtime stub @p stub of @p words under the host convention (#541's L4, L6):
+        /// its execution state and instance context first, each word a 64-bit word, its status and value its
+        /// results, and its result area's place where it returns the value in memory.
+        [[nodiscard]] CallSpreads stubSpreadsOf(RuntimeStub stub, std::span<StubWordValue const> words)
+        {
+            auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                         .results = std::pmr::vector<SpreadElement> { &_memory },
+                                         .clobbers = _writer.callClobbers(),
+                                         .host = _conventions.host.convention,
+                                         .payload = std::pmr::vector<SpreadElement> { &_memory },
+                                         .stub = stub };
+            auto const& convention = _conventions.host;
+            constexpr auto Pointers = std::size_t { 2 };
+            auto types = std::pmr::vector<Type>(Pointers + words.size(), Type::I64, &_memory);
+            std::ranges::fill(std::span { types }.first(Pointers), Type::Pointer);
+            constexpr auto ResultTypes = std::array { Type::I64, Type::I64 };
+            auto const assignment = machine::assignCall(convention, types, ResultTypes, _memory);
+            auto const argumentPositionOf = [&](PhysicalRegister reg) {
+                return argumentIndexOf(convention, reg);
+            };
+            auto const resultPositionOf = [&](PhysicalRegister reg) {
+                auto const position = resultIndexOf(convention, reg);
+                Require(position.has_value()); // a result register is one of the row's
+                return *position;
+            };
+            // The result area's pointer, which comes first, passed in a register.
+            auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+            auto const resultArea = assignment.arguments.memoryBytes;
+            if (assignment.resultPointer)
+            {
+                auto const* const passed = std::get_if<PhysicalRegister>(&*assignment.resultPointer);
+                Require(passed != nullptr);
+                spreads.pointerPosition = argumentPositionOf(*passed);
+                spreads.resultAreaOffset = resultArea;
+            }
+            auto const passed = std::span { assignment.arguments.locations }.subspan(hidden);
+            for (auto const position: std::views::iota(std::size_t { 0 }, Pointers))
+                spreads.pointers[position] = elementAt(
+                    std::nullopt, Type::Pointer, Type::Pointer, passed[position], 0, argumentPositionOf);
+            for (auto const [word, location]: std::views::zip(words, passed.subspan(Pointers)))
+            {
+                spreads.arguments.push_back(
+                    elementAt(word.reg, Type::I64, word.type, location, 0, argumentPositionOf));
+                if (!spreads.arguments.back().position)
+                    ++spreads.stackArguments;
+            }
+            for (auto const [type, location]: std::views::zip(ResultTypes, assignment.results.locations))
+            {
+                spreads.results.push_back(
+                    elementAt(std::nullopt, type, type, location, resultArea, resultPositionOf));
+                if (!spreads.results.back().position)
+                    ++spreads.stackResults;
+            }
+            spreads.argumentPositions = convention.integerArguments.size();
+            spreads.resultPositions = convention.integerResults.size();
+            spreads.outgoingBytes = resultArea + assignment.results.memoryBytes;
+            return spreads;
+        }
+
+        /// The lists of the throw or caught value at @p index, of row @p row (#541's L6): the values it
+        /// passes through the host scratch's cells, one cell each, and of a throw its stub's call of one
+        /// word, which its row names (StepProvider::StubWord).
+        [[nodiscard]] CallSpreads exceptionSpreadsOf(StepRowId row, uint32_t index)
+        {
+            constexpr auto CellBytes = static_cast<int64_t>(sizeof(runtime::RawValue));
+            auto payload = std::pmr::vector<SpreadElement> { &_memory };
+            if (row == StepRowId::CaughtValue)
+            {
+                auto const immediates = immediatesOf(index); // its cell and type
+                auto const type = static_cast<Type>(immediates[1]);
+                payload.push_back(SpreadElement { .location = static_cast<int64_t>(immediates[0]) * CellBytes,
+                                                  .facts = typeFactsOf(type),
+                                                  .type = type });
+                return CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                     .results = std::pmr::vector<SpreadElement> { &_memory },
+                                     .payload = std::move(payload) };
+            }
+            if (row == StepRowId::Throw)
+                for (auto const [cell, value]: core::views::enumerate(ownOperandsOf(index)))
+                {
+                    auto const type = _function.typeOf(value);
+                    payload.push_back(SpreadElement { .reg = registerOf(value),
+                                                      .location = static_cast<int64_t>(cell) * CellBytes,
+                                                      .facts = typeFactsOf(type),
+                                                      .type = type });
+                }
+            auto const word = std::array { StubWordValue {} };
+            auto spreads = stubSpreadsOf(
+                row == StepRowId::Throw ? RuntimeStub::Throw : RuntimeStub::ThrowReference, word);
+            spreads.payload = std::move(payload);
+            return spreads;
+        }
+
         /// The lists of the call at @p index, whose sequence's row is @p row (#541's L4): each argument's
         /// register and place by its convention's assignment (a stub's words', each a 64-bit word, after its
         /// two pointers), each result's place, the result area's, and what the call's pseudo-instruction
         /// names of its callee.
         [[nodiscard]] CallSpreads callSpreadsOf(StepRowId row, uint32_t index)
         {
+            // call_stub [stub]: its operands its words, each zero-extended to a word where it is an I32.
+            if (row == StepRowId::CallStub)
+            {
+                auto words = std::pmr::vector<StubWordValue> { &_memory };
+                for (auto const value: ownOperandsOf(index))
+                    words.push_back(
+                        StubWordValue { .reg = registerOf(value), .type = _function.typeOf(value) });
+                return stubSpreadsOf(static_cast<RuntimeStub>(immediatesOf(index)[0]), words);
+            }
             auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
                                          .results = std::pmr::vector<SpreadElement> { &_memory },
                                          .clobbers = _writer.callClobbers(),
                                          .host = _conventions.host.convention };
-            auto const isStub = row == StepRowId::CallStub;
             auto const isTail = isTailCall(row);
-            auto const& convention = isStub ? _conventions.host : _conventions.internal;
+            auto const& convention = _conventions.internal;
             // A call through a row a check gave (GuardedUseTable): its first operand is that row's.
             auto const isThroughRow =
                 row == StepRowId::CallThroughRow || row == StepRowId::TailCallThroughRow;
             if (isThroughRow)
                 Require(definitionOf(operandsOf(index)[0]).has_value());
             auto const values = ownOperandsOf(index).subspan(isThroughRow ? 1 : 0);
-            // A stub's first two words are the execution state and the instance context.
-            auto const lead = isStub ? std::size_t { 2 } : std::size_t { 0 };
-            auto types = std::pmr::vector<Type>(lead, Type::Pointer, &_memory);
+            auto types = std::pmr::vector<Type> { &_memory };
             for (auto const value: values)
-                types.push_back(isStub ? Type::I64 : _function.typeOf(value));
+                types.push_back(_function.typeOf(value));
             // A tail call's callee returns the function's own results, to its caller.
-            auto const resultTypes = isStub   ? std::pmr::vector<Type>(2, Type::I64, &_memory)
-                                     : isTail ? std::pmr::vector<Type>(_resultTypes, &_memory)
-                                              : resultTypesOf(index);
+            auto const resultTypes =
+                isTail ? std::pmr::vector<Type>(_resultTypes, &_memory) : resultTypesOf(index);
             auto const assignment = machine::assignCall(convention, types, resultTypes, _memory);
             auto const argumentPositionOf = [&](PhysicalRegister reg) {
                 return argumentIndexOf(convention, reg);
@@ -3201,14 +3272,11 @@ namespace
                     spreads.resultAreaOffset = resultArea;
             }
             auto const passed = std::span { assignment.arguments.locations }.subspan(hidden);
-            for (auto const position: std::views::iota(std::size_t { 0 }, lead))
-                spreads.pointers[position] = elementAt(
-                    std::nullopt, Type::Pointer, Type::Pointer, passed[position], 0, argumentPositionOf);
-            for (auto const [value, location]: std::views::zip(values, passed.subspan(lead)))
+            for (auto const [value, location]: std::views::zip(values, passed))
             {
                 auto const type = _function.typeOf(value);
-                spreads.arguments.push_back(elementAt(
-                    registerOf(value), isStub ? Type::I64 : type, type, location, 0, argumentPositionOf));
+                spreads.arguments.push_back(
+                    elementAt(registerOf(value), type, type, location, 0, argumentPositionOf));
                 if (!spreads.arguments.back().position)
                     ++spreads.stackArguments;
             }
@@ -3219,11 +3287,8 @@ namespace
                 if (!spreads.results.back().position)
                     ++spreads.stackResults;
             }
-            auto const floats = !isStub;
-            spreads.argumentPositions =
-                convention.integerArguments.size() + (floats ? convention.floatArguments.size() : 0);
-            spreads.resultPositions =
-                convention.integerResults.size() + (floats ? convention.floatResults.size() : 0);
+            spreads.argumentPositions = convention.integerArguments.size() + convention.floatArguments.size();
+            spreads.resultPositions = convention.integerResults.size() + convention.floatResults.size();
             // A dispatched call's host-call path calls CallHost under the host convention from the same frame
             // bottom.
             auto const isDispatched =
@@ -3637,6 +3702,17 @@ namespace
 
             void addDiscardedSite() override { _selection.recordDiscardedSite(); }
 
+            void setExceptionEdges() override
+            {
+                auto& memory = _selection._memory;
+                auto const& function = _selection._function;
+                auto edges = std::pmr::vector<machine::EdgeTo> { &memory };
+                auto passed = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &memory };
+                passed.reserve(function.targets(function.instruction(_index)).size());
+                _selection.appendExceptionEdges(_index, edges, passed);
+                _selection._machine.setEdges(_selection._writer.block(), edges);
+            }
+
             [[nodiscard]] std::size_t spreadSizeOf(machine::SpreadRule rule) override
             {
                 Require(rule
@@ -3879,7 +3955,6 @@ namespace
         }
         void emitArithmetic(SelectionRow const& row, uint32_t index);
         void emitMemory(SelectionRow const& row, uint32_t index);
-        void emitControl(SelectionRow const& row, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
@@ -4175,8 +4250,7 @@ namespace
 
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
     {
-        // The emitters by group, each a switch of its own: values, then memory and tables, then the state the
-        // runtime keeps, then control and calls.
+        // The emitters by group, each a switch of its own: values, then memory and tables.
         auto const kind = row.emitter.kind;
         // Memory 0's view is kept across a run of context loads alone (LoadContext's MemoryView).
         if (!isStepRow(row.emitter, StepRowId::LoadContext))
@@ -4189,10 +4263,8 @@ namespace
             emitStubCall(chosenStubRow(static_cast<StubRowId>(row.emitter.parameter), index), index);
         else if (kind <= EmitterKind::VectorSequence)
             emitArithmetic(row, index);
-        else if (kind <= EmitterKind::Shuffle)
-            emitMemory(row, index);
         else
-            emitControl(row, index);
+            emitMemory(row, index);
     }
 
     FunctionSelection::FieldAccess FunctionSelection::fieldAccessOf(uint32_t index) const
@@ -4329,17 +4401,6 @@ namespace
         }
     }
 
-    void FunctionSelection::emitControl(SelectionRow const& row, uint32_t index)
-    {
-        auto const& emitter = row.emitter;
-        switch (row.emitter.kind)
-        {
-            case EmitterKind::CaughtValue: emitCaughtValue(index); return;
-            case EmitterKind::Throw:
-            case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
-            default: Require(false); // uncovered(kind-of-another-group)
-        }
-    }
     /// The vector sequence @p row of the instruction at @p index, in @p encoding (VectorSequences.hpp):
     /// each step's form of its operands, the result and each temporary a register of its own, created as a
     /// step first names it: a temporary vector V128-wide, a General temporary a word, the result of the
@@ -4502,11 +4563,10 @@ namespace
         {
             auto const cells = hostScratchCells();
             for (auto const [cell, value]: core::views::enumerate(own))
-                transferCell(registerOf(value),
-                             _function.typeOf(value),
-                             cells,
-                             static_cast<int64_t>(cell) * static_cast<int64_t>(sizeof(runtime::RawValue)),
-                             CellTransfer::Store);
+                storeToCell(registerOf(value),
+                            _function.typeOf(value),
+                            cells,
+                            static_cast<int64_t>(cell) * static_cast<int64_t>(sizeof(runtime::RawValue)));
         }
         // Each float operand a word passes as bits (OperandBits) moved to a General register first, in the
         // order the words first name them (movd or movq).

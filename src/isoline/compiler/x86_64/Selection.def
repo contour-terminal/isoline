@@ -338,7 +338,7 @@ ISOLINE_SELECTION(SharedFillMemory,  CallStub,          NarrowSharedMemoryFill, 
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  steps(StepRowId::CallStub))
 ISOLINE_SELECTION(TrapIfCompare,     TrapIf,            CompareIntoTrap,   Baseline, 2,  steps(StepRowId::TrapIfCompare))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  steps(StepRowId::TrapIf))
-ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(EmitterKind::CaughtValue))
+ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  steps(StepRowId::CaughtValue))
 // Garbage collection (P20b Task 23; steps in StepRows.def, once LoweringAggregates.cpp): the heap's accesses checked against its bound
 // (D12), allocations and bulk operations through their stubs, casts by a kind mask or the supertype display.
 // writeBarrier is BarrierKind::None's: nothing.
@@ -367,8 +367,8 @@ ISOLINE_SELECTION(Return,            Return,            Any,               Basel
 ISOLINE_SELECTION(ReturnCall,        ReturnCall,        Any,               Baseline, 6,  steps(StepRowId::TailCall))
 ISOLINE_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,             Baseline, 10, steps(StepRowId::TailCallThroughRow))
 ISOLINE_SELECTION(ReturnCallReference, ReturnCallReference, Any,           Baseline, 10, steps(StepRowId::TailCallThroughRow))
-ISOLINE_SELECTION(Throw,             Throw,             Any,               Baseline, 8,  special(EmitterKind::Throw))
-ISOLINE_SELECTION(ThrowReference,    ThrowReference,    Any,               Baseline, 7,  special(EmitterKind::ThrowReference))
+ISOLINE_SELECTION(Throw,             Throw,             Any,               Baseline, 8,  steps(StepRowId::Throw))
+ISOLINE_SELECTION(ThrowReference,    ThrowReference,    Any,               Baseline, 7,  steps(StepRowId::ThrowReference))
 ISOLINE_SELECTION(Trap,              Trap,              Any,               Baseline, 1,  steps(StepRowId::Trap))
 
 // Vectors (P5b Task 18): canonicalizeNanVector is Task 22's (D13). Task 23's: v128.const by its value (pxor,

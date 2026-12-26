@@ -5,9 +5,6 @@
 # only shrink, and #528 is done when they are empty.
 
 [emitter]
-x86_64:CaughtValue
-x86_64:Throw
-x86_64:ThrowReference
 
 [meaning]
 arm64:CaughtValue
@@ -20,6 +17,5 @@ x86_64:ThrowReference
 [provider]
 
 [expansion]
-x86_64:ThrowExit
 
 [routine]

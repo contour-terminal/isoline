@@ -98,3 +98,13 @@ ISOLINE_X86_64_STEP_PROVIDER(StubPointers, EmitsNothing,
 ISOLINE_X86_64_STEP_PROVIDER(StubResult, EmitsNothing,
     "What the stub call just emitted returned (runtime::StubResult, CallSpreads::results, #541's L4): its two Def "
     "operands, its status and its value.")
+ISOLINE_X86_64_STEP_PROVIDER(StubWord, EmitsNothing,
+    "Names its Use operand as the one word a throw's stub call passes after its pointers (CallSpreads::arguments, "
+    "#541's L6): the tag, or the exnref; it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(ExceptionEdges, EmitsNothing,
+    "Makes the block's successors the landing pads of the throw it ends in (IStepSelection::setExceptionEdges(), "
+    "#541's L6): it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(ElementReserved, EmitsNothing,
+    "Creates the register of the ForEach's element before the steps that define it (a landing pad's caught value, "
+    "made before its cells' address, as the C++ the row replaced made it; #541's L6): it defines no register of a "
+    "slot.")

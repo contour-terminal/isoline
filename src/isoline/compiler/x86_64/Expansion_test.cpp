@@ -917,6 +917,9 @@ TEST_CASE("X86_64Expansion.landingPadsEmitTheOldBytes")
     // A throw's exit, the unwound exit's resume sequence and each landing pad's entry (#541's L6), and every
     // stub call a row makes, emit what the C++ emitted, within whole functions under every OS ABI and
     // execution mode, with every module's frame descriptions, exception sites, handlers and stack maps.
+    REQUIRE(x64::hasExpansionRow(x64::Pseudo::ThrowExit));
+    CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(x64::Pseudo::ThrowExit).used())
+          == machine::ExpansionWellFormedness::Ok);
     constexpr auto Old = std::to_array<OldBytes>({
 #include "testing/OldExceptionBytes.inc"
     });

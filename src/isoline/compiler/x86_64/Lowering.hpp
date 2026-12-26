@@ -809,15 +809,6 @@ machine::VirtualRegister callStub(Writer const& writer,
                                   RuntimeStub stub,
                                   std::span<machine::VirtualRegister const> operands);
 
-/// A throw's stub call (P5b Decision D15), a terminator: runtime stub @p stub (Throw or ThrowReference) with
-/// the execution state, the instance context and @p operands (each a 64-bit word), under the host convention,
-/// then Pseudo::ThrowExit on its status: the resume sequence for Resume, the trap exit for anything else. The
-/// stub's call is the throw's safepoint; its exception edges are its block's, which the caller sets.
-void throwStub(Writer const& writer,
-               CallConventions const& conventions,
-               RuntimeStub stub,
-               std::span<machine::VirtualRegister const> operands);
-
 /// The outgoing bytes a stub call under @p host with @p operands operands needs: its stack arguments and,
 /// for a convention that returns StubResult through memory, the result area.
 [[nodiscard]] uint32_t stubOutgoingBytes(machine::ConventionRow const& host,

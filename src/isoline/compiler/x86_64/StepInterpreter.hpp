@@ -142,6 +142,11 @@ enum class FixedOffset : uint8_t
     /// The offset of the area a call's results in memory lie in, past its stack arguments (#541's L4): the
     /// selector's CallSpreads::resultAreaOffset, which the interpreter reads.
     CallResultArea,
+    /// ExecutionState::hostScratch: the cells an exception's payload goes through (#541's L6).
+    HostScratch,
+    /// A word past IterationLocation: the high word of the host-scratch cell a payload's element takes
+    /// (SpreadRule::Payload, #541's L6), which the interpreter reads.
+    IterationLocationHigh,
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -183,9 +188,11 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(ExecutionStateField::StackValuesLeft).offset),
     0,
     0,
+    static_cast<int64_t>(layoutOf(ExecutionStateField::HostScratch).offset),
+    0,
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::CallResultArea) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::IterationLocationHigh) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -277,6 +284,10 @@ enum class ImmediateTransform : uint8_t
     /// How a direct tail call reaches its callee (TailJump, #541's L5): through r11 to the function's own
     /// entry, else by a jmp rel32.
     TailCallJump,
+    /// The runtime stub a stub call calls (CallSpreads::stub, #541's L6): the instruction's immediate for
+    /// call_stub, a throw's stub, or the stub a row's StubCall step or a stub row names; the immediate is not
+    /// read.
+    CallStub,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -1165,7 +1176,11 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::StubStatus,
                                StepRowId::TailCall,
                                StepRowId::TailCallImport,
-                               StepRowId::TailCallThroughRow });
+                               StepRowId::TailCallThroughRow,
+                               StepRowId::Throw,
+                               StepRowId::ThrowReference,
+                               StepRowId::ThrowStatus,
+                               StepRowId::CaughtValue });
 
 /// Which facts the selector computes for a row before its first step (#541's L3).
 enum class FactSource : uint8_t
@@ -1182,8 +1197,9 @@ inline constexpr auto FrameFacts = machine::Facts { machine::Fact::FrameCharged,
                                                     machine::Fact::FrameCostFitsWord };
 
 /// The facts of a call: a row naming them names no other but an iteration's.
-inline constexpr auto CallFacts =
-    machine::Facts { machine::Fact::PassesResultArea, machine::Fact::ContextReloaded };
+inline constexpr auto CallFacts = machine::Facts { machine::Fact::PassesResultArea,
+                                                   machine::Fact::ContextReloaded,
+                                                   machine::Fact::HasPayload };
 
 /// @return The FactSource of a row whose steps name @p named.
 [[nodiscard]] constexpr FactSource factSourceOf(machine::Facts named) noexcept
@@ -1291,6 +1307,7 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::AccessIsNa
                                                        machine::Fact::FrameCharged,
                                                        machine::Fact::FrameCostFitsByte,
                                                        machine::Fact::FrameCostFitsWord,
+                                                       machine::Fact::HasPayload,
                                                        machine::Fact::HighHalfZero,
                                                        machine::Fact::ImmediateEncodes,
                                                        machine::Fact::ImmediateIsZero,
@@ -1521,6 +1538,11 @@ struct CallSpreads
     /// A tail call's two stack-argument areas (SpreadRule::TailAreas): the bytes of its function's own,
     /// which its jump leaves, and of its callee's.
     std::array<uint32_t, 2> tailAreas {};
+    /// The values a throw passes, or the one a landing pad reads, through the host scratch's cells
+    /// (SpreadRule::Payload, #541's L6), each at its cell's offset (location).
+    std::pmr::vector<SpreadElement> payload {};
+    /// The runtime stub a stub call calls (ImmediateTransform::CallStub, #541's L6).
+    RuntimeStub stub = RuntimeStub::PollSlow;
 };
 
 /// What a row's steps reach of the selection beyond the instruction's operands: the loads and comparisons
@@ -1591,6 +1613,10 @@ class IStepSelection
     /// module's calls are sites: its host path's call of CallHost, a native frame only (StepProvider::
     /// DiscardedSite, #541's L5).
     virtual void addDiscardedSite() = 0;
+
+    /// Makes the block's successors the landing pads of the throw it ends in, each an exceptional edge with
+    /// the values it passes (StepProvider::ExceptionEdges, #541's L6).
+    virtual void setExceptionEdges() = 0;
 
     /// How many elements the instruction's list of @p rule has (a ForEach over a spread, #541's E15).
     [[nodiscard]] virtual std::size_t spreadSizeOf(machine::SpreadRule rule) = 0;

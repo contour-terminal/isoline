@@ -290,6 +290,7 @@ class GivenSelection final: public IStepSelection
     void addCallSite(uint32_t /*outgoingBytes*/) override {}
 
     void addDiscardedSite() override {}
+    void setExceptionEdges() override {}
 
     [[nodiscard]] std::size_t spreadSizeOf(isoline::compiler::machine::SpreadRule /*rule*/) override
     {
