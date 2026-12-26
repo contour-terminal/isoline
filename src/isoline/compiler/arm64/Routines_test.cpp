@@ -331,3 +331,23 @@ TEST_CASE("Arm64Routines.everyRoutineEmitsTheOldBytes")
         CHECK(text.second == old.text);
     }
 }
+
+TEST_CASE("Arm64Routines.hostAdapterRelaxesItsGenericWayOut")
+{
+    // A host adapter's way out to the generic path lies past its arguments' moves, which grow with the
+    // signature: past b.cond's and cbnz's 1 MiB its branches to it are relaxed, as its tag test's tbnz to the
+    // context entry is (FunctionLabel::HostGeneric, layoutStubBranches()), rather than refused as out of
+    // range. Below their reach they stay one instruction, which the record holds.
+    constexpr auto Parameters = std::size_t { 160'000 };
+    constexpr auto BranchReachBytes = std::size_t { 1 } << 20U;
+    auto const target = arm64::Arm64Target::create(machine::TargetDescription {
+        .architecture = machine::Architecture::Arm64, .abi = OperatingSystemAbi::SystemV });
+    REQUIRE(target.has_value());
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = machine::CodeBuffer { memory };
+    auto const parameters = std::vector(Parameters, Type::I64);
+    target->emitHostAdapter(parameters, {}, buffer, buffer.createLabel());
+    CHECK(buffer.resolve().has_value());
+    // The adapter is long enough that its first branch to the way out would not reach it.
+    CHECK(buffer.bytes().size() > BranchReachBytes + 4096);
+}

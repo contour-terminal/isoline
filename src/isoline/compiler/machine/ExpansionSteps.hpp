@@ -111,6 +111,9 @@ enum class FunctionLabel : uint8_t
     /// A host adapter's entry for a context callable, out of line past its ways out (arm64's, whose tbnz to
     /// it a large signature puts past its reach).
     ContextEntry,
+    /// A host adapter's way out to the generic path, past its ways out (arm64's, whose b.cc and cbnz to it a
+    /// large signature puts past their reach): a function label, so that its branches are relaxed.
+    HostGeneric,
 };
 
 /// A record an ExpansionStepKind::Record step makes of the code where it stands.

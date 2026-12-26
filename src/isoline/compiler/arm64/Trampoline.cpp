@@ -935,13 +935,15 @@ namespace
       public:
         /// The trait of the adapter of @p parameters to @p results, which @p assignment places under the
         /// internal convention and @p host as the thunk takes them, @p contextEntry its context callable's
-        /// entry (FunctionLabel::ContextEntry).
+        /// entry (FunctionLabel::ContextEntry), @p generic its way out to the generic path
+        /// (FunctionLabel::HostGeneric).
         HostAdapterTrait(OsHardeningRow const& hardening,
                          std::span<Type const> parameters,
                          std::span<Type const> results,
                          machine::CallAssignment const& assignment,
                          machine::CallAssignment const& host,
                          LocalLabel contextEntry,
+                         LocalLabel generic,
                          std::pmr::memory_resource& memory):
             RoutineFrame { hardening,
                            assignment.resultPointer.has_value() ? 2 * PairBytes : PairBytes,
@@ -951,6 +953,7 @@ namespace
                            memory },
             _cost { parameters.size() + results.size() + 1 },
             _contextEntry { contextEntry },
+            _generic { generic },
             _moves { &memory }
         {
             if (_cost >= WideCost)
@@ -1035,8 +1038,9 @@ namespace
 
         [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
         {
-            ISOLINE_PRECONDITION(label == machine::FunctionLabel::ContextEntry);
-            return _contextEntry;
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::ContextEntry
+                                 || label == machine::FunctionLabel::HostGeneric);
+            return label == machine::FunctionLabel::ContextEntry ? _contextEntry : _generic;
         }
 
         [[nodiscard]] ExpansionFacts elementFacts(ExpansionElement element) const
@@ -1240,6 +1244,7 @@ namespace
         uint64_t _cost;            ///< Its call's cost in stack values: its parameters, results and frame.
         NumberParts _costParts {}; ///< The cost, where it is past an immediate.
         LocalLabel _contextEntry;  ///< Its context callable's entry, out of line.
+        LocalLabel _generic;       ///< Its way out to the generic path, out of line.
         std::pmr::vector<HostMove> _moves;
         std::optional<PlacedValue> _result {}; ///< The one number it returns.
     };
@@ -1311,9 +1316,11 @@ void emitHostAdapter(IAssembler& assembler,
     auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
     // The frame starts at the entry, before its signing.
     assembler.bind(entry);
+    auto const contextEntry = assembler.label();
+    auto const generic = assembler.label();
     expandCompiled<machine::ExpansionArraySteps<routineRows::HostAdapterRoutine>>(
         assembler,
-        HostAdapterTrait { hardening, parameters, results, assignment, host, assembler.label(), memory });
+        HostAdapterTrait { hardening, parameters, results, assignment, host, contextEntry, generic, memory });
 }
 
 void Arm64Target::emitHostAdapter(std::span<intermediate::Type const> parameters,

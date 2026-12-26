@@ -255,7 +255,8 @@ ISOLINE_ARM64_ROUTINE(TypedEntry, CallTargetSequence, FrameRecordPushSteps, Host
 //    with fewer, the generic path polls step by step. A leaf's HostReturn poll is then the flag's alone, its slow path
 //    giving the step back before PollSlow takes it. A context callable's record is tagged (runtime::TypedHostContextTag):
 //    out of line (ContextEntry, past the ways out, a function label so that a large signature's tbnz is relaxed), which
-//    takes the FunctionEntry poll's step alone, the thunk's frame taking the HostReturn poll's.
+//    takes the FunctionEntry poll's step alone, the thunk's frame taking the HostReturn poll's. The generic path's way out
+//    is a function label too (HostGeneric), past the moves a large signature makes: its b.cc and cbnz are relaxed.
 ISOLINE_ARM64_ROUTINE_SEQUENCE(HostCallAdmitted,
     when(KeepsArea, instruction(form(Mnemonic::StrX), { AreaPointer, KeptAreaPointer }, ExpansionAccess::Memory)),
     instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory),
@@ -265,13 +266,13 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(HostCallAdmitted,
         instruction(form(Mnemonic::MovkX), { CountScratch, PartImmediate, PartShift }),
     endForEach(),
     when(CostIsWide, instruction(form(Mnemonic::SubsX), { Zero, AddressScratch, CountScratch })),
-    branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), label() }, Generic),
+    branchToFunction(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), functionLabel(FunctionLabel::HostGeneric) }),
     instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::LdrB), { AddressScratch, AtScratch }, ExpansionAccess::Memory),
-    branchTo(form(Mnemonic::CbnzW), { AddressScratch, label() }, Generic),
+    branchToFunction(form(Mnemonic::CbnzW), { AddressScratch, functionLabel(FunctionLabel::HostGeneric) }),
     instruction(form(Mnemonic::LdrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::SubsImmediateX), { CountScratch, CountScratch, imm(2), imm(0) }),
-    branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), label() }, Generic),
+    branchToFunction(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), functionLabel(FunctionLabel::HostGeneric) }),
     branchToFunction(form(Mnemonic::Tbnz), { HostRecord, imm(0), functionLabel(FunctionLabel::ContextEntry) }),
     instruction(form(Mnemonic::StrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
     bind(Entered))
@@ -389,7 +390,7 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(OutcomePending,
     ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Pending)),
     bind(Resumed),
     ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Resumed)),
-    bind(Generic),
+    bindFunction(FunctionLabel::HostGeneric),
     ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Generic)),
     bindFunction(FunctionLabel::ContextEntry),
     instruction(form(Mnemonic::SubImmediateX), { HostRecord, HostRecord, imm(1), imm(0) }),

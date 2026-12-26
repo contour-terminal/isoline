@@ -142,17 +142,18 @@ namespace routineRows
     inline constexpr auto ReturnsVector = factsOf(VectorResult);   ///< Its one result is a v128.
 
     // A host adapter's labels.
-    inline constexpr auto Generic = uint8_t { 0 };     ///< Its way out to the generic path.
-    inline constexpr auto Pending = uint8_t { 1 };     ///< Its way out with an end pending.
-    inline constexpr auto SlowReturn = uint8_t { 2 };  ///< Its HostReturn poll's slow path.
-    inline constexpr auto Polled = uint8_t { 3 };      ///< Past its HostReturn poll.
-    inline constexpr auto Failed = uint8_t { 4 };      ///< A leaf's abrupt end, made pending.
-    inline constexpr auto Entered = uint8_t { 5 };     ///< Past the step taken, a context callable's too.
-    inline constexpr auto Nonzero = uint8_t { 6 };     ///< A status other than a leaf's success.
-    inline constexpr auto LeafReturn = uint8_t { 7 };  ///< A leaf's HostReturn poll.
-    inline constexpr auto Deliver = uint8_t { 8 };     ///< Its result delivered.
-    inline constexpr auto Resumed = uint8_t { 9 };     ///< Its way out with an exception caught.
-    inline constexpr auto PollFailed = uint8_t { 10 }; ///< Its HostReturn poll's failure.
+    // Its way out to the generic path is a function label (FunctionLabel::HostGeneric), so that a large
+    // signature's branches to it are relaxed.
+    inline constexpr auto Pending = uint8_t { 0 };    ///< Its way out with an end pending.
+    inline constexpr auto SlowReturn = uint8_t { 1 }; ///< Its HostReturn poll's slow path.
+    inline constexpr auto Polled = uint8_t { 2 };     ///< Past its HostReturn poll.
+    inline constexpr auto Failed = uint8_t { 3 };     ///< A leaf's abrupt end, made pending.
+    inline constexpr auto Entered = uint8_t { 4 };    ///< Past the step taken, a context callable's too.
+    inline constexpr auto Nonzero = uint8_t { 5 };    ///< A status other than a leaf's success.
+    inline constexpr auto LeafReturn = uint8_t { 6 }; ///< A leaf's HostReturn poll.
+    inline constexpr auto Deliver = uint8_t { 7 };    ///< Its result delivered.
+    inline constexpr auto Resumed = uint8_t { 8 };    ///< Its way out with an exception caught.
+    inline constexpr auto PollFailed = uint8_t { 9 }; ///< Its HostReturn poll's failure.
 
     // Each sequence, then each routine of its sequences, as an array of its own.
 #define ISOLINE_ARM64_ROUTINE_SEQUENCE(Name, ...) \
