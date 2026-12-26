@@ -225,6 +225,8 @@ namespace
             Require(_inputs.call != nullptr);
             if (rule == machine::SpreadRule::StackBytes)
                 return _inputs.call->stackBytes != 0 ? 1 : 0;
+            if (rule == machine::SpreadRule::TailRelease)
+                return _inputs.call->calleeCost ? 3 : 2;
             if (rule == machine::SpreadRule::TrailingTypes)
                 return _inputs.call->arguments.size() + _inputs.call->results.size();
             return elementsOf(rule).size();
@@ -263,6 +265,15 @@ namespace
                 case machine::SpreadRule::StackBytes:
                     if (_inputs.call->stackBytes != 0)
                         operands.push_back(immediate(_inputs.call->stackBytes));
+                    return;
+                case machine::SpreadRule::TailRelease:
+                    operands.push_back(immediate(_inputs.call->pendingRelease));
+                    if (_inputs.call->calleeCost)
+                        operands.push_back(immediate(static_cast<int64_t>(*_inputs.call->calleeCost)));
+                    // LoadTailCountdown loaded it where the selector had none.
+                    Require(_inputs.call->pendingRelease == NoPendingRelease || _inputs.call->countdown);
+                    operands.push_back(_inputs.call->countdown ? _writer.use(*_inputs.call->countdown)
+                                                               : immediate(0));
                     return;
                 case machine::SpreadRule::TrailingTypes:
                     for (auto const* list: { &_inputs.call->arguments, &_inputs.call->results })
@@ -584,6 +595,12 @@ namespace
                 _inputs.providers->addCallSite(_inputs.call->outgoingBytes);
                 return;
             }
+            if (derivation == Derivation::DiscardedSite)
+            {
+                Require(step.count == 0 && _inputs.providers != nullptr);
+                _inputs.providers->addDiscardedSite();
+                return;
+            }
             if (derivation == Derivation::ElementReserved)
             {
                 Require(step.count == 0 && _element != nullptr);
@@ -711,6 +728,7 @@ namespace
                 case Derivation::ElementReserved:
                 case Derivation::StubResult:
                 case Derivation::CallSite:
+                case Derivation::DiscardedSite:
                 case Derivation::PollCallSite: break;
             }
             return std::nullopt;

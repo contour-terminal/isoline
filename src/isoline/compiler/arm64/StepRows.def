@@ -2070,6 +2070,41 @@ ISOLINE_ARM64_STEP_ROW(CallImport,
 ISOLINE_ARM64_STEP_ROW(CallThroughRow, ISOLINE_ARM64_CALL_DISPATCHED(Operand0))
 #undef ISOLINE_ARM64_CALL_DISPATCHED
 
+// A tail call (#541's L5) leaves its caller's result area to its callee (x8, beside the arguments) and the block without
+// a successor. Where its function's leave_frame was left to it, it names that frame's cost, for the callee's tail entry to
+// release with its own charge as one, and the live step countdown (SpreadRule::TailRelease), loaded by the row before it
+// where only the execution state holds it.
+ISOLINE_ARM64_STEP_ROW(LoadTailCountdown,
+    instruction(LdrX, { def(General0), stateAt(ExecutionStateField::StepsLeft) }).when(CountdownStored),
+    noResult())
+
+// return_call [function]: Pseudo::TailCallDirect of its code index, the release with the callee's cost, whose relation
+// picks its tail entry, and the bytes of its stack arguments last where it passes any.
+ISOLINE_ARM64_STEP_ROW(TailCall,
+    setEdges(),
+    pseudo(Pseudo::TailCallDirect, { selectedOf(SelectedValue::CodeIndex), machine::spread(machine::SpreadRule::TailRelease), machine::spread(machine::SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal), machine::spread(machine::SpreadRule::StackBytes) }),
+    derive(Derivation::CallSite, {}),
+    noResult())
+
+// return_call of an import, and return_call_indirect and return_call_ref through the row a check gave (operand 0):
+// Pseudo::TailCallDispatched of the row, its signature's types last for its host path, which returns what the host does.
+#define ISOLINE_ARM64_TAIL_CALL_DISPATCHED(Row)                                                                       \
+    setEdges(),                                                                                                       \
+    pseudo(Pseudo::TailCallDispatched, { use(Row), machine::spread(machine::SpreadRule::TailRelease),                 \
+                                         machine::spread(machine::SpreadRule::WasmArguments),                         \
+                                         clobber(machine::Convention::WasmInternal),                                  \
+                                         machine::spreadCount(machine::SpreadRule::WasmArguments),                    \
+                                         machine::spread(machine::SpreadRule::TrailingTypes) }),                      \
+    derive(Derivation::CallSite, {}),                                                                                \
+    derive(Derivation::DiscardedSite, {}),                                                                           \
+    noResult()
+// The row after TailCall, which a return_call of an import takes instead (StepChoice::ImportedCallee).
+ISOLINE_ARM64_STEP_ROW(TailCallImport,
+    derive(Derivation::CallRow, { def(General0) }),
+    ISOLINE_ARM64_TAIL_CALL_DISPATCHED(General0))
+ISOLINE_ARM64_STEP_ROW(TailCallThroughRow, ISOLINE_ARM64_TAIL_CALL_DISPATCHED(Operand0))
+#undef ISOLINE_ARM64_TAIL_CALL_DISPATCHED
+
 // Each result the convention returns in memory loaded from the result area, addressed as PassArguments' slots are.
 ISOLINE_ARM64_STEP_ROW(LoadResults,
     forEachOf(machine::SpreadRule::Results),

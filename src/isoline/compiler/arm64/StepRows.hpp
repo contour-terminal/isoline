@@ -708,7 +708,8 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::HasResult,
                                                        machine::Fact::PassesResultArea,
                                                        machine::Fact::ResultAreaPastReach,
-                                                       machine::Fact::ResultAreaPastAddress };
+                                                       machine::Fact::ResultAreaPastAddress,
+                                                       machine::Fact::CountdownStored };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().

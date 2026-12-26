@@ -61,6 +61,10 @@ class StepProviders
     /// Records the instruction just emitted, a call, as a call site of @p outgoingBytes
     /// (Derivation::CallSite, #541's L4).
     virtual void addCallSite(uint32_t outgoingBytes) = 0;
+
+    /// Records the instruction just emitted, a dispatched tail call, as a Discarded safepoint where the
+    /// module's calls are sites (Derivation::DiscardedSite, #541's L5).
+    virtual void addDiscardedSite() = 0;
 };
 
 /// One argument or result of a call or a return (#541's L4): its register and where its convention passes it.
@@ -98,6 +102,13 @@ struct CallSpreads
     std::optional<machine::VirtualRegister> context {}; ///< The caller's instance context (CallContext).
     std::optional<machine::VirtualRegister> resultArea {}; ///< The address of the result area it passes.
     std::optional<machine::VirtualRegister> returnArea {}; ///< The area a return's caller reads (ReturnArea).
+    /// What a tail call leaves of its frame's release to its callee's tail entry (SpreadRule::TailRelease,
+    /// #541's L5): the frame's cost, or NoPendingRelease; and the callee's cost where the call names it.
+    int64_t pendingRelease = NoPendingRelease;
+    std::optional<uint64_t>
+        calleeCost {}; ///< The cost of the callee's frame, where the call names its callee.
+    /// The live step countdown it hands that entry; none where it leaves no release, or until a row loads it.
+    std::optional<machine::VirtualRegister> countdown {};
 };
 
 /// What the interpreter reads of the IR instruction whose row it emits.

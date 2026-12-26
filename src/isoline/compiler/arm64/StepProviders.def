@@ -83,6 +83,9 @@ ISOLINE_ARM64_STEP_PROVIDER(StubResult, EmitsNothing,
 ISOLINE_ARM64_STEP_PROVIDER(CallSite, EmitsNothing,
     "Records the call just emitted as a call site of the outgoing bytes it needs (CallSpreads::outgoingBytes, #541's "
     "L4): it defines no register.")
+ISOLINE_ARM64_STEP_PROVIDER(DiscardedSite, EmitsNothing,
+    "Records the dispatched tail call just emitted as a safepoint of a native frame only (SiteKind::Discarded, "
+    "#541's L5), its host path's call of CallHost, where the module's calls are sites: it defines no register.")
 ISOLINE_ARM64_STEP_PROVIDER(TrapsStore, EmitsNothing,
     "Names its Use operand, the step countdown, to the block's trap sites after it, which store it on their trap "
     "paths (StepProviders::trapsStore(), #541's L2): it defines no register.")

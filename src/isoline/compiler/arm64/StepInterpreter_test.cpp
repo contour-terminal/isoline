@@ -13120,6 +13120,8 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
 
         void addCallSite(uint32_t /*outgoingBytes*/) override {}
 
+        void addDiscardedSite() override {}
+
       private:
         machine::VirtualRegister _reg;
     };
@@ -13165,6 +13167,7 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                     return derive(provider.derivation, { def(General0), def(General1) }).step;
                 case arm64::Derivation::ElementReserved:
                 case arm64::Derivation::CallSite:
+                case arm64::Derivation::DiscardedSite:
                 case arm64::Derivation::PollCallSite: return derive(provider.derivation, {}).step;
                 default: return derive(provider.derivation, { def(General0) }).step;
             }
@@ -21047,5 +21050,7 @@ TEST_CASE("Arm64Steps.tailCallFamiliesEmitTheOldCode")
         auto const selected = selectedOf(call);
         CHECK(selected->statistics.hitsOf(call.row) >= 1);
         CHECK(labelledTextOf(*selected->function) == record.second);
+        CHECK(isoline::compiler::arm64::SelectionTable[std::to_underlying(call.row)].emitter.kind
+              == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }

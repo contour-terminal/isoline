@@ -243,10 +243,13 @@ enum class Fact : uint8_t
     // Facts of one iteration of a ForEach over a spread (IterationFacts), of an element on the stack.
     LocationPastReach,   ///< Its offset is past an access's reach: its address is made in a register first.
     LocationPastAddress, ///< It is past what that address' two parts reach too: the offset is a constant.
+    /// The live step countdown a tail call hands its callee's tail entry, with the release it leaves to it,
+    /// is in the execution state alone: it is loaded first (#541's L5).
+    CountdownStored,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::LocationPastAddress;
+inline constexpr auto LastFact = Fact::CountdownStored;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -715,10 +718,14 @@ enum class SpreadRule : uint8_t
     /// The bytes of a call's stack arguments: one element where it passes any, none where it passes none
     /// (#541's L4).
     StackBytes,
+    /// The release of its frame a tail call leaves to its callee's tail entry (#541's L5): the frame's cost
+    /// or that it leaves none, the callee's cost where the call names its callee, and the live step
+    /// countdown, 0 where it leaves none.
+    TailRelease,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::StackBytes;
+inline constexpr auto LastSpreadRule = SpreadRule::TailRelease;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };
