@@ -631,6 +631,167 @@ constexpr auto TailCatchModule = std::string_view { R"((module
     return texts;
 }
 
+/// A module of every exception path an expansion makes (#541's L6): throws of every payload type and of more
+/// values than the argument registers, throw_ref, try_tables with catch, catch_ref, catch_all and
+/// catch_all_ref whose landing pads take values of every type, a throw caught in its own function, one that
+/// unwinds through frames which saved registers (many values live across their calls) into a caller's
+/// handler, and a host import's call that may unwind into a handler.
+constexpr auto ExceptionModule = std::string_view { R"((module
+  (type $every (func (param i32 i64 f32 f64 v128 externref)))
+  (import "h" "may" (func $host (param i32) (result i32)))
+  (tag $none)
+  (tag $one (param i32))
+  (tag $every (type $every))
+  (tag $many (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64))
+  (func $throwNone (throw $none))
+  (func $throwOne (param i32) (throw $one (local.get 0)))
+  (func $throwEvery (type $every)
+    (throw $every (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)))
+  (func $throwMany (param i64)
+    (throw $many (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+  (func $rethrow (param exnref) (throw_ref (local.get 0)))
+  (func $saves (param i64 i64 i64 i64 i64 i64) (result i64)
+    (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+    (call $throwOne (i32.wrap_i64 (local.get 0)))
+    (i64.add) (i64.add) (i64.add) (i64.add) (i64.add))
+  (func (param i32) (result i32)
+    (block $h (result i32)
+      (try_table (result i32) (catch $one $h) (throw $one (local.get 0))))
+    (i32.const 1) (i32.add))
+  (func (result i32 i64 f32 f64 v128 externref)
+    (block $h (result i32 i64 f32 f64 v128 externref)
+      (try_table (catch $every $h)
+        (call $throwEvery (i32.const 1) (i64.const 2) (f32.const 3) (f64.const 4) (v128.const i64x2 5 6)
+          (ref.null extern)))
+      (unreachable)))
+  (func (param i64) (result i64)
+    (block $all (result exnref)
+      (block $h (result i32 exnref)
+        (try_table (catch_ref $one $h) (catch_all_ref $all) (call $throwMany (local.get 0)))
+        (return (i64.const 0)))
+      (call $rethrow)
+      (drop)
+      (return (i64.const 1)))
+    (call $rethrow)
+    (i64.const 2))
+  (func (param i64) (result i64)
+    (block $h
+      (try_table (catch_all $h)
+        (drop (call $saves (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)))
+        (call $throwNone)))
+    (local.get 0))
+  (func (param i32) (result i32)
+    (block $h (result i32)
+      (try_table (result i32) (catch $one $h) (call $host (local.get 0)))))
+))" };
+
+/// A module of the stub calls a row makes (#541's L6): a v128 stub's two calls, a float stub's bits, the
+/// GC's allocations and bulk array operations (StubRows.def), and array.copy's CopyElements (a StubCall
+/// step).
+constexpr auto StubCallModule = std::string_view { R"((module
+  (type $s (struct (field i32) (field i64)))
+  (type $a (array (mut i32)))
+  (data $d "\01\02\03\04\05\06\07\08")
+  (func (param v128 v128) (result v128) (i8x16.swizzle (local.get 0) (local.get 1)))
+  (func (param f32) (result f32) (f32.ceil (local.get 0)))
+  (func (param f64) (result f64) (f64.nearest (local.get 0)))
+  (func (param i32 i64) (result (ref $s)) (struct.new $s (local.get 0) (local.get 1)))
+  (func (result (ref $s)) (struct.new_default $s))
+  (func (param i32) (result (ref $a)) (array.new $a (local.get 0) (local.get 0)))
+  (func (param i32) (result (ref $a)) (array.new_fixed $a 3 (local.get 0) (local.get 0) (local.get 0)))
+  (func (param i32) (result (ref $a)) (array.new_data $a $d (local.get 0) (local.get 0)))
+  (func (param (ref $a) i32) (array.fill $a (local.get 0) (local.get 1) (local.get 1) (local.get 1)))
+  (func (param (ref $a) (ref $a) i32)
+    (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 2) (local.get 2)))
+))" };
+
+/// What each exception and stub call module compiles to under each OS ABI as a whole (#541's L6): its code's
+/// bytes and hash, its frame descriptions' and unwind records' count and hash, and its exception sites',
+/// handlers', catch clauses', landing pads' and stack maps' count and hash; then each function under each OS
+/// ABI and execution mode.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> exceptionTexts()
+{
+    using machine::OperatingSystemAbi;
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    for (auto const& [name, wat]:
+         { std::pair { "exceptions", ExceptionModule }, std::pair { "stubs", StubCallModule } })
+    {
+        auto const module = isoline::execution::testing::moduleOf(wat);
+        for (auto const& [abi, abiName]: { std::pair { OperatingSystemAbi::SystemV, "SystemV" },
+                                           std::pair { OperatingSystemAbi::Windows, "Windows" },
+                                           std::pair { OperatingSystemAbi::Apple, "Apple" } })
+        {
+            auto config = isoline::execution::testing::configFor(
+                machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+            config.target.abi = abi;
+            auto const code = isoline::execution::testing::compileModule(*module, config);
+            REQUIRE(code.has_value());
+            auto const& compiled = (*code)->compiled();
+            auto frames = std::string {};
+            for (auto const& frame: compiled.frames)
+                frames += std::format("{} {} {} {} {} {} {} {};",
+                                      frame.functionOffset,
+                                      frame.functionBytes,
+                                      frame.prologueBytes,
+                                      frame.firstRecord,
+                                      frame.recordCount,
+                                      std::to_underlying(frame.signing),
+                                      frame.spillOffset,
+                                      frame.spillBytes);
+            for (auto const& record: compiled.unwindRecords)
+                frames += std::format("{} {} {} {} {};",
+                                      record.function,
+                                      record.prologueOffset,
+                                      std::to_underlying(record.operation),
+                                      record.registerNumber,
+                                      record.size);
+            auto sites = std::string {};
+            for (auto const& site: compiled.exceptionSites)
+                sites += std::format("{} {} {} {} {} {} {} {};",
+                                     site.returnOffset,
+                                     site.codeIndex,
+                                     site.labelDepth,
+                                     site.innermostHandler,
+                                     site.firstLandingPad,
+                                     site.landingPadCount,
+                                     site.stackMap,
+                                     std::to_underlying(site.kind));
+            for (auto const& handler: compiled.handlers)
+                sites += std::format("h{} {} {} {};",
+                                     handler.labelDepth,
+                                     handler.parent,
+                                     handler.clausesBegin,
+                                     handler.clausesCount);
+            for (auto const& clause: compiled.catches)
+                sites += std::format("c{} {};", std::to_underlying(clause.kind), clause.tag);
+            for (auto const pad: compiled.landingPads)
+                sites += std::format("p{};", pad);
+            for (auto const& entry: compiled.stackMaps)
+                sites += std::format(
+                    "m{} {} {} {};", entry.codeOffset, entry.firstSlot, entry.slotCount, entry.opaqueCount);
+            for (auto const slot: compiled.stackMapSlots)
+                sites += std::format("s{};", slot);
+            auto const bytes = std::as_bytes(std::span { compiled.code });
+            auto const hex = isoline::compiler::testing::hexOfBytes(bytes);
+            texts.emplace_back(
+                std::format("{} {} module", name, abiName),
+                std::format("code {} {:016x} frames {} records {} {:016x} sites {} pads {} {:016x}",
+                            bytes.size(),
+                            hashOf(hex),
+                            compiled.frames.size(),
+                            compiled.unwindRecords.size(),
+                            hashOf(frames),
+                            compiled.exceptionSites.size(),
+                            compiled.landingPads.size(),
+                            hashOf(sites)));
+        }
+        for (auto& [function, hex]:
+             isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::X64))
+            texts.emplace_back(std::format("{} {}", name, function), std::move(hex));
+    }
+    return texts;
+}
 } // namespace
 
 TEST_CASE("X86_64Expansion.atomicLoopBodyEmitsTheOldBytes")
@@ -736,6 +897,30 @@ TEST_CASE("X86_64Expansion.tailCallsEmitTheOldBytes")
 #include "testing/OldTailCallBytes.inc"
     });
     auto const texts = tailCallTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("X86_64Expansion.captureOldExceptionBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: exceptionTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Expansion.landingPadsEmitTheOldBytes")
+{
+    // A throw's exit, the unwound exit's resume sequence and each landing pad's entry (#541's L6), and every
+    // stub call a row makes, emit what the C++ emitted, within whole functions under every OS ABI and
+    // execution mode, with every module's frame descriptions, exception sites, handlers and stack maps.
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldExceptionBytes.inc"
+    });
+    auto const texts = exceptionTexts();
     REQUIRE(texts.size() == Old.size());
     for (auto const& [old, text]: std::views::zip(Old, texts))
     {

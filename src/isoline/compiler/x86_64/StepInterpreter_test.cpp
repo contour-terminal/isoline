@@ -1462,6 +1462,101 @@ std::vector<TextCase> tailCallTextCases()
     };
 }
 
+/// The text cases of the exceptions' selection rows (#541's L6): throw of no value, of one, of every type and
+/// of more values than the argument registers, under System V and Windows (whose stub call returns its value
+/// in memory); throw_ref; a landing pad's caught values of every type, by catch, catch_ref and
+/// catch_all_ref; and a throw a try_table of the same function catches.
+std::vector<TextCase> exceptionTextCases()
+{
+    using enum SelectionRowId;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    auto const on = SpectreGuard::Enabled;
+    auto const windows = OperatingSystemAbi::Windows;
+    // clang-format off
+    constexpr auto NoneText = std::string_view { R"((module (tag $e) (func (throw $e))))" };
+    constexpr auto OneText = std::string_view { R"((module (tag $e (param i32))
+        (func (param i32) (throw $e (local.get 0)))))" };
+    constexpr auto EveryTypeText = std::string_view { R"((module (tag $e (param i32 i64 f32 f64 v128 externref funcref))
+        (func (param i32 i64 f32 f64 v128 externref funcref)
+            (throw $e (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+                      (local.get 6)))))" };
+    constexpr auto ManyText = std::string_view { R"((module (tag $e (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64))
+        (func (param i64)
+            (throw $e (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+                      (local.get 0) (local.get 0) (local.get 0) (local.get 0)))))" };
+    constexpr auto ReferenceText = std::string_view { R"((module (func (param exnref) (throw_ref (local.get 0)))))" };
+    constexpr auto CaughtText = std::string_view { R"((module (tag $e (param i32 i64 f32 f64 v128 externref))
+        (func (result i32 i64 f32 f64 v128 externref)
+            (block $h (result i32 i64 f32 f64 v128 externref)
+                (try_table (catch $e $h) (call 1))
+                (unreachable)))
+        (func)))" };
+    constexpr auto CaughtReferenceText = std::string_view { R"((module (tag $e (param f64 i32))
+        (func (result f64 i32 exnref)
+            (block $h (result f64 i32 exnref)
+                (try_table (catch_ref $e $h) (call 1))
+                (unreachable)))
+        (func)))" };
+    constexpr auto CaughtAllText = std::string_view { R"((module (tag $e (param i64))
+        (func (param i64) (result i64)
+            (block $all (result exnref)
+                (block $h (result i64)
+                    (try_table (catch $e $h) (catch_all_ref $all) (call 1 (local.get 0)))
+                    (return (i64.const 0)))
+                (return))
+            (throw_ref))
+        (func (param i64) (throw 0 (local.get 0)))))" };
+    constexpr auto LocalText = std::string_view { R"((module (tag $e (param i32))
+        (func (param i32) (result i32)
+            (block $h (result i32)
+                (try_table (catch $e $h) (throw $e (local.get 0)))
+                (unreachable))
+            (i32.const 1) (i32.add))))" };
+    // clang-format on
+    return {
+        { "exceptions", "throw none", Throw, on, NoneText },
+        { "exceptions", "throw one", Throw, on, OneText },
+        { "exceptions", "throw every type", Throw, on, EveryTypeText },
+        { "exceptions", "throw every type windows", Throw, on, EveryTypeText, {}, {}, windows },
+        { "exceptions", "throw many", Throw, on, ManyText },
+        { "exceptions", "throw many windows", Throw, on, ManyText, {}, {}, windows },
+        { "exceptions", "throw ref", ThrowReference, on, ReferenceText },
+        { "exceptions", "throw ref windows", ThrowReference, on, ReferenceText, {}, {}, windows },
+        { "exceptions", "caught", CaughtValue, on, CaughtText },
+        { "exceptions", "caught windows", CaughtValue, on, CaughtText, {}, {}, windows },
+        { "exceptions", "caught ref", CaughtValue, on, CaughtReferenceText },
+        { "exceptions", "caught all ref", ThrowReference, on, CaughtAllText },
+        { "exceptions", "throw caught here", Throw, on, LocalText },
+    };
+}
+
+/// The text cases of the stub calls a row makes (#541's L6, whose stub calls go through L4's stub rows): a
+/// v128 stub's two calls (Halves) and a float stub's bits (Bits), under System V and Windows, and
+/// array.copy's CopyElements, a StubCall step, under Windows.
+std::vector<TextCase> stubCallTextCases()
+{
+    using enum SelectionRowId;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    auto const on = SpectreGuard::Enabled;
+    auto const windows = OperatingSystemAbi::Windows;
+    // clang-format off
+    constexpr auto SwizzleText = std::string_view { R"((module
+        (func (param v128 v128) (result v128) (i8x16.swizzle (local.get 0) (local.get 1)))))" };
+    constexpr auto CeilText = std::string_view { R"((module (func (param f32) (result f32) (f32.ceil (local.get 0)))))" };
+    constexpr auto FloorText = std::string_view { R"((module (func (param f64) (result f64) (f64.floor (local.get 0)))))" };
+    constexpr auto ArrayCopyText = std::string_view { R"((module (type $a (array (mut i32)))
+        (func (param (ref $a) (ref $a) i32)
+            (array.copy $a $a (local.get 0) (local.get 2) (local.get 1) (local.get 2) (local.get 2)))))" };
+    // clang-format on
+    return {
+        { "stubs", "stub swizzle", I8x16Swizzle, on, SwizzleText },
+        { "stubs", "stub swizzle windows", I8x16Swizzle, on, SwizzleText, {}, {}, windows },
+        { "stubs", "stub ceil", F32Ceil, on, CeilText },
+        { "stubs", "stub floor windows", F64Floor, on, FloorText, {}, {}, windows },
+        { "stubs", "stub array copy windows", CopyArrayInline, on, ArrayCopyText, {}, {}, windows },
+    };
+}
+
 /// Every text case.
 std::vector<TextCase> textCases()
 {
@@ -2343,6 +2438,13 @@ constexpr auto OldCallEmissions = std::to_array<OldEmission>({
 /// (X86_64Steps.captureOldTailCallEmissions).
 constexpr auto OldTailCallEmissions = std::to_array<OldEmission>({
 #include "testing/OldTailCallEmissions.inc"
+});
+
+/// What the old emitters of the exceptions' selection rows and the stub calls selected for their text cases
+/// (exceptionTextCases(), stubCallTextCases()), captured from the tree before their rows were converted
+/// (X86_64Steps.captureOldExceptionEmissions).
+constexpr auto OldExceptionEmissions = std::to_array<OldEmission>({
+#include "testing/OldExceptionEmissions.inc"
 });
 
 /// Whether a stage 7 case's row is steps yet.
@@ -4260,6 +4362,27 @@ TEST_CASE("X86_64Steps.captureOldTailCallEmissions", "[.capture]")
     }
 }
 
+TEST_CASE("X86_64Steps.captureOldExceptionEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldExceptionEmissions: run on the tree before
+    // the exceptions' selection rows and the stub calls are converted (#541's L6), and committed as
+    // testing/OldExceptionEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    auto cases = exceptionTextCases();
+    std::ranges::copy(stubCallTextCases(), std::back_inserter(cases));
+    for (auto const& text: cases)
+    {
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of oldVectorEmissions() for every vector case it
@@ -4795,6 +4918,26 @@ TEST_CASE("X86_64Steps.tailCallFamiliesEmitTheOldCode")
     // selected them.
     auto const cases = tailCallTextCases();
     checkStageSevenCases(cases, OldTailCallEmissions);
+}
+
+TEST_CASE("X86_64Steps.exceptionFamiliesEmitTheOldCode")
+{
+    // The exceptions' selection rows (#541's L6): a throw's payload to the host scratch's cells, the Throw or
+    // ThrowReference stub, the throw's exit and its exception edges; a landing pad's caught values from their
+    // cells. Their rows are still C++ (RowConversion::Pending): the record pins their code until L6 converts
+    // them.
+    auto const cases = exceptionTextCases();
+    auto const old = std::span { OldExceptionEmissions }.first(cases.size());
+    checkStageSevenCases(cases, old, RowConversion::Pending);
+}
+
+TEST_CASE("X86_64Steps.stubCallsEmitTheOldCode")
+{
+    // The stub calls a stub row or a StubCall step makes (#541's L6): each call's words, its result area and
+    // its status as the old emitter selected them. Their selection rows stay stub rows (StubRows.def).
+    auto const cases = stubCallTextCases();
+    auto const old = std::span { OldExceptionEmissions }.subspan(exceptionTextCases().size());
+    checkStageSevenCases(cases, old, RowConversion::Pending);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")
