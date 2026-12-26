@@ -550,14 +550,21 @@ namespace expansionRows
     inline constexpr auto SavedRecord = tableOperand(std::to_underlying(TailOperand::FrameRecord));
     inline constexpr auto MoveSource = tableOperand(std::to_underlying(TailOperand::MoveSource));
     inline constexpr auto MoveTarget = tableOperand(std::to_underlying(TailOperand::MoveTarget));
-    /// The bytes a host path's cells' base moves on by: a window of cells (CellCursor's, Lowering.hpp).
-    inline constexpr auto CellWindowBytes = int32_t { 512 };
-
     /// The General register @p reg itself.
     constexpr machine::ExpansionOperand general(GeneralRegister reg) noexcept
     {
         return machine::expansion::physical(std::to_underlying(reg));
     }
+
+    // A tail entry's registers (FrameRows.def), which nothing passes at an entry.
+    inline constexpr auto TailValues = general(GeneralRegister::X12); ///< The stack values left.
+    inline constexpr auto TailDepth = general(GeneralRegister::X13);  ///< The call depth left.
+    inline constexpr auto TailStepsLeft =
+        general(GeneralRegister::X14); ///< The countdown its caller hands it.
+    inline constexpr auto TailReleased =
+        general(GeneralRegister::X14); ///< The cost its slow path gives back.
+    /// The bytes a host path's cells' base moves on by: a window of cells (CellCursor's, Lowering.hpp).
+    inline constexpr auto CellWindowBytes = int32_t { 512 };
 
     /// The part @p part of a host path's element.
     constexpr machine::ExpansionOperand part(CallElement part) noexcept
@@ -604,6 +611,8 @@ namespace expansionRows
     inline constexpr auto Probe = uint8_t { 1 }; ///< A stack allocation's probe loop.
     inline constexpr auto SameContext =
         uint8_t { 0 }; ///< Past a dispatched call's move of the row's context.
+    /// A tail entry's path where it cannot take the release and its own charge as one.
+    inline constexpr auto EntryAlone = uint8_t { 0 };
     // HostCallBody's.
     inline constexpr auto HostEntry = uint8_t { 0 }; ///< The path: its section's entry.
     inline constexpr auto LeafCall = uint8_t { 1 };  ///< The typed leaf adapter's call.

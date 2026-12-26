@@ -152,6 +152,7 @@ TEST_CASE("ExpansionSteps.factsHoldOneHundredTwentyEightBits")
     STATIC_CHECK_FALSE(Both.intersects(ExpansionFacts { Last }));
     STATIC_CHECK_FALSE(ExpansionFacts { High }.empty());
     STATIC_CHECK(Both.intersectedWith(ExpansionFacts { High, Last }) == ExpansionFacts { High });
+    STATIC_CHECK(Both.without(ExpansionFacts { High, Last }) == ExpansionFacts { Low });
     STATIC_CHECK(ExpansionFacts::fromBits(Both.bits()) == Both);
     // A step under a fact of the second word is emitted where it holds, alone.
     constexpr auto Steps = std::to_array({ when(ExpansionFacts { High }, instruction(First, {})),

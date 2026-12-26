@@ -1616,7 +1616,10 @@ target or instruction form is a matter of rows.
   entry, `ReleasesFrame` here) and whether stack arguments move (`MovesArguments`, by `ForEach` over the `TailWords`,
   `CoversFrame`), an address made of a base and an offset a list's element (`TailMoveEnds`, `EntryStack`,
   `CalleeStack`), and the two paths of a dispatched one shared bodies: `HostTailBody`, `HostCallBody`'s call with the
-  function's own epilogue after it, and `UntailedRowBody`; x86-64's atomic loop
+  function's own epilogue after it, and `UntailedRowBody`; the tail entries they go to are `TailEntryTable`'s
+  (`FrameRows.def`), one per `machine::TailEntryKind` and `TailEntryShape` (whether the release and the function's charge
+  are one, and how the frame is accounted for), each filtered at build time to the steps such a function emits, since
+  every function has all four; x86-64's atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a

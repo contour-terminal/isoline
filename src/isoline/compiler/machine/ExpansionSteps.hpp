@@ -403,6 +403,12 @@ class ExpansionFacts
         return fromWords(_low | facts._low, _high | facts._high);
     }
 
+    /// @return This set without the facts of @p facts.
+    [[nodiscard]] constexpr ExpansionFacts without(ExpansionFacts facts) const noexcept
+    {
+        return fromWords(_low & ~facts._low, _high & ~facts._high);
+    }
+
     /// @return The facts both this set and @p facts hold.
     [[nodiscard]] constexpr ExpansionFacts intersectedWith(ExpansionFacts facts) const noexcept
     {
