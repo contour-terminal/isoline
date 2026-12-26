@@ -1667,7 +1667,7 @@ void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// call, as the reference's tailCall releases it (P5b Decision D7).
 void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-// --- Garbage collection (P20b Task 23; LoweringAggregates.cpp)
+// --- Garbage collection (P20b Task 23; its rows' steps in StepRows.def, once LoweringAggregates.cpp)
 // ----------------------------------------------
 
 /// The GC heap as one heapBase loads it (runtime::GcHeapView, through ExecutionState::gcHeap): its base, and

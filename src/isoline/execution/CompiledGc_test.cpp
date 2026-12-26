@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Garbage collection in compiled code, run against the reference interpreter (P20b Tasks 23 and 24): the code
-// this host's backend makes of every GC instruction (x86-64's LoweringAggregates.cpp on an x86-64 host,
-// arm64's on an arm64 one, natively or under qemu-user: scripts/arm64-cross.sh), the heap's and the displays'
-// safepoint reloads, ref.eq, the heap-bound check and call_indirect's subtype slow path, and inline
-// allocation. Garbage collection was out of compiledFeatures() until Task 26; its compiles still name the
-// feature explicitly (InstanceOptions::lowered; compiledFeaturesFor()). Compiled and then skipped on a host
-// whose code no backend makes.
+// this host's backend makes of every GC instruction (x86-64's step rows, StepRows.def, on an x86-64 host,
+// arm64's LoweringAggregates.cpp and rows on an arm64 one, natively or under qemu-user:
+// scripts/arm64-cross.sh), the heap's and the displays' safepoint reloads, ref.eq, the heap-bound check and
+// call_indirect's subtype slow path, and inline allocation. Garbage collection was out of compiledFeatures()
+// until Task 26; its compiles still name the feature explicitly (InstanceOptions::lowered;
+// compiledFeaturesFor()). Compiled and then skipped on a host whose code no backend makes.
 
 #include <catch2/catch_test_macros.hpp>
 

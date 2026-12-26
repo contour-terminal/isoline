@@ -339,7 +339,7 @@ ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Basel
 ISOLINE_SELECTION(TrapIfCompare,     TrapIf,            CompareIntoTrap,   Baseline, 2,  steps(StepRowId::TrapIfCompare))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  steps(StepRowId::TrapIf))
 ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(EmitterKind::CaughtValue))
-// Garbage collection (P20b Task 23; LoweringAggregates.cpp): the heap's accesses checked against its bound
+// Garbage collection (P20b Task 23; steps in StepRows.def, once LoweringAggregates.cpp): the heap's accesses checked against its bound
 // (D12), allocations and bulk operations through their stubs, casts by a kind mask or the supertype display.
 // writeBarrier is BarrierKind::None's: nothing.
 ISOLINE_SELECTION(HeapBase,          HeapBase,          Any,               Baseline, 4,  steps(StepRowId::HeapBase))

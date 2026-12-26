@@ -987,10 +987,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-portable-ranges-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges_test.py")
     set_tests_properties(check-portable-ranges-selftest PROPERTIES LABELS lint)
-    # Lowering as data (#528): the selection rows that still name an emitter written in C++, and those whose
-    # operation has no meaning, are scripts/lowering-data-lists.txt exactly, which only shrinks against its copy at
-    # the merge base of HEAD and origin/master, where git has one (scripts/check-lowering-data.py). And its
-    # fixtures.
+    # Lowering as data (#528): its five lists (the selection rows that still name an emitter written in C++, those
+    # whose operation has no meaning, the providers that emit code, the pseudos and the routines still expanded by
+    # C++) are scripts/lowering-data-lists.txt exactly, which only shrinks against its copy at the merge base of
+    # HEAD and origin/master, where git has one (scripts/check-lowering-data.py; CI's vendor-check requires one).
+    # And its fixtures.
     add_test(NAME lowering-data-current
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-lowering-data.py"
                      --root "${PROJECT_SOURCE_DIR}")

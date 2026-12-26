@@ -50,9 +50,10 @@ struct StepOperand { Slot slot; Role role; uint8_t a; uint8_t b; int32_t value; 
   offset), `Condition(code)`, `Memory(base, index, scale, displacement)` built from slots, `ClampZero` (the
   function's zero constant), and `Pool(constant)`.
 - **Roles** are the `Writer` operand kinds: `Def`, `Use`, `UseDef`, `Early`.
-- **Facts** are one `uint32_t` mask per instruction, computed once by the target before its row's steps run:
-  `OffsetIsZero`, `OffsetFitsDisplacement`, `ImmediateEncodes`, `SpectreGuard`, `SpeculationBarrier`,
-  `IndexClamp` (`memoryClampOf()`), `HighHalfZero`, `AddressFolded`, `SharedLimit`. CPU features stay in the row's
+- **Facts** are one `machine::Facts` set per instruction (128 bits, two words, #541's E12), computed once by the
+  target before its row's steps run: `OffsetIsZero`, `OffsetFitsDisplacement`, `ImmediateEncodes`,
+  `SpectreGuard`, `SpeculationBarrier`, `IndexClamp` (`memoryClampOf()`), `HighHalfZero`, `AddressFolded`,
+  `SharedLimit`, and the facts later stages appended (`machine/Steps.hpp`'s `Fact`). CPU features stay in the row's
   `requirement`, which is already decided when the row is chosen.
 - **Derived operands** (`Derive` steps) are small named providers that keep today's memos: `ZeroExtended(slot)`
   (`zeroExtended()`, memoized per block by `Writer::zeroExtensionOf()`), `BoundLess(slot, size)`, arm64's
@@ -111,8 +112,8 @@ section the base has no heading for is new, and not held to it.
 
 - **Integer:** `I32Add` on both targets (x86-64's `special(AddRegisters)`, arm64's `of(Binary, AddW)`).
 - **A guard with a trap and a clamp:** `CheckMemoryIndex` (x86-64's `checkMemoryIndex32()`, arm64's
-  `GuardPageAddress` via `emitGuardPageAddress()`), plus x86-64's `CheckMemory` at 32 bits for its copy-or-`lea`
-  choice by offset.
+  `GuardPageAddress` via `emitGuardPageAddress()`, a row since folded into its `CheckMemory` rows and deleted),
+  plus x86-64's `CheckMemory` at 32 bits for its copy-or-`lea` choice by offset.
 - **A vector sequence:** `I8x16Ne` (four sequences: x86-64 legacy, VEX and AVX-512, arm64), whose steps are data
   already, so it proves the meaning layer.
 
