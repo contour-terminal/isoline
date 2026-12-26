@@ -5,13 +5,7 @@
 # only shrink, and #528 is done when they are empty.
 
 [emitter]
-arm64:Call
-arm64:CallImport
-arm64:CallIndirect
-arm64:CallReference
-arm64:CallStub
 arm64:CaughtValue
-arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference

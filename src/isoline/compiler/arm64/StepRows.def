@@ -1993,3 +1993,129 @@ ISOLINE_ARM64_STEP_ROW(LeaveFrame,
     instruction(AddX, { def(General3), use(General0), use(General4) }).unless(ImmediateEncodes),
     instruction(StpX, { use(General3), use(General2), stateAt(FrameCountPair[0]) }),
     noResult())
+
+// A call (#541's L4) is a sequence of rows, each over the call's lists (CallSpreads) the selector makes once
+// (Selector.cpp's StepRowPreludes and StepRowPostludes): for an import its dispatch row (ImportRow), for a dispatched
+// call the caller's instance context kept (SaveContext), the stack arguments stored (PassArguments), the result area's
+// address (PassResultArea), the call itself, the results in memory loaded (LoadResults) and the context restored
+// (RestoreContext). A register argument or result is an operand of the call's pseudo-instruction, at its register's
+// position (SpreadRule::WasmArguments, Results).
+
+// The dispatch row of import [function]: its address from the instance's functions, the row from the store's.
+ISOLINE_ARM64_STEP_ROW(ImportRow,
+    instruction(LdrX, { def(General0), contextAt(InstanceContextField::Functions) }),
+    instruction(LdrW, { def(General1), memoryAt(General0, 0, ImmediateTransform::TimesFunctionAddress) }),
+    instruction(LdrX, { def(General2), stateAt(ExecutionStateField::DispatchRows) }),
+    instruction(AddShiftedX, { def(General3), use(General2), use(General1), imm(0), imm(DispatchRowShift) }),
+    noResult())
+
+// x27 kept across a dispatched call, whose callee may set its own instance's.
+ISOLINE_ARM64_STEP_ROW(SaveContext,
+    instruction(OrrX, { def(General0), use(Zero), physicalUse(InstanceContextRegister) }),
+    noResult())
+
+// Each argument the convention passes on the stack stored to the outgoing area, an 8-byte word for every type but a
+// v128, whose 16 bytes are a q register's: [sp, #offset] within the scaled reach, else [address], the slot's address
+// made by two adds, or past them of the offset as a constant (a call past raised DecodeLimits).
+ISOLINE_ARM64_STEP_ROW(PassArguments,
+    forEachOf(machine::SpreadRule::WasmArguments),
+    reserve(General0).when(LocationPastReach),
+    instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), locationOf(ImmediateTransform::BitsFromTwelveOn), imm(1) }).when(LocationPastReach).unless(LocationPastAddress),
+    instruction(AddImmediateX, { def(General0), use(General1), locationOf(ImmediateTransform::LowTwelveBits), imm(0) }).when(LocationPastReach).unless(LocationPastAddress),
+    instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), imm(0), imm(0) }).when(LocationPastAddress),
+    pseudo(Pseudo::MoveConstant, { def(General2), locationOf(), imm(X64) }).when(LocationPastAddress),
+    instruction(AddX, { def(General0), use(General1), use(General2) }).when(LocationPastAddress),
+    instruction(StrX, { machine::iterationOperand(), memoryAtLocation() }).when(OnStack).unless(IsFloat, IsVector, LocationPastReach),
+    instruction(StrX, { machine::iterationOperand(), memoryAtOffset(General0, 0) }).when(OnStack, LocationPastReach).unless(IsFloat, IsVector),
+    instruction(StrD, { machine::iterationOperand(), memoryAtLocation() }).when(OnStack, IsFloat).unless(LocationPastReach),
+    instruction(StrD, { machine::iterationOperand(), memoryAtOffset(General0, 0) }).when(OnStack, IsFloat, LocationPastReach),
+    instruction(StrQ, { machine::iterationOperand(), memoryAtLocation() }).when(OnStack, IsVector).unless(IsFloat, LocationPastReach),
+    instruction(StrQ, { machine::iterationOperand(), memoryAtOffset(General0, 0) }).when(OnStack, IsVector, LocationPastReach).unless(IsFloat),
+    endForEach(),
+    noResult())
+
+// The address of the area the call's results in memory lie in, past its stack arguments, for the pointer it passes
+// (x8, beside the arguments).
+ISOLINE_ARM64_STEP_ROW(PassResultArea,
+    instruction(AddImmediateX, { def(General0), physicalUse(GeneralRegister::StackPointer), selectedOf(SelectedValue::ResultAreaOffset), imm(0) }).when(PassesResultArea).unless(ResultAreaPastReach),
+    reserve(General0).when(ResultAreaPastReach),
+    instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), selectedOf(SelectedValue::ResultAreaOffset, ImmediateTransform::BitsFromTwelveOn), imm(1) }).when(ResultAreaPastReach).unless(ResultAreaPastAddress),
+    instruction(AddImmediateX, { def(General0), use(General1), selectedOf(SelectedValue::ResultAreaOffset, ImmediateTransform::LowTwelveBits), imm(0) }).when(ResultAreaPastReach).unless(ResultAreaPastAddress),
+    instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), imm(0), imm(0) }).when(ResultAreaPastAddress),
+    pseudo(Pseudo::MoveConstant, { def(General2), selectedOf(SelectedValue::ResultAreaOffset), imm(X64) }).when(ResultAreaPastAddress),
+    instruction(AddX, { def(General0), use(General1), use(General2) }).when(ResultAreaPastAddress),
+    noResult())
+
+// call [function]: Pseudo::CallDirect of its code index, every register the internal convention does not preserve
+// clobbered (every register for a call with exception edges, P5b Decision D15), the bytes of its stack arguments last
+// where it passes any, which it subtracts again after the callee popped them.
+ISOLINE_ARM64_STEP_ROW(Call,
+    pseudo(Pseudo::CallDirect, { selectedOf(SelectedValue::CodeIndex), machine::spread(machine::SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal), machine::spread(machine::SpreadRule::Results), machine::spread(machine::SpreadRule::StackBytes) }),
+    derive(Derivation::CallSite, {}),
+    noResult())
+
+// call of an import, and call_indirect and call_ref through the row a check gave (operand 0): Pseudo::CallDispatched of
+// the row, its signature's types last for its host path (the parameters' count, each one's, then each result's).
+#define ISOLINE_ARM64_CALL_DISPATCHED(Row)                                                                            \
+    pseudo(Pseudo::CallDispatched, { use(Row), machine::spread(machine::SpreadRule::WasmArguments),                   \
+                                     clobber(machine::Convention::WasmInternal),                                      \
+                                     machine::spread(machine::SpreadRule::Results),                                   \
+                                     machine::spreadCount(machine::SpreadRule::WasmArguments),                        \
+                                     machine::spread(machine::SpreadRule::TrailingTypes) }),                          \
+    derive(Derivation::CallSite, {}),                                                                                \
+    noResult()
+ISOLINE_ARM64_STEP_ROW(CallImport,
+    derive(Derivation::CallRow, { def(General0) }),
+    ISOLINE_ARM64_CALL_DISPATCHED(General0))
+ISOLINE_ARM64_STEP_ROW(CallThroughRow, ISOLINE_ARM64_CALL_DISPATCHED(Operand0))
+#undef ISOLINE_ARM64_CALL_DISPATCHED
+
+// Each result the convention returns in memory loaded from the result area, addressed as PassArguments' slots are.
+ISOLINE_ARM64_STEP_ROW(LoadResults,
+    forEachOf(machine::SpreadRule::Results),
+    derive(Derivation::ElementReserved, {}).when(LocationPastReach),
+    reserve(General0).when(LocationPastReach),
+    instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), locationOf(ImmediateTransform::BitsFromTwelveOn), imm(1) }).when(LocationPastReach).unless(LocationPastAddress),
+    instruction(AddImmediateX, { def(General0), use(General1), locationOf(ImmediateTransform::LowTwelveBits), imm(0) }).when(LocationPastReach).unless(LocationPastAddress),
+    instruction(AddImmediateX, { def(General1), physicalUse(GeneralRegister::StackPointer), imm(0), imm(0) }).when(LocationPastAddress),
+    pseudo(Pseudo::MoveConstant, { def(General2), locationOf(), imm(X64) }).when(LocationPastAddress),
+    instruction(AddX, { def(General0), use(General1), use(General2) }).when(LocationPastAddress),
+    instruction(LdrX, { machine::iterationOperand(machine::Role::Def), memoryAtLocation() }).when(OnStack).unless(IsFloat, IsVector, LocationPastReach),
+    instruction(LdrX, { machine::iterationOperand(machine::Role::Def), memoryAtOffset(General0, 0) }).when(OnStack, LocationPastReach).unless(IsFloat, IsVector),
+    instruction(LdrD, { machine::iterationOperand(machine::Role::Def), memoryAtLocation() }).when(OnStack, IsFloat).unless(LocationPastReach),
+    instruction(LdrD, { machine::iterationOperand(machine::Role::Def), memoryAtOffset(General0, 0) }).when(OnStack, IsFloat, LocationPastReach),
+    instruction(LdrQ, { machine::iterationOperand(machine::Role::Def), memoryAtLocation() }).when(OnStack, IsVector).unless(IsFloat, LocationPastReach),
+    instruction(LdrQ, { machine::iterationOperand(machine::Role::Def), memoryAtOffset(General0, 0) }).when(OnStack, IsVector, LocationPastReach).unless(IsFloat),
+    endForEach(),
+    noResult())
+
+ISOLINE_ARM64_STEP_ROW(RestoreContext,
+    derive(Derivation::CallContext, { def(General0) }),
+    pseudo(Pseudo::RestoreInstanceContext, { use(General0) }),
+    noResult())
+
+// call_stub [stub]: Pseudo::CallStub of the execution state, the instance context and the operands, each one 64-bit
+// word (an I32's register holds it zero-extended), under the host convention; its status, a uint32_t whose whole W
+// register is tested, to the pending exit, and its value the result, if the instruction has one.
+ISOLINE_ARM64_STEP_ROW(CallStub,
+    instruction(OrrX, { def(General0), use(Zero), physicalUse(ExecutionStateRegister) }),
+    instruction(OrrX, { def(General1), use(Zero), physicalUse(InstanceContextRegister) }),
+    pseudo(Pseudo::CallStub, { immediateOf(0), use(General0), use(General1), machine::spread(machine::SpreadRule::StubArguments), clobber(machine::Convention::Aapcs64), machine::spread(machine::SpreadRule::Results) }),
+    derive(Derivation::CallSite, {}),
+    derive(Derivation::StubResult, { def(General2), def(General3) }),
+    pseudo(Pseudo::TrapIfPending, { use(General2) }),
+    bind({ def(Result), use(General3) }).when(HasResult),
+    noResult().unless(HasResult))
+
+// return: each result to its register's position of Pseudo::Return, or, in memory, to the caller's area at its offset,
+// and the block without a successor.
+ISOLINE_ARM64_STEP_ROW(Return,
+    forEachOf(machine::SpreadRule::Results),
+    derive(Derivation::ReturnArea, { def(General0) }).when(OnStack),
+    instruction(StrX, { machine::iterationOperand(), memoryAtLocation(General0) }).when(OnStack).unless(IsFloat, IsVector),
+    instruction(StrD, { machine::iterationOperand(), memoryAtLocation(General0) }).when(OnStack, IsFloat),
+    instruction(StrQ, { machine::iterationOperand(), memoryAtLocation(General0) }).when(OnStack, IsVector).unless(IsFloat),
+    endForEach(),
+    setEdges(),
+    pseudo(Pseudo::Return, { machine::spread(machine::SpreadRule::Results) }),
+    noResult())

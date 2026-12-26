@@ -234,10 +234,19 @@ enum class Fact : uint8_t
     /// The function's frame is charged (intermediate::FrameAccounting::Charged), its counts stored, rather
     /// than only checked (#541's L3).
     FrameCharged,
+    // A call (#541's L4).
+    HasResult,        ///< The instruction has a result.
+    PassesResultArea, ///< Its call passes the address of an area its results in memory lie in.
+    /// That area's offset from the stack pointer is past one immediate: its address takes two parts.
+    ResultAreaPastReach,
+    ResultAreaPastAddress, ///< It is past what two parts reach too: the offset is a constant.
+    // Facts of one iteration of a ForEach over a spread (IterationFacts), of an element on the stack.
+    LocationPastReach,   ///< Its offset is past an access's reach: its address is made in a register first.
+    LocationPastAddress, ///< It is past what that address' two parts reach too: the offset is a constant.
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::FrameCharged;
+inline constexpr auto LastFact = Fact::LocationPastAddress;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -361,15 +370,24 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
     { .fact = Fact::WideningKnown, .implied = Fact::IndexWidened },
     /// An array's length is read with its check.
     { .fact = Fact::ArrayLengthRead, .implied = Fact::ArrayChecked },
+    /// An offset past two parts' reach is past one's, and only an area passed or an element on the stack has
+    /// one
+    /// (#541's L4).
+    { .fact = Fact::ResultAreaPastAddress, .implied = Fact::ResultAreaPastReach },
+    { .fact = Fact::ResultAreaPastReach, .implied = Fact::PassesResultArea },
+    { .fact = Fact::LocationPastAddress, .implied = Fact::LocationPastReach },
+    { .fact = Fact::LocationPastReach, .implied = Fact::OnStack },
 });
 
 /// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew
 /// for each iteration, from what the iteration's source gives it, and only a step of a ForEach's body may
 /// test them.
 inline constexpr auto IterationFacts =
-    Facts { Fact::WordInPlace,   Fact::WordWhole,      Fact::WordLowOdd, Fact::WordHighOdd,
-            Fact::WordLowSecond, Fact::WordHighSecond, Fact::InRegister, Fact::OnStack,
-            Fact::IsFloat,       Fact::IsVector,       Fact::IsReference };
+    Facts { Fact::WordInPlace,        Fact::WordWhole,     Fact::WordLowOdd,
+            Fact::WordHighOdd,        Fact::WordLowSecond, Fact::WordHighSecond,
+            Fact::InRegister,         Fact::OnStack,       Fact::IsFloat,
+            Fact::IsVector,           Fact::IsReference,   Fact::LocationPastReach,
+            Fact::LocationPastAddress };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
 ///         holds without what it implies, where the row tests that too (@p implications). A fact the row
@@ -682,7 +700,10 @@ static_assert(
 
 /// A list of an instruction's that one operand of a step spreads into one operand per element, in order
 /// (Slot::Spread, SpreadCount), or that a ForEach iterates over (forEachOperand(); #541's E15). The target's
-/// interpreter expands it from the instruction, its CallLayout and its ConventionRow's assignment.
+/// interpreter expands it from the instruction, its CallLayout and its ConventionRow's assignment: a ForEach
+/// visits a call's arguments or results themselves, in order; spread into the operands of a call's
+/// pseudo-instruction they are one operand per register position of its CallLayout (the arguments' with the
+/// result area's pointer after them, where the layout has one), an immediate 0 where nothing is passed there.
 enum class SpreadRule : uint8_t
 {
     WasmArguments, ///< A call's arguments, as the internal convention passes them.
@@ -691,10 +712,13 @@ enum class SpreadRule : uint8_t
     Results,       ///< The instruction's results.
     TrailingTypes, ///< The types its trailing immediates name (a call's results' types).
     Edges,         ///< Its successors' labels (Slot::EdgeList's).
+    /// The bytes of a call's stack arguments: one element where it passes any, none where it passes none
+    /// (#541's L4).
+    StackBytes,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::Edges;
+inline constexpr auto LastSpreadRule = SpreadRule::StackBytes;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };

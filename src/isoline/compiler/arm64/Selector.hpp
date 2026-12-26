@@ -275,12 +275,7 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,      ///< Emits nothing: a removed instruction.
-    Call,         ///< A direct call (Pseudo::CallDirect).
-    CallImport,   ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
-    CallStub,     ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    CallIndirect, ///< A call through loadTableRow's or checkFunctionReference's row
-                  ///< (Pseudo::CallDispatched).
+    Nothing, ///< Emits nothing: a removed instruction.
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,
@@ -289,7 +284,6 @@ enum class EmitterKind : uint8_t
     Steps,
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // The control group, which starts here, branches; every kind before it computes a value.
-    Return, ///< The results to their registers or the result area, then Pseudo::Return.
     /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,
     /// Pseudo::TailCallDispatched through the import's dispatch row.
     TailCall,

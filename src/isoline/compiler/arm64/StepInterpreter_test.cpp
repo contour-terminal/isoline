@@ -13118,6 +13118,8 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
         void trapsStore(machine::VirtualRegister /*countdown*/) override {}
         void addPollCallSite() override {}
 
+        void addCallSite(uint32_t /*outgoingBytes*/) override {}
+
       private:
         machine::VirtualRegister _reg;
     };
@@ -13159,12 +13161,27 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                 case arm64::Derivation::OperandRegister: return operandRegister(General0, 4).step;
                 case arm64::Derivation::TrapsStore:
                     return derive(provider.derivation, { use(Operand0) }).step;
+                case arm64::Derivation::StubResult:
+                    return derive(provider.derivation, { def(General0), def(General1) }).step;
+                case arm64::Derivation::ElementReserved:
+                case arm64::Derivation::CallSite:
                 case arm64::Derivation::PollCallSite: return derive(provider.derivation, {}).step;
                 default: return derive(provider.derivation, { def(General0) }).step;
             }
         }();
+        // A call's lists: two results, as a stub's, which a loop's element is one of (#541's L4).
+        auto call = arm64::CallSpreads { .arguments = std::pmr::vector<arm64::SpreadElement> { &memory },
+                                         .results = std::pmr::vector<arm64::SpreadElement>(
+                                             2, arm64::SpreadElement { .reg = operand }, &memory),
+                                         .row = operand,
+                                         .context = operand,
+                                         .returnArea = operand };
+        auto const isOfElement = provider.derivation == arm64::Derivation::ElementReserved;
+        auto const inLoop =
+            std::array { forEachOf(machine::SpreadRule::Results).step, step, endForEach().step };
         std::ignore = arm64::emitSteps(writer,
-                                       std::span { &step, 1 },
+                                       isOfElement ? std::span<machine::Step const> { inLoop }
+                                                   : std::span<machine::Step const> { &step, 1 },
                                        Facts {},
                                        arm64::StepInputs { .operands = operands,
                                                            .immediates = {},
@@ -13178,7 +13195,8 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                                                            .checked = &checked,
                                                            .limit = operand,
                                                            .widened = operand,
-                                                           .tested = operand });
+                                                           .tested = operand,
+                                                           .call = &call });
         CHECK(function.instructions(block).empty());
     }
 }
@@ -20790,7 +20808,7 @@ struct CallCase
         "(i32.const 0) func $callee) (func (param {}) (result {}){}{}){})",
         repeated(std::format(" {}", type), count),
         results,
-        isImport ? " (import \"h\" \"f\" (func $callee (type $f)))" : "",
+        isImport ? R"( (import "h" "f" (func $callee (type $f))))" : "",
         type,
         results,
         passed,
@@ -20874,5 +20892,35 @@ TEST_CASE("Arm64Steps.captureOldCallFamilyEmissions", "[.capture]")
         CHECK(selected->statistics.hitsOf(call.row) >= 1);
         out << "    { \"" << call.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
             << ")text\" },\n";
+    }
+}
+
+namespace
+{
+/// What the old emitters of the calls and returns selected for callCases(), captured from the tree before
+/// their rows were converted (Arm64Steps.captureOldCallFamilyEmissions).
+constexpr auto OldCallEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldCallEmissions.inc>
+});
+} // namespace
+
+TEST_CASE("Arm64Steps.callFamiliesEmitTheOldCode")
+{
+    // A call is a sequence of step rows over its arguments and results (#541's L4): its stack arguments
+    // stored, its result area's address, its pseudo-instruction with a register argument or result at each
+    // register's position, its results in memory loaded; a dispatched one's dispatch row and the caller's
+    // context kept and restored around it; a stub's words and status; and a return's results to their
+    // registers or the caller's area.
+    auto const cases = callCases();
+    REQUIRE(cases.size() == OldCallEmissions.size());
+    for (auto const& [call, record]: std::views::zip(cases, OldCallEmissions))
+    {
+        INFO(call.name);
+        CHECK(record.first == call.name);
+        auto const selected = selectedOf(call);
+        CHECK(selected->statistics.hitsOf(call.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record.second);
+        CHECK(isoline::compiler::arm64::SelectionTable[std::to_underlying(call.row)].emitter.kind
+              == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }

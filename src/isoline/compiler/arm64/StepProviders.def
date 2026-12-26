@@ -65,6 +65,24 @@ ISOLINE_ARM64_STEP_PROVIDER(OperandRegister, EmitsNothing,
     "The register of the instruction's operand its Immediate operand names (StepProviders::operandRegisterOf()), "
     "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "
     "it replaces read it (#541's L0).")
+ISOLINE_ARM64_STEP_PROVIDER(CallRow, EmitsNothing,
+    "The dispatch row a call of an import goes through (CallSpreads::row, #541's L4), which the ImportRow row before "
+    "it made.")
+ISOLINE_ARM64_STEP_PROVIDER(CallContext, EmitsNothing,
+    "The instance context a dispatched call's caller runs in (CallSpreads::context, #541's L4), which the SaveContext "
+    "row before the call copied.")
+ISOLINE_ARM64_STEP_PROVIDER(ReturnArea, EmitsNothing,
+    "The pointer to the area the function's caller reads its results in memory from (CallSpreads::returnArea, #541's "
+    "L4), which its entry copied.")
+ISOLINE_ARM64_STEP_PROVIDER(ElementReserved, EmitsNothing,
+    "A new register for the iteration's element, created here, before the step that defines it (#541's L4): it defines "
+    "no slot.")
+ISOLINE_ARM64_STEP_PROVIDER(StubResult, EmitsNothing,
+    "What the stub call just emitted returned (runtime::StubResult, CallSpreads::results, #541's L4): its two Def "
+    "operands, its status and its value.")
+ISOLINE_ARM64_STEP_PROVIDER(CallSite, EmitsNothing,
+    "Records the call just emitted as a call site of the outgoing bytes it needs (CallSpreads::outgoingBytes, #541's "
+    "L4): it defines no register.")
 ISOLINE_ARM64_STEP_PROVIDER(TrapsStore, EmitsNothing,
     "Names its Use operand, the step countdown, to the block's trap sites after it, which store it on their trap "
     "paths (StepProviders::trapsStore(), #541's L2): it defines no register.")
