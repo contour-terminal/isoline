@@ -1084,6 +1084,12 @@ add_test(NAME core-cpp-choice-selftest
                  "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-cpp-choice_test.cmake")
 set_tests_properties(core-cpp-choice-selftest PROPERTIES LABELS lint TIMEOUT 300)
+# How many links a build runs at once (cmake/IsolineLinkPool.cmake).
+add_test(NAME link-pool-selftest
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/link-pool"
+                 "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/link-pool_test.cmake")
+set_tests_properties(link-pool-selftest PROPERTIES LABELS lint TIMEOUT 60)
 # The core:: targets it asks an installed core-cpp for are those the build files link.
 add_test(NAME core-cpp-targets
          COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
