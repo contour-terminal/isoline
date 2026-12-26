@@ -298,7 +298,6 @@ ISOLINE_KEYED_TABLE(compiler::arm64::TailAuthenticationTable, "the tail-call aut
 ISOLINE_KEYED_TABLE(compiler::arm64::LandingPadTable, "one row per pad form generated code places, a subset of Mnemonic")
 ISOLINE_ENUM_TABLE(compiler::arm64::SitePadTable, compiler::arm64::HardeningSite::ResumePop, compiler::arm64::SitePadRow::site)
 ISOLINE_ENUM_TABLE(compiler::arm64::ValueFormTable, compiler::intermediate::LastType, compiler::arm64::ValueForms::type)
-ISOLINE_ENUM_TABLE(compiler::arm64::FloatFormTable, compiler::arm64::FloatWidth::Double, compiler::arm64::FloatForms::width)
 ISOLINE_KEYED_TABLE(compiler::arm64::LoadFormTable, "one row per load a Load's immediates name: a type repeats per width and extension")
 ISOLINE_KEYED_TABLE(compiler::arm64::StoreFormTable, "one row per store a Store names: a type repeats per width")
 ISOLINE_ENUM_TABLE(compiler::arm64::SelectionTable, compiler::arm64::LastSelectionRowId, compiler::arm64::SelectionRow::row)

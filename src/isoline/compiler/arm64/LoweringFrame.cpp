@@ -1573,7 +1573,7 @@ class FunctionLowering::TrapTrait
     {
         if (label == machine::FunctionLabel::PendingExit)
             return _lowering->pendingExit(*_assembler);
-        ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapSite);
+        Require(label == machine::FunctionLabel::TrapSite);
         return _lowering->trapSiteOf(*_assembler,
                                      static_cast<TrapCode>(immediateOf(_operands[index])),
                                      trapCountdownOf(_operands, _countdownAt));
@@ -1668,7 +1668,7 @@ class FunctionLowering::SwitchTrait
         _count { synthesizeConstant(
             static_cast<uint64_t>(immediateOf(operands[1])), OperandWidth::W32, memory) }
     {
-        ISOLINE_INVARIANT(!_count.empty() && _count.size() <= 2); // a 32-bit constant takes one or two
+        Require(!_count.empty() && _count.size() <= 2); // a 32-bit constant takes one or two
     }
 
     [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
@@ -1835,7 +1835,7 @@ class FunctionLowering::PollTrait
     /// @return The bytes its slow path keeps its registers in below the frame (pollPathBytes()).
     [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const
     {
-        ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::KeptBytes);
+        Require(quantity == machine::FrameQuantity::KeptBytes);
         auto const bytes = _lowering->pollKeeping().bytes;
         Require(bytes < 4096); // one sub immediate takes it, as allocateStack() did
         return static_cast<int64_t>(bytes);
@@ -1852,7 +1852,7 @@ class FunctionLowering::PollTrait
     [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const
     {
         auto const& kept = keptOf(element.iteration);
-        ISOLINE_PRECONDITION(element.index < kept.size() && element.part < 2);
+        Require(element.index < kept.size() && element.part < 2);
         auto const first = kept[element.index].reg;
         return operandOf(PhysicalRegister { .registerClass = first.registerClass,
                                             .number = static_cast<uint8_t>(first.number + element.part) });
@@ -1862,7 +1862,7 @@ class FunctionLowering::PollTrait
     [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const
     {
         auto const& kept = keptOf(element.iteration);
-        ISOLINE_PRECONDITION(element.index < kept.size());
+        Require(element.index < kept.size());
         return at(GeneralRegister::StackPointer, kept[element.index].offset);
     }
 
@@ -1876,7 +1876,7 @@ class FunctionLowering::PollTrait
     /// @return The interrupt flag: at its flag operand's register (Poll), else at x16 (PollStored).
     [[nodiscard]] MachineOperand tableOperand(int32_t which) const
     {
-        ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::FlagAddress)));
+        Require(std::cmp_equal(which, std::to_underlying(PollOperand::FlagAddress)));
         if (_pseudo == Pseudo::Poll)
             return at(physicalOf(_operands[1]));
         return at(Scratch);
@@ -1919,8 +1919,8 @@ class FunctionLowering::PollTrait
     [[nodiscard]] std::pmr::vector<SavedRegister> const& keptOf(machine::ExpansionIteration iteration) const
     {
         auto const& keeping = _lowering->pollKeeping();
-        ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::KeptGeneralRegisters
-                             || iteration == machine::ExpansionIteration::KeptFloatRegisters);
+        Require(iteration == machine::ExpansionIteration::KeptGeneralRegisters
+                || iteration == machine::ExpansionIteration::KeptFloatRegisters);
         return iteration == machine::ExpansionIteration::KeptGeneralRegisters ? keeping.generals
                                                                               : keeping.floats;
     }

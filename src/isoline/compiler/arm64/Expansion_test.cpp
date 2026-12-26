@@ -567,8 +567,8 @@ struct PollUnitCase
         .convention = arm64::pseudoRows::Safepoint.convention } };
     auto cases = std::vector<PollUnitCase> {};
     for (auto const wide: { machine::WideValues::No, machine::WideValues::Yes })
-        for (auto const [poll, siteName]: { std::pair { PollSite::LoopBackEdge, "LoopBackEdge" },
-                                            std::pair { PollSite::Atomic, "Atomic" } })
+        for (auto const& [poll, siteName]: { std::pair { PollSite::LoopBackEdge, "LoopBackEdge" },
+                                             std::pair { PollSite::Atomic, "Atomic" } })
         {
             auto const suffix =
                 std::format("{}{}", siteName, wide == machine::WideValues::Yes ? " wide" : "");

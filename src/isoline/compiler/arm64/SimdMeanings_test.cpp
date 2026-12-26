@@ -87,9 +87,10 @@ std::vector<isoline::compiler::arm64::ShuffleLanes> shuffleSamples()
         // The first operand's lanes but lane 1, the second operand's lane 2.
         auto lanes = ShuffleLanes {};
         for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
-            lanes[byte] = static_cast<uint8_t>(byte);
-        for (auto const byte: std::views::iota(std::size_t { 0 }, size))
-            lanes[size + byte] = static_cast<uint8_t>(16 + (2 * size) + byte);
+        {
+            auto const isLaneOne = byte >= size && byte < 2 * size;
+            lanes[byte] = static_cast<uint8_t>(isLaneOne ? 16 + size + byte : byte);
+        }
         samples.push_back(lanes);
     }
     auto state = uint64_t { 0x537 };

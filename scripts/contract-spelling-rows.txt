@@ -303,7 +303,11 @@ compiler/arm64/LoweringFrame.cpp | FrameTrait::functionLabel | 1 | calls a funct
 compiler/arm64/LoweringFrame.cpp | FrameTrait::stubCall | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | IncomingTrait::IncomingTrait | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | VectorConstantTrait::VectorConstantTrait | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | PollTrait::frameValue | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | PollTrait::frameValue | 2 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | PollTrait::element | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | PollTrait::elementAddress | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | PollTrait::tableOperand | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | PollTrait::keptOf | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | PollTrait::stubCall | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | moveThunkArguments | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -316,6 +320,8 @@ compiler/arm64/LoweringFrame.cpp | immediateOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | offsetRegister | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | physicalOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | pushFrameRecord | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | TrapTrait::functionLabel | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | SwitchTrait::SwitchTrait | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | saveFormsOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | transferSlot | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -330,7 +336,6 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitTailCall | 1 | allocates (s
 compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitShuffle | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 6 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::elementCheckOf | 1 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::keepBindings | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | InstructionProviders::addPollCallSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)

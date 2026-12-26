@@ -452,7 +452,7 @@ TEST_CASE("OperationMeanings.memoryEffectsAgreeWithTheInterpreter")
             isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Extern,
                                     .heap = { .kind = isoline::binary::AbstractHeapType::Extern },
                                     .address = 3 });
-        for (auto const [stored, row]:
+        for (auto const& [stored, row]:
              { std::pair { function,
                            uint64_t { 0x10'0000 + (3 * sizeof(isoline::runtime::FunctionDispatch)) } },
                std::pair { other, uint64_t { 0 } } })

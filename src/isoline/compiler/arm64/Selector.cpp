@@ -2534,7 +2534,7 @@ namespace
         }
 
         /// An alignment check's span is 1, or its offset's low bits below the span are 0.
-        [[nodiscard]] machine::Facts alignmentFactsOf(uint32_t index) const
+        [[nodiscard]] machine::Facts alignmentFactsOf(uint32_t index) const noexcept
         {
             auto facts = machine::Facts {};
             auto const span = immediateFieldOf(index, intermediate::ImmediateField::Span);
@@ -3618,10 +3618,6 @@ namespace
         /// The stub row the instruction at @p index chooses from @p row on (StubChoiceTable): @p row itself
         /// where none is chosen.
         [[nodiscard]] StubRowId chosenStubRow(StubRowId row, uint32_t index) const;
-        [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
-        /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
-        /// least: found, its reach extended where needed, or checked here (D12).
-        [[nodiscard]] CheckedObject& checkedObject(ValueId base, ValueId object, uint64_t reach);
 
         /// i8x16.shuffle at @p index (shufflePattern()): ShufflePatternTable's cheapest pattern
         /// (selectShuffle()), emitted by the steps of its shape's ShuffleShapeTable row in the pattern's
@@ -4070,31 +4066,6 @@ namespace
                 // uncovered-end(unlowered-refused-before-emission)
         }
     }
-    CheckedObject& FunctionSelection::checkedObject(ValueId base, ValueId object, uint64_t reach)
-    {
-        auto const& heap = heapOf(base);
-        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
-            return access.base == base && access.object == object;
-        });
-        if (found == _checkedAccesses.end())
-        {
-            _checkedAccesses.push_back(
-                CheckedAccess { .base = base,
-                                .object = object,
-                                .checked = checkObject(_writer, heap, registerOf(object), reach) });
-            return _checkedAccesses.back().checked;
-        }
-        extendObjectReach(_writer, heap, found->checked, reach);
-        return found->checked;
-    }
-
-    HeapRegisters const& FunctionSelection::heapOf(ValueId base)
-    {
-        auto const position = static_cast<std::size_t>(std::to_underlying(base));
-        Require(position < _heaps.size() && _heaps[position].has_value()); // the verifier's heap-address rule
-        return *_heaps[position];
-    }
-
     StubRowId FunctionSelection::chosenStubRow(StubRowId row, uint32_t index) const
     {
         auto const found = std::ranges::find(StubChoiceTable, row, &StubChoiceRow::row);

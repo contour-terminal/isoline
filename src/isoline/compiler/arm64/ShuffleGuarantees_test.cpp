@@ -67,7 +67,7 @@ std::vector<ShuffleLanes> shuffleSamples()
                     for (auto const byte: std::views::iota(0U, 16U))
                         lanes[byte] = static_cast<uint8_t>((16U * operand) + byte);
                     for (auto const byte: std::views::iota(std::size_t { 0 }, size))
-                        lanes[(written * size) + byte] = static_cast<uint8_t>((source * size) + byte);
+                        lanes.at((written * size) + byte) = static_cast<uint8_t>((source * size) + byte);
                     addWithChange(lanes);
                 }
     }
