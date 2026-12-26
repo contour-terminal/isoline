@@ -462,7 +462,12 @@ SessionLogic::Outcome SessionLogic::cancel(Request const& request)
 void SessionLogic::serveWaiting()
 {
     for (auto const& request: std::exchange(_waiting, {}))
-        serve(findCommand(request.command)->command, request);
+    {
+        // Only requests of known commands are kept aside.
+        auto const* const known = findCommand(request.command);
+        Require(known != nullptr);
+        serve(known->command, request);
+    }
 }
 
 void SessionLogic::decideStop(debug::StopReason reason)

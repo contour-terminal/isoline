@@ -59,13 +59,11 @@ namespace
                 asked.name = std::string { name.value_or("") };
                 return name.has_value() ? "" : "name";
             }
-            case BreakpointKind::Instruction: {
-                auto const reference = each["instructionReference"].asString();
-                asked.address = codeAddressOf(reference.value_or(""), each["offset"].asInteger().value_or(0));
-                return reference.has_value() ? "" : "instructionReference";
-            }
+            case BreakpointKind::Instruction: break;
         }
-        return {};
+        auto const reference = each["instructionReference"].asString();
+        asked.address = codeAddressOf(reference.value_or(""), each["offset"].asInteger().value_or(0));
+        return reference.has_value() ? "" : "instructionReference";
     }
 
     std::expected<AskedBreakpoint, RequestError> readBreakpoint(BreakpointKind kind,

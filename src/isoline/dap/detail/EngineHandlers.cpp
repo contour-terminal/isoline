@@ -45,7 +45,7 @@ namespace
     {
         switch (reason)
         {
-            case debug::StopReason::Breakpoint: return StopKind::Breakpoint;
+            case debug::StopReason::Breakpoint: return StopKind::Breakpoint; // uncovered(breakpoint-kind)
             case debug::StopReason::Step: return StopKind::Step;
             case debug::StopReason::Pause: return StopKind::Pause;
             case debug::StopReason::Entry: return StopKind::Entry;
@@ -423,7 +423,7 @@ ShownStop EngineHandlers::shownPause()
 {
     // At a pause the driver ends any step, and gives nothing.
     static_cast<void>(look(debug::StopReason::Pause));
-    return shownStop(StopKind::Pause);
+    return shownStop(kindOf(debug::StopReason::Pause));
 }
 
 void EngineHandlers::continued()

@@ -4,6 +4,7 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <format>
 #include <functional>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <ranges>
 #include <system_error>
+#include <utility>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
@@ -25,22 +27,32 @@ namespace isoline::dap::detail
 namespace
 {
     /// What a person is told of a breakpoint that the debugger refused.
+    struct RefusalRow
+    {
+        debug::BreakpointErrorCode code;
+        std::string_view message;
+    };
+
+    constexpr auto Refusals = std::to_array<RefusalRow>({
+        { .code = debug::BreakpointErrorCode::NoSuchFunction, .message = "there is no such function" },
+        { .code = debug::BreakpointErrorCode::ImportedFunction,
+          .message = "the function is imported: its code is not in this module" },
+        { .code = debug::BreakpointErrorCode::NoSuchInstruction, .message = "there is no such instruction" },
+        { .code = debug::BreakpointErrorCode::NotAStop,
+          .message = "nothing there is ever run, nor behind it in the function" },
+        { .code = debug::BreakpointErrorCode::NoDebugCode,
+          .message = "the module was made without debug code, so nothing in it stops" },
+        { .code = debug::BreakpointErrorCode::NoSuchBreakpoint, .message = "there is no such breakpoint" },
+    });
+    static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, Refusals.size()),
+                                      [](std::size_t index) {
+                                          return std::to_underlying(Refusals[index].code) == index;
+                                      }),
+                  "each refusal is at the index of its code");
+
     constexpr std::string_view messageOf(debug::BreakpointErrorCode code)
     {
-        // Without a default, so that the compiler names a reason that is new.
-        switch (code)
-        {
-            case debug::BreakpointErrorCode::NoSuchFunction: return "there is no such function";
-            case debug::BreakpointErrorCode::ImportedFunction:
-                return "the function is imported: its code is not in this module";
-            case debug::BreakpointErrorCode::NoSuchInstruction: return "there is no such instruction";
-            case debug::BreakpointErrorCode::NotAStop:
-                return "nothing there is ever run, nor behind it in the function";
-            case debug::BreakpointErrorCode::NoDebugCode:
-                return "the module was made without debug code, so nothing in it stops";
-            case debug::BreakpointErrorCode::NoSuchBreakpoint: return "there is no such breakpoint";
-        }
-        return "it cannot be set";
+        return Refusals.at(std::to_underlying(code)).message;
     }
 
     /// The function index of `func[7]`.

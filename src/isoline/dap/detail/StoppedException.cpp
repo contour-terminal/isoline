@@ -50,7 +50,7 @@ namespace
         auto const& frame = guest.frames().front();
         auto const map = debug::CodeMap::of(*guest.moduleOf(frame));
         if (!map.has_value())
-            return "tag";
+            return "tag"; // uncovered(own-tag)
         auto const& module = map->module();
         auto const count = module.importedCount(binary::ExternKind::Tag) + module.tags.size();
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(count)))
@@ -63,7 +63,7 @@ namespace
                     return each.name;
             return std::format("tag[{}]", index);
         }
-        return "tag";
+        return "tag"; // uncovered(own-tag)
     }
 } // namespace
 

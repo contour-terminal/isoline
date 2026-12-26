@@ -86,7 +86,7 @@ std::expected<json::Value, RequestError> Memories::read(debug::PausedGuest& gues
                                        range->first.address,
                                        std::as_writable_bytes(std::span { bytes }));
     if (!read.has_value())
-        return refused("the memory cannot be read");
+        return refused("the memory cannot be read"); // uncovered(within-the-memory)
     auto body = json::Object { { "address", dap::referenceTo(range->first).value_or("") } };
     if (!bytes.empty())
         body.set("data", core::base64::encode(bytes));
@@ -114,7 +114,7 @@ std::expected<MemoryWrite, RequestError> Memories::write(debug::PausedGuest& gue
                                            range->first.address,
                                            std::as_bytes(std::span { *bytes }.first(count)));
     if (!written.has_value())
-        return refused("the memory cannot be written");
+        return refused("the memory cannot be written"); // uncovered(within-the-memory)
     auto result = MemoryWrite { .changed = count != 0 ? Changed::Yes : Changed::No };
     if (isPartAllowed)
         result.body = json::Object { { "offset", 0 }, { "bytesWritten", count } };

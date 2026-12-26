@@ -164,6 +164,13 @@ namespace
                          (try_table (catch_all_ref $caught) (throw $t)) (unreachable)))
                      (func (export "run")
                        (block $done (try_table (catch_all $done) (throw_ref (call $clean-up)))))))" },
+        // The second of its tags, with a null, a function and an exception that was caught.
+        { .name = "throws-values.wat", .kind = ProgramKind::Module, .text = R"((module
+                     (tag $plain) (tag $refused (export "refused") (param externref funcref exnref))
+                     (func $made (result exnref)
+                       (block $all (result exnref) (try_table (catch_all_ref $all) (throw $plain)) (unreachable)))
+                     (func $run (export "run")
+                       (throw $refused (ref.null extern) (ref.func $run) (call $made)))))" },
         { .name = "calls-back.wat",
           .kind = ProgramKind::Module,
           .text = R"((module (import "host" "call" (func $call (param i32)))

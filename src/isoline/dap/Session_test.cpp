@@ -356,6 +356,22 @@ TEST_CASE("dap.Session: a throw is a stop where it is asked for, and passing it 
     CHECK(!unasked.hasEvent("stopped"));
 }
 
+TEST_CASE("dap.Session: what is thrown is told by the tag's export and its values", "[dap]")
+{
+    auto editor = Editor {};
+    editor.launch("throws-values.wat");
+    CHECK(isSuccess(
+        editor.ask("setExceptionBreakpoints", json::Object { { "filters", json::Array { "throw" } } })));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+    CHECK(textAt(editor.event("stopped"), { "text" }) == "an exception is thrown: tag[0]");
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    auto const stop = editor.event("stopped");
+    CHECK(textAt(stop, { "text" }).starts_with("an exception is thrown: refused"));
+    auto const told = editor.ask("exceptionInfo", threadOne());
+    CHECK(textAt(told, { "body", "description" })
+          == "an exception is thrown: refused (null, a reference, an exception)");
+}
+
 TEST_CASE("dap.Session: the first instruction is a stop where it is asked for, in a start function too",
           "[dap]")
 {

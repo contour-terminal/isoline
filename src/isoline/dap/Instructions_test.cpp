@@ -17,6 +17,7 @@
 #include <isoline/dap/Address.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/detail/Disassembly.hpp>
+#include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/testing/BreakpointsRequest.hpp>
 #include <isoline/dap/testing/Editor.hpp>
 #include <isoline/debug/CodeMap.hpp>
@@ -303,6 +304,29 @@ TEST_CASE("dap.Session: a listing that cannot be is refused", "[dap]")
 
 // ---------------------------------------------------------------------------------------------------------------
 // Memory.
+
+TEST_CASE("dap.Memories: there is an end of them, and one that is not there is told", "[dap]")
+{
+    auto guest = isoline::symbols::testing::LiveGuest { "shapes-o0-v4" };
+    guest.breakAt(guest.symbols().placesOfFunction("sumOf").value());
+    auto said = Texts {};
+    guest.onStopped = [&](isoline::debug::PausedGuest& paused) {
+        auto const instance = paused.frames().front().instance;
+        auto memories = detail::Memories { 100 };
+        for (auto const index: std::views::iota(1U, 1 + DataAddress::MostMemories))
+            if (!memories.referenceTo(instance, index, 0).has_value())
+                said.emplace_back("too few");
+        said.emplace_back(memories.referenceTo(instance, 0, 0).value_or("no reference"));
+        auto const written =
+            memories.write(paused, json::Object { { "memoryReference", Memory }, { "data", "AAAA" } });
+        said.push_back(written.has_value() ? "written" : written.error().detail);
+        return isoline::debug::Resume {};
+    };
+    CHECK(guest.call("run").has_value());
+    REQUIRE(said.size() >= 2);
+    CHECK(said[0] == "no reference");
+    CHECK(said[1] == "the memory is gone");
+}
 
 TEST_CASE("dap.Session: bytes of a memory are read, and those that are not there are counted", "[dap]")
 {
