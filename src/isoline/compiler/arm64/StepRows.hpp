@@ -380,11 +380,11 @@ enum class SelectedValue : uint8_t
     TestedBit,
     CodeIndex,        ///< The code index of the function a direct call names (its immediate 0, #541's L4).
     ResultAreaOffset, ///< The offset from the stack pointer of the area a call's results in memory lie in.
+    Stub,             ///< The runtime stub a stub call calls (CallSpreads::stub, #541's L6).
 };
 
 /// How many SelectedValues there are.
-inline constexpr auto SelectedValueCount =
-    std::size_t { std::to_underlying(SelectedValue::ResultAreaOffset) + 1U };
+inline constexpr auto SelectedValueCount = std::size_t { std::to_underlying(SelectedValue::Stub) + 1U };
 
 static_assert(SelectedValueCount <= 16, "StepRow::selected holds one bit per SelectedValue");
 
@@ -1504,6 +1504,7 @@ inline constexpr auto ResultlessStepRows = std::to_array<StepRowId>({
     StepRowId::TailCall,
     StepRowId::TailCallImport,
     StepRowId::TailCallThroughRow,
+    StepRowId::PassPayload,
     StepRowId::Throw,
     StepRowId::ThrowReference,
     StepRowId::CaughtValue,

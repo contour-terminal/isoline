@@ -40,8 +40,8 @@ class StepProviders
     /// (Derivation::OperandRegister, #541's L0).
     [[nodiscard]] virtual machine::VirtualRegister operandRegisterOf(std::size_t position) = 0;
 
-    /// Calls runtime stub @p stub with @p words under the host convention, as the selector's callStubOf()
-    /// does (a StubCall step, #541's E16).
+    /// Calls runtime stub @p stub with @p words under the host convention (a StubCall step, #541's E16), by
+    /// the CallStub row (#541's L6).
     /// @return The stub's value.
     [[nodiscard]] virtual machine::VirtualRegister callStub(
         RuntimeStub stub, std::span<machine::VirtualRegister const> words) = 0;
@@ -117,6 +117,9 @@ struct CallSpreads
         calleeCost {}; ///< The cost of the callee's frame, where the call names its callee.
     /// The live step countdown it hands that entry; none where it leaves no release, or until a row loads it.
     std::optional<machine::VirtualRegister> countdown {};
+    /// The runtime stub a stub call calls (SelectedValue::Stub, #541's L6): call_stub's immediate 0, or the
+    /// stub a stub row or a StubCall step names.
+    RuntimeStub stub = RuntimeStub::PollSlow;
 };
 
 /// What the interpreter reads of the IR instruction whose row it emits.

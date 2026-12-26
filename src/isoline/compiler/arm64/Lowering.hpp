@@ -1251,36 +1251,4 @@ struct ExclusivePairFailure
 /// verifyExclusivePairs() of resolved @p code: every b's target read from its word's imm26.
 [[nodiscard]] std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code);
 
-/// The registers the Ref cell sequences name (refWordToCellOf()).
-enum class RefRegister : uint8_t
-{
-    Word, ///< The Ref's word.
-    Low,  ///< Word 0 of the cell: kind | heap kind << 8.
-    High, ///< Word 1 of the cell: the address.
-};
-
-/// A Ref's word in Word written into a RawValue cell whose words are at @p low and @p high: its kinds (bits
-/// 0–15, uxth) through Low into word 0, its address (bits 32–63) through High into word 1:
-template <typename Emit, typename Reg>
-void refWordToCellOf(Emit const& emit,
-                     Reg const& reg,
-                     machine::MachineOperand const& low,
-                     machine::MachineOperand const& high)
-{
-    using machine::OperandRole;
-    // uxth is ubfm #0, #15; lsr #32 is ubfm #32, #63.
-    emit(Mnemonic::UbfmX,
-         { reg(RefRegister::Low, OperandRole::Def),
-           reg(RefRegister::Word, OperandRole::Use),
-           machine::Immediate { .value = 0 },
-           machine::Immediate { .value = 15 } });
-    emit(Mnemonic::StrX, { reg(RefRegister::Low, OperandRole::Use), low });
-    emit(Mnemonic::UbfmX,
-         { reg(RefRegister::High, OperandRole::Def),
-           reg(RefRegister::Word, OperandRole::Use),
-           machine::Immediate { .value = intermediate::RefWordAddressShift },
-           machine::Immediate { .value = 63 } });
-    emit(Mnemonic::StrX, { reg(RefRegister::High, OperandRole::Use), high });
-}
-
 } // namespace isoline::compiler::arm64
