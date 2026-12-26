@@ -246,10 +246,17 @@ enum class Fact : uint8_t
     // A frame's enter_frame or leave_frame cost (#541's L3, x86-64's).
     FrameCostFitsByte, ///< The frame's cost (its immediate 0) fits a signed 8-bit immediate.
     FrameCostFitsWord, ///< It fits a signed 32-bit immediate.
+    // x86-64's calls (#541's L4).
+    /// The element of one iteration of a ForEach over a spread (IterationFacts) is a 32-bit value, an i32 or an
+    /// f32, which a load reads at its own width.
+    IsNarrow,
+    /// The module reloads its instance context after every call (machine::ContextReload::AfterEveryCall): a
+    /// dispatched call keeps no copy of the caller's across it.
+    ContextReloaded,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::FrameCostFitsWord;
+inline constexpr auto LastFact = Fact::ContextReloaded;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -392,7 +399,7 @@ inline constexpr auto IterationFacts =
             Fact::WordHighOdd,        Fact::WordLowSecond, Fact::WordHighSecond,
             Fact::InRegister,         Fact::OnStack,       Fact::IsFloat,
             Fact::IsVector,           Fact::IsReference,   Fact::LocationPastReach,
-            Fact::LocationPastAddress };
+            Fact::LocationPastAddress, Fact::IsNarrow };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
 ///         holds without what it implies, where the row tests that too (@p implications). A fact the row
@@ -721,6 +728,8 @@ static_assert(
 /// visits a call's arguments or results themselves, in order; spread into the operands of a call's
 /// pseudo-instruction they are one operand per register position of its CallLayout (the arguments' with the
 /// result area's pointer after them, where the layout has one), an immediate 0 where nothing is passed there.
+/// Where the convention passes that pointer in an argument register instead (x86-64's), it takes that
+/// register's position; a stub call's words spread so take the positions of its two pointers too.
 enum class SpreadRule : uint8_t
 {
     WasmArguments, ///< A call's arguments, as the internal convention passes them.

@@ -376,6 +376,101 @@ constexpr auto BulkMemoryModule = std::string_view { R"((module
     return texts;
 }
 
+/// A module of every call an expansion makes (#541's L4): direct, of a callee that pops stack arguments and
+/// one that keeps its context; dispatched through a table and a reference, whose host path moves each class
+/// of argument, in registers and on the stack, to cells and its results back; imports of every class; stubs;
+/// and tail calls through a row, which take the host path from their own frame.
+constexpr auto CallModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (type $none (func))
+  (type $many (func (param i32 i64 f32 f64 v128 funcref i32 i32 i32 i32 i32 i32 f64 f64 f64 f64 f64 f64 f64 v128)
+    (result i32 i64 f32 f64 v128 funcref)))
+  (type $floats (func (param f32 f64) (result f64)))
+  (type $vector (func (param v128) (result v128)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (import "h" "none" (func $hostNone (type $none)))
+  (import "h" "many" (func $hostMany (type $many)))
+  (import "h" "floats" (func $hostFloats (type $floats)))
+  (import "h" "vector" (func $hostVector (type $vector)))
+  (table $t 4 funcref)
+  (memory 1)
+  (elem (table $t) (i32.const 0) func $leaf $hostOne $many)
+  (func $leaf (type $one) (local.get 0))
+  (func $many (type $many)
+    (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5))
+  (func (param i32) (result i32) (call $leaf (local.get 0)))
+  (func (type $many)
+    (call $many (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5) (local.get 6)
+      (local.get 7) (local.get 8) (local.get 9) (local.get 10) (local.get 11) (local.get 12) (local.get 13)
+      (local.get 14) (local.get 15) (local.get 16) (local.get 17) (local.get 18) (local.get 19)))
+  (func (type $many)
+    (call $hostMany (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+      (local.get 6) (local.get 7) (local.get 8) (local.get 9) (local.get 10) (local.get 11) (local.get 12)
+      (local.get 13) (local.get 14) (local.get 15) (local.get 16) (local.get 17) (local.get 18) (local.get 19)))
+  (func (param i32) (result i32) (call $hostNone) (call $hostOne (local.get 0)))
+  (func (param f32 f64) (result f64) (call $hostFloats (local.get 0) (local.get 1)))
+  (func (param v128) (result v128) (call $hostVector (local.get 0)))
+  (func (param i32) (result i32) (call_indirect $t (type $one) (local.get 0) (local.get 0)))
+  (func (param i32 (ref $one)) (result i32) (call_ref $one (local.get 0) (local.get 1)))
+  (func (param i32) (result i32) (memory.grow (local.get 0)))
+  (func (param i32 i32 i32) (memory.init 0 (local.get 0) (local.get 1) (local.get 2)))
+  (func (param i32) (result i32) (return_call $leaf (local.get 0)))
+  (func (param i32) (result i32) (return_call $hostOne (local.get 0)))
+  (func (param i32) (result i32) (return_call_indirect $t (type $one) (local.get 0) (local.get 0)))
+  (data "abc")
+))" };
+
+/// Calls inside a try_table (#541's L4): each records its exit and is an exception site, its host path taking
+/// Resume.
+constexpr auto CatchCallModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (tag $e (param i32))
+  (table $t 2 funcref)
+  (elem (table $t) (i32.const 0) func $leaf $hostOne)
+  (func $leaf (type $one) (if (local.get 0) (then (throw $e (local.get 0)))) (local.get 0))
+  (func (param i32) (result i32)
+    (block $h (result i32)
+      (try_table (result i32) (catch $e $h) (call $leaf (local.get 0)))))
+  (func (param i32) (result i32)
+    (block $h (result i32)
+      (try_table (result i32) (catch $e $h) (call $hostOne (local.get 0)))))
+  (func (param i32) (result i32)
+    (block $h (result i32)
+      (try_table (result i32) (catch $e $h) (call_indirect $t (type $one) (local.get 0) (local.get 0)))))
+  (func (param i32) (result i32) (return_call $hostOne (local.get 0)))
+))" };
+
+/// Calls of a module that reloads its instance context after every call (machine::ContextReload::
+/// AfterEveryCall, translation::contextReloadOf(): its tail call of an import may leave another instance's
+/// context): a direct call of a callee that may return with another reloads it, of one that keeps the
+/// caller's not, and a dispatched call reloads it too, through an imported table.
+constexpr auto ReloadCallModule = std::string_view { R"((module
+  (type $one (func (param i32) (result i32)))
+  (import "h" "one" (func $hostOne (type $one)))
+  (import "p" "table" (table 2 funcref))
+  (memory 1)
+  (func $leaf (type $one) (local.get 0))
+  (func (param i32) (result i32) (i32.add (call $leaf (local.get 0)) (i32.load (i32.const 8))))
+  (func (param i32) (result i32) (call $hostOne (local.get 0)))
+  (func (param i32) (result i32) (call_indirect (type $one) (local.get 0) (local.get 0)))
+  (func $tail (type $one) (return_call $hostOne (local.get 0)))
+  (func (param i32) (result i32) (call $tail (local.get 0)))
+))" };
+
+/// Each function of the call modules under each OS ABI and execution mode (#541's L4).
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> callTexts()
+{
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    for (auto const& [name, wat]: { std::pair { "calls", CallModule },
+                                    std::pair { "catch", CatchCallModule },
+                                    std::pair { "reload", ReloadCallModule } })
+        for (auto& [function, hex]:
+             isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::X64))
+            texts.emplace_back(std::format("{} {}", name, function), std::move(hex));
+    return texts;
+}
+
 } // namespace
 
 TEST_CASE("X86_64Expansion.atomicLoopBodyEmitsTheOldBytes")
@@ -417,6 +512,12 @@ TEST_CASE("X86_64Expansion.trapSubjectEmitsTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
+}
+
+TEST_CASE("X86_64Expansion.captureOldCallBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: callTexts())
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
 }
 
 TEST_CASE("X86_64Expansion.branchesAndTrapsEmitTheOldBytes")
