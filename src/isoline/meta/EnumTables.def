@@ -677,3 +677,4 @@ ISOLINE_SOURCE_LOCAL_TABLE("wit/Resolver.cpp", MapKeyKinds, "a set of TypeKind, 
 ISOLINE_SOURCE_LOCAL_TABLE("wit/generator/main.cpp", WriteFailureRows, "keyed by the tool's WriteFailure; what each failure to write the generated files is reported as, read by the tool's describe() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("wit/component/ComponentTypes.cpp", KindRows, "keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/ExpansionRows.hpp", index, "ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/ExpansionRows.hpp", index, "ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes")

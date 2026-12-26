@@ -48,6 +48,7 @@
 #include <isoline/compiler/machine/ExpansionInterpreter.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/Frames.hpp>
 #include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -1119,7 +1120,10 @@ struct OutOfLinePath
         TailHostCall, ///< A dispatched tail call's host-call path, which returns the host's results.
         TailShuffle,  ///< A tail call's move of the frame link and its arguments, in a link-only range.
         JumpTable,    ///< A switch's jump table.
-        EntryPoll,    ///< The FunctionEntry poll's slow path, before the frame.
+        /// An out-of-line section of the function's prologue (FrameRows.def, #541's L3): the section its
+        /// Defer's label `section` names, placed where `order` says (the pre-frame range, the entry poll's
+        /// slow path).
+        FrameSection,
     };
 
     Kind kind = Kind::Section;                                   ///< Which.
@@ -1130,7 +1134,7 @@ struct OutOfLinePath
     /// HostCall, where the function records exception sites: the dispatched call's in-line return address,
     /// its site, which the host path's CallHost records as its exit (P5b Decision D15).
     std::optional<machine::CodeLabel> site {};
-    /// EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
+    /// CopyMemory and FillMemory: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
     /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
     /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
@@ -1267,6 +1271,31 @@ class FunctionEmitter
     /// expansion asks, so that its fast path and its two sections share it.
     [[nodiscard]] PollKeeping const& pollKeeping();
 
+    /// The function's frame as its rows read it (FrameRows.def, #541's L3): the facts that select their
+    /// steps, the quantities they read, the registers the prologue pushes, and what the entry poll's slow
+    /// path keeps around PollSlow.
+    struct FrameValues
+    {
+        machine::ExpansionFacts facts {};                       ///< The function's and its frame's.
+        std::pmr::vector<machine::PhysicalRegister> pushed;     ///< Pushed below rbp, in push order.
+        std::span<machine::PhysicalRegister const> floats {};   ///< The Float registers the entry poll keeps.
+        std::span<machine::PhysicalRegister const> generals {}; ///< The General ones; both none without it.
+        uint64_t body = 0;                                      ///< The frame's bytes below the saved rbp.
+        uint64_t allocated = 0; ///< What the prologue allocates past its pushes.
+        uint64_t pages = 0;     ///< The pages its probe touches first.
+        uint64_t cost = 0;      ///< The stack values its entry charges or checks.
+        uint64_t keptBytes = 0; ///< The entry poll's slots and the host's outgoing area, stack-aligned.
+        uint64_t outgoing = 0;  ///< The host's outgoing area for one stub word, stack-aligned.
+    };
+
+    /// The function's frame values, the same for its prologue, its sections and every return: made the first
+    /// time one asks.
+    [[nodiscard]] FrameValues const& frameValues();
+
+    /// The frame rows of the function's OS ABI (FrameRows.hpp's FrameRowTable): its host convention's,
+    /// Apple's SystemV's, whose rows are the same.
+    [[nodiscard]] machine::FrameRow const& frameRow() const noexcept;
+
   private:
     /// One shared trap site: its phase, its trap, the countdown it stores and its label.
     struct TrapSite
@@ -1298,6 +1327,9 @@ class FunctionEmitter
     /// row, where its order placed it.
     void emitSection(OutOfLinePath const& path);
 
+    /// Emits the out-of-line section @p path (OutOfLinePath::Kind::FrameSection) of the prologue.
+    void emitFrameSection(OutOfLinePath const& path);
+
     /// The resume sequence, at unwoundExit() (P5b Decision D15).
     void resumeSequence();
 
@@ -1313,6 +1345,7 @@ class FunctionEmitter
     std::optional<machine::CodeLabel> _unwoundExit {};             ///< unwoundExit(), once named.
     std::pmr::vector<BlockEntry> _landingPads;                     ///< Per block, how it is entered.
     std::optional<PollKeeping> _pollKeeping {};                    ///< pollKeeping(), once asked.
+    std::optional<FrameValues> _frameValues {};                    ///< frameValues(), once asked.
 };
 
 /// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it
@@ -1343,19 +1376,20 @@ void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter
 /// @param framePointerAbove The bytes from the pushes' bottom up to the frame pointer.
 void releaseStack(Assembler& assembler, uint64_t allocated, int64_t framePointerAbove);
 
-/// The prologue, one shape for every host ABI (P7 Task 4: one Windows' unwind codes can describe): push rbp
-/// and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the reference's order (the
-/// FunctionEntry poll, the call depth, the stack values); the native stack check
-/// `rsp − frameBytes` against ExecutionState::nativeStackFloor (the limit with StubReserveBytes folded in),
-/// trapping CallStackExhausted from the pre-frame range (FramePhase::PreFrame), before anything else is
-/// pushed; then the callee-saved registers pushed below the frame pointer (the slots the top of the frame
-/// body); then the rest of the frame (allocateStack()). Every instruction that builds the frame is recorded
-/// (CodeBuffer::recordUnwind()).
+/// The prologue, its OS ABI's frame row's (FrameRows.def, #541's L3; one shape for every host ABI, P7 Task 4:
+/// one Windows' unwind codes can describe): push rbp and mov rbp, rsp; the entry's steps the Entry
+/// pseudo-instruction asks for, in the reference's order (the FunctionEntry poll, the call depth, the stack
+/// values); the native stack check `rsp − frameBytes` against ExecutionState::nativeStackFloor (the limit
+/// with StubReserveBytes folded in), trapping CallStackExhausted from the pre-frame range
+/// (FramePhase::PreFrame), before anything else is pushed; then the callee-saved registers pushed below the
+/// frame pointer (the slots the top of the frame body); then the rest of the frame (allocateStack()'s shape).
+/// Every instruction that builds the frame is recorded (an unwind step); the pre-frame range and the entry
+/// poll's slow path are the prologue's last sections.
 void enterFrame(FunctionEmitter& emitter);
 
 /// The stack a function's entry takes before its frame is allocated, at most: what its caller pushed (the
-/// return address), the saved frame pointer, and the entry poll's slow path (entrySlowPath()) with the
-/// arguments it keeps across the host call. With StubStackBudgetBytes for the stub itself it must fit
+/// return address), the saved frame pointer, and the entry poll's slow path (FrameRows.def's EntrySlow) with
+/// the arguments it keeps across the host call. With StubStackBudgetBytes for the stub itself it must fit
 /// StubReserveBytes, which every caller's native check keeps free below its own frame.
 [[nodiscard]] uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory);
 
@@ -1368,6 +1402,11 @@ void enterFrame(FunctionEmitter& emitter);
 [[nodiscard]] std::pmr::vector<machine::PhysicalRegister> pollKeptRegisters(
     CallConventions const& conventions, std::pmr::memory_resource& memory);
 
+/// At most what lies below a frame before any of it is touched: a poll's slow path (pollPathBytes()) and a
+/// call's return address under it, under every host convention and allocatable Float file (X86_64Frames holds
+/// it); a prologue whose allocation's rest lies farther from a page than this need not compute it.
+inline constexpr auto MostBelowFrame = uint64_t { 2048 };
+
 /// The stack a poll's slow path takes below its function's frame: the outgoing area of its stub call and the
 /// slots of pollKeptRegisters(). With StubStackBudgetBytes for the stub it must fit StubReserveBytes.
 /// @param conventions The function's conventions.
@@ -1379,11 +1418,6 @@ void enterFrame(FunctionEmitter& emitter);
 /// machine::StubStackBudgetTable, which StackBounds.stubReserveCoversEveryStub measures every stub against by
 /// stack painting.
 inline constexpr auto StubStackBudgetBytes = machine::stubStackBudgetBytes(machine::Architecture::X64);
-
-/// The FunctionEntry poll's slow path, before the frame, in the pre-frame range: every argument register of
-/// the internal convention kept on the reserve, callStubNow(PollSlow), a failed status to the trap exit
-/// through the pre-frame pending exit, the arguments restored, back to the prologue.
-void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// The epilogue, the canonical one an unwinder recognizes and the only way out of a body: add rsp, k back to
 /// the n pushes over the k bytes the prologue allocated below them (nothing where it allocated none; lea rsp,

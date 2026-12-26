@@ -1604,8 +1604,17 @@ target or instruction form is a matter of rows.
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a
   fact, the borrow undone and the slow path two sections with the body's paths, the slow path keeping the registers
   the host call clobbers by `ForEach` over the kept Float and General registers, each at its slot, `ElementAddress`,
-  around a `StubCall` of PollSlow); each target's traps branch to its shared trap site, a body of its own
-  (`TrapSiteBody`).
+  around a `StubCall` of PollSlow), and its frames (#541's L3, `x86_64/FrameRows.def`): one `FrameRow` per OS ABI,
+  the prologue (the frame's record, the FunctionEntry site's `endbr64` spliced in from its `HardeningRow`, push and
+  set of the frame pointer each with its unwind step, the entry poll, the charge or check of the call depth and the
+  stack values, the native stack check, each step a fact of the function's `Entry` and frame), what it runs past
+  the checks (`bodyEntry`: the saves by `ForEach` over `SavedRegisters` and the allocation with its probe), and the
+  epilogue, `Return`'s row (the pops by `ForEach` over `RestoredRegisters`); the pre-frame range and the entry
+  poll's slow path are the prologue's `Last` sections, which go back past the poll to a `BindResume` step, and a
+  branch to a section's entry may stand under facts of its own (the Defer binds it under none). CET's other sites
+  are hardening rows too: a landing pad's `endbr64` and the resume sequence's shadow-stack pop. `Entry`'s row is
+  empty; `LoadIncoming*`, `RestoreInstanceContext` and `LoadVectorConstant` (its idioms as facts) are rows. Each
+  target's traps branch to its shared trap site, a body of its own (`TrapSiteBody`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

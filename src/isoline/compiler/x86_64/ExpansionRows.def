@@ -195,4 +195,46 @@ ISOLINE_X86_64_EXPANSION_ROW(PollStored,
     unless(Charges, instruction(form(Mnemonic::Test64RR), { PollScratchRegister, PollScratchRegister })),
     branchTo(form(Mnemonic::Jcc), { ExhaustedCondition, label() }, Exhausted))
 
+// A function's entry (#541's L3): nothing in the body. Its operands (the poll, the frame, the cost) are what the
+// prologue reads (FrameRows.def), before the frame, where its steps run.
+ISOLINE_X86_64_EXPANSION_ROW(Entry)
+
+// A return (its result registers, then the bytes its ret pops): the canonical epilogue an unwinder recognizes, every
+// OS ABI's (FrameRows.def's rows name it). rsp back to the pushes, from rsp itself (the body's rsp is fixed, and an
+// rsp written from rbp just before the pops and the ret that read through it cost a call-bound guest up to 15 % on
+// Zen 5, #248), or, for an allocation no imm32 holds, from the frame pointer (lea rsp, [rbp − pushed]); the pops in
+// reverse of the pushes, rbp last; then ret, which pops the function's own stack arguments too under the internal
+// convention (callee-pop, P5b Decision D7).
+ISOLINE_X86_64_EXPANSION_ROW(Return,
+    when(AllocatesWide, instruction(form(Mnemonic::Lea64RM), { StackRegister, BelowPushes })),
+    when(AllocatesSome, unless(AllocatesWide, instruction(form(Mnemonic::Add64RI), { StackRegister, AllocatedBytes }))),
+    forEach(machine::ExpansionIteration::RestoredRegisters),
+        instruction(form(Mnemonic::Pop64R), { element() }, ExpansionAccess::Memory),
+    endForEach(),
+    instruction(form(Mnemonic::Pop64R), { FrameRegister }, ExpansionAccess::Memory),
+    unless(CalleeCleans, instruction(form(Mnemonic::Ret), {})),
+    when(CalleeCleans, instruction(form(Mnemonic::RetI16), { PoppedBytes })))
+
+// A stack parameter (its register, then its offset among the incoming arguments): its slot class's load from above
+// the frame, [rsp + the frame's bytes + the offset].
+ISOLINE_X86_64_EXPANSION_ROW(LoadIncomingGeneral,
+    instruction(table(IncomingForm::Load), { Operand0, IncomingSlot }, ExpansionAccess::Memory))
+ISOLINE_X86_64_EXPANSION_ROW(LoadIncomingFloat,
+    instruction(table(IncomingForm::Load), { Operand0, IncomingSlot }, ExpansionAccess::Memory))
+ISOLINE_X86_64_EXPANSION_ROW(LoadIncomingVector,
+    instruction(table(IncomingForm::Load), { Operand0, IncomingSlot }, ExpansionAccess::Memory))
+
+// r14 from its operand, after a dispatched call that may have set another instance's.
+ISOLINE_X86_64_EXPANSION_ROW(RestoreInstanceContext,
+    instruction(form(Mnemonic::Mov64RR), { ContextRegister, Operand0 }))
+
+// A vector constant (its register, its low and high quadwords): zero is pxor and all ones pcmpeqd of the register
+// with itself, which no instruction before need have written (their VEX forms of three operands); any other constant
+// RIP-relative to its entry in the module's pool (P5b Decision D11), ±2 GiB from anywhere in the module: no island.
+// movdqu reads any address; the pool keeps each entry 16-aligned.
+ISOLINE_X86_64_EXPANSION_ROW(LoadVectorConstant,
+    when(Idiom, unless(Vex, instruction(table(VectorConstantForm::Idiom), { Operand0, Operand0 }))),
+    when(IdiomInVex, instruction(table(VectorConstantForm::Idiom), { Operand0, Operand0, Operand0 })),
+    unless(Idiom, instruction(form(Mnemonic::MovdquRM), { Operand0, PoolEntry }, ExpansionAccess::Memory)))
+
 // clang-format on

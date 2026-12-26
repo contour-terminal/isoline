@@ -24,10 +24,12 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
+#include <isoline/compiler/machine/Frames.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/OldModuleBytes.hpp>
 #include <isoline/compiler/x86_64/ExpansionRows.hpp>
+#include <isoline/compiler/x86_64/FrameRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
@@ -313,6 +315,43 @@ constexpr auto CatchModule = std::string_view { R"((module
     return texts;
 }
 
+/// What of a recorded text is compared: all of it, or its bytes alone (an epilogue's, which makes no record:
+/// the harness's frame records were the old finish()'s, which opened the pre-frame range of every function).
+enum class Compared : uint8_t
+{
+    All,
+    Bytes,
+};
+
+/// @return The part of @p text that @p compared compares.
+[[nodiscard]] std::string_view comparedOf(std::string_view text, Compared compared)
+{
+    return compared == Compared::All ? text : text.substr(0, text.find(' '));
+}
+
+/// Checks @p texts against the recorded @p old ones whose name starts with @p prefix, in order.
+void checkAgainst(std::span<OldBytes const> old,
+                  std::string_view prefix,
+                  std::vector<std::pair<std::string, std::string>> const& texts,
+                  Compared compared = Compared::All)
+{
+    auto const recorded =
+        old | std::views::filter([prefix](OldBytes const& row) { return row.name.starts_with(prefix); })
+        | std::ranges::to<std::vector>();
+    REQUIRE(texts.size() == recorded.size());
+    for (auto const& [row, text]: std::views::zip(recorded, texts))
+    {
+        INFO(row.name);
+        CHECK(text.first == row.name);
+        CHECK(comparedOf(text.second, compared) == comparedOf(row.hex, compared));
+    }
+}
+
+/// The frame records of the old output.
+constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldFrameBytes.inc"
+});
+
 } // namespace
 
 TEST_CASE("X86_64Frames.captureOldFrameBytes", "[.capture]")
@@ -320,4 +359,129 @@ TEST_CASE("X86_64Frames.captureOldFrameBytes", "[.capture]")
     for (auto const& texts: { prologueTexts(), epilogueTexts(), moduleTexts() })
         for (auto const& [name, hex]: texts)
             std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Frames.prologueRowsEmitTheOldBytes")
+{
+    // Every OS ABI's frame is a row of FrameRows.def, well formed, the prologue Prologue and BodyEntry after
+    // the frame's record and the FunctionEntry site's hardening; it emits what enterFrame(), entrySlowPath()
+    // and finish()'s pre-frame records emitted, with the same frame records: per host convention, layout and
+    // Entry pseudo-instruction, and within whole functions under every OS ABI and execution mode.
+    STATIC_CHECK(machine::isWellFormedFrameTable(x64::FrameRowTable));
+    STATIC_CHECK(machine::isWellFormedHardeningTable<x64::HardeningSite>(x64::HardeningTable));
+    for (auto const abi: { machine::OperatingSystemAbi::SystemV,
+                           machine::OperatingSystemAbi::Windows,
+                           machine::OperatingSystemAbi::Apple })
+    {
+        auto const& row = x64::frameRowOf(abi);
+        CHECK(row.abi == abi);
+        CHECK(row.prologue.size() <= machine::MaxExpansionSteps);
+        CHECK(machine::isWellFormedExpansion(row.prologue) == machine::ExpansionWellFormedness::Ok);
+        CHECK(machine::isWellFormedExpansion(row.bodyEntry) == machine::ExpansionWellFormedness::Ok);
+    }
+    checkAgainst(Old, "prologue ", prologueTexts());
+    checkAgainst(Old, "frames ", [] {
+        auto texts = moduleTexts();
+        std::erase_if(texts, [](auto const& text) { return !text.first.starts_with("frames "); });
+        return texts;
+    }());
+}
+
+TEST_CASE("X86_64Frames.epilogueRowsEmitTheOldBytes")
+{
+    // The epilogue is Pseudo::Return's row, every OS ABI's: it emits what leaveFrame() emitted, per layout
+    // and the bytes its ret pops, and within whole functions under every OS ABI and execution mode, a landing
+    // pad's endbr64 and the resume sequence's shadow-stack pop (the hardening rows) among them.
+    for (auto const abi: { machine::OperatingSystemAbi::SystemV,
+                           machine::OperatingSystemAbi::Windows,
+                           machine::OperatingSystemAbi::Apple })
+        CHECK(x64::frameRowOf(abi).epilogue.data() == x64::expansionRowOf(x64::Pseudo::Return).used().data());
+    checkAgainst(Old, "epilogue ", epilogueTexts(), Compared::Bytes);
+    checkAgainst(Old, "catch ", [] {
+        auto texts = moduleTexts();
+        std::erase_if(texts, [](auto const& text) { return !text.first.starts_with("catch "); });
+        return texts;
+    }());
+}
+
+TEST_CASE("X86_64Frames.hardeningRowsStandWhereTheirFactsHold")
+{
+    // Each hardening row is Intel CET's, in line and under IntelCet, which every x86-64 function holds (its
+    // code is CET's: endbr64 a NOP, the pop a test, where CET is off); the byte records above hold it on.
+    // Off, the prologue's spliced endbr64 is the one step its walk leaves out, and no landing pad or resume
+    // sequence emits the rows (expandHardening() gates them by the row's facts).
+    for (auto const& row: x64::HardeningTable)
+    {
+        INFO(std::to_underlying(row.site));
+        CHECK(row.when == machine::ExpansionFacts { machine::ExpansionFact::IntelCet });
+        CHECK(machine::isInLine(row.steps));
+    }
+    auto const& prologue = x64::frameRowOf(machine::OperatingSystemAbi::SystemV).prologue;
+    REQUIRE(prologue.size() >= 2);
+    CHECK(prologue[0].kind == machine::ExpansionStepKind::Record);
+    CHECK(prologue[1].form == std::to_underlying(x64::Mnemonic::Endbr64));
+    auto const formsUnder = [&](machine::ExpansionFacts facts) {
+        auto forms = std::vector<uint16_t> {};
+        machine::runExpansion(
+            prologue,
+            facts,
+            [](machine::ExpansionIteration) { return std::size_t { 0 }; },
+            [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> const&) {
+                if (step.kind == machine::ExpansionStepKind::Instruction)
+                    forms.push_back(step.form);
+            });
+        return forms;
+    };
+    auto const on = formsUnder(machine::ExpansionFacts { machine::ExpansionFact::IntelCet });
+    auto const off = formsUnder(machine::ExpansionFacts {});
+    REQUIRE(on.size() == off.size() + 1);
+    CHECK(on.front() == std::to_underlying(x64::Mnemonic::Endbr64));
+    CHECK(std::ranges::equal(std::span { on }.subspan(1), off));
+}
+
+TEST_CASE("X86_64Frames.whatLiesBelowAFrameIsBounded")
+{
+    // A prologue computes what lies below its frame (a poll's slow path, a call's return address) only where
+    // its allocation's rest lies within MostBelowFrame of a page: that holds it under every host convention
+    // and allocatable Float file.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    for (auto const* host: { &x64::SystemVConvention, &x64::Windows64Convention })
+        for (auto const floats:
+             { std::span<machine::PhysicalRegister const> { x64::AllocatableFloat },
+               std::span<machine::PhysicalRegister const> { x64::AllocatableFloatWithUpper } })
+        {
+            auto const conventions = x64::CallConventions { .internal = x64::WasmInternalConvention,
+                                                            .host = *host,
+                                                            .floats = floats };
+            CHECK(x64::pollPathBytes(conventions, memory) + 8 <= x64::MostBelowFrame);
+        }
+}
+
+TEST_CASE("X86_64Frames.frameCost", "[.perf]")
+{
+    // What a function's frame costs to emit: the prologue (the entry poll and charge), one return's epilogue
+    // and the prologue's sections, for many functions in a row; run under a profiler or an instruction count.
+    auto const entry = std::array { x64::immediate(1),
+                                    x64::immediate(std::to_underlying(x64::EntryFrame::Charge)),
+                                    x64::immediate(5) };
+    for ([[maybe_unused]] auto const batch: std::views::iota(0, 40))
+    {
+        auto harness =
+            FrameHarness { FrameLayout { .totalBytes = 64,
+                                         .calleeSaved =
+                                             machine::RegisterSet::of({ x64::physical(Gpr::Rbx) }) },
+                           conventionsOf(x64::SystemVConvention) };
+        std::ignore = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Entry), entry);
+        for ([[maybe_unused]] auto const function: std::views::iota(0, 1000))
+        {
+            auto emitter = x64::FunctionEmitter { harness.assembler,   harness.function, harness.frame,
+                                                  harness.conventions, harness.labels,   harness.memory };
+            x64::enterFrame(emitter);
+            x64::leaveFrame(emitter, 0);
+            auto const cancellation = isoline::compiler::CompileCancellation {};
+            auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+            auto poll = isoline::compiler::CancellationPoll { interruption };
+            REQUIRE(emitter.finish(poll).has_value());
+        }
+    }
 }

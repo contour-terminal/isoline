@@ -19,9 +19,11 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -81,6 +83,56 @@ enum class PollOperand : uint8_t
                  ///< loaded.
 };
 
+/// A form of a frame's table (#541's L3, FrameRows.def), chosen by the function's frame.
+enum class FrameForm : uint8_t
+{
+    BodyAdd,     ///< The native check's add of the frame's body to the floor: its imm8 form or its imm32 one.
+    DepthCharge, ///< The entry's charge of the call depth's one, at its counter's width (counterStepOf()).
+    /// The entry's charge of its stack values: an immediate's form, or a register's past INT32_MAX.
+    CostCharge,
+};
+
+/// An immediate of a frame's table, computed of the function's frame.
+enum class FrameImmediate : uint8_t
+{
+    EntrySite,           ///< runtime::PollSite::FunctionEntry: the entry poll's PollSlow word.
+    AllocationOperation, ///< The UnwindOperation of the prologue's allocation (x86AllocationOf()).
+    ProbePage,           ///< The bytes the probe walks down a page at a time by (ProbePageBytes).
+    MostPops,            ///< The most entries one incsspq pops (ShadowStackRow::mostPopsPerInstruction).
+};
+
+/// An operand of a frame's table: a memory operand of its fixed registers.
+enum class FrameOperand : uint8_t
+{
+    AtScratch,   ///< [rax]: the interrupt flag the entry poll loaded, the page the probe touches.
+    AtStack,     ///< [rsp]: the new stack pointer, touched below the frame.
+    BelowPushes, ///< [rbp − pushed]: the pushes' bottom, which an allocation past INT32_MAX goes back to.
+};
+
+/// A form of a stack parameter's load (Pseudo::LoadIncoming*): the slot class's load into its register.
+enum class IncomingForm : uint8_t
+{
+    Load, ///< slotLoadOf() of its pseudo's slot class and its register.
+};
+
+/// An operand of a stack parameter's load.
+enum class IncomingOperand : uint8_t
+{
+    Slot, ///< Its slot above the frame: [rsp + the frame's bytes + its offset].
+};
+
+/// A form of a vector constant's table (Pseudo::LoadVectorConstant).
+enum class VectorConstantForm : uint8_t
+{
+    Idiom, ///< pxor or pcmpeqd of its register with itself, or their VEX forms (vectorIdiomOf()).
+};
+
+/// An operand of a vector constant's table.
+enum class VectorConstantOperand : uint8_t
+{
+    Pool, ///< Its entry in the module's pool, RIP-relative (P5b Decision D11).
+};
+
 /// One pseudo-instruction's body.
 struct ExpansionRow
 {
@@ -99,6 +151,7 @@ namespace expansionRows
 {
     using machine::DeferredOrder;
     using machine::ExpansionAccess;
+    using machine::ExpansionRecord;
     using machine::ExpansionSlot;
     using machine::FunctionLabel;
     using machine::StateField;
@@ -183,12 +236,86 @@ namespace expansionRows
         return imm(std::to_underlying(condition));
     }
 
+    // A frame's (#541's L3, FrameRows.def): its registers, quantities and table entries, and its facts.
+    inline constexpr auto FrameRegister = role(machine::ExpansionRole::FramePointer); ///< rbp.
+    inline constexpr auto CountRegister = role(machine::ExpansionRole::Scratch, 1);   ///< r11.
+    inline constexpr auto BodyBytes = frameValue(machine::FrameQuantity::FrameBytes);
+    inline constexpr auto AllocatedBytes = frameValue(machine::FrameQuantity::AllocatedBytes);
+    inline constexpr auto FrameCost = frameValue(machine::FrameQuantity::FrameCost);
+    inline constexpr auto PoppedBytes = frameValue(machine::FrameQuantity::PoppedBytes);
+    inline constexpr auto EntrySiteWord = tableImmediate(std::to_underlying(FrameImmediate::EntrySite));
+    inline constexpr auto AllocationOperation =
+        tableImmediate(std::to_underlying(FrameImmediate::AllocationOperation));
+    inline constexpr auto ProbePage = tableImmediate(std::to_underlying(FrameImmediate::ProbePage));
+    inline constexpr auto MostPops = tableImmediate(std::to_underlying(FrameImmediate::MostPops));
+    inline constexpr auto AtScratch = tableOperand(std::to_underlying(FrameOperand::AtScratch));
+    inline constexpr auto AtStack = tableOperand(std::to_underlying(FrameOperand::AtStack));
+    inline constexpr auto BelowPushes = tableOperand(std::to_underlying(FrameOperand::BelowPushes));
+    /// The pre-frame trap site of CallStackExhausted, which every check of the entry branches to.
+    inline constexpr auto PreFrameTrap = functionLabel(FunctionLabel::TrapSite);
+    inline constexpr auto PopCount = role(machine::ExpansionRole::Scratch, 0); ///< rax: the entries to pop.
+    inline constexpr auto PopChunk = machine::expansion::physical(std::to_underlying(Gpr::Rcx)); ///< rcx: what one incsspq pops.
+
+    /// The frame's table form @p form.
+    constexpr uint16_t frameTable(FrameForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The UnwindOperation @p operation, as an unwind step's immediate.
+    constexpr machine::ExpansionOperand unwindOperation(UnwindOperation operation) noexcept
+    {
+        return imm(std::to_underlying(operation));
+    }
+
+    using enum machine::ExpansionFact;
+    inline constexpr auto IntelCetCode = machine::ExpansionFacts { IntelCet };
+    inline constexpr auto EntryPolls = machine::ExpansionFacts { Charged }; ///< The FunctionEntry poll.
+    inline constexpr auto FrameCharged = machine::ExpansionFacts { ChargesFrame };
+    inline constexpr auto FrameChecked = machine::ExpansionFacts { ChecksFrame };
+    inline constexpr auto CostIsWide = machine::ExpansionFacts { LargeFrameCost };
+    inline constexpr auto FrameChargedWide = machine::ExpansionFacts { ChargesFrame, LargeFrameCost };
+    inline constexpr auto NativeCheck = machine::ExpansionFacts { ChecksNativeStack };
+    inline constexpr auto NativeCheckOfNoBody = machine::ExpansionFacts { ChecksNativeStack, EmptyFrame };
+    inline constexpr auto NativeCheckOfWideBody = machine::ExpansionFacts { ChecksNativeStack, LargeFrame };
+    inline constexpr auto NoOrWideBody = machine::ExpansionFacts { EmptyFrame, LargeFrame };
+    inline constexpr auto ProbesPages = machine::ExpansionFacts { Probes };
+    inline constexpr auto AllocatesSome = machine::ExpansionFacts { Allocates };
+    inline constexpr auto AllocatesWide = machine::ExpansionFacts { LargeAllocation };
+    inline constexpr auto TouchesBelow = machine::ExpansionFacts { ProbesBelow };
+    inline constexpr auto CalleeCleans = machine::ExpansionFacts { CalleeCleanup }; ///< A ret that pops.
+    inline constexpr auto Idiom = machine::ExpansionFacts { VectorIdiom };
+    inline constexpr auto Vex = machine::ExpansionFacts { VexEncoded };
+    inline constexpr auto IdiomInVex = machine::ExpansionFacts { VectorIdiom, VexEncoded };
+
+    /// A stack parameter's load form @p form.
+    constexpr uint16_t table(IncomingForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// A vector constant's form @p form.
+    constexpr uint16_t table(VectorConstantForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    inline constexpr auto IncomingSlot = tableOperand(std::to_underlying(IncomingOperand::Slot));
+    inline constexpr auto PoolEntry = tableOperand(std::to_underlying(VectorConstantOperand::Pool));
+
     // A body's local labels.
     inline constexpr auto Again = uint8_t { 0 }; ///< The atomic loop's start: its copy of rax.
     inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
     inline constexpr auto Exhausted =
         uint8_t { 0 };                          ///< A poll's borrow undone, which falls into its slow path.
     inline constexpr auto Slow = uint8_t { 1 }; ///< A poll's slow path.
+    /// The prologue's pre-frame range, an exhausted countdown's borrow undone in it.
+    inline constexpr auto EntryExhausted = uint8_t { 0 };
+    inline constexpr auto EntrySlow = uint8_t { 1 }; ///< The entry poll's slow path.
+    inline constexpr auto Probe = uint8_t { 0 };     ///< The probe's loop.
+    inline constexpr auto PopDone = uint8_t { 0 };   ///< Past the shadow stack's pop.
+    inline constexpr auto PopLoop = uint8_t { 1 };   ///< The pop's loop.
+    inline constexpr auto PopLast = uint8_t { 2 };   ///< The pop's last chunk.
 
     /// The row of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept

@@ -166,6 +166,8 @@ target_sources(isoline_core
             x86_64/EncodingSamples.hpp
             x86_64/ExpansionRows.def
             x86_64/ExpansionRows.hpp
+            x86_64/FrameRows.def
+            x86_64/FrameRows.hpp
             x86_64/Instructions.hpp
             x86_64/InstructionText.hpp
             x86_64/Lowering.hpp

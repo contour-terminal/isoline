@@ -84,14 +84,7 @@ x86_64:CallDirect
 x86_64:CallDispatched
 x86_64:CallStub
 x86_64:CopyMemory
-x86_64:Entry
 x86_64:FillMemory
-x86_64:LoadIncomingFloat
-x86_64:LoadIncomingGeneral
-x86_64:LoadIncomingVector
-x86_64:LoadVectorConstant
-x86_64:RestoreInstanceContext
-x86_64:Return
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:TailCallDirect

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's frames as post-allocation steps (#541's L3, machine/Frames.hpp): the hardening each site carries, the
+// prologue's sequences, and one frame row per OS ABI. FrameRows.hpp generates HardeningTable, the prologue and
+// FrameRowTable from them; the epilogue is Pseudo::Return's row of ExpansionRows.def, which every row names.
+//
+//     ISOLINE_X86_64_HARDENING_ROW(Site, Facts, Steps...)
+//     ISOLINE_X86_64_FRAME_SEQUENCE(Name, Steps...)
+//     ISOLINE_X86_64_FRAME_ROW(Abi)
+//
+// Site     the HardeningSite enumerator the steps stand at.
+// Facts    the machine::ExpansionFacts that must all hold for them.
+// Name     PrologueRecord (what opens the prologue, before the function entry's hardening), Prologue (the rest
+//          of it, through the entry's checks) or BodyEntry (past them: the saves and the allocation).
+// Abi      the machine::OperatingSystemAbi enumerator, in its order.
+//
+// The file has no include guard; each includer defines the three macros.
+//
+// clang-format off
+
+// Intel CET's landing pad of an indirect call or jump (IBT), a NOP where it is off: every function's first
+// instruction (call_indirect and the adapters reach it through a register), and a landing pad's, which the resume
+// sequence enters by an indirect jmp (P5b Decision D15).
+ISOLINE_X86_64_HARDENING_ROW(FunctionEntry, IntelCetCode,
+    instruction(form(Mnemonic::Endbr64), {}))
+ISOLINE_X86_64_HARDENING_ROW(LandingPad, IntelCetCode,
+    instruction(form(Mnemonic::Endbr64), {}))
+
+// The resume sequence's shadow-stack pop (P7's CET row's pop sequence, machine/ShadowStack.hpp's IntelCetPop, P5b
+// Decision D15), its count of entries in rax: nothing where shadow stacks are off (rdsspq leaves rcx 0 there, and
+// incsspq would fault) or for no entry; otherwise the entries, popped by incsspq at most mostPopsPerInstruction at a
+// time (it takes its count's low byte). rcx is the chunk. The trampoline's save is the routines' (Routines.def).
+ISOLINE_X86_64_HARDENING_ROW(ResumePop, IntelCetCode,
+    instruction(form(Mnemonic::Xor32RR), { PopChunk, PopChunk }),
+    instruction(form(Mnemonic::Rdsspq), { PopChunk }),
+    instruction(form(Mnemonic::Test64RR), { PopChunk, PopChunk }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, PopDone),
+    instruction(form(Mnemonic::Test64RR), { PopCount, PopCount }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, PopDone),
+    instruction(form(Mnemonic::Mov32RI), { PopChunk, MostPops }),
+    bind(PopLoop),
+    instruction(form(Mnemonic::Cmp64RR), { PopCount, PopChunk }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::BelowOrEqual), label() }, PopLast),
+    instruction(form(Mnemonic::Incsspq), { PopChunk }),
+    instruction(form(Mnemonic::Sub64RR), { PopCount, PopChunk }),
+    branchTo(form(Mnemonic::Jmp), { label() }, PopLoop),
+    bind(PopLast),
+    instruction(form(Mnemonic::Incsspq), { PopCount }),
+    bind(PopDone))
+
+// The frame's description opens at the function's first byte (FrameDescription.hpp), before its landing pad.
+ISOLINE_X86_64_FRAME_SEQUENCE(PrologueRecord,
+    record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) }))
+
+// The prologue, one shape for every OS ABI (P7 Task 4: one Windows' unwind codes can describe), each instruction
+// that builds the frame recorded as it is emitted: push rbp and mov rbp, rsp, the frame pointer established at
+// once. Then the callee's entry in the reference's order (P5 Decision "Native stack limit"), each step as its Entry
+// pseudo-instruction asks: the FunctionEntry poll (Charged), the call depth and the stack values charged in place
+// (ChargesFrame), or only checked against 0 and the cost, storing nothing (ChecksFrame: a leaf's charge and release
+// would be four updates of two words every call waits on, #396), each trapping CallStackExhausted at the pre-frame
+// trap site; and only then the native stack check: rsp must stay at or above the floor (the limit with
+// StubReserveBytes folded in, an address of the thread's stack) plus the body: no body, rsp against the floor in
+// memory; a body an imm32 holds added to the floor, then one compare; a larger one, rsp − body, a borrow included,
+// against the floor. A frame only checked, and small, needs no check of its own (machine::UncheckedLeafFrameBytes).
+// Until the frame is allocated they run on the StubReserveBytes every caller's native check kept free below its own
+// frame (entryPathBytes()); rax and r11 carry no argument of the internal convention.
+//
+// Out of line, last (DeferredOrder::Last): the pre-frame range, below the frame pointer the prologue established,
+// its rsp its own, which unwinds as the frame it is entered with, which only its own description can say (the
+// function's would pop registers not yet pushed); left open, so that whatever follows before the next frame lies in
+// a range too. In it the entry poll's slow path: an exhausted countdown's borrow undone first (the interrupt's entry
+// is past it), then every argument register, which still holds an argument before the frame, kept on the reserve
+// around PollSlow (16-aligned: the prologue pushed rbp onto a call's 8 bytes), the Float ones whole and first, a
+// failed status to the pre-frame pending exit; then back past the poll.
+ISOLINE_X86_64_FRAME_SEQUENCE(Prologue,
+    instruction(form(Mnemonic::Push64R), { FrameRegister }, ExpansionAccess::Memory),
+    record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::PushNonvolatile), FrameRegister, imm(0) }),
+    instruction(form(Mnemonic::Mov64RR), { FrameRegister, StackRegister }),
+    record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) }),
+    defer(DeferredOrder::Last, EntryExhausted),
+        record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) }),
+        record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::PushNonvolatile), FrameRegister, imm(0) }),
+        record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) }),
+        when(EntryPolls, instruction(form(Mnemonic::Add64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory)),
+    endDefer(),
+    defer(DeferredOrder::Last, EntrySlow),
+        when(EntryPolls, instruction(form(Mnemonic::Sub64RI), { StackRegister, KeptBytes })),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            when(EntryPolls, instruction(form(Mnemonic::MovapsMR), { elementAddress(), element() }, ExpansionAccess::Memory)),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            when(EntryPolls, instruction(form(Mnemonic::Mov64MR), { elementAddress(), element() }, ExpansionAccess::Memory)),
+        endForEach(),
+        when(EntryPolls, stubCall(std::to_underlying(RuntimeStub::PollSlow), { StateRegister, ContextRegister, EntrySiteWord })),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            when(EntryPolls, instruction(form(Mnemonic::MovapsRM), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            when(EntryPolls, instruction(form(Mnemonic::Mov64RM), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        endForEach(),
+        when(EntryPolls, instruction(form(Mnemonic::Add64RI), { StackRegister, KeptBytes })),
+        when(EntryPolls, branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) })),
+    endDefer(),
+    when(EntryPolls, instruction(form(Mnemonic::Mov64RM), { PollScratchRegister, stateAddress(StateField::InterruptFlag) },
+                                 ExpansionAccess::Memory)),
+    when(EntryPolls, instruction(form(Mnemonic::Cmp8MI), { AtScratch, imm(0) }, ExpansionAccess::Memory)),
+    when(EntryPolls, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, EntrySlow)),
+    when(EntryPolls, instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory)),
+    when(EntryPolls, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), label() }, EntryExhausted)),
+    bindResume(),
+    when(FrameCharged, instruction(frameTable(FrameForm::DepthCharge), { stateAddress(StateField::CallDepthLeft), imm(1) },
+                                   ExpansionAccess::Memory)),
+    when(FrameCharged, branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), PreFrameTrap })),
+    when(FrameCharged, unless(CostIsWide, instruction(frameTable(FrameForm::CostCharge),
+                                                      { stateAddress(StateField::StackValuesLeft), FrameCost },
+                                                      ExpansionAccess::Memory))),
+    when(FrameChargedWide, instruction(form(Mnemonic::Mov64RI), { PollScratchRegister, FrameCost })),
+    when(FrameChargedWide, instruction(frameTable(FrameForm::CostCharge),
+                                       { stateAddress(StateField::StackValuesLeft), PollScratchRegister },
+                                       ExpansionAccess::Memory)),
+    when(FrameCharged, branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), PreFrameTrap })),
+    when(FrameChecked, instruction(form(Mnemonic::Mov32RM), { PollScratchRegister, stateAddress(StateField::CallDepthLeft) },
+                                   ExpansionAccess::Memory)),
+    when(FrameChecked, instruction(form(Mnemonic::Test32RR), { PollScratchRegister, PollScratchRegister })),
+    when(FrameChecked, branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), PreFrameTrap })),
+    when(FrameChecked, instruction(form(Mnemonic::Mov64RI), { PollScratchRegister, FrameCost })),
+    when(FrameChecked, instruction(form(Mnemonic::Cmp64RM), { PollScratchRegister, stateAddress(StateField::StackValuesLeft) },
+                                   ExpansionAccess::Memory)),
+    when(FrameChecked, branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), PreFrameTrap })),
+    when(NativeCheckOfNoBody, instruction(form(Mnemonic::Cmp64RM), { StackRegister, stateAddress(StateField::NativeStackFloor) },
+                                          ExpansionAccess::Memory)),
+    when(NativeCheck, unless(NoOrWideBody, instruction(form(Mnemonic::Mov64RM),
+                                                       { PollScratchRegister, stateAddress(StateField::NativeStackFloor) },
+                                                       ExpansionAccess::Memory))),
+    when(NativeCheck, unless(NoOrWideBody, instruction(frameTable(FrameForm::BodyAdd), { PollScratchRegister, BodyBytes }))),
+    when(NativeCheck, unless(NoOrWideBody, instruction(form(Mnemonic::Cmp64RR), { StackRegister, PollScratchRegister }))),
+    when(NativeCheckOfWideBody, instruction(form(Mnemonic::Mov64RR), { PollScratchRegister, StackRegister })),
+    when(NativeCheckOfWideBody, instruction(form(Mnemonic::Mov64RI), { CountRegister, BodyBytes })),
+    when(NativeCheckOfWideBody, instruction(form(Mnemonic::Sub64RR), { PollScratchRegister, CountRegister })),
+    when(NativeCheckOfWideBody, branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), PreFrameTrap })),
+    when(NativeCheckOfWideBody, instruction(form(Mnemonic::Cmp64RM), { PollScratchRegister, stateAddress(StateField::NativeStackFloor) },
+                                            ExpansionAccess::Memory)),
+    when(NativeCheck, branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), PreFrameTrap })))
+
+// Past the entry's checks: the callee-saved registers pushed below the frame pointer, each recorded (so the unwinder
+// pops them; Windows can describe no save below a frame pointer established before it), r14 first into the context
+// slot of a module that reloads its context (contextSlot(), [rbp − 8], P5b Decision D7); then the rest of the frame
+// allocated in one instruction that moves rsp (allocateStack()'s shape): past a page, every page touched first, top
+// down, through rax a page at a time, r11 the count (Windows' guard pages, on every OS row); rsp moves once, so an
+// unwinder stopped in the loop finds it where the pushes left it, and one record describes the whole allocation.
+// Below the frame a poll's slow path takes its area and a call pushes its return address before any of it is
+// touched: where the rest past the pages and that together pass a page, the new rsp is touched too.
+ISOLINE_X86_64_FRAME_SEQUENCE(BodyEntry,
+    forEach(machine::ExpansionIteration::SavedRegisters),
+        instruction(form(Mnemonic::Push64R), { element() }, ExpansionAccess::Memory),
+        record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::PushNonvolatile), element(), imm(0) }),
+    endForEach(),
+    when(ProbesPages, instruction(form(Mnemonic::Mov64RI), { CountRegister, frameValue(machine::FrameQuantity::ProbePages) })),
+    when(ProbesPages, instruction(form(Mnemonic::Mov64RR), { PollScratchRegister, StackRegister })),
+    when(ProbesPages, bind(Probe)),
+    when(ProbesPages, instruction(form(Mnemonic::Sub64RI), { PollScratchRegister, ProbePage })),
+    when(ProbesPages, instruction(form(Mnemonic::Test64MR), { AtScratch, PollScratchRegister }, ExpansionAccess::Memory)),
+    when(ProbesPages, instruction(form(Mnemonic::Dec64R), { CountRegister })),
+    when(ProbesPages, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, Probe)),
+    when(AllocatesWide, instruction(form(Mnemonic::Mov64RI), { CountRegister, AllocatedBytes })),
+    when(AllocatesWide, instruction(form(Mnemonic::Sub64RR), { StackRegister, CountRegister })),
+    when(AllocatesSome, unless(AllocatesWide, instruction(form(Mnemonic::Sub64RI), { StackRegister, AllocatedBytes }))),
+    when(TouchesBelow, instruction(form(Mnemonic::Test64MR), { AtStack, StackRegister }, ExpansionAccess::Memory)),
+    when(AllocatesSome, record(ExpansionRecord::UnwindStep, { AllocationOperation, imm(0), AllocatedBytes })))
+
+// Every OS ABI's frame: the prologue (PrologueRecord, the FunctionEntry hardening, Prologue), BodyEntry, and the
+// epilogue Pseudo::Return expands to; a tail call's leave is still C++ (tailCall(), #541's L5).
+ISOLINE_X86_64_FRAME_ROW(SystemV)
+ISOLINE_X86_64_FRAME_ROW(Windows)
+ISOLINE_X86_64_FRAME_ROW(Apple)
+
+// clang-format on
