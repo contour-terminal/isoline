@@ -3,6 +3,8 @@
 // operand for operand and register for register, under every combination of their facts. The expected texts
 // were printed from the tree before the conversion.
 
+#include <core/Environment.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -11,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <memory_resource>
 #include <optional>
@@ -20833,5 +20836,142 @@ TEST_CASE("Arm64Steps.callFamiliesEmitTheOldCode")
         CHECK(labelledTextOf(*selected->function) == record.second);
         CHECK(isoline::compiler::arm64::SelectionTable[std::to_underlying(call.row)].emitter.kind
               == isoline::compiler::arm64::EmitterKind::Steps);
+    }
+}
+
+namespace
+{
+/// Where a tail call case stands: what the live step countdown is there, which it hands its callee's tail
+/// entry.
+enum class TailPlace : uint8_t
+{
+    Entry,     ///< First in its function: the countdown the entry poll left.
+    AfterCall, ///< After a call: the countdown the state holds, or the value the call left.
+    InLoop,    ///< In a loop after its poll: the loop's countdown.
+};
+
+/// The module of a function that tail-calls a callee of @p count arguments of @p type and @p results by @p
+/// kind, at
+/// @p place.
+[[nodiscard]] std::string tailModuleOf(
+    CallKind kind, std::string_view type, std::size_t count, std::string_view results, TailPlace place)
+{
+    auto const isImport = kind == CallKind::Import;
+    auto const call = [&] {
+        switch (kind)
+        {
+            case CallKind::Direct:
+            case CallKind::Import: return std::string { " (return_call $callee)" };
+            case CallKind::Indirect:
+                return std::string { " (i32.const 0) (return_call_indirect $t (type $f))" };
+            case CallKind::Reference: return std::string { " (ref.func $callee) (return_call_ref $f)" };
+        }
+        return std::string {};
+    }();
+    auto tail = repeated(" (local.get 0)", count) + call;
+    auto const body = [&] {
+        switch (place)
+        {
+            case TailPlace::Entry: return tail;
+            case TailPlace::AfterCall: return " (call $leaf)" + tail;
+            case TailPlace::InLoop:
+                return " (loop $again (br_if $again (local.tee 1 (i32.sub (local.get 1) (i32.const 1)))))"
+                       + tail;
+        }
+        return std::string {};
+    }();
+    return std::format(
+        "(module (type $f (func (param{}) (result {}))){} (table $t 1 funcref) (elem (table $t) "
+        "(i32.const 0) func $callee) (func (param {} i32) (result {}){}){} (func $leaf))",
+        repeated(std::format(" {}", type), count),
+        results,
+        isImport ? R"( (import "h" "f" (func $callee (type $f))))" : "",
+        type,
+        results,
+        body,
+        isImport ? "" : " (func $callee (type $f) unreachable)");
+}
+
+/// Every tail call the record covers (#541's L5): 0, 1, 9 and 20 arguments of each class by each kind of
+/// call, results in registers and in the caller's area, and each source of the countdown it hands on.
+[[nodiscard]] std::vector<CallCase> tailCallCases()
+{
+    constexpr auto Rows = std::to_array<SelectionRowId>({ SelectionRowId::ReturnCall,
+                                                          SelectionRowId::ReturnCall,
+                                                          SelectionRowId::ReturnCallIndirect,
+                                                          SelectionRowId::ReturnCallReference });
+    auto cases = std::vector<CallCase> {};
+    for (auto const& kind: CallKindTable)
+    {
+        auto const add = [&](std::string_view type,
+                             std::size_t count,
+                             std::string_view results,
+                             TailPlace place) {
+            cases.push_back(CallCase {
+                .name = std::format(
+                    "tail {} {} x{} -> {} at {}", kind.name, type, count, results, std::to_underlying(place)),
+                .row = Rows[std::to_underlying(kind.kind)],
+                .wat = tailModuleOf(kind.kind, type, count, results, place) });
+        };
+        for (auto const type: { "i32", "i64", "f32", "f64", "v128", "funcref" })
+            for (auto const count:
+                 { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 9 }, std::size_t { 20 } })
+                add(type, count, "i64", TailPlace::Entry);
+        for (auto const results: { "", "i32 i32 i32", "f32 v128 f64 v128 i64 funcref i32 i64" })
+            add("i32", 10, results, TailPlace::Entry);
+        for (auto const place: { TailPlace::AfterCall, TailPlace::InLoop })
+            add("i32", 2, "i32", place);
+    }
+    return cases;
+}
+
+/// Writes, to the file ISOLINE_CAPTURE names, each of @p cases as the tree selects it, for its record; skips
+/// without the variable.
+void captureCalls(std::vector<CallCase> const& cases)
+{
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& call: cases)
+    {
+        INFO(call.name << ": " << call.wat);
+        auto const selected = selectedOf(call);
+        CHECK(selected->statistics.hitsOf(call.row) >= 1);
+        out << "    { \"" << call.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldTailCallFamilyEmissions", "[.capture]")
+{
+    // Run on the tree before the tail calls' rows are converted (#541's L5):
+    // testing/OldTailCallEmissions.inc.
+    captureCalls(tailCallCases());
+}
+
+namespace
+{
+/// The tail calls' old emissions.
+constexpr auto OldTailCallEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldTailCallEmissions.inc>
+});
+} // namespace
+
+TEST_CASE("Arm64Steps.tailCallFamiliesEmitTheOldCode")
+{
+    // A tail call is a sequence of step rows over its arguments (#541's L5): the callee's index or its
+    // dispatch row, the release it leaves pending with the callee's cost and the live countdown, its
+    // arguments, the caller's result area and its trailing words.
+    auto const cases = tailCallCases();
+    REQUIRE(cases.size() == OldTailCallEmissions.size());
+    for (auto const& [call, record]: std::views::zip(cases, OldTailCallEmissions))
+    {
+        INFO(call.name);
+        CHECK(record.first == call.name);
+        auto const selected = selectedOf(call);
+        CHECK(selected->statistics.hitsOf(call.row) >= 1);
+        CHECK(labelledTextOf(*selected->function) == record.second);
     }
 }
