@@ -116,8 +116,3 @@ arm64:EntryTrampoline
 arm64:HostAdapter
 arm64:TrapExit
 arm64:TypedEntry
-x86_64:EntryAdapter
-x86_64:EntryTrampoline
-x86_64:HostAdapter
-x86_64:TrapExit
-x86_64:TypedEntry

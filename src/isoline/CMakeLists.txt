@@ -1215,6 +1215,7 @@ if(ISOLINE_TESTING)
         "X86_64MachineVerifier"
         "X86_64Meanings"
         "X86_64Relaxed|300"
+        "X86_64Routines"
         "X86_64Selector"
         "X86_64Sequences"
         "X86_64Simd|900"

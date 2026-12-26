@@ -459,7 +459,6 @@ compiler/x86_64/Lowering.cpp | FunctionEmitter::emitSection | 2 | calls a functi
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | TrapTrait::functionLabel | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | PollTrait::stubCall | 1 | calls a function that may throw
-compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
@@ -516,9 +515,11 @@ compiler/x86_64/Target.cpp | emitConstantMove | 1 | a throwing interface
 compiler/x86_64/Target.cpp | encodeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | recordLandingPads | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
-compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 4 | calls a function that may throw
-compiler/x86_64/Trampoline.cpp | passArgumentsThroughArea | 1 | calls a function that may throw
+compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | X64Target::emitHostAdapter | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | HostStubCall::operator() | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | RoutineTrait::stubCall | 1 | calls a function that may throw
 debug/BreakpointTable.cpp | BreakpointTable::addInstance | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 debug/BreakpointTable.cpp | BreakpointTable::rowOfInstance | 1 | a throwing interface
 debug/Debugger.cpp | Debugger::prepare | 1 | calls a function that may throw

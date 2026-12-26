@@ -1004,7 +1004,8 @@ class Assembler
 };
 
 /// The sink x86-64's expansion interpreter emits through (machine::interpretExpansion()): its forms the
-/// trait's Mnemonics, a branch step's form Jmp, or Jcc with its condition as its first operand.
+/// trait's Mnemonics, a branch step's form Jmp, or Jcc with its condition as its first operand, or Lea64RM of
+/// a register and the label, which loads the label's address.
 template <typename Trait>
 class ExpansionSink
 {
@@ -1034,6 +1035,16 @@ class ExpansionSink
                 machine::ExpansionReach /*reach*/)
     {
         auto const mnemonic = _trait->formOf(form);
+        if (mnemonic == Mnemonic::Lea64RM)
+        {
+            // A label's address (#541's Task L8: where a fault resumes): its register, RIP-relative.
+            Require(operands.size() == 2);
+            auto const address =
+                std::array { operands[0],
+                             machine::MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+            _assembler->emit(mnemonic, address, std::array { target });
+            return;
+        }
         Require(mnemonic == Mnemonic::Jmp || (mnemonic == Mnemonic::Jcc && operands.size() == 2));
         auto const condition = mnemonic == Mnemonic::Jcc
                                    ? std::optional { static_cast<ConditionCode>(
@@ -1646,20 +1657,6 @@ void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction);
 inline constexpr auto HostAdapterRecord = Gpr::R11;
 
 using machine::HostAdapterStatus;
-
-/// Emits the typed leaf host adapter of @p parameters to @p results at @p entry
-/// (docs/design/typed-host-functions.md): called from a host-call path, the row in r10 and its record in
-/// HostAdapterRecord, it checks the host frame's stack values and polls at FunctionEntry, calls the record's
-/// thunk with the arguments as its words under the host convention of @p conventions, polls at HostReturn,
-/// and places a single result in its register (several, or a V128, the thunk left in the host scratch),
-/// returning its HostAdapterStatus in HostAdapterRecord.
-void emitHostAdapter(Assembler& assembler,
-                     machine::CodeBuffer& buffer,
-                     CallConventions const& conventions,
-                     std::span<intermediate::Type const> parameters,
-                     std::span<intermediate::Type const> results,
-                     machine::CodeLabel entry,
-                     std::pmr::memory_resource& memory);
 
 /// A dispatched call: the row's code null takes the host-call path (hostCallPath()) out of line; else r14
 /// from the row's context and a call of its code.

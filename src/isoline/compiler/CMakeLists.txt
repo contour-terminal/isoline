@@ -134,6 +134,7 @@ target_sources(isoline_core
             machine/Meaning.hpp
             machine/RegisterRoles.hpp
             machine/Registers.hpp
+            machine/Routines.hpp
             machine/ShadowStack.hpp
             machine/ShadowStackSamples.hpp
             machine/Steps.hpp
@@ -173,6 +174,8 @@ target_sources(isoline_core
             x86_64/PseudoContracts.def
             x86_64/Registers.hpp
             x86_64/RelaxedChoices.hpp
+            x86_64/Routines.def
+            x86_64/Routines.hpp
             x86_64/Selection.def
             x86_64/Selector.hpp
             x86_64/ShufflePatterns.def

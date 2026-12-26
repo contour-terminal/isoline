@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's generated routines as post-allocation steps (#541's E22, machine/Routines.hpp): one row per
+// RoutineKind (Target.hpp). Routines.hpp generates RoutineStepTable's rows from them; scripts/check-lowering-data.py's
+// [routine] list names every RoutineKind no row names, which is still emitted by C++ (#541's E23).
+//
+//     ISOLINE_X86_64_ROUTINE(Kind, Steps...)
+//
+// Kind     the RoutineKind enumerator the row emits.
+// Steps    its body, machine::ExpansionSteps over routineRows' values, element parts, labels and forms.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_ROUTINE.
+//
+// clang-format off
+
+// The entry trampoline's frame, which a typed entry's is too, so that one trap exit leaves both: rbp first (the
+// trampoline is a frame like any other, for profilers and the unwind information), each instruction recorded as it
+// is emitted, behind the landing pad of an indirect call; the host convention's General saves pushed; the
+// allocation below them; the frame pointer established as the saved rbp's address; the Float saves above rsp, where
+// Windows' unwinder reads them from. Writes no argument register of either host convention.
+#define ISOLINE_X86_64_TRAMPOLINE_FRAME \
+    record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) }), \
+    instruction(form(Mnemonic::Endbr64), {}), \
+    instruction(form(Mnemonic::Push64R), { Rbp }), \
+    unwind(UnwindOperation::PushNonvolatile, imm(std::to_underlying(Gpr::Rbp)), imm(0)), \
+    forEach(ExpansionIteration::SavedRegisters), \
+        instruction(form(Mnemonic::Push64R), { part(RoutineElement::Register) }), \
+        unwind(UnwindOperation::PushNonvolatile, part(RoutineElement::Number), imm(0)), \
+    endForEach(), \
+    instruction(form(Mnemonic::Sub64RI), { Rsp, value(RoutineValue::FloatArea) }), \
+    record(ExpansionRecord::UnwindStep, { value(RoutineValue::FloatAreaUnwind), imm(0), value(RoutineValue::FloatArea) }), \
+    instruction(form(Mnemonic::Lea64RM), { Rbp, value(RoutineValue::FrameBase) }), \
+    unwind(UnwindOperation::SetFramePointer, imm(std::to_underlying(Gpr::Rbp)), value(RoutineValue::FrameOffset)), \
+    forEach(ExpansionIteration::SavedFloatRegisters), \
+        instruction(form(Mnemonic::MovapsMR), { part(RoutineElement::Save), part(RoutineElement::Register) }, \
+                    ExpansionAccess::Memory), \
+        unwind(UnwindOperation::SaveXmm128, part(RoutineElement::Number), part(RoutineElement::Offset)), \
+    endForEach()
+
+// The module's entry trampoline: its frame, and the shadow-stack pointer read once into the frame's slot, which
+// entryStackPointer will point at (0 where shadow stacks are off, where rdsspq is a NOP), through rax, no argument
+// register of either host convention. The parameters, from where the host convention passed them, into the
+// registers the adapter reads them from. Then where a fault resumes (the call's return site, which the shadow stack
+// holds while generated code runs, so that Windows admits the continuation under enforced CET) and where the trap
+// exit resets rsp to, the frame's bottom; the call into the adapter; a pending trap at the return site leaves
+// through the trap exit. The return: status 0, the Float saves restored, the canonical epilogue (the trap exit
+// resumes there with rsp at the frame's bottom too).
+ISOLINE_X86_64_ROUTINE(EntryTrampoline,
+    ISOLINE_X86_64_TRAMPOLINE_FRAME,
+    instruction(form(Mnemonic::Xor32RR), { Rax, Rax }),
+    instruction(form(Mnemonic::Rdsspq), { Rax }),
+    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::ShadowSlot), Rax }, ExpansionAccess::Memory),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementInRegister),
+             instruction(form(Mnemonic::Mov64RR), { part(RoutineElement::Target), part(RoutineElement::Source) })),
+        unless(facts(ExpansionFact::ElementInRegister),
+               instruction(form(Mnemonic::Mov64RM), { part(RoutineElement::Target), part(RoutineElement::Source) },
+                           ExpansionAccess::Memory)),
+    endForEach(),
+    branchTo(form(Mnemonic::Lea64RM), { Rcx, label() }, Resume),
+    instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::FaultResume), Rcx }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::EntryStackPointer), Rsp }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Call64R), { Rax }),
+    bind(Resume),
+    instruction(form(Mnemonic::Cmp8MI), { stateAddress(StateField::PendingKind), imm(std::to_underlying(PendingKind::None)) },
+                ExpansionAccess::Memory),
+    branchToFunction(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), functionLabel(FunctionLabel::TrapExit) }),
+    instruction(form(Mnemonic::Xor32RR), { value(RoutineValue::Status), value(RoutineValue::Status) }),
+    bindFunction(FunctionLabel::TrampolineReturn),
+    forEach(ExpansionIteration::SavedFloatRegisters),
+        instruction(form(Mnemonic::MovapsRM), { part(RoutineElement::Register), part(RoutineElement::Save) },
+                    ExpansionAccess::Memory),
+    endForEach(),
+    instruction(form(Mnemonic::Add64RI), { Rsp, value(RoutineValue::FloatArea) }),
+    forEach(ExpansionIteration::SavedRegisters),
+        instruction(form(Mnemonic::Pop64R), { part(RoutineElement::Popped) }),
+    endForEach(),
+    instruction(form(Mnemonic::Pop64R), { Rbp }),
+    instruction(form(Mnemonic::Ret), {}))
+
+// The module's trap exit: only generated frames lie between it and the trampoline, so resetting rsp skips no C++
+// frame (P5 Decision "Traps never skip a C++ frame"); r15 is pinned, so it still points at the state. A landing pad
+// first, so that an indirect jump may enter it as well as the generated direct ones. rbp first, then rsp: rbp never
+// points below rsp, so a signal taken in between pushes its frame below every frame a walker may still follow. Then
+// the shadow stack unwound back to the saved pointer: nothing for a 0 slot (shadow stacks off, where incsspq would
+// fault), a 0 current pointer (shadow stacks turned off since the save: rdsspq is then a no-op, so rcx is cleared
+// first) or a balanced shadow stack; otherwise (saved − current) / entryBytes entries, at most
+// mostPopsPerInstruction at a time, rax counting, rcx the chunk. The status Pending, and back into the trampoline's
+// return. r11, rax and rcx are volatile in both host conventions and hold nothing here.
+ISOLINE_X86_64_ROUTINE(TrapExit,
+    bindFunction(FunctionLabel::TrapExit),
+    instruction(form(Mnemonic::Endbr64), {}),
+    instruction(form(Mnemonic::Mov64RM), { R11, stateAddress(StateField::EntryStackPointer) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Lea64RM), { Rbp, value(RoutineValue::TrapFrameBase) }),
+    instruction(form(Mnemonic::Mov64RR), { Rsp, R11 }),
+    instruction(form(Mnemonic::Mov64RM), { Rax, value(RoutineValue::ShadowSlot) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Test64RR), { Rax, Rax }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Done),
+    instruction(form(Mnemonic::Xor32RR), { Rcx, Rcx }),
+    instruction(form(Mnemonic::Rdsspq), { Rcx }),
+    instruction(form(Mnemonic::Test64RR), { Rcx, Rcx }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Done),
+    instruction(form(Mnemonic::Sub64RR), { Rax, Rcx }),
+    instruction(form(Mnemonic::Shr64RI8), { Rax, imm(std::countr_zero(ShadowStack.entryBytes)) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Done),
+    instruction(form(Mnemonic::Mov32RI), { Rcx, imm(static_cast<int32_t>(ShadowStack.mostPopsPerInstruction)) }),
+    bind(Again),
+    instruction(form(Mnemonic::Cmp64RR), { Rax, Rcx }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::BelowOrEqual), label() }, Last),
+    instruction(form(Mnemonic::Incsspq), { Rcx }),
+    instruction(form(Mnemonic::Sub64RR), { Rax, Rcx }),
+    branchTo(form(Mnemonic::Jmp), { label() }, Again),
+    bind(Last),
+    instruction(form(Mnemonic::Incsspq), { Rax }),
+    bind(Done),
+    instruction(form(Mnemonic::Mov32RI), { value(RoutineValue::Status), imm(std::to_underlying(EntryStatus::Pending)) }),
+    branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::TrampolineReturn) }))
+
+// A signature's entry adapter, called by the trampoline through a register (its landing pad first), the function's
+// code in r11 and the RawValue cells in r10. The canonical frame: rbp pushed and established, then the allocation
+// (past a page, every page touched first from the top, rax counting and rcx the cursor, neither an input; and the
+// new rsp touched where the rest and the call's return address below it reach past a page), the cells' address and
+// the function kept in it. The arguments, each from its cell: a Ref's word assembled from its cell's two words, a
+// register's value by its type's load, a stack argument's cell copied whole (a v128's 16 bytes through xmm15; every
+// other value's first word through rax). The result area's pointer first where the internal convention passes it;
+// the call; the bytes the callee popped of its stack arguments (callee-pop, P5b Decision D7) allocated again. The
+// results, each into its cell as it is read (r9 and r11 return no result, nor does xmm15): a Ref's word split, every
+// other value's bits stored over a zeroed cell. The canonical epilogue.
+ISOLINE_X86_64_ROUTINE(EntryAdapter,
+    record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) }),
+    instruction(form(Mnemonic::Endbr64), {}),
+    instruction(form(Mnemonic::Push64R), { Rbp }),
+    unwind(UnwindOperation::PushNonvolatile, imm(std::to_underlying(Gpr::Rbp)), imm(0)),
+    instruction(form(Mnemonic::Mov64RR), { Rbp, Rsp }),
+    unwind(UnwindOperation::SetFramePointer, imm(std::to_underlying(Gpr::Rbp)), imm(0)),
+    when(facts(ExpansionFact::Probes), instruction(form(Mnemonic::Mov64RI), { Rax, value(RoutineValue::ProbePages) })),
+    when(facts(ExpansionFact::Probes), instruction(form(Mnemonic::Mov64RR), { Rcx, Rsp })),
+    when(facts(ExpansionFact::Probes), bind(Probe)),
+    when(facts(ExpansionFact::Probes), instruction(form(Mnemonic::Sub64RI), { Rcx, imm(static_cast<int32_t>(ProbePageBytes)) })),
+    when(facts(ExpansionFact::Probes), instruction(form(Mnemonic::Test64MR), { value(RoutineValue::CursorTop), Rcx },
+                                                   ExpansionAccess::Memory)),
+    when(facts(ExpansionFact::Probes), instruction(form(Mnemonic::Dec64R), { Rax })),
+    when(facts(ExpansionFact::Probes), branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, Probe)),
+    instruction(form(Mnemonic::Sub64RI), { Rsp, value(RoutineValue::FrameBytes) }),
+    when(facts(ExpansionFact::TouchesBottom), instruction(form(Mnemonic::Test64MR), { value(RoutineValue::StackTop), Rsp },
+                                                          ExpansionAccess::Memory)),
+    record(ExpansionRecord::UnwindStep, { value(RoutineValue::FrameBytesUnwind), imm(0), value(RoutineValue::FrameBytes) }),
+    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::ValuesSlot), R10 }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::FunctionSlot), R11 }, ExpansionAccess::Memory),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Movzx32M16), { part(RoutineElement::Word), part(RoutineElement::Cell) },
+                         ExpansionAccess::Memory)),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Mov32RM), { R11, part(RoutineElement::CellHigh) }, ExpansionAccess::Memory)),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Shl64RI8), { R11, imm(intermediate::RefWordAddressShift) })),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Or64RR), { part(RoutineElement::Word), R11 })),
+        when(facts(ExpansionFact::ElementReference),
+             unless(facts(ExpansionFact::ElementInRegister),
+                    instruction(form(Mnemonic::Mov64MR), { part(RoutineElement::Slot), Rax }, ExpansionAccess::Memory))),
+        when(facts(ExpansionFact::ElementInRegister),
+             unless(facts(ExpansionFact::ElementReference),
+                    instruction(table(RoutineForm::Load), { part(RoutineElement::Register), part(RoutineElement::Cell) },
+                                ExpansionAccess::Memory))),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::ElementInRegister),
+                    instruction(table(RoutineForm::LoadWhole), { part(RoutineElement::Through), part(RoutineElement::Cell) },
+                                ExpansionAccess::Memory))),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::ElementInRegister),
+                    instruction(table(RoutineForm::StoreWhole), { part(RoutineElement::Slot), part(RoutineElement::Through) },
+                                ExpansionAccess::Memory))),
+        unless(facts(ExpansionFact::ElementInRegister, ExpansionFact::ElementReference, ExpansionFact::ElementVector),
+               instruction(form(Mnemonic::Mov64RM), { Rax, part(RoutineElement::Cell) }, ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::ElementInRegister, ExpansionFact::ElementReference, ExpansionFact::ElementVector),
+               instruction(form(Mnemonic::Mov64MR), { part(RoutineElement::Slot), Rax }, ExpansionAccess::Memory)),
+    endForEach(),
+    when(facts(ExpansionFact::HiddenResult),
+         instruction(form(Mnemonic::Lea64RM), { value(RoutineValue::ResultPointer), value(RoutineValue::ResultArea) })),
+    instruction(form(Mnemonic::Call64M), { value(RoutineValue::FunctionSlot) }, ExpansionAccess::Memory),
+    when(facts(ExpansionFact::PopsArguments), instruction(form(Mnemonic::Sub64RI), { Rsp, value(RoutineValue::Popped) })),
+    instruction(form(Mnemonic::Mov64RM), { R10, value(RoutineValue::ValuesSlot) }, ExpansionAccess::Memory),
+    forEach(ExpansionIteration::ResultCells),
+        unless(facts(ExpansionFact::ElementInRegister),
+               instruction(table(RoutineForm::Load), { part(RoutineElement::Register), part(RoutineElement::ResultSlot) },
+                           ExpansionAccess::Memory)),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Movzx32R16), { R9, part(RoutineElement::Register) })),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Mov64MR), { part(RoutineElement::Cell), R9 }, ExpansionAccess::Memory)),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Mov64RR), { R9, part(RoutineElement::Register) })),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Shr64RI8), { R9, imm(intermediate::RefWordAddressShift) })),
+        when(facts(ExpansionFact::ElementReference),
+             instruction(form(Mnemonic::Mov64MR), { part(RoutineElement::CellHigh), R9 }, ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::ElementReference),
+               instruction(form(Mnemonic::Mov64MI32), { part(RoutineElement::Cell), imm(0) }, ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::ElementReference),
+               instruction(form(Mnemonic::Mov64MI32), { part(RoutineElement::CellHigh), imm(0) }, ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::ElementReference),
+               instruction(table(RoutineForm::Store), { part(RoutineElement::Cell), part(RoutineElement::Register) },
+                           ExpansionAccess::Memory)),
+    endForEach(),
+    instruction(form(Mnemonic::Add64RI), { Rsp, value(RoutineValue::FrameBytes) }),
+    instruction(form(Mnemonic::Pop64R), { Rbp }),
+    instruction(form(Mnemonic::Ret), {}))
+
+// A signature's typed entry (docs/design/typed-host-functions.md's inverse: the host calls a function by its
+// signature): the trampoline's frame, its shadow-stack slot read later. The record out of the argument registers
+// into r10, then the pinned registers from it, then the shadow-stack pointer as the state says (rdsspq skipped where
+// the process runs on no shadow stack, the slot then the 0 it would have read; rdsspq is microcoded on Zen 5), before
+// anything can leave through the trap exit; then where a fault resumes and the frame's bottom, through r11. The
+// arguments: each straight from the host's register to the function's where every one may (the v128s first, each
+// loaded from the pointer the host passed; the record kept in rbx where results come back in cells), else through
+// the area: each host word into it (from its register, or the caller's stack through rax), then from there to the
+// function's place (a v128 through the pointer its word holds; a stack argument through rax or xmm15), and the
+// result area's pointer where the internal convention passes one. The call; a pending trap leaves through the trap
+// exit. The results, each into its cell of the record's as it is read (r10 and r11 return no result, nor does
+// xmm15). What the function's return did not give back, each from its save by the frame pointer: the pinned
+// registers, those the host's convention preserves and the internal one does not, the kept record's. The frame
+// left by the frame pointer.
+ISOLINE_X86_64_ROUTINE(TypedEntry,
+    ISOLINE_X86_64_TRAMPOLINE_FRAME,
+    instruction(form(Mnemonic::Mov64RR), { R10, value(RoutineValue::Record) }),
+    instruction(form(Mnemonic::Mov64RM), { R15, value(RoutineValue::RecordState) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64RM), { R14, value(RoutineValue::RecordContext) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Xor32RR), { Rax, Rax }),
+    instruction(form(Mnemonic::Cmp8MI), { stateAddress(StateField::ShadowStackSave), imm(0) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Skipped),
+    instruction(form(Mnemonic::Rdsspq), { Rax }),
+    bind(Skipped),
+    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::ShadowSlot), Rax }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Lea64RM), { R11, label() }, Resume),
+    instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::FaultResume), R11 }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::EntryStackPointer), Rsp }, ExpansionAccess::Memory),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::MovesInRegisters, ExpansionFact::ElementVector),
+             instruction(table(RoutineForm::Load), { part(RoutineElement::Target), part(RoutineElement::SourceAddress) },
+                         ExpansionAccess::Memory)),
+    endForEach(),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::MovesInRegisters, ExpansionFact::ElementMoves),
+             unless(facts(ExpansionFact::ElementVector),
+                    instruction(table(RoutineForm::Move), { part(RoutineElement::Target), part(RoutineElement::Source) }))),
+    endForEach(),
+    when(facts(ExpansionFact::KeepsRecord), instruction(form(Mnemonic::Mov64RR), { Rbx, R10 })),
+    unless(facts(ExpansionFact::MovesInRegisters), instruction(form(Mnemonic::Sub64RI), { Rsp, value(RoutineValue::Area) })),
+    unless(facts(ExpansionFact::MovesInRegisters),
+           record(ExpansionRecord::UnwindStep, { value(RoutineValue::AreaUnwind), imm(0), value(RoutineValue::Area) })),
+    unless(facts(ExpansionFact::MovesInRegisters),
+           instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::RecordWord), R10 }, ExpansionAccess::Memory)),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementInRegister),
+             unless(facts(ExpansionFact::MovesInRegisters),
+                    instruction(table(RoutineForm::StoreHost), { part(RoutineElement::Word), part(RoutineElement::Source) },
+                                ExpansionAccess::Memory))),
+        unless(facts(ExpansionFact::MovesInRegisters, ExpansionFact::ElementInRegister),
+               instruction(form(Mnemonic::Mov64RM), { Rax, part(RoutineElement::Source) }, ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::MovesInRegisters, ExpansionFact::ElementInRegister),
+               instruction(form(Mnemonic::Mov64MR), { part(RoutineElement::Word), Rax }, ExpansionAccess::Memory)),
+    endForEach(),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::MovesInRegisters),
+                    instruction(form(Mnemonic::Mov64RM), { Rax, part(RoutineElement::Word) }, ExpansionAccess::Memory))),
+        when(facts(ExpansionFact::ElementTargetInRegister),
+             unless(facts(ExpansionFact::MovesInRegisters),
+                    instruction(table(RoutineForm::Load), { part(RoutineElement::Target), part(RoutineElement::Value) },
+                                ExpansionAccess::Memory))),
+        unless(facts(ExpansionFact::MovesInRegisters, ExpansionFact::ElementTargetInRegister),
+               instruction(table(RoutineForm::LoadWhole), { part(RoutineElement::Through), part(RoutineElement::Value) },
+                           ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::MovesInRegisters, ExpansionFact::ElementTargetInRegister),
+               instruction(table(RoutineForm::StoreWhole), { part(RoutineElement::Slot), part(RoutineElement::Through) },
+                           ExpansionAccess::Memory)),
+    endForEach(),
+    when(facts(ExpansionFact::HiddenResult),
+         instruction(form(Mnemonic::Lea64RM), { value(RoutineValue::ResultPointer), value(RoutineValue::ResultArea) })),
+    instruction(form(Mnemonic::Mov64RM), { R11, value(RoutineValue::RecordFunction) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Call64R), { R11 }),
+    bind(Resume),
+    instruction(form(Mnemonic::Cmp8MI), { stateAddress(StateField::PendingKind), imm(std::to_underlying(PendingKind::None)) },
+                ExpansionAccess::Memory),
+    branchToFunction(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), functionLabel(FunctionLabel::TrapExit) }),
+    when(facts(ExpansionFact::KeepsRecord), instruction(form(Mnemonic::Mov64RR), { R10, Rbx })),
+    when(facts(ExpansionFact::ResultsInCells),
+         unless(facts(ExpansionFact::KeepsRecord),
+                instruction(form(Mnemonic::Mov64RM), { R10, value(RoutineValue::RecordWord) }, ExpansionAccess::Memory))),
+    when(facts(ExpansionFact::ResultsInCells),
+         instruction(form(Mnemonic::Mov64RM), { R10, value(RoutineValue::RecordResults) }, ExpansionAccess::Memory)),
+    forEach(ExpansionIteration::ResultCells),
+        unless(facts(ExpansionFact::ElementInRegister),
+               instruction(table(RoutineForm::Load), { part(RoutineElement::Register), part(RoutineElement::ResultSlot) },
+                           ExpansionAccess::Memory)),
+        instruction(table(RoutineForm::Store), { part(RoutineElement::Cell), part(RoutineElement::Register) },
+                    ExpansionAccess::Memory),
+    endForEach(),
+    forEach(ExpansionIteration::SavedRegisters),
+        when(facts(ExpansionFact::ElementClobbered),
+             instruction(form(Mnemonic::Mov64RM), { part(RoutineElement::Register), part(RoutineElement::SaveByFrame) },
+                         ExpansionAccess::Memory)),
+    endForEach(),
+    forEach(ExpansionIteration::SavedFloatRegisters),
+        when(facts(ExpansionFact::ElementClobbered),
+             instruction(form(Mnemonic::MovapsRM), { part(RoutineElement::Register), part(RoutineElement::SaveByFrame) },
+                         ExpansionAccess::Memory)),
+    endForEach(),
+    instruction(form(Mnemonic::Lea64RM), { Rsp, value(RoutineValue::FrameTop) }),
+    instruction(form(Mnemonic::Pop64R), { Rbp }),
+    instruction(form(Mnemonic::Ret), {}))
+
+// A host adapter's way out with its status in r11: the canonical epilogue.
+#define ISOLINE_X86_64_HOST_ADAPTER_LEAVE(Status)     instruction(form(Mnemonic::Mov32RI), { R11, imm(std::to_underlying(Status)) }),     when(facts(ExpansionFact::AllocatesStack), instruction(form(Mnemonic::Add64RI), { Rsp, value(RoutineValue::FrameBytes) })),     instruction(form(Mnemonic::Pop64R), { Rbp }),     instruction(form(Mnemonic::Ret), {})
+
+// A signature's typed leaf host adapter (docs/design/typed-host-functions.md), entered by call from a host-call
+// path, the row's record in r11 and the row in r10, the arguments where the internal convention put them. Nothing
+// it does before the thunk's call touches r10, which the generic path reads its function address from; it returns
+// its status in r11; rax, rdx and r11 its scratch. Its frame: one allocation, the thunk's outgoing area (and
+// Microsoft x64's result area), made first and released last, so that every way out is the canonical epilogue.
+// 1. Whether the call may be made here, changing nothing (else the generic path makes it): the cost against the
+// stack values left, the FunctionEntry poll's fast path (no interrupt, and two steps left, which it takes, the
+// HostReturn poll's too). 2. The thunk's words under the host convention: thunk(callable, frame, words...), after
+// Microsoft x64's hidden result pointer. First those the thunk takes on the stack, every source still in place
+// (through xmm15 a native v128, through rax every other word); then General registers to General registers as one
+// parallel move; then floats and stack words into the General registers left; then native v128s into their xmm
+// registers. A context callable's record is tagged: untagged, its HostReturn poll's step given back, and its caller
+// written where the executor's frame around its call reads it. The thunk through a register (a call through memory
+// is microcoded on Zen 5). 3. The outcome in rax (the status) and rdx (the value), a v128 result's status apart in
+// the frame, read into r10. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls; then
+// its result delivered where the internal convention returns it (a number from rdx, a v128 from xmm0 when passed
+// natively, else from rax and rdx). Any other status: a leaf's abrupt end keeps it, read again once polled; every
+// other is spent: a context callable's that returned delivers, one resumed and one pending leave so. The HostReturn
+// poll's slow path: PollSlow, the outcome kept around it (a native v128 result in xmm0 too); a failed thunk's
+// Abrupt pending through TypedHostFailed, which never succeeds.
+ISOLINE_X86_64_ROUTINE(HostAdapter,
+    record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) }),
+    instruction(form(Mnemonic::Push64R), { Rbp }),
+    unwind(UnwindOperation::PushNonvolatile, imm(std::to_underlying(Gpr::Rbp)), imm(0)),
+    instruction(form(Mnemonic::Mov64RR), { Rbp, Rsp }),
+    unwind(UnwindOperation::SetFramePointer, imm(std::to_underlying(Gpr::Rbp)), imm(0)),
+    when(facts(ExpansionFact::AllocatesStack), instruction(form(Mnemonic::Sub64RI), { Rsp, value(RoutineValue::FrameBytes) })),
+    when(facts(ExpansionFact::AllocatesStack),
+         record(ExpansionRecord::UnwindStep, { value(RoutineValue::FrameBytesUnwind), imm(0), value(RoutineValue::FrameBytes) })),
+    instruction(form(Mnemonic::Mov64RI), { Rax, value(RoutineValue::Cost) }),
+    instruction(form(Mnemonic::Cmp64RM), { Rax, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Above), label() }, Generic),
+    instruction(form(Mnemonic::Mov64RM), { Rax, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Cmp8MI), { value(RoutineValue::RaxTop), imm(0) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, Generic),
+    instruction(form(Mnemonic::Mov64RM), { Rax, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Sub64RI8), { Rax, imm(2) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Below), label() }, Generic),
+    instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::StepsLeft), Rax }, ExpansionAccess::Memory),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementVector, ExpansionFact::ElementInRegister),
+             unless(facts(ExpansionFact::ElementTargetInRegister),
+                    instruction(form(Mnemonic::MovapsRR), { Xmm15, part(RoutineElement::Source) }))),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementInRegister),
+                    instruction(form(Mnemonic::MovupsRM), { Xmm15, part(RoutineElement::Source) }, ExpansionAccess::Memory))),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::ElementTargetInRegister),
+                    instruction(form(Mnemonic::MovupsMR), { part(RoutineElement::Slot), Xmm15 }, ExpansionAccess::Memory))),
+        when(facts(ExpansionFact::ElementGeneral),
+             unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementVector),
+                    instruction(form(Mnemonic::Mov64RR), { Rax, part(RoutineElement::Source) }))),
+        when(facts(ExpansionFact::ElementInRegister),
+             unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementVector, ExpansionFact::ElementGeneral,
+                          ExpansionFact::ElementHighHalf),
+                    instruction(form(Mnemonic::MovqRX), { Rax, part(RoutineElement::Source) }))),
+        when(facts(ExpansionFact::ElementInRegister, ExpansionFact::ElementHighHalf),
+             unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementVector, ExpansionFact::ElementGeneral),
+                    instruction(form(Mnemonic::PshufdRRI), { Xmm15, part(RoutineElement::Source), imm(0xEE) }))),
+        when(facts(ExpansionFact::ElementInRegister, ExpansionFact::ElementHighHalf),
+             unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementVector, ExpansionFact::ElementGeneral),
+                    instruction(form(Mnemonic::MovqRX), { Rax, Xmm15 }))),
+        unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementVector, ExpansionFact::ElementInRegister),
+               instruction(form(Mnemonic::Mov64RM), { Rax, part(RoutineElement::Source) }, ExpansionAccess::Memory)),
+        unless(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementVector),
+               instruction(form(Mnemonic::Mov64MR), { part(RoutineElement::Slot), Rax }, ExpansionAccess::Memory)),
+    endForEach(),
+    forEach(ExpansionIteration::RegisterMoves),
+        instruction(form(Mnemonic::Mov64RR), { part(RoutineElement::Target), part(RoutineElement::Source) }),
+    endForEach(),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementInRegister),
+             unless(facts(ExpansionFact::ElementVector, ExpansionFact::ElementGeneral, ExpansionFact::ElementHighHalf),
+                    instruction(form(Mnemonic::MovqRX), { part(RoutineElement::Target), part(RoutineElement::Source) }))),
+        when(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementInRegister, ExpansionFact::ElementHighHalf),
+             unless(facts(ExpansionFact::ElementVector, ExpansionFact::ElementGeneral),
+                    instruction(form(Mnemonic::PshufdRRI), { Xmm15, part(RoutineElement::Source), imm(0xEE) }))),
+        when(facts(ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementInRegister, ExpansionFact::ElementHighHalf),
+             unless(facts(ExpansionFact::ElementVector, ExpansionFact::ElementGeneral),
+                    instruction(form(Mnemonic::MovqRX), { part(RoutineElement::Target), Xmm15 }))),
+        when(facts(ExpansionFact::ElementTargetInRegister),
+             unless(facts(ExpansionFact::ElementVector, ExpansionFact::ElementInRegister),
+                    instruction(form(Mnemonic::Mov64RM), { part(RoutineElement::Target), part(RoutineElement::Source) },
+                                ExpansionAccess::Memory))),
+    endForEach(),
+    forEach(ExpansionIteration::Parameters),
+        when(facts(ExpansionFact::ElementVector, ExpansionFact::ElementTargetInRegister, ExpansionFact::ElementInRegister,
+                   ExpansionFact::ElementMoves),
+             instruction(form(Mnemonic::MovapsRR), { part(RoutineElement::Target), part(RoutineElement::Source) })),
+        when(facts(ExpansionFact::ElementVector, ExpansionFact::ElementTargetInRegister),
+             unless(facts(ExpansionFact::ElementInRegister),
+                    instruction(form(Mnemonic::MovupsRM), { part(RoutineElement::Target), part(RoutineElement::Source) },
+                                ExpansionAccess::Memory))),
+    endForEach(),
+    when(facts(ExpansionFact::HiddenResult),
+         instruction(form(Mnemonic::Lea64RM), { value(RoutineValue::ResultPointer), value(RoutineValue::ResultArea) })),
+    instruction(form(Mnemonic::Test64RI), { R11, imm(1) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Untagged),
+    instruction(form(Mnemonic::Sub64RI8), { R11, imm(1) }),
+    instruction(form(Mnemonic::Add64MI8), { stateAddress(StateField::StepsLeft), imm(1) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::TypedHostCaller), R14 }, ExpansionAccess::Memory),
+    bind(Untagged),
+    instruction(form(Mnemonic::Mov64RM), { value(RoutineValue::Callable), value(RoutineValue::CallableAt) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Lea64RM), { value(RoutineValue::FrameArgument), stateAddress(StateField::TypedHostFrame) }),
+    instruction(form(Mnemonic::Mov64RM), { Rax, value(RoutineValue::ThunkAt) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Call64R), { Rax }),
+    when(facts(ExpansionFact::HiddenResult),
+         instruction(form(Mnemonic::Mov64RM), { Rax, value(RoutineValue::ResultArea) }, ExpansionAccess::Memory)),
+    when(facts(ExpansionFact::HiddenResult),
+         instruction(form(Mnemonic::Mov64RM), { Rdx, value(RoutineValue::ResultAreaHigh) }, ExpansionAccess::Memory)),
+    when(facts(ExpansionFact::VectorResult),
+         instruction(form(Mnemonic::Mov64RM), { value(RoutineValue::Status), value(RoutineValue::VectorStatus) },
+                     ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::Test64RR), { value(RoutineValue::Status), value(RoutineValue::Status) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, Nonzero),
+    bind(LeafReturn),
+    instruction(form(Mnemonic::Mov64RM), { R11, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Cmp8MI), { value(RoutineValue::R11Top), imm(0) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, SlowReturn),
+    bind(Polled),
+    when(facts(ExpansionFact::VectorResult),
+         instruction(form(Mnemonic::Mov64RM), { value(RoutineValue::Status), value(RoutineValue::VectorStatus) },
+                     ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::Test64RR), { value(RoutineValue::Status), value(RoutineValue::Status) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, Failed),
+    bind(Deliver),
+    forEach(ExpansionIteration::ResultCells),
+        unless(facts(ExpansionFact::ElementVector),
+               instruction(table(RoutineForm::Move), { part(RoutineElement::Register), Rdx })),
+        when(facts(ExpansionFact::ElementVector, ExpansionFact::NativeVectors, ExpansionFact::ElementMoves),
+             instruction(form(Mnemonic::MovapsRR), { part(RoutineElement::Register), part(RoutineElement::Source) })),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::NativeVectors),
+                    instruction(form(Mnemonic::MovqXR), { part(RoutineElement::Register), Rax }))),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::NativeVectors), instruction(form(Mnemonic::MovqXR), { Xmm15, Rdx }))),
+        when(facts(ExpansionFact::ElementVector),
+             unless(facts(ExpansionFact::NativeVectors),
+                    instruction(form(Mnemonic::PunpcklqdqRR), { part(RoutineElement::Register), Xmm15 }))),
+    endForEach(),
+    ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Done),
+    bind(Nonzero),
+    instruction(form(Mnemonic::Cmp64RI8), { value(RoutineValue::Status), imm(static_cast<int32_t>(runtime::TypedHostAbrupt)) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, LeafReturn),
+    when(facts(ExpansionFact::VectorResult),
+         instruction(form(Mnemonic::Mov64MI32), { value(RoutineValue::VectorStatus), imm(0) }, ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::Cmp64RI8),
+                { value(RoutineValue::Status), imm(static_cast<int32_t>(runtime::TypedHostContextReturned)) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Deliver),
+    instruction(form(Mnemonic::Cmp64RI8), { value(RoutineValue::Status), imm(static_cast<int32_t>(runtime::TypedHostResumed)) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Resumed),
+    branchTo(form(Mnemonic::Jmp), { label() }, Pending),
+    bind(SlowReturn),
+    instruction(form(Mnemonic::Add64MI8), { stateAddress(StateField::StepsLeft), imm(1) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Push64R), { Rax }),
+    instruction(form(Mnemonic::Push64R), { Rdx }),
+    when(facts(ExpansionFact::VectorResult, ExpansionFact::NativeVectors), instruction(form(Mnemonic::Sub64RI8), { Rsp, imm(16) })),
+    when(facts(ExpansionFact::VectorResult, ExpansionFact::NativeVectors),
+         instruction(form(Mnemonic::MovupsMR), { value(RoutineValue::StackTop), Xmm0 }, ExpansionAccess::Memory)),
+    stubCall(std::to_underlying(RuntimeStub::PollSlow), { imm(std::to_underlying(runtime::PollSite::HostReturn)) }),
+    instruction(form(Mnemonic::Test32RR), { Rax, Rax }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, PollFailed),
+    when(facts(ExpansionFact::VectorResult, ExpansionFact::NativeVectors),
+         instruction(form(Mnemonic::MovupsRM), { Xmm0, value(RoutineValue::StackTop) }, ExpansionAccess::Memory)),
+    when(facts(ExpansionFact::VectorResult, ExpansionFact::NativeVectors), instruction(form(Mnemonic::Add64RI8), { Rsp, imm(16) })),
+    instruction(form(Mnemonic::Pop64R), { Rdx }),
+    instruction(form(Mnemonic::Pop64R), { Rax }),
+    branchTo(form(Mnemonic::Jmp), { label() }, Polled),
+    bind(PollFailed),
+    instruction(form(Mnemonic::Add64RI8), { Rsp, value(RoutineValue::KeptBytes) }),
+    when(facts(ExpansionFact::VectorResult),
+         instruction(form(Mnemonic::Mov64MI32), { value(RoutineValue::VectorStatus), imm(0) }, ExpansionAccess::Memory)),
+    branchTo(form(Mnemonic::Jmp), { label() }, Pending),
+    bind(Failed),
+    when(facts(ExpansionFact::VectorResult),
+         instruction(form(Mnemonic::Mov64MI32), { value(RoutineValue::VectorStatus), imm(0) }, ExpansionAccess::Memory)),
+    stubCall(std::to_underlying(RuntimeStub::TypedHostFailed)),
+    instruction(form(Mnemonic::Test32RR), { Rax, Rax }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, Pending),
+    bind(Pending),
+    ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Pending),
+    bind(Resumed),
+    ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Resumed),
+    bind(Generic),
+    ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Generic))
+
+#undef ISOLINE_X86_64_HOST_ADAPTER_LEAVE
+#undef ISOLINE_X86_64_TRAMPOLINE_FRAME
+
+// clang-format on
