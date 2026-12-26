@@ -15,6 +15,7 @@
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/platform/AlternateStack.hpp>
@@ -87,6 +88,8 @@ using runtime::HostContext;
 using runtime::IHostFunction;
 using runtime::makeHostFunction;
 using runtime::makeTypedHostFunction;
+/// What a re-entry callable of makeTypedHostFunction() takes first: typed calls back and its caller's memory.
+using execution::ReentryContext;
 using runtime::TypedHostKind;
 
 // --- Garbage collection (EngineConfig::collector) ---

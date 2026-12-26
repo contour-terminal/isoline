@@ -176,14 +176,14 @@ if(ISOLINE_TESTING)
     endif()
 
     # The key's wipe, seen as the coroutine frame holding it is freed: the global allocation functions are
-    # replaced (core-cpp's ReplacedGlobalAllocation), so the case is a binary of its own. Not under TSan, whose
+    # replaced (core-cpp's ReplacedGlobalAllocation, a source no installed core-cpp has), so the case is a binary of
+    # its own, where this build compiles core-cpp. Not under TSan, whose
     # runtime defines those functions itself (the link refuses a second definition), as core-cpp skips its own
     # replacing cases under a sanitizer; ASan's runtime yields to the replacement, so its lane keeps the case.
-    if(NOT ISOLINE_SANITIZE STREQUAL "thread" AND TARGET core::testing AND EXISTS "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp"
-       AND ISOLINE_VENDORED_CORE_CPP)
+    if(NOT ISOLINE_SANITIZE STREQUAL "thread" AND ISOLINE_CORE_CPP_FROM_SOURCE)
         add_executable(isoline_cache_wipe_test
             allocation/KeyWipe_test.cpp
-            "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp")
+            "${ISOLINE_CORE_CPP_RESOLVED_SOURCE_DIR}/src/core/testing/ReplacedGlobalAllocation.cpp")
         target_link_libraries(isoline_cache_wipe_test PRIVATE isoline::cache isoline_cache_testing
                                                               Catch2::Catch2WithMain)
         isoline_apply_target_policy(isoline_cache_wipe_test TEST)
@@ -194,11 +194,10 @@ if(ISOLINE_TESTING)
     # A read refused for its size, seen by the peak of the bytes live meanwhile: the global allocation
     # functions are replaced (core-cpp's ReplacedGlobalAllocation), so the case is a binary of its own. Not
     # under TSan, for the reason the wipe case above gives.
-    if(NOT ISOLINE_SANITIZE STREQUAL "thread" AND TARGET core::testing AND EXISTS "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp"
-       AND ISOLINE_VENDORED_CORE_CPP)
+    if(NOT ISOLINE_SANITIZE STREQUAL "thread" AND ISOLINE_CORE_CPP_FROM_SOURCE)
         add_executable(isoline_cache_allocation_test
             allocation/StorageReadPeak_test.cpp
-            "${PROJECT_SOURCE_DIR}/vendor/core-cpp/src/core/testing/ReplacedGlobalAllocation.cpp")
+            "${ISOLINE_CORE_CPP_RESOLVED_SOURCE_DIR}/src/core/testing/ReplacedGlobalAllocation.cpp")
         target_link_libraries(isoline_cache_allocation_test PRIVATE isoline::cache isoline_cache_testing
                                                                     Catch2::Catch2WithMain)
         isoline_apply_target_policy(isoline_cache_allocation_test TEST)

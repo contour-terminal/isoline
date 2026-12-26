@@ -1085,10 +1085,22 @@ add_test(NAME language-features-selftest
 set_tests_properties(language-features-selftest PROPERTIES LABELS lint)
 # The configure-time download's retries (cmake/IsolineDownload.cmake), in script mode, against file:// URLs:
 # which failures are transient, the retries and their final failure, an immediate hash mismatch, and the
-# vendored CPM.cmake pin it reads.
+# CPM.cmake pin it reads.
 add_test(NAME download-selftest
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/download_test.cmake")
 set_tests_properties(download-selftest PROPERTIES LABELS lint TIMEOUT 60)
+# Which core-cpp a build uses (cmake/IsolineCoreCpp.cmake), against small fake packages, and the fetch, against a
+# local archive: no compiler and no network.
+add_test(NAME core-cpp-choice-selftest
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/core-cpp-choice"
+                 "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-cpp-choice_test.cmake")
+set_tests_properties(core-cpp-choice-selftest PROPERTIES LABELS lint TIMEOUT 300)
+# The core:: targets it asks an installed core-cpp for are those the build files link.
+add_test(NAME core-cpp-targets
+         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-core-cpp-targets.cmake")
+set_tests_properties(core-cpp-targets PROPERTIES LABELS lint TIMEOUT 60)
 # Whether the reflected module surface's test registers, and when its absence fails the configure
 # (cmake/IsolineModuleSurface.cmake), one row per case.
 add_test(NAME module-surface-selftest
@@ -1760,7 +1772,6 @@ set(isolineContractRows
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     # A frame's own check, not ~InvocationScope's (whose text reads "_store->"): through an interpreter's
     # frame, and with both of the states a frame Requires violated at once.
-    "Contract.Interpreter.lentBudgetEndsAtTheEntryFrame|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Interpreter.lentBudgetEndsAtAReentryFrame|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Observer.chargeFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
@@ -1770,7 +1781,8 @@ set(isolineContractRows
     # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
-    "Contract.Store.bindOnlyTheInstancesRun|functions\\[first\\]\\.codeIndex == 0"
+    # GCC 16 prints this one elaborated too: "...FunctionInstance::codeIndex) == 0".
+    "Contract.Store.bindOnlyTheInstancesRun|.*functions.*codeIndex\\)? == 0"
     "Contract.Store.bindOnlyAnUnbrokenRun|.*function.*moduleInstance.*codeIndex.* == .*index"
     "Contract.DispatchRowPool.idleTablesBounded|_limits\\.maxIdleTables <= MaxIdleDispatchRowTables"
     "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
@@ -1789,7 +1801,9 @@ set(isolineContractRows
     "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
     "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
     "Contract.Roots.listOutlivesItsRegistrations|_lead == nullptr && _first == nullptr"
-    "Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused|_next == nullptr \\|\\| _list->_unregistering == Unregistering::Any"
+    "Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused|next == nullptr \\|\\| list\\._unregistering == Unregistering::Any"
+    "Contract.Roots.onlyTheTailLinkEndsWhileACollectionIsPaused|next == nullptr \\|\\| list\\._unregistering == Unregistering::Any"
+    "Contract.Roots.linkEndsUnlinked|_state == RootSourceLinkState::Unlinked"
     "Contract.Heap.fromSpaceOnlyInACollection|_phase == HeapPhase::Collecting"
     "Contract.CopyingCollector.collectOnlyWhenIdle|_phase == CollectionPhase::Idle"
     "Contract.CopyingCollector.resumeBeforeTheMutator|context\\.heap\\.get\\(\\)\\.usedBytes\\(\\) == _pausedUsedBytes"

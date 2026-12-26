@@ -322,12 +322,14 @@ ISOLINE_X86_64_ROUTINE(TypedEntry,
 // Microsoft x64's result area), made first and released last, so that every way out is the canonical epilogue.
 // 1. Whether the call may be made here, changing nothing (else the generic path makes it): the cost against the
 // stack values left, the FunctionEntry poll's fast path (no interrupt, and two steps left, which it takes, the
-// HostReturn poll's too). 2. The thunk's words under the host convention: thunk(callable, frame, words...), after
+// HostReturn poll's too); a context callable's record is tagged (runtime::TypedHostContextTag), its entry out of
+// line, past the ways out: one step taken, the FunctionEntry poll's, its HostReturn poll being the thunk's frame's (the
+// executor's, or a re-entry callable's bracket), and its caller written where that frame reads it. Neither rax nor r11
+// is an argument register, nor is r14, which the internal convention preserves. 2. The thunk's words under the host convention: thunk(callable, frame, words...), after
 // Microsoft x64's hidden result pointer. First those the thunk takes on the stack, every source still in place
 // (through xmm15 a native v128, through rax every other word); then General registers to General registers as one
 // parallel move; then floats and stack words into the General registers left; then native v128s into their xmm
-// registers. A context callable's record is tagged: untagged, its HostReturn poll's step given back, and its caller
-// written where the executor's frame around its call reads it. The thunk through a register (a call through memory
+// registers. The thunk through a register (a call through memory
 // is microcoded on Zen 5). 3. The outcome in rax (the status) and rdx (the value), a v128 result's status apart in
 // the frame, read into r10. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls; then
 // its result delivered where the internal convention returns it (a number from rdx, a v128 from xmm0 when passed
@@ -353,7 +355,10 @@ ISOLINE_X86_64_ROUTINE(HostAdapter,
     instruction(form(Mnemonic::Mov64RM), { Rax, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::Sub64RI8), { Rax, imm(2) }),
     branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Below), label() }, Generic),
+    instruction(form(Mnemonic::Test64RI), { R11, imm(1) }),
+    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::NotEqual), label() }, ContextEntry),
     instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::StepsLeft), Rax }, ExpansionAccess::Memory),
+    bind(Entered),
     forEach(ExpansionIteration::Parameters),
         when(facts(ExpansionFact::ElementVector, ExpansionFact::ElementInRegister),
              unless(facts(ExpansionFact::ElementTargetInRegister),
@@ -411,12 +416,6 @@ ISOLINE_X86_64_ROUTINE(HostAdapter,
     endForEach(),
     when(facts(ExpansionFact::HiddenResult),
          instruction(form(Mnemonic::Lea64RM), { value(RoutineValue::ResultPointer), value(RoutineValue::ResultArea) })),
-    instruction(form(Mnemonic::Test64RI), { R11, imm(1) }),
-    branchTo(form(Mnemonic::Jcc), { condition(ConditionCode::Equal), label() }, Untagged),
-    instruction(form(Mnemonic::Sub64RI8), { R11, imm(1) }),
-    instruction(form(Mnemonic::Add64MI8), { stateAddress(StateField::StepsLeft), imm(1) }, ExpansionAccess::Memory),
-    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::TypedHostCaller), R14 }, ExpansionAccess::Memory),
-    bind(Untagged),
     instruction(form(Mnemonic::Mov64RM), { value(RoutineValue::Callable), value(RoutineValue::CallableAt) }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::Lea64RM), { value(RoutineValue::FrameArgument), stateAddress(StateField::TypedHostFrame) }),
     instruction(form(Mnemonic::Mov64RM), { Rax, value(RoutineValue::ThunkAt) }, ExpansionAccess::Memory),
@@ -499,7 +498,13 @@ ISOLINE_X86_64_ROUTINE(HostAdapter,
     bind(Resumed),
     ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Resumed),
     bind(Generic),
-    ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Generic))
+    ISOLINE_X86_64_HOST_ADAPTER_LEAVE(HostAdapterStatus::Generic),
+    bind(ContextEntry),
+    instruction(form(Mnemonic::Sub64RI8), { R11, imm(1) }),
+    instruction(form(Mnemonic::Add64RI8), { Rax, imm(1) }),
+    instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::StepsLeft), Rax }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Mov64MR), { value(RoutineValue::TypedHostCaller), R14 }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jmp), { label() }, Entered))
 
 #undef ISOLINE_X86_64_HOST_ADAPTER_LEAVE
 #undef ISOLINE_X86_64_TRAMPOLINE_FRAME

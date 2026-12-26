@@ -39,6 +39,13 @@ if(NOT NM STREQUAL "")
                 if(name MATCHES "^_?(asan\\.|__asan|__ubsan|__sancov|__llvm|__profc|__profd|__covrec|\\.L|\\$)" OR name MATCHES "^ltmp[0-9]+$")
                     continue()
                 endif()
+                # A standard library template instantiated over a closure type of a namespace-scope lambda (std::
+                # is_invocable_v, std::__detail::__destructible): GCC 16 with modules emits these as local symbols.
+                # They are the standard library's entities, not the header's; the header's own would be named
+                # outside std.
+                if(name MATCHES "^_?_Z(St|NSt)")
+                    continue()
+                endif()
                 string(APPEND findings "  ${object}: ${symbol}\n")
             endif()
         endforeach()

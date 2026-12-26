@@ -213,9 +213,11 @@ host path's context branch, as a context callable (the exit frame recorded, the 
 values (the adapter checked that it fits), runs the `HostReturn` poll's fast path inline, and spends the exit frame.
 Anything else (an abrupt end, the poll's slow path, an observed store's polls) replays through the context callable's
 frame (`runTypedContext`) with a body that ends as the callable did, so trap, interrupt, `Thrown` unwinding, the
-paused-collection completion and the stress safepoint are exactly a context callable's. Called any other way (an
-interpreter, the generic host path), its context holds the call's `HostContext`, and every call back takes
-`HostContext::invoke()`.
+paused-collection completion and the stress safepoint are exactly a context callable's. A call back the lane does not
+take returns its results as `HostContext::invoke()` does, an object among them a handle: the first such call back in a
+store with object types opens the call's own root scope, which ends with the call, as a context callable's call opens
+one (findings D and E). Called any other way (an interpreter, the generic host path), its context holds the call's
+`HostContext`, and every call back takes `HostContext::invoke()`.
 
 **Admission** (D1, D4). One test, a compare per condition; each condition has a case that violates it alone
 (`NestedTypedCall.eachRefusalAloneTakesTheCheckedPathWithTheSameResult`):
@@ -228,15 +230,24 @@ interpreter, the generic host path), its context holds the call's `HostContext`,
 | One more invocation may nest | the checked path traps `CallStackExhausted` |
 | The budget is not held, and no `SharedInvocationScope` record is held at this depth | a held record collects the call's refused grows |
 | The stack is not unwinding (P12 D13) | an unwinding stack runs no guest code |
-| No poll observer; no paused collection | an observed store polls through the store; a paused collection completes first |
+| No poll observer (asked when the lane is prepared: a store's observer is its for good); no paused collection | an observed store polls through the store; a paused collection completes first |
 | The store's callable generation is the one the lane last prepared | instruction coherence and the host scratch (D9) |
 | The entry, its largest area and the stub reserve fit above the floor | the checked path traps the same |
 | The stack has a root slot at the next depth | the host had memory for it |
 
+**Reaching the store.** The context of a call from compiled code finds the store and the store's current stack as the
+call begins, from the execution state its bracket is given, and keeps them: a call back reaches the stack's counts and
+root slots with one load of the context, not through its `TypedCall`'s target, lane and store, a chain of loads whose
+end the addresses of nearly every access of the call's begin waited for (some 6 cycles a hop on Zen 5). The callable
+calls back from the stack it was called on, whose context is the store's current one whenever it does.
+
 **State** (D5, D6, D12). The call saves the outer invocation's entry stack pointer, fault resume, exit frame and growth
 record on the calling C++ frame (`execution::ReentryEntry`), parks the exit frame on the stack, starts the growth record
 afresh, counts the invocation at the stack's next depth, and restores all of it on every way out; an abrupt end gives
-back the depth and stack values the trap exit dropped, net of what other stacks gained (`leftAfterOthers()`). No
+back the depth and stack values the trap exit dropped, net of what other stacks gained (`leftAfterOthers()`). The
+executor's count of invocations in progress is left alone: every reader compares it with zero, and a call back runs
+inside the invocation that called the callable, which counts (an increment and a decrement in memory, some 3 cycles a
+hop on Zen 5). No
 second generated entry. A walk in the nested invocation ends at its own entry; the outer frames are walked from the
 parked exit frame.
 
@@ -244,7 +255,10 @@ parked exit frame.
 `api::Store` and calls into it is **refused** before anything runs or is charged: `runtime::invokeChecked()` returns
 `HostFailure{LeafReentry}` while the budget is lent, which `Store::call()` reports as a `CallError` of
 `CallFailure::HostFailure`. A re-entry callable that calls into the store other than through its context is refused
-alike. An interpreter lends no budget, so its call runs as a nested checked call.
+alike. Every engine refuses it the same way: the generic host path, which the interpreters take and which lends no
+budget, closes the store to calls (`runtime::CallsIn`) while a leaf or a re-entry callable runs, and
+`invokeChecked()` refuses a call into a closed store as it refuses one while the budget is lent. A re-entry callable's
+call back through its context opens the store again for that call alone.
 
 **Stack** (D7). The call back runs under the floor of the invocation that called the host, the state's (a host call
 restores it for the stack it returns on), and checks with one compare that the entry fits above it.
@@ -267,13 +281,15 @@ defaults, as today.
 **GC** (D11, per-stack root slots). The nested frames' `CompiledRoots` and their registration live in a slot of the
 current stack's `LaneRootSlots`, owned by `runtime::ExecutionContext` (the runtime layer holds them through a
 forward-declared deleter): one slot per depth on the stack, the first 64 inline and then chunks of 16, made by the
-stack's first call back and never moved, since a linked slot is in the root list by its address. A slot's roots are
-made with it; a call only links and unlinks the registration, last as it begins and first as it ends, so the root
+stack's first call back and never moved, since a linked slot is in the root list by its address. A slot's roots are made
+with it, and so is its registration, unlinked (`garbagecollection::RootSourceLink`, which shares the root list's nodes
+with `RootSourceRegistration`); a call only links and unlinks it, last as it begins and first as it ends, so the root
 order is unchanged, and an unwinding stack unregisters too. A stack's invocations nest LIFO on it, so a slot serves one
-call at a time however other stacks begin and end meanwhile (P12 item 13), and the slots move with a fiber to any
-thread (P12 D7); no `thread_local`. Linking a registration on the C++ stack cost some 8 cycles a hop more on Zen 5
-(#416, 2026-12-24). The lane never enters a paused collection. What the call back allocated inline is adopted when the
-outer invocation settles, as its own allocations are; the host, holding no store, cannot read the heap meanwhile.
+call at a time however other stacks begin and end meanwhile (P12 item 13), and the slots move with a fiber to any thread
+(P12 D7); no `thread_local`. Linking a registration on the C++ stack cost some 8 cycles a hop more on Zen 5 (#416,
+2026-12-24), and making the slot's registration anew for each call some 6 more than linking the one made with it. The
+lane never enters a paused collection. What the call back allocated inline is adopted when the outer invocation settles,
+as its own allocations are; the host, holding no store, cannot read the heap meanwhile.
 
 **Interrupts, observers, unwinding** (D13). No new poll: the nested function's entry and loop polls and the outer
 `HostReturn` poll do what they do today.

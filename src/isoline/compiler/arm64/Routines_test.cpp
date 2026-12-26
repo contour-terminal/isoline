@@ -20,6 +20,7 @@
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
@@ -228,7 +229,8 @@ constexpr auto Hardenings = std::to_array<std::pair<arm64::OsHardeningRow, std::
       "bti+pac" },
 });
 
-/// The host adapter of @p parameters and @p results under each hardening.
+/// The host adapter of @p parameters and @p results under each hardening, its far branches laid out as
+/// Arm64Target::emitHostAdapter() lays them out.
 void addHostAdapters(std::vector<std::pair<std::string, std::string>>& texts,
                      std::vector<Type> const& parameters,
                      std::vector<Type> const& results)
@@ -237,9 +239,13 @@ void addHostAdapters(std::vector<std::pair<std::string, std::string>>& texts,
     {
         auto memory = std::pmr::monotonic_buffer_resource {};
         auto buffer = machine::CodeBuffer { memory };
-        auto assembler = arm64::BufferAssembler { buffer, {}, memory };
-        arm64::emitHostAdapter(
-            assembler, parameters, results, arm64::localOf(buffer.createLabel()), hardening, memory);
+        auto const emitAdapter = [&](arm64::IAssembler& assembler, arm64::LocalLabel entry) {
+            arm64::emitHostAdapter(assembler, parameters, results, entry, hardening, memory);
+        };
+        auto const farForms = arm64::layoutStubBranches(emitAdapter, memory);
+        auto buffered = arm64::BufferAssembler { buffer, {}, memory };
+        auto assembler = arm64::FarBranchAssembler { buffered, farForms, nullptr };
+        emitAdapter(assembler, arm64::localOf(buffer.createLabel()));
         auto const isWide = parameters.size() > 20;
         auto text = textOf(buffer);
         texts.emplace_back(isWide ? std::format("{} host {}", name, parameters.size())

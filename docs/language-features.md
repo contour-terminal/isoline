@@ -566,15 +566,17 @@ same on both paths. Where reflection is native, two targets exist that the fallb
 (`isoline_add_reflection_check()`, built with the tests):
 
 - `isoline_meta_reflection_test` (label `unit`) tests the checks on fixtures of its own.
-- `isoline_enum_tables_check`, `isoline_component_enum_tables_check`, `isoline_wasi_enum_tables_check` and
-  `isoline_wit_enum_tables_check` are compile-only: their `static_assert`s are the check, and the build fails
-  when one does. They are one source, `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of
-  `src/isoline/CMakeLists.txt`'s `isolineEnumTablesChecks` names the target, its scope header (the discovery
-  root, its namespaces and its registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`,
-  `ComponentEnumTablesScope.hpp` against `component/EnumTables.def`, `WasiEnumTablesScope.hpp` against
-  `wasi/EnumTables.def`, `WitEnumTablesScope.hpp` against `wit/EnumTables.def`), the libraries whose headers it
-  reads and what it leaves out. A layer is a row. The core scope reaches the other three's namespaces through
-  the command line's WASI host, and skips them by an `ImplicitNamespaces` row each.
+- `isoline_enum_tables_check`, `isoline_component_enum_tables_check`, `isoline_wasi_enum_tables_check`,
+  `isoline_wit_enum_tables_check` and, where the C API is built, `isoline_c_enum_tables_check` are compile-only:
+  their `static_assert`s are the check, and the build fails when one does. They are one source,
+  `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of `src/isoline/CMakeLists.txt`'s
+  `isolineEnumTablesChecks` names the target, its scope header (the discovery root, its namespaces and its
+  registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`, `ComponentEnumTablesScope.hpp` against
+  `component/EnumTables.def`, `WasiEnumTablesScope.hpp` against `wasi/EnumTables.def`, `WitEnumTablesScope.hpp`
+  against `wit/EnumTables.def`, `CEnumTablesScope.hpp` against `c/EnumTables.def`), the libraries whose headers
+  it reads and what it leaves out. A layer is a row. The core scope reaches the component model's, the WASI
+  host's and the WIT tools' namespaces through the command line's WASI host, and skips them by an
+  `ImplicitNamespaces` row each.
 - `isoline_meta_surface_reflection` prints module isoline's reflected surface, which the lint test
   `meta-module-surface.reflection` compares with the export lint's ("The reflected module surface").
 - `isoline_c_api_check`, where the C API is built, is compile-only too: the C API's enum mirrors and struct
@@ -692,11 +694,11 @@ error: static assertion failed: EnumTables.def: component::binary::DefinitionSec
 Each check compiles one generated umbrella header, which includes every `.hpp` of the header sets of its
 scope's libraries (`isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols` and `isoline_cli` for the core one, `isoline_component` and
 `isoline_component_text` for the component model's, `isoline_wasi` and `isoline_wasi_http` for the WASI host's,
-and the four `isoline_wit*` libraries for the WIT tools'; an X-macro `.def` is left out), and every other `.hpp`
-under their sources: the private headers, but not `testing/`, `meta/reflection/`, or, for the core one,
-`component/`, `wasi/` and `wit/`. A table in a new header is therefore reached without a row. Over those
-headers it asserts, from its scope's root down (`isoline`, `isoline::component`, `isoline::wasi` or
-`isoline::wit`):
+the four `isoline_wit*` libraries for the WIT tools', and `isoline_c_static` for the C API's; an X-macro `.def` is
+left out), and every other `.hpp` under their sources: the private headers, but not `testing/`,
+`meta/reflection/`, or, for the core one, `c/`, `component/`, `wasi/` and `wit/`. A table in a new header is
+therefore reached without a row. Over those headers it asserts, from its scope's root down (`isoline`,
+`isoline::component`, `isoline::wasi`, `isoline::wit` or `isoline::c`):
 
 - every namespace-scope `std::array` whose row's first member is a scoped enum, anywhere under
   `isoline`, is a row of `EnumTables.def`. Discovery walks every namespace but a `testing` one, at any

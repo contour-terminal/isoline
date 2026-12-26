@@ -13,6 +13,7 @@
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/${presetName}",
             "cacheVariables": {
+                "ISOLINE_CORE_CPP": "fetch",
                 "ISOLINE_TESTING": "ON",
                 "ISOLINE_WERROR": "ON"
             }

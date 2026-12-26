@@ -259,6 +259,9 @@ endfunction()
 ## INPUTS are files the engine is built from that belong to no target of this project, each under the name
 ## the hash gives it: core-cpp's MANIFEST, which lists every one of its files with its digest.
 ##
+## Where the build writes such a file (isoline_core_cpp_manifest, cmake/IsolineDependencies.cmake), the caller makes
+## TARGET depend on what writes it.
+##
 ## Called once, last in src/isoline/CMakeLists.txt, after every directory beneath it has defined its
 ## targets: the closure is read when it is called. It writes, per configuration, the manifest the hash
 ## reads (the closure's files and the settings), the files the targets outside the closure own and the

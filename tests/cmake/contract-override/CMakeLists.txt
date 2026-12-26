@@ -32,6 +32,10 @@ add_library(fixture_core_fs INTERFACE)
 add_library(core::fs ALIAS fixture_core_fs)
 add_library(fixture_core_net INTERFACE)
 add_library(core::net ALIAS fixture_core_net)
+add_library(fixture_core_http INTERFACE)
+add_library(core::http ALIAS fixture_core_http)
+add_library(fixture_core_text INTERFACE)
+add_library(core::text ALIAS fixture_core_text)
 # A stand-in with neither a MANIFEST nor a core/Config.hpp, which the build identity hashes of a real
 # core-cpp: the parent opts it out, as a normal variable (CMP0077).
 set(ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP ON)

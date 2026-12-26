@@ -83,6 +83,7 @@ target_sources(isoline_core
         PlatformCodeMemory.cpp
         Profiler.cpp
         ProfilerFiles.cpp
+        ReentryLane.cpp
         RuntimeStubs.cpp
         StackBounds.cpp
         Unwinder.cpp
@@ -102,6 +103,7 @@ target_sources(isoline_core
             Profiler.hpp
             ProfilerFiles.hpp
             PlatformCodeMemory.hpp
+            ReentryLane.hpp
             RuntimeStubs.hpp
             StackBounds.hpp
             StackBoundsThread.hpp

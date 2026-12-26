@@ -20,14 +20,6 @@ CompiledRoots::CompiledRoots(CompiledCodeIndex const& index,
 {
 }
 
-CompiledRoots::CompiledRoots(CompiledCodeIndex const& index,
-                             compiler::ExecutionState const& state,
-                             runtime::NativeStackState const& stack,
-                             uint32_t depth) noexcept:
-    _index { &index }, _state { &state }, _stack { &stack }, _depth { depth }
-{
-}
-
 namespace
 {
     /// The stack map of @p frame's site; an empty one where its code has no site table (exceptionSiteOf()).

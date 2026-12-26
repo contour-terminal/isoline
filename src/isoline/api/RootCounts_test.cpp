@@ -20,6 +20,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -95,15 +96,31 @@ struct ProbedRoots
     [[nodiscard]] bool operator==(ProbedRoots const&) const = default;
 };
 
-/// Runs Guest on @p row and returns what its probe saw.
-[[nodiscard]] ProbedRoots probedOn(EngineRow const& row)
+/// Limits whose Deterministic grant fits the test thread's stack. The default limits ask about 137 MiB
+/// (execution::requiredNativeStack()), and a compiled outermost call refuses, with CallStackExhausted and
+/// before anything runs, a grant the thread's stack cannot hold, whatever the module (#436).
+/// @return The limits.
+[[nodiscard]] StoreLimits fittingLimits()
 {
-    auto config = isoline::api::testing::contract::configOf(StoreLimits {}, row);
-    // Production: the compiled engine's Deterministic engine traps the guest's caught throw with
-    // CallStackExhausted under the default limits, a finding outside this test's question (P20b Task 22's
-    // report). Since P20b compiles garbage collection, its Production roots are the live references alone
-    // (RootPolicy::Live, P20 D6).
-    config.mode = ExecutionMode::Production;
+    auto limits = StoreLimits {};
+    limits.maxStackValues = 4'096;
+    limits.maxCallDepth = 500;
+    limits.maxNestedInvocations = 4;
+    return limits;
+}
+
+/// Runs Guest on @p row in @p mode and returns what its probe saw.
+/// @param row The engine and its features.
+/// @param mode Production, or Deterministic under fittingLimits() and the grant they need.
+/// @return What the probe saw.
+[[nodiscard]] ProbedRoots probedOn(EngineRow const& row, ExecutionMode mode)
+{
+    auto const limits = mode == ExecutionMode::Deterministic ? fittingLimits() : StoreLimits {};
+    auto config = isoline::api::testing::contract::configOf(limits, row);
+    config.mode = mode;
+    if (auto const rule = isoline::api::hostFrameRule(); rule && mode == ExecutionMode::Deterministic)
+        config.nativeStackBytes =
+            isoline::api::requiredNativeStack(*rule, limits, isoline::compiler::machine::WideValues::No);
     auto engine = Engine { config };
     auto const allocator = engine.defaultMemoryAllocator();
     auto store = Store { engine, *allocator };
@@ -134,12 +151,6 @@ struct ProbedRoots
     REQUIRE(run.has_value());
     auto results = std::vector<Value>(1);
     auto const called = store.call(*run, {}, results);
-    if (!called)
-    {
-        auto const* trap = std::get_if<isoline::api::Trap>(&called.error().detail);
-        UNSCOPED_INFO("detail " << called.error().detail.index() << " trap "
-                                << (trap != nullptr ? static_cast<int>(trap->code) : -1));
-    }
     REQUIRE(called.has_value());
     REQUIRE(probed.has_value());
     return *probed;
@@ -153,11 +164,17 @@ TEST_CASE("StackMaps.opaqueCountMatchesTheInterpreters")
     // roots on every engine, the exnref's cells read twice (its local and its operand) by the interpreters.
     // The compiled engine's stack map counts what it does not read as opaque items, where an interpreter
     // visits a null reference: the split may differ, the count may not (D18).
+    // Both modes: the guest's throw, caught by a catch_all_ref in its own frame, leaves the frame's charge
+    // intact in Deterministic mode, so that the probe's call after it is admitted (#436).
     auto const row = GENERATE(from_range(engineRows()));
-    INFO(row.name);
-    auto const probed = probedOn(row);
+    auto const mode = GENERATE(ExecutionMode::Production, ExecutionMode::Deterministic);
+    INFO(row.name << (mode == ExecutionMode::Deterministic ? " Deterministic" : " Production"));
+    auto const probed = probedOn(row, mode);
     CHECK(probed.logicalRoots == 6);
     // The compiled engine's Production code keeps neither of the exnref's cells, dead past the call (the
-    // operand is dropped, the local never read again): it counts both among the opaque items (D6).
-    CHECK(probed.exceptions == (row.engine == isoline::api::ExecutionEngine::Compiled ? 0U : 2U));
+    // operand is dropped, the local never read again): it counts both among the opaque items (D6). Its
+    // Deterministic code keeps every cell (RootPolicy::AbstractStack), as the interpreters do.
+    auto const keepsLiveOnly =
+        row.engine == isoline::api::ExecutionEngine::Compiled && mode == ExecutionMode::Production;
+    CHECK(probed.exceptions == (keepsLiveOnly ? 0U : 2U));
 }

@@ -29,12 +29,17 @@ the source archive. What the beta promises, and what may still change before 1.0
 - **`isoline build-exe` comes after 1.0.0**, in 1.1.
 - **The prebuilt binaries are built without TLS**: `https` from `wasi:http` is `configuration-error` there. A
   source build with `ISOLINE_WITH_TLS` has it.
-- **The installed CMake package needs core-cpp** ([vendor/core-cpp](vendor/core-cpp), v0.27.0) installed beside it,
+- **The installed CMake package needs core-cpp**
+  ([release 0.28](https://github.com/contour-terminal/core-cpp/releases)) installed beside it,
   as a source install does: the binary archives carry Isoline's libraries, headers and package, not core-cpp's. The
   C API's shared library (`isoline::c`, `isoline-c.pc`) needs nothing more.
 
 ### Added
 
+- **Isoline builds against an installed core-cpp** ([building.md](docs/building.md#where-core-cpp-comes-from)).
+  `ISOLINE_CORE_CPP` is `auto` (an installed core-cpp if it is suitable, else the pinned release, downloaded and checked),
+  `system` (an installed one or an error, for a distribution) or `fetch` (always the pinned release).
+  `ISOLINE_CORE_CPP_SOURCE_DIR` builds a core-cpp source tree instead.
 - **The module model without engines** ([building.md](docs/building.md#the-module-model-alone)). With
   `ISOLINE_BINARY_ONLY` a build has one library, `isoline::binary`: `binary/Module.hpp` with its decoder, its encoder
   and the name section. It also builds with Emscripten, for a compiler to WebAssembly that itself runs in a browser.

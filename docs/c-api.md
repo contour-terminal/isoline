@@ -138,7 +138,9 @@ way.
   `isoline_c-0.<minor>.dll`) exports the `wasm_` and `isoline_` functions and nothing else. The static archive
   carries every internal C++ symbol of Isoline and core-cpp too, so a program that links it links the C++ runtime:
   `pkg-config --static` names that closure (`Libs.private`: Isoline's archives, which install beneath
-  `<libdir>/isoline/`, core-cpp's, and `-lstdc++` or `-lc++` with `-lm`) and defines `ISOLINE_C_STATIC` and
+  `<libdir>/isoline/`, core-cpp's, and `-lstdc++` or `-lc++` with `-lm`; core-cpp's install there too where Isoline's
+  build compiled them, and are named where they are when it [used an installed core-cpp](building.md#where-core-cpp-comes-from),
+  whose development package a static link then needs) and defines `ISOLINE_C_STATIC` and
   `LIBWASM_STATIC` (`Cflags.private`), which a static consumer must define in every translation unit that
   includes the headers, so that Windows declarations are not `dllimport`. A static link finds the archive only
   where no shared library of the same name stands beside it:

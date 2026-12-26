@@ -1043,9 +1043,10 @@ TEST_CASE("Arm64Expansion.farExitsEmitTheOldCode")
     // A host path records its dispatched call's return address as its exit: within adr's 1 MiB by one adr,
     // past it by an adr of its own address less the distance, made in x16. Both as the C++ before the rows
     // emitted them, by size and hash (Arm64Expansion.captureOldCallBytes at 3b5b03e7c, since removed, run on
-    // the tree before HostCallBody).
-    CHECK(farExitTextOf(1000) == "6588 17861fdd36a2bf6c");
-    CHECK(farExitTextOf(280'000) == "1122652 325239cd12ffece2");
+    // the tree before HostCallBody), their host adapter's bytes as master's ef690f50f made them, merged
+    // since.
+    CHECK(farExitTextOf(1000) == "6588 1934de713be325e0");
+    CHECK(farExitTextOf(280'000) == "1122652 d32bff1c4418b27e");
 }
 
 TEST_CASE("Arm64Expansion.tailCallsEmitTheOldBytes")

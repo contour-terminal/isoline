@@ -99,10 +99,27 @@ unchanged, so every rare case keeps today's behaviour:
 | No argument is a reference | a reference must be checked against the store |
 
 Nested calls (a host function calling back into the guest) are refused by this lane. A re-entry callable's call back
-(`TypedCall::call(ReentryContext&, …)`) takes a second one, the **re-entry lane** (typed-host-functions.md, "Milestone
-2: nested calls"), which runs the same generated entry on the budget the calling compiled code still holds, and carries
-the depth, the stack floor and the roots over from the invocation around it instead of starting them. A call back it
-refuses, and every other nested call, takes the checked call, unchanged.
+(`TypedCall::call(ReentryContext&, …)`) takes a second one, the **re-entry lane** (typed-host-functions.md, "Milestone 2:
+nested calls"): it runs the same generated entry, on the budget the compiled code that called the host still holds, so
+it lends and settles nothing. What it does around the entry is in C++ on the caller's frame:
+
+- **Admission**, one compare per condition, each sending a call that fails it to `HostContext::invoke()`, unchanged:
+  the budget lent to generated code with no observer running (one 16-bit word), one more invocation may nest, the
+  budget not held and no held record at this depth, the stack not unwinding, no poll observer and no paused
+  collection, the store's callable generation the one the lane last synchronized the thread and covered the host
+  scratch for, and the entry, its largest area and the stub reserve above the stack's floor. That the caller is
+  compiled code in progress on the current stack, its exit frame recorded, holds by construction: only a call from
+  compiled code hands the callable a context with the lane's execution state.
+- **State**: the outer invocation's entry stack pointer, fault resume, exit frame and growth record saved, the exit
+  frame parked on the stack (so a walk of the outer frames starts at it), the invocation counted at the stack's next
+  depth; restored on every way out, and an abrupt end's depth and stack values netted of what other stacks gained.
+- **Roots**: the nested frames' `CompiledRoots` and their registration live in a slot of the current stack's
+  `LaneRootSlots` (`runtime::ExecutionContext`), one per depth, made by the stack's first call back and never moved:
+  linking a registration on the C++ stack cost some 8 cycles more a hop on Zen 5. The slots are the stack's own, so
+  they move with a fiber to any thread and never meet another stack's.
+
+The general form, `TypedCall::call(HostContext&, …)`, and `TypedCall::call(Store&, …)` from inside a host call take the
+checked path.
 
 **The main thread on macOS and FreeBSD.** macOS maps the main thread's whole stack when the process starts, and
 `pthread_get_stacksize_np()` keeps answering that size whatever `RLIMIT_STACK` becomes, so the checked call already

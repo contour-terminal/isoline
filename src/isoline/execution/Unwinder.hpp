@@ -102,10 +102,14 @@ class CompiledRoots final: public garbagecollection::IRootSource
     /// @param state As above.
     /// @param stack As above.
     /// @param depth The stack's entries while it runs.
+    /// Inline, as every typed call back makes one (execution::ReentryEntry): four stores.
     CompiledRoots(CompiledCodeIndex const& index,
                   compiler::ExecutionState const& state,
                   runtime::NativeStackState const& stack,
-                  uint32_t depth) noexcept;
+                  uint32_t depth) noexcept:
+        _index { &index }, _state { &state }, _stack { &stack }, _depth { depth }
+    {
+    }
 
     /// Visits every root cell of every frame in place, each a one-word RefWord at its frame-pointer-relative
     /// spill slot (garbagecollection::RootEncoding::ReferenceWord), and counts every frame's opaque items

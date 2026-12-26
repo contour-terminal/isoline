@@ -17,7 +17,7 @@
 # directory (quoted only) and then the engine's include directories (INCLUDE_DIRECTORIES, one per line).
 # A file it reaches under src/isoline/ or the binary tree must be hashed, a generated header (the output
 # of a configured `.in` template, a `binary:` row) as much as a source; one in a vendored dependency's
-# tree is core-cpp's, which its MANIFEST covers. A quoted include that resolves nowhere fails, and so
+# tree, or in the one the build unpacked core-cpp into, is core-cpp's, which its MANIFEST covers. A quoted include that resolves nowhere fails, and so
 # does an angle one unless a row of ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS names it a toolchain header: the
 # lint cannot see what it reaches. So does an include whose operand is neither <...> nor "..."
 # (`#include ISOLINE_HEADER(x)`), which only the preprocessor could resolve.
@@ -187,7 +187,7 @@ foreach(name IN LISTS hashed)
             continue()
         endif()
         nameOf("${resolved}" resolvedName)
-        if(resolvedName STREQUAL "" OR resolvedName MATCHES "^binary:vendor/")
+        if(resolvedName STREQUAL "" OR resolvedName MATCHES "^binary:(vendor|_deps/isoline-core-cpp)/")
             continue()
         endif()
         if(NOT resolvedName MATCHES "^(src/isoline/|binary:)")

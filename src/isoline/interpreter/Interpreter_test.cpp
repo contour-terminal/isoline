@@ -1872,21 +1872,37 @@ TEST_CASE("Contract.Interpreter.productionCodeNeedsItsInterpreter", "[.contract]
     FAIL("SURVIVED: production code run by a debug interpreter");
 }
 
-// An interpreter frame charged with the store's budget lent (PollGate::lend()) ends the process at the frame
-// (Store::chargeFrame()), not at the invocation's end: the entry frame of a call the embedder makes with a
-// lease outstanding, and that of a call a host function makes back into the guest after lending the budget,
-// which is what a compiled stub that forgot to settle would do. The rows' text is the frame's check, not
-// ~InvocationScope's.
+// An embedder's call made with the store's budget lent (PollGate::lend()), as a compiled stub that forgot to
+// settle would leave it, is refused before its entry frame is charged (runtime::invokeChecked(), owner ruling
+// 1 of #416 milestone 2): HostFailure{LeafReentry}, nothing run or charged, the lease left as it was. So the
+// entry frame's own check (Store::chargeFrame()) is out of an embedder's reach; it is held by
+// Contract.Store.lentBudgetForbidsChargingFrames.
 
-TEST_CASE("Contract.Interpreter.lentBudgetEndsAtTheEntryFrame", "[.contract]")
+TEST_CASE("Interpreter.aCallWithTheBudgetLentIsRefused")
 {
-    isoline::runtime::testing::endAtContractViolation();
     auto harness = Harness { factorial(), interpreterUnder(isoline::interpreter::bestDispatch()) };
-    auto gate = isoline::runtime::PollGate { harness.store() };
-    std::ignore = gate.lend();
-    std::ignore = harness.outcome(0, { I64 { 3 } });
-    FAIL("SURVIVED: an interpreter frame charged with the budget lent");
+    auto& store = harness.store();
+    auto const stepsBefore = store.used(Limit::Steps); // instantiation's
+    auto gate = isoline::runtime::PollGate { store };
+    auto const lent = gate.lend();
+    auto const refused = harness.outcome(0, { i64(3) });
+    REQUIRE_FALSE(refused.has_value());
+    auto const* const failure = std::get_if<isoline::runtime::HostFailure>(&refused.error());
+    REQUIRE(failure != nullptr);
+    CHECK(failure->kind == isoline::runtime::HostFailureKind::LeafReentry);
+    CHECK(store.budgetState() == isoline::runtime::BudgetState::Lent);
+    CHECK(store.invocationDepth() == 0);
+    CHECK(store.chargedStackValues() == 0);
+    gate.settle(lent, lent);
+    CHECK(store.used(Limit::Steps) == stepsBefore);
+    // Settled, the same call runs.
+    CHECK(harness.result(0, { i64(3) }) == i64(6));
 }
+
+// A host function that lends the budget, as a compiled stub that forgot to settle would, ends the process at
+// the next frame's check, not at the invocation's end. Its call back is refused (runtime::invokeChecked()),
+// so that check is its own frame's release, which the interpreter's host call makes
+// (runtime::callHostFunction()). The row's text is the frame's check, not ~InvocationScope's.
 
 TEST_CASE("Contract.Interpreter.lentBudgetEndsAtAReentryFrame", "[.contract]")
 {

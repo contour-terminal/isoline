@@ -147,7 +147,7 @@ namespace routineRows
     inline constexpr auto SlowReturn = uint8_t { 2 };  ///< Its HostReturn poll's slow path.
     inline constexpr auto Polled = uint8_t { 3 };      ///< Past its HostReturn poll.
     inline constexpr auto Failed = uint8_t { 4 };      ///< A leaf's abrupt end, made pending.
-    inline constexpr auto Untagged = uint8_t { 5 };    ///< Past a context callable's tag.
+    inline constexpr auto Entered = uint8_t { 5 };     ///< Past the step taken, a context callable's too.
     inline constexpr auto Nonzero = uint8_t { 6 };     ///< A status other than a leaf's success.
     inline constexpr auto LeafReturn = uint8_t { 7 };  ///< A leaf's HostReturn poll.
     inline constexpr auto Deliver = uint8_t { 8 };     ///< Its result delivered.

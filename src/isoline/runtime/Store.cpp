@@ -663,9 +663,10 @@ FuncAddr Store::addFunction(FunctionInstance function)
     // A typed leaf host function's row holds its record, whose thunk compiled code calls natively
     // (docs/design/typed-host-functions.md); every other host function's, and a module function's, holds
     // none.
-    // A context callable's record is tagged in its low bit (TypedHostContextTag), which the adapter tests.
+    // A context or re-entry callable's record is tagged in its low bit (TypedHostContextTag), which the
+    // adapter tests: both are called with the exit frame recorded and the caller written.
     auto const* const typed = function.host ? function.host->typedRecord(type(typeId)) : nullptr;
-    auto const tag = typed != nullptr && typed->kind == TypedHostKind::Context ? TypedHostContextTag : 0;
+    auto const tag = typed != nullptr && typed->kind != TypedHostKind::Leaf ? TypedHostContextTag : 0;
     void const* const context = reinterpret_cast<void const*>(reinterpret_cast<std::uintptr_t>(typed) | tag);
     auto const address = append(_functions, std::move(function));
     // The row's page is committed and zeroed, its object begun here.

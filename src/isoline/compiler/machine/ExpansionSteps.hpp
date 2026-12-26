@@ -108,6 +108,9 @@ enum class FunctionLabel : uint8_t
     // A dispatched tail call's (#541's L5).
     UntailedPath, ///< Its path for a row without a tail entry, which releases the frame itself.
     TargetKnown,  ///< Where that path goes back to: the callee's code known.
+    /// A host adapter's entry for a context callable, out of line past its ways out (arm64's, whose tbnz to
+    /// it a large signature puts past its reach).
+    ContextEntry,
 };
 
 /// A record an ExpansionStepKind::Record step makes of the code where it stands.

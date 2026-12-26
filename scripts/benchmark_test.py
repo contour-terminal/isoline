@@ -1469,6 +1469,7 @@ class NestedCallsTest(unittest.TestCase):
         rows = {row.name: row for row in benchmark.NESTED_CALL_ROWS}
         self.assertEqual(set(rows), {"isoline-nested-typed-1", "isoline-nested-typed-32",
                                      "isoline-nested-typed-store-1", "isoline-nested-generic-1",
+                                     "isoline-nested-reentry-1", "isoline-nested-reentry-32",
                                      "isoline-nested-floor-1", "isoline-nested-floor-32",
                                      "wasmtime-nested-unchecked-1", "wasmtime-nested-unchecked-32"})
         for row in benchmark.NESTED_CALL_ROWS:
@@ -1477,8 +1478,8 @@ class NestedCallsTest(unittest.TestCase):
             self.assertEqual(row.kind, row.name.split("-", 1)[1], row.name)
             self.assertEqual(row.runner, "wasmtime-calls-runner" if row.name.startswith("wasmtime-")
                              else "benchmarks/isoline-calls-runner", row.name)
-            # Published, not held, until the nested lane exists.
-            self.assertFalse(row.blocking, row.name)
+            # The re-entry lane's rows are held to the bar; the others are published.
+            self.assertEqual(row.blocking, row.name.startswith("isoline-nested-reentry-"), row.name)
 
     def measure(self, checksum):
         """measureHostCalls() of NESTED_CALL_ROWS, 320 hops a process, every runner printing @p checksum."""

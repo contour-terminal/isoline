@@ -80,6 +80,7 @@ if [ "$pagesOnly" = no ]; then
     step "the example programs and the terminal transcripts"
     tree="$buildDirectory/start/isoline-build"
     cmake -S "$source" -B "$tree" -DISOLINE_TESTING=ON -DISOLINE_BUILD_EXAMPLES=ON -DISOLINE_FETCH_DEPS=ON \
+          -DISOLINE_CORE_CPP=fetch \
           -DISOLINE_DOCS_PYTHON="$venv/bin/python" -DISOLINE_DOXYGEN="$doxygen" \
           -DISOLINE_MODULE_LINT_CLANG="$lintClang"
     cmake --build "$tree" --target docs_examples isoline
@@ -106,7 +107,8 @@ step "the site"
 # configured for nothing else.
 if [ "$pagesOnly" = yes ]; then
     tree="$buildDirectory/docs-tree"
-    cmake -S "$source" -B "$tree" -DISOLINE_TESTING=OFF -DISOLINE_FETCH_DEPS=ON > "$buildDirectory/docs-tree.log"
+    cmake -S "$source" -B "$tree" -DISOLINE_TESTING=OFF -DISOLINE_FETCH_DEPS=ON -DISOLINE_CORE_CPP=fetch \
+          > "$buildDirectory/docs-tree.log"
 fi
 python3 -I "$source/scripts/docs-doxygen.py" --doxygen "$doxygen" --build-dir "$tree" --site "$buildDirectory/site"
 python3 -I "$source/scripts/check-site.py" --allow "$source/scripts/site-unreachable.txt" "$buildDirectory/site"

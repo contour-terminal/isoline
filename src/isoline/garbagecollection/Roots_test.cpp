@@ -40,6 +40,8 @@ using isoline::garbagecollection::RootCategory;
 using isoline::garbagecollection::RootEncoding;
 using isoline::garbagecollection::RootEncodingTable;
 using isoline::garbagecollection::RootOrderTable;
+using isoline::garbagecollection::RootSourceLink;
+using isoline::garbagecollection::RootSourceLinkState;
 using isoline::garbagecollection::RootSourceList;
 using isoline::garbagecollection::RootSourceRegistration;
 using isoline::garbagecollection::RootSources;
@@ -629,6 +631,127 @@ TEST_CASE("Roots.leadOutlivesItsList")
     CHECK(list->empty());
     list.reset();
     CHECK(log.empty());
+}
+
+TEST_CASE("Roots.linkIsRegisteredLastForEachRunAndInOrderAmongRegistrations")
+{
+    // The re-entry lane's root slots (execution::LaneRootSlot): made once, unlinked, then linked last as each
+    // call begins and unlinked as it ends, in the order a registration made and ended with each call keeps.
+    auto collecting = CollectingHeap {};
+    auto tracer = RecordingTracer { collecting.to };
+    auto log = std::vector<std::string> {};
+    auto outer = NamedSource { "outer", log };
+    auto slot = NamedSource { "slot", log };
+    auto inner = NamedSource { "inner", log };
+    auto list = RootSourceList {};
+    auto const visitAll = [&] {
+        log.clear();
+        auto visitor = RootVisitor { collecting.heap, tracer, collecting.pacer };
+        CHECK(list.visitRoots(visitor) == RootWalk::Continue);
+        return visitor.logicalRoots();
+    };
+
+    auto link = RootSourceLink { slot };
+    CHECK(link.state() == RootSourceLinkState::Unlinked);
+    CHECK(list.empty());
+
+    // Alone: its own list's first and last.
+    link.link(list);
+    CHECK(link.state() == RootSourceLinkState::Linked);
+    CHECK(list.size() == 1);
+    CHECK(visitAll() == 1);
+    CHECK(log == std::vector<std::string> { "slot" });
+    link.unlink(list);
+    CHECK(link.state() == RootSourceLinkState::Unlinked);
+    CHECK(list.empty());
+
+    // After a registration, before one made while it is linked; linked again, each run, in the same place.
+    {
+        auto const outerRegistration = RootSourceRegistration { list, outer };
+        for ([[maybe_unused]] auto const run: std::views::iota(0, 3))
+        {
+            link.link(list);
+            {
+                auto const innerRegistration = RootSourceRegistration { list, inner };
+                CHECK(list.size() == 3);
+                CHECK(visitAll() == 3);
+                CHECK(log == std::vector<std::string> { "outer", "slot", "inner" });
+            }
+            CHECK(visitAll() == 2);
+            CHECK(log == std::vector<std::string> { "outer", "slot" });
+            link.unlink(list);
+            CHECK(visitAll() == 1);
+            CHECK(log == std::vector<std::string> { "outer" });
+        }
+    }
+    CHECK(list.empty());
+
+    // Not the tail while no collection is paused: another stack's registration, made while it was linked,
+    // stays when it ends first (P12 item 13).
+    auto other = std::optional<RootSourceRegistration> {};
+    link.link(list);
+    other.emplace(list, inner);
+    link.unlink(list);
+    CHECK(visitAll() == 1);
+    CHECK(log == std::vector<std::string> { "inner" });
+    other.reset();
+    CHECK(list.empty());
+}
+
+TEST_CASE("Roots.linkAndRegistrationEndInAnyOrderBetweenEachOther")
+{
+    // A link and a registration share the list's nodes: either may be first, last or between, and each ends
+    // with its neighbours joined.
+    auto log = std::vector<std::string> {};
+    auto first = NamedSource { "first", log };
+    auto second = NamedSource { "second", log };
+    auto third = NamedSource { "third", log };
+    auto list = RootSourceList {};
+    auto link = RootSourceLink { second };
+    auto earlier = std::optional<RootSourceRegistration> {};
+    auto later = std::optional<RootSourceRegistration> {};
+    earlier.emplace(list, first);
+    link.link(list);
+    later.emplace(list, third);
+    CHECK(list.size() == 3);
+    earlier.reset(); // the first, before the link
+    CHECK(list.size() == 2);
+    link.unlink(list); // now the first, before a registration
+    CHECK(list.size() == 1);
+    link.link(list); // last again, after it
+    later.reset();   // the first, before the link
+    CHECK(list.size() == 1);
+    link.unlink(list); // alone
+    CHECK(list.empty());
+}
+
+TEST_CASE("Contract.Roots.linkEndsUnlinked", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto log = std::vector<std::string> {};
+    auto source = NamedSource { "source", log };
+    auto list = RootSourceList {};
+    {
+        auto link = RootSourceLink { source };
+        link.link(list);
+    }
+    FAIL("SURVIVED: a root source link destroyed while linked");
+}
+
+TEST_CASE("Contract.Roots.onlyTheTailLinkEndsWhileACollectionIsPaused", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto log = std::vector<std::string> {};
+    auto first = NamedSource { "first", log };
+    auto second = NamedSource { "second", log };
+    auto list = RootSourceList {};
+    auto link = RootSourceLink { first };
+    link.link(list);
+    auto later = std::optional<RootSourceRegistration> {};
+    later.emplace(list, second);
+    list.setUnregistering(Unregistering::TailOnly);
+    link.unlink(list);
+    FAIL("SURVIVED: a link unlinked before a later registration while a collection is paused");
 }
 
 TEST_CASE("Contract.Roots.visitedCellHoldsAReference", "[.contract]")

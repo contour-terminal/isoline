@@ -144,9 +144,9 @@ RootWalk RootSourceList::visitRoots(RootVisitor& visitor)
 {
     if (_lead != nullptr && _lead->visitRoots(visitor) == RootWalk::Stop)
         return RootWalk::Stop;
-    for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
+    for (auto const* node = _first; node != nullptr; node = node->_next)
     {
-        if (registration->_source->visitRoots(visitor) == RootWalk::Stop)
+        if (node->_source->visitRoots(visitor) == RootWalk::Stop)
             return RootWalk::Stop;
     }
     return RootWalk::Continue;
@@ -156,9 +156,9 @@ bool RootSourceList::holdsCellIn(std::span<std::byte const> bytes) const noexcep
 {
     if (_lead != nullptr && _lead->holdsCellIn(bytes))
         return true;
-    for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
+    for (auto const* node = _first; node != nullptr; node = node->_next)
     {
-        if (registration->_source->holdsCellIn(bytes))
+        if (node->_source->holdsCellIn(bytes))
             return true;
     }
     return false;
@@ -167,7 +167,7 @@ bool RootSourceList::holdsCellIn(std::span<std::byte const> bytes) const noexcep
 std::size_t RootSourceList::size() const noexcept
 {
     auto count = std::size_t { _lead != nullptr ? 1U : 0U };
-    for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
+    for (auto const* node = _first; node != nullptr; node = node->_next)
         ++count;
     return count;
 }

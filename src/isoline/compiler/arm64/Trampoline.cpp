@@ -22,6 +22,7 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/TypedEntry.hpp>
+#include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
@@ -933,12 +934,14 @@ namespace
     {
       public:
         /// The trait of the adapter of @p parameters to @p results, which @p assignment places under the
-        /// internal convention and @p host as the thunk takes them.
+        /// internal convention and @p host as the thunk takes them, @p contextEntry its context callable's
+        /// entry (FunctionLabel::ContextEntry).
         HostAdapterTrait(OsHardeningRow const& hardening,
                          std::span<Type const> parameters,
                          std::span<Type const> results,
                          machine::CallAssignment const& assignment,
                          machine::CallAssignment const& host,
+                         LocalLabel contextEntry,
                          std::pmr::memory_resource& memory):
             RoutineFrame { hardening,
                            assignment.resultPointer.has_value() ? 2 * PairBytes : PairBytes,
@@ -947,6 +950,7 @@ namespace
                            factsOf(parameters, results, assignment),
                            memory },
             _cost { parameters.size() + results.size() + 1 },
+            _contextEntry { contextEntry },
             _moves { &memory }
         {
             if (_cost >= WideCost)
@@ -1027,6 +1031,12 @@ namespace
                 case ExpansionIteration::ConstantParts: return _costParts.size();
                 default: return partCountOf(iteration);
             }
+        }
+
+        [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
+        {
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::ContextEntry);
+            return _contextEntry;
         }
 
         [[nodiscard]] ExpansionFacts elementFacts(ExpansionElement element) const
@@ -1229,6 +1239,7 @@ namespace
 
         uint64_t _cost;            ///< Its call's cost in stack values: its parameters, results and frame.
         NumberParts _costParts {}; ///< The cost, where it is past an immediate.
+        LocalLabel _contextEntry;  ///< Its context callable's entry, out of line.
         std::pmr::vector<HostMove> _moves;
         std::optional<PlacedValue> _result {}; ///< The one number it returns.
     };
@@ -1301,9 +1312,10 @@ void emitHostAdapter(IAssembler& assembler,
     auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
     // The frame starts at the entry, before its signing.
     assembler.bind(entry);
-    expandSteps(assembler,
-                routineOf(RoutineKind::HostAdapter),
-                HostAdapterTrait { hardening, parameters, results, assignment, host, memory });
+    expandSteps(
+        assembler,
+        routineOf(RoutineKind::HostAdapter),
+        HostAdapterTrait { hardening, parameters, results, assignment, host, assembler.label(), memory });
 }
 
 void Arm64Target::emitHostAdapter(std::span<intermediate::Type const> parameters,
@@ -1312,9 +1324,16 @@ void Arm64Target::emitHostAdapter(std::span<intermediate::Type const> parameters
                                   machine::CodeLabel label) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
-    auto assembler = BufferAssembler { buffer, {}, memory };
-    arm64::emitHostAdapter(
-        assembler, parameters, results, localOf(label), hardeningFor(_description.abi), memory);
+    auto const& hardening = hardeningFor(_description.abi);
+    auto const emitAdapter = [&](IAssembler& assembler, LocalLabel entry) {
+        arm64::emitHostAdapter(assembler, parameters, results, entry, hardening, memory);
+    };
+    // Its out-of-line paths lie past the arguments' and results' moves, which grow with the signature: a
+    // branch to one is relaxed where a large adapter puts it past the branch's reach (tbnz's 32 KiB).
+    auto const farForms = layoutStubBranches(emitAdapter, memory);
+    auto buffered = BufferAssembler { buffer, {}, memory };
+    auto assembler = FarBranchAssembler { buffered, farForms, nullptr };
+    emitAdapter(assembler, localOf(label));
 }
 
 bool Arm64Target::hasTypedEntry(binary::FuncType const& type) const

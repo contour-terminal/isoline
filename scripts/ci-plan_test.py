@@ -573,6 +573,8 @@ class JobGroupsTest(unittest.TestCase):
             "src/isoline/binary/Encoder.cpp": ["emscripten"],
             "cmake/IsolineOptions.cmake": ["emscripten"],
             "CMakePresets.json": ["emscripten"],
+            "cmake/IsolineCoreCppPin.cmake": ["windows", "emscripten", "system-core-cpp"],
+            "src/isoline/c/CMakeLists.txt": ["system-core-cpp"],
             "src/isoline/platform/VirtualMemoryWindows.cpp": ["windows"],
             "vendor/core-cpp/src/core/fs/windows/Ancestry.cpp": ["windows"],
             "vendor/core-cpp/src/core/fs/windows/Win32ErrorTable.cpp": ["windows"],

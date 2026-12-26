@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -19,7 +20,18 @@ class FiberStack;
 namespace isoline::execution
 {
 class TypedLane;
-}
+class ReentryLane;
+class ReentryEntry;
+class LaneRootSlots;
+
+/// Ends a stack's LaneRootSlots (ReentryLane.cpp): the execution layer's, whose layout this one never sees.
+struct LaneRootSlotsDelete
+{
+    /// Ends @p slots, none of whose roots may still be registered.
+    /// @param slots The slots.
+    void operator()(LaneRootSlots* slots) const noexcept;
+};
+} // namespace isoline::execution
 
 namespace isoline::runtime
 {
@@ -184,7 +196,9 @@ class ExecutionContext
   private:
     friend class Store;
     friend class InvocationScope;
-    friend class execution::TypedLane; // opens an invocation as InvocationScope does, its checks made ahead
+    friend class execution::TypedLane;   // opens an invocation as InvocationScope does, its checks made ahead
+    friend class execution::ReentryLane; // the same, nested, for a call back from a re-entry callable
+    friend class execution::ReentryEntry; // what such a call keeps, made as it begins
     friend class SharedInvocationScope;
     friend class RefusalScope;
 
@@ -215,6 +229,11 @@ class ExecutionContext
     Use _use = Use::Idle;               ///< Whether a store runs on it.
     StackUnwinding _unwinding = StackUnwinding::No; ///< Whether its frames unwind.
     HostRootScope* _innermostRootScope = nullptr;   ///< The innermost host-root scope open on it; non-owning.
+    /// The roots of the calls back through the re-entry lane on this stack, one slot per depth on it
+    /// (execution::LaneRootSlots): off the C++ stack, and the stack's own, so that they move with a fiber to
+    /// whichever thread resumes it (P12 D7) and never meet another stack's. Made by the stack's first such
+    /// call; null before.
+    std::unique_ptr<execution::LaneRootSlots, execution::LaneRootSlotsDelete> _laneRoots {};
 };
 
 /// What one host-to-guest hop takes of a stack, and what the stack's first entry takes before any hop: the

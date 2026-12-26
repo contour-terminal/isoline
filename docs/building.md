@@ -19,6 +19,50 @@ Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `m
 (from a Visual Studio Developer Command Prompt); `clang-fuzz` and `clang-fuzz-asan` build the fuzz targets
 with libFuzzer. Every preset builds into `out/<preset>/`.
 
+## Where core-cpp comes from
+
+Isoline is built on [core-cpp](https://github.com/contour-terminal/core-cpp). A parent project that defines core-cpp's
+targets provides it ([below](#as-a-subproject)). Otherwise `ISOLINE_CORE_CPP` says where it comes from:
+
+| `ISOLINE_CORE_CPP` | core-cpp is | For |
+|---|---|---|
+| `auto` (default) | an installed one if it is suitable, else the pinned release | users |
+| `system` | an installed one, or the configure fails; nothing is downloaded | distributions |
+| `fetch` | always the pinned release; the presets set this | development, CI |
+
+The configure says which one it took, and why it passed over an installed one:
+
+```text
+-- [isoline] core-cpp: installed 0.28.1 (/usr/lib64/cmake/core-cpp)
+-- [isoline] core-cpp: fetched v0.28.0 (installed 0.27.0 passed over: needs 0.28.0 or a newer 0.28)
+```
+
+**The pinned release** is the one `cmake/IsolineCoreCppPin.cmake` names. Its archive is downloaded once per build tree
+and checked against the digest there. With `CPM_SOURCE_CACHE` set, the archive is kept in that directory for every
+tree.
+
+**An installed core-cpp** is suitable if it is the pinned version or a later patch release of it, and has:
+
+- every module Isoline links: `core::text`, so libunicode has to be installed too, and `core::net_tls` with
+  `ISOLINE_WITH_TLS`; with `ISOLINE_TESTING` also `core::testing`;
+- static libraries;
+- on Linux and FreeBSD, position-independent code, unless `ISOLINE_C_API` is off. Configure core-cpp and
+  libunicode with `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`.
+
+For the C API's shared library to keep its control-flow protection (Intel CET, arm64's BTI), core-cpp and libunicode have
+to be compiled with it too, `-fcf-protection=full` or `-mbranch-protection=standard`: one unmarked object
+unmarks the library.
+
+It has to be built by a compiler and a standard library compatible with Isoline's; the configure does not check that.
+A build with `ISOLINE_SANITIZE` or `ISOLINE_FUZZING` always compiles core-cpp itself, since core-cpp has to be
+instrumented as well: `auto` then fetches, and `system` is an error.
+
+**To work on both projects at once**, point `ISOLINE_CORE_CPP_SOURCE_DIR` at a core-cpp checkout. It is built instead of
+the pinned release, whatever `ISOLINE_CORE_CPP` says, and an edit in it is a new build identity.
+
+`-DISOLINE_CORE_CPP=system` never downloads core-cpp or libunicode. For a build that may download nothing at all, leave
+`ISOLINE_FETCH_DEPS` off, as it is by default, and have Catch2 installed or `ISOLINE_TESTING` off.
+
 ## Installing
 
 A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with

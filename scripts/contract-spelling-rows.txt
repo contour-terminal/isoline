@@ -251,6 +251,7 @@ compiler/arm64/BranchLayout.cpp | PassObserver::offsetOf | 1 | a throwing interf
 compiler/arm64/BranchLayout.cpp | hasUnconditionalBCond | 1 | a throwing interface
 compiler/arm64/BranchLayout.cpp | layoutBranches | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/BranchLayout.cpp | layoutOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/BranchLayout.cpp | layoutStubBranches | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/BranchLayout.cpp | reaches | 1 | a throwing interface
 compiler/arm64/BranchLayout.cpp | sizeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Encoder.cpp | labelFixup | 1 | a throwing interface

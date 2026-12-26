@@ -251,9 +251,11 @@ ISOLINE_ARM64_ROUTINE(TypedEntry, CallTargetSequence, FrameRecordPushSteps, Host
 // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its FunctionEntry poll and its
 //    charge in the reference's order. The host frame's stack values are only checked: nothing can observe a leaf's charge,
 //    which runtime::callHostFunction() would release as soon as it returned.
-// 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn poll's too; with
-//    fewer, the generic path polls step by step. The HostReturn poll is then the flag's alone, its slow path giving the
-//    step back before PollSlow takes it.
+// 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which a leaf takes, the HostReturn poll's too;
+//    with fewer, the generic path polls step by step. A leaf's HostReturn poll is then the flag's alone, its slow path
+//    giving the step back before PollSlow takes it. A context callable's record is tagged (runtime::TypedHostContextTag):
+//    out of line (ContextEntry, past the ways out, a function label so that a large signature's tbnz is relaxed), which
+//    takes the FunctionEntry poll's step alone, the thunk's frame taking the HostReturn poll's.
 ISOLINE_ARM64_ROUTINE_SEQUENCE(HostCallAdmitted,
     when(KeepsArea, instruction(form(Mnemonic::StrX), { AreaPointer, KeptAreaPointer }, ExpansionAccess::Memory)),
     instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory),
@@ -270,7 +272,9 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(HostCallAdmitted,
     instruction(form(Mnemonic::LdrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::SubsImmediateX), { CountScratch, CountScratch, imm(2), imm(0) }),
     branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), label() }, Generic),
-    instruction(form(Mnemonic::StrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory))
+    branchToFunction(form(Mnemonic::Tbnz), { HostRecord, imm(0), functionLabel(FunctionLabel::ContextEntry) }),
+    instruction(form(Mnemonic::StrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+    bind(Entered))
 
 // A step given back that the entry took for a poll another makes.
 #define ISOLINE_ARM64_GIVE_BACK_STEP                                                                                  \
@@ -281,10 +285,7 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(HostCallAdmitted,
 // 3. The thunk's arguments under the host convention, thunk(callable, frame, arguments...), each number a 64-bit word, each
 //    v128 a native vector (runtime::typed::NativeVector), in the order their moves overwrite no source yet to be read
 //    (RegisterMoves, HostAdapterTrait's): each element a move of one register, from a register or a stack word, or to a
-//    stack word (ElementStored), one past an access's reach addressed through x17. Then the call. A context callable's
-//    record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this instance's context, written where the
-//    executor's frame around its call reads it; its HostReturn poll is that frame's, through the store: the step taken for
-//    it given back.
+//    stack word (ElementStored), one past an access's reach addressed through x17. Then the call.
 ISOLINE_ARM64_ROUTINE_SEQUENCE(ThunkCalled,
     ISOLINE_ARM64_ROUTINE_RETAKE,
     forEach(machine::ExpansionIteration::RegisterMoves),
@@ -300,11 +301,6 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(ThunkCalled,
         when(factsOf(ElementStored), ISOLINE_ARM64_STORE_SLOT),
     endForEach(),
     instruction(form(Mnemonic::AddImmediateX), { general(GeneralRegister::X1), StateRegister, imm(TypedHostFrameAt), imm(0) }),
-    branchTo(form(Mnemonic::Tbz), { HostRecord, imm(0), label() }, Untagged),
-    instruction(form(Mnemonic::SubImmediateX), { HostRecord, HostRecord, imm(1), imm(0) }),
-    ISOLINE_ARM64_GIVE_BACK_STEP,
-    instruction(form(Mnemonic::StrX), { ContextRegister, HostCaller }, ExpansionAccess::Memory),
-    bind(Untagged),
     instruction(form(Mnemonic::LdrX), { general(GeneralRegister::X0), RecordCallable }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::LdrX), { AddressScratch, RecordThunk }, ExpansionAccess::Memory),
     instruction(form(Mnemonic::Blr), { AddressScratch }),
@@ -392,7 +388,13 @@ ISOLINE_ARM64_ROUTINE_SEQUENCE(OutcomePending,
     bind(Resumed),
     ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Resumed)),
     bind(Generic),
-    ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Generic)))
+    ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Generic)),
+    bindFunction(FunctionLabel::ContextEntry),
+    instruction(form(Mnemonic::SubImmediateX), { HostRecord, HostRecord, imm(1), imm(0) }),
+    instruction(form(Mnemonic::AddImmediateX), { CountScratch, CountScratch, imm(1), imm(0) }),
+    instruction(form(Mnemonic::StrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::StrX), { ContextRegister, HostCaller }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::B), { label() }, Entered))
 
 ISOLINE_ARM64_ROUTINE(HostAdapter, CallTargetSequence, FrameRecordPushSteps, HostCallAdmittedSteps, ThunkCalledSteps,
                       OutcomeDeliveredSteps, OutcomePendingSteps)

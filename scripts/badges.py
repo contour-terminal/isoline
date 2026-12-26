@@ -85,10 +85,10 @@ TEST_ONLY_BLOCK = r"^if\(ISOLINE_TESTING\b.*?^endif\(\)$"
 
 
 def dependencyCall(*allowed):
-    """A dependency call that names anything but core-cpp (first-party, contour-terminal/core-cpp, vendored),
+    """A dependency call that names anything but core-cpp (first-party, contour-terminal/core-cpp),
     the system's Threads, the Python3 interpreter the lints run with, Isoline's own package (as the package
     tests consume it), or the further names allowed."""
-    names = "|".join(("Threads ", "Python3 ", "isoline[ )]", *allowed))
+    names = "|".join(("core-cpp ", "Threads ", "Python3 ", "isoline[ )]", *allowed))
     return (r"^\s*(?:find_package|CPMAddPackage|CPMFindPackage|FetchContent_Declare|FetchContent_MakeAvailable|"
             rf"ExternalProject_Add|pkg_check_modules)\((?!{names})|"
             r"^\s*add_subdirectory\([^)\n]*vendor/(?!core-cpp\")")
@@ -181,7 +181,7 @@ BADGES = (
                              buildStep(r"\$\{\{ matrix\.preset \}\}")),
                     *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),
-                    *lane("GCC 16", "linux-gcc-cxx26", r"^    container: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
+                    *lane("GCC 16", "linux-gcc-cxx26", r"^      image: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),
                     Evidence("Clang 19", "scripts/tools.lock", r"^llvm\.version = 19\.\d+\.\d+$"),
                     *lane("Clang 19", "linux-clang-modules", r"^            llvm: archive$", MATRIX_BUILD),

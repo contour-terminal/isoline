@@ -7,6 +7,7 @@ the provenance below in the same commit. A fix goes upstream first.
 | File | Upstream | Commit |
 | --- | --- | --- |
 | `CompileCache.cmake` | [Pace](https://github.com/LASTRADA-Software/pace) `cmake/portable/CompileCache.cmake` | `46b563b064fcdc1650f547b52f083bdb5089f871` (2026-10-18) |
+| `CPM.cmake` | [core-cpp](https://github.com/contour-terminal/core-cpp) `cmake/CPM.cmake` | `v0.28.0` |
 
 The commit is the one whose blob this file equals, the last upstream commit that
 touched it, and the same blob core-cpp carries (`cmake/portable/CompileCache.cmake`
@@ -24,6 +25,11 @@ git -C <pace> -c core.autocrlf=false -c core.eol=lf \
     show origin/master:cmake/portable/CompileCache.cmake > cmake/portable/CompileCache.cmake
 grep -c $'\r' cmake/portable/CompileCache.cmake   # must print 0
 ```
+
+## `CPM.cmake`
+
+The bootstrap that downloads CPM, which `cmake/IsolineDependencies.cmake` includes to fetch Catch2. core-cpp includes
+its own copy to fetch libunicode; an installed core-cpp has none, so Isoline carries one.
 
 ## `CompileCache.cmake`
 
