@@ -1539,7 +1539,8 @@ target or instruction form is a matter of rows.
   trailing types, edges) becomes one operand per element, in order, and a `ForEach` over a spread
   (`forEachOperand()`) runs once per element, its body checked once since every iteration begins as the first. A
   `SetEdges` step gives a block no successors (a trap's). A `StubCall` step calls a runtime stub under the host
-  convention, as `callStub()` does, its words registers and its last operand, if it defines one, the stub's
+  convention, through the target's call rows (`CallStub`'s; x86-64's `callStub()` and arm64's `emitCall()` are
+  gone), its words registers and its last operand, if it defines one, the stub's
   value: the only register it defines. An `EntryOperand` step writes an immediate into an operand of the function's
   `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
   both targets, and the inline `array.copy` (`CopyArrayInline`) one of a stub call on both. An arm64 row holds up
@@ -1570,25 +1571,38 @@ target or instruction form is a matter of rows.
   import, a table's row, a reference's row, the stub `call_stub`'s immediate names), which the call reads first
   (`CalleeKindTable`); their arguments are variadic (`CallOperands::Omitted`) and their effects any call's
   (`CallEffects`: memory, countdown, traps, collections, throws). The tail calls (#541's L5), terminators, state
-  the same of the callee they leave by: `return_call`'s a function, `return_call_indirect`'s a table's row,
-  `return_call_reference`'s a reference's row. So do the throws (#541's L6), terminators that leave by their stub's
-  call: `throw`'s the `Throw` stub of its tag, its values through the host scratch (`CallOperands::Omitted`),
-  `throw_ref`'s the `ThrowReference` stub of its exnref; each may write memory, trap and throw, and collects
-  nowhere. A landing pad's `caught_value` is no call: its value is the host-scratch cell its immediate names.
+  the same of the callee they leave by, and that they leave their function by it (`TailCallEffects`,
+  `ContractEffect::LeavesFunction`: a lowering that calls and falls through is refused,
+  `*Contracts.tailCallRowsLeaveTheFunction`): `return_call`'s a module's function, `return_call_import`'s an import (as
+  `call_import`'s, one uninterpreted callee), `return_call_indirect`'s a table's row, `return_call_reference`'s a
+  reference's row. So do the throws (#541's L6), terminators that leave by their stub's call: `throw`'s the `Throw`
+  stub of its tag, its values through the host scratch (`CallOperands::Omitted`), `throw_ref`'s the
+  `ThrowReference` stub of its exnref; each may write memory, trap and throw, and `throw` may collect (its
+  exception takes a slot of the store's arena, `Store::addException()`), `throw_ref` never. A landing pad's
+  `caught_value` is no call: its value is the host-scratch cell its immediate names.
+- **Frame meanings** (#541's L3). `enter_frame` and `leave_frame` state what every pattern of their rows computes,
+  over two variables a verifier binds per selected row (`OperationContext::FrameAccounting`, the function's
+  `FrameAccounting`, and `ReleaseIntoTailCall`): a frame charged keeps its charge until `leave_frame` gives it
+  back; one only checked leaves the counts as they were (`LeaveCheckedFrame` emits nothing), and so does a
+  `leave_frame` whose give-back arm64 moves into the tail call after it (`LeaveFrameIntoTailCall`). Where
+  `enter_frame` traps it may have written the counts (`TrapWrites::ResetByTrapExit`: x86-64 subs them in memory
+  before its checks), which the trap exit sets back to the invocation's own; every other operation writes nothing
+  where it traps.
 - **Post-allocation steps** (#528's E8, grown by #541's E20; `machine/ExpansionSteps.hpp`). A pseudo-instruction
   the allocator sees as one instruction expands into a row of its target's `ExpansionRows.def`: instructions over
   its allocated operands (six named, and a variadic tail's by position), role registers (`ExpansionRole`: the
   execution state, the instance context, the countdown, the stack and frame pointers, the link register, scratch
   registers, a stub's arguments, results), frame quantities and execution-state fields that C++ computes
   (`FrameQuantity`), physical registers, immediates and table forms its operands choose, and up to sixteen local
-  labels, in at most 64 steps. A step may hold only under expansion facts (`ExpansionFact`, a 128-bit space of its
+  labels, in at most `machine::MaxExpansionSteps` (96) steps. A step may hold only under expansion facts (`ExpansionFact`, a 128-bit space of its
   own: `when`, `unless`), and `ForEach`/`EndForEach` repeat a body over a list (`ExpansionIteration`: saved and
   kept registers, stack argument and tail words, parameters, result cells), checked once since every iteration
   begins as the first. `isWellFormedExpansion()` refuses at build time memory inside an exclusive pair, a label
   bound twice, inside a loop or under other facts than its branches, and a loop nested, unclosed or under facts.
-  Each target interprets a row with `expandSteps(assembler, steps, trait)`, a template over a trait class
-  (`machine/ExpansionInterpreter.hpp`) that says what the slots are for the pseudo at hand, through the shared walk
-  `interpretExpansion()` and a sink of the target's assembler. #541's E21 adds what a body places out of line and
+  Each target expands a row through a template over a trait class (`machine/ExpansionInterpreter.hpp`) that says
+  what the slots are for the pseudo at hand, and a sink of the target's assembler: compiled at build time
+  (`expandCompiled()`, below), or interpreted by `expandSteps(assembler, steps, trait)` through the shared walk
+  `interpretExpansion()`, the reference both are held to. #541's E21 adds what a body places out of line and
   what it records: `Defer`/`EndDefer` open a section, emitted after the body where its `DeferredOrder` says (with
   the body's paths, after its exits, or last) and entered at its local label, its way back `FunctionLabel::Resume`;
   a branch may name a function label (`FunctionLabel`: a trap site, the pending and unwound exits, a block, the
@@ -1630,7 +1644,8 @@ target or instruction form is a matter of rows.
   are one, and how the frame is accounted for), each filtered at build time to the steps such a function emits, since
   every function has all four; and an exception's way (#541's L6): `ThrowExit`, and of `FrameRows.def` the unwound exit
   every stub that may unwind branches to (`ResumeSequence`, the shadow stack's pop its `ResumePop` hardening), what a
-  landing pad opens with (`LandingPadSequence`: its hardening, the context from its slot) and the pending exit; its generated routines (#541's L8,
+  landing pad opens with (`LandingPadSequence`: its hardening, the context from its slot) and the pending exit; and the
+  stub calls (`CallStub`'s rows; `emitCall()` is gone); its generated routines (#541's L8,
   `arm64/Routines.def`: the entry trampoline, the trap exit, an entry adapter, a typed entry and a host adapter) are
   each a list of named sequences, a frame's (`CallTargetSequence`, `AllocationSteps`) among them, joined at build time;
   `Trampoline.cpp` computes only what their loops ask for, an element at a time, a host adapter's arguments one ordered
@@ -1658,8 +1673,42 @@ target or instruction form is a matter of rows.
   `ForEach` over `TailWords`; where the two areas differ in size the frame link moves in an `AfterExits` section,
   the first of a function opening its link-only range by `Record` steps (`OpensLinkRange`); then the frame row's
   `tailLeave` (lea rsp, [rbp], pop rbp and the jump). A dispatched one's host path is `HostTailBody`, the host
-  call from the frame not yet left, then the epilogue, `Return`'s steps as one macro. Each target's traps branch
-  to its shared trap site, a body of its own (`TrapSiteBody`).
+  call from the frame not yet left, then the epilogue, `Return`'s steps as one macro; and an exception's way (#541's
+  L6): `ThrowExit`, and of `FrameRows.def` the `LandingPadSequence` and the `ResumeSequence`; and the stub calls,
+  through the call rows (`CallStub`'s; `callStub()` is gone). Each target's traps branch to its shared trap site, a
+  body of its own (`TrapSiteBody`).
+- **Compiled rows** (#541's stage 7). The rows are data; what runs per instruction is that data compiled at build
+  time, each step a constant of a template's instantiation, so that its kind, its facts, its operands' slots and a
+  `ForEach`'s extent cost nothing at run time. The interpreters stay, as the reference every compiled walk is held
+  to.
+  - A step row: each target's `CompiledStepRows` holds, at its `StepRowId`'s index, the compiled function of every
+    row of `StepRows.def`, generated from the `.def` by its row macro (x86-64's `compiledSteps<rowSteps::NameSteps>`,
+    over `machine/CompiledSteps.hpp`'s `WalkedStepsOf` and `ArraySteps`; arm64's per `StepRowPart`, a folded
+    comparison's flags apart). The selector calls `emitStepRow()`, which sets up the row's run once and calls that
+    function; `emitSteps()` interprets the same steps.
+  - An expansion row: `expandCompiled<Source>(assembler, trait)` walks the body a `machine::ExpansionStepSource`
+    gives, `machine::compiledExpansion()` at its heart, and `expandCompiledSection<Source>()` one of its deferred
+    sections (`machine::compiledSection()`, the section chosen at run time among the body's `Defer`s). The sources
+    are a pseudo's row (`ExpansionRowSteps<P>`), a constexpr array (`machine::ExpansionArraySteps<Array>`) and a
+    row of a table (`machine::TableRowSteps<Table, Row>`: a hardening's, a tail entry's, an exclusive loop's). A
+    call site whose pseudo or row is known only at run time names its candidates: `expandRow<P...>()` and
+    `expandRowSection<P...>()` instantiate one walk per pseudo and take the one that matches, and
+    `machine::visitIndexed<Count>()` one per row of a table, its index a template argument.
+  - The routines (`Routines.def`: the trampolines, adapters and typed entries) go through the compiled path too:
+    arm64's by `expandCompiled<machine::ExpansionArraySteps<routineRows::KindRoutine>>`, x86-64's by
+    `expandCompiled<machine::TableRowSteps<RoutineTable, Row>>` with the row chosen at run time
+    (`Trampoline.cpp`). Each target's `*Routines.everyRoutineEmitsTheOldBytes` holds them to their record.
+  - The equivalence tests hold each compiled walk to the interpreter's, emission for emission:
+    `X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes` and `.everyCompiledRowEmitsWhatTheInterpreterDoes` (every
+    step row under every combination of the facts it names that can hold, past 2^10 of them a sample, but the rows
+    only their selection gives forms, listed by name), `Arm64Steps.compiledRowsEmitWhatTheInterpreterDoes` (every
+    row and part), and `X86_64Expansion`'s and `Arm64Expansion.compiledBodiesEmitWhatTheInterpreterDoes` (every
+    expansion row, frame sequence, hardening row, tail entry and exclusive loop, and each section of each).
+  - A new step row is compiled with no more than its row in `StepRows.def`: the `.def` generates its entry of
+    `CompiledStepRows`. A new expansion row is compiled where its pseudo is expanded: give the call site its
+    `expandCompiled<ExpansionRowSteps<P>>()` call, or add the pseudo to its `expandRow<...>()` candidates (and, if it
+    defers a section, to `emitSection()`'s, which a `static_assert` over the rows' `Defer`s enforces); a new body or
+    table is a source of its own. Then add it to its target's equivalence test.
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one
@@ -1687,14 +1736,18 @@ target or instruction form is a matter of rows.
   (`[expansion]`) each target's pseudos without rows in its `ExpansionRows.def`, and (`[routine]`) each target's
   `RoutineKind` (entry trampoline, trap exit, entry adapter, typed entry, host adapter) without rows in its
   `Routines.def` (#541's E23; a table not written yet has no rows): the file names exactly what the tables compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
-  `--base` names) and refuses a line the base has not, so the lists only shrink, and #528 ends with them empty.
-  Without git, that ref or the file at the merge base (an offline tarball, the file's first version), there is no
-  base, and only the match with the tables is checked.
+  `--base` names) and refuses a line the base has not, so the lists only shrink; #528 ended with them empty, and
+  they stay so. Without git, that ref or the file at the merge base (an offline tarball, the file's first version),
+  there is no base, and only the match with the tables is checked. CI's vendor-check job runs it with
+  `--require-base` and a full history (`fetch-depth: 0`), so that a missing base fails there rather than passing
+  unchecked.
 
 **Adding a row.** Write its steps in the target's `StepRows.def` and name them from `Selection.def` with
-`steps(Name)`; give its operation a row in `OperationMeanings.def` and each instruction it emits one in `Meanings.def`;
-take it off `lowering-data-lists.txt`. The build refuses a row that is not well formed; the goldens (below) refuse
-one that changes code it was not meant to.
+`steps(Name)`; give its operation a row in `OperationMeanings.def` and each instruction it emits one in
+`Meanings.def`; a new pseudo gets its contract in `PseudoContracts.def` and its expansion a row in
+`ExpansionRows.def`, compiled where it is expanded (**Compiled rows**, above). `lowering-data-lists.txt` stays
+empty: a row with a C++ emitter, or an operation without a meaning, fails the lint. The build refuses a row that is
+not well formed; the goldens (below) refuse one that changes code it was not meant to.
 
 ## Code goldens
 

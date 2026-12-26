@@ -105,8 +105,8 @@ EXIT_TOOL_ERROR = 2
 # 2026-12-18, 831'685'298 B. With #528's lowering as data (2026-12-26, Clang 22.1.8 on macOS): 2'534'823'848 B while
 # the operations' and the targets' meanings were in the header set, the unit tests' oracle that no source of the
 # library includes, now under testing/ and out of it; without them 1'048'841'381 B, of which the selection, expansion,
-# step and routine rows of both targets are the growth since 2026-12-18. The ceiling leaves room for the rows the
-# remaining stage 7 lanes add.
+# step and routine rows of both targets are the growth since 2026-12-18. At the end of stage 7, the rows compiled
+# (#541, 2026-12-26, Clang 22.1.8 on macOS): 1'068'172'625 B. The ceiling leaves a quarter of that for growth.
 DUMP_SIZE_LIMIT_BYTES = 1280 * 1024 * 1024
 
 # The last components that make a namespace internal wherever it is.

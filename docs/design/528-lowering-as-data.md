@@ -14,8 +14,10 @@ baseline recorded in `docs/compiler.md`.
 - **Same bytes, same virtual registers.** A converted row makes the same `Writer` calls in the same order as the
   C++ it replaces: the same `general()`/`vector()`/`wide()` creations, the same `def`/`use`/`useDef`/`early`
   operands, `emit` against `emitTrap`. The register allocator sees the order, so it is part of the bytes.
-- **Compile time.** Steps are interpreted once per selected instruction. What depends only on the row is decided at
-  build time (`constexpr`); what depends on the instruction is a fact computed once, then tested by mask.
+- **Compile time.** Steps were interpreted once per selected instruction (stages 1 to 6); since stage 7 each row is
+  compiled at build time instead (**Compiled rows**, below), the interpreter kept as the reference. What depends
+  only on the row is decided at build time (`constexpr`); what depends on the instruction is a fact computed once,
+  then tested by mask.
 - **The build's constexpr budget** is already split (x86-64's `isWellFormed()` runs in 8 parts); new checks are
   split the same way.
 
@@ -28,7 +30,9 @@ baseline recorded in `docs/compiler.md`.
    interpreters, two well-formedness checks and two lints, against #528's aim that a new target be rows.
 3. **Pre-expanded variants**: flatten each row at build time into one step list per combination of the facts it
    names, and index it by the instruction's fact mask. No step tests at compile time, but larger tables and more
-   constexpr work. Kept as the fallback should approach 1 miss the 2 % budget.
+   constexpr work. Kept as the fallback should approach 1 miss the 2 % budget. Stage 7 shipped a form of it
+   (**Compiled rows**, below): not one list per fact combination, but each row's steps as constants of a template
+   instantiation, whose facts the compiler tests by mask and whose kinds, slots and extents fold away.
 
 ## The step form
 
@@ -66,6 +70,19 @@ struct StepOperand { Slot slot; Role role; uint8_t a; uint8_t b; int32_t value; 
 **Well-formedness at build time**, as `isWellFormed()` does today, under every combination of the facts a row
 names: each slot is defined once before it is read, each operand's kind is the form's (the encoding row's slot),
 each register is of its form's class. A row that names k facts is checked under 2^k masks; rows name few.
+
+## Compiled rows (stage 7)
+
+Stage 7 compiled the rows (#541; `docs/compiler.md`, "Lowering as data", **Compiled rows**): each target's
+`CompiledStepRows` holds a function per `StepRows.def` row, generated from the `.def` (`emitStepRow()` calls it), and
+an expansion is walked by `expandCompiled<Source>()` / `expandCompiledSection<Source>()` over
+`machine::compiledExpansion()` / `machine::compiledSection()`, its source a pseudo's row (`ExpansionRowSteps<P>`), an
+array (`machine::ExpansionArraySteps`) or a table's row (`machine::TableRowSteps`), a row chosen at run time among
+its candidates by `expandRow<P...>()` or `machine::visitIndexed<Count>()`. The interpreters (`emitSteps()`,
+`interpretExpansion()`) are the reference: the equivalence tests (`*Steps.compiledRowsEmitWhatTheInterpreterDoes`,
+`X86_64Steps.everyCompiledRowEmitsWhatTheInterpreterDoes`, `*Expansion.compiledBodiesEmitWhatTheInterpreterDoes`)
+hold every compiled walk to them, emission for emission. The routines (`Routines.def`) are compiled the same way
+(`expandCompiled<>` over their arrays or `RoutineTable`'s rows, in each `Trampoline.cpp`).
 
 ## Meaning
 
