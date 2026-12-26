@@ -20117,8 +20117,7 @@ void checkProviderFamily(std::string_view family, std::initializer_list<std::str
 /// Whether a stage 7 case's row is steps yet.
 enum class RowConversion : uint8_t
 {
-    Pending, ///< Still its C++ emitter: the record pins it until its lane converts it (arm64's
-             ///< CopyArrayInline).
+    Pending, ///< Still its C++ emitter: the record pins it until its lane converts it.
     Steps,   ///< Steps.
 };
 
@@ -20253,7 +20252,112 @@ TEST_CASE("Arm64Steps.copyArrayInlineEmitsTheOldCode")
 {
     // array.copy's inline path: both arrays checked (once per block), their extents, the ranges, the granule
     // and the poll's flags without a branch, the step charged, then the CopyElements stub call of the element
-    // offsets and the byte count, its result the flag. Still its C++ emitter: the arm64 lane's L0 makes it
-    // steps (#541's E16 on arm64), held to this record.
-    checkStageSevenCases(ArrayCopyCases, OldArrayCopyEmissions, std::nullopt, RowConversion::Pending);
+    // offsets and the byte count, its result the flag: steps(CopyArrayInline), the stub a StubCall step
+    // (#541's E16 on arm64, L0).
+    checkStageSevenCases(ArrayCopyCases, OldArrayCopyEmissions);
+}
+
+namespace
+{
+
+// clang-format off
+constexpr auto CastAbstractWat = std::string_view { R"((module
+    (func (param anyref funcref externref) (result i32)
+        (i32.add (i32.add (i32.add (ref.test (ref null struct) (local.get 0)) (ref.test (ref array) (local.get 0)))
+                          (i32.add (ref.test (ref i31) (local.get 0)) (ref.test (ref null eq) (local.get 0))))
+                 (i32.add (i32.add (ref.test (ref none) (local.get 0)) (ref.test (ref null func) (local.get 1)))
+                          (i32.add (ref.test (ref nofunc) (local.get 1)) (ref.test (ref null noextern) (local.get 2))))))))" };
+constexpr auto CastStructWat = std::string_view { R"((module (type $s (sub (struct (field i32))))
+    (func (param anyref) (result i32)
+        (i32.add (ref.test (ref null $s) (local.get 0)) (ref.test (ref $s) (local.get 0))))))" };
+constexpr auto CastDeepWat = std::string_view { R"((module (type $a (sub (struct))) (type $b (sub $a (struct)))
+    (type $c (sub $b (struct (field i64))))
+    (func (param anyref) (result i32) (ref.test (ref $c) (local.get 0)))))" };
+constexpr auto CastArrayWat = std::string_view { R"((module (type $a (array (mut i8)))
+    (func (param eqref) (result i32) (ref.test (ref null $a) (local.get 0)))))" };
+constexpr auto CastFunctionWat = std::string_view { R"((module (type $f (func (result i32)))
+    (func (param funcref) (result i32)
+        (i32.add (ref.test (ref null $f) (local.get 0)) (ref.test (ref $f) (local.get 0))))))" };
+constexpr auto CastTrapWat = std::string_view { R"((module (type $s (sub (struct (field i32))))
+    (func (param anyref) (result anyref) (ref.cast (ref null $s) (local.get 0)))))" };
+constexpr auto CastBranchWat = std::string_view { R"((module (type $s (sub (struct (field i32))))
+    (func (param anyref) (result i32)
+        (drop (block $l (result anyref) (return (struct.get $s 0 (br_on_cast_fail $l anyref (ref $s) (local.get 0))))))
+        (i32.const 0))))" };
+// clang-format on
+
+/// A module of 4100 struct types and a test of a reference against the last, whose TypeId lies past ldr's
+/// scaled reach of the instance context's TypeIds (its entry's offset made in a register).
+[[nodiscard]] std::string_view castFarTypeWat()
+{
+    static auto const wat = [] {
+        auto text = std::string { "(module" };
+        for ([[maybe_unused]] auto const type: std::views::iota(0, 4100))
+            text += " (type (sub (struct)))";
+        text += " (func (param anyref) (result i32) (ref.test (ref null 4099) (local.get 0))))";
+        return text;
+    }();
+    return wat;
+}
+
+/// ref.test and ref.cast's test (TestCast): to abstract heaps, to a defined struct, a deeper one, an array
+/// and a function type, nullable or not, under the Spectre guard, without it and with the barrier; a
+/// ref.cast's and a br_on_cast_fail's; and a type past the scaled reach of the TypeIds.
+std::vector<StageSevenCase> const& castCases()
+{
+    static auto const cases = std::vector<StageSevenCase> {
+        { "cast abstract", SelectionRowId::TestCast, CastAbstractWat, GcSelection::Guarded },
+        { "cast struct guarded", SelectionRowId::TestCast, CastStructWat, GcSelection::Guarded },
+        { "cast struct unguarded", SelectionRowId::TestCast, CastStructWat, GcSelection::Unguarded },
+        { "cast struct barrier", SelectionRowId::TestCast, CastStructWat, GcSelection::Barrier },
+        { "cast deep", SelectionRowId::TestCast, CastDeepWat, GcSelection::Guarded },
+        { "cast array", SelectionRowId::TestCast, CastArrayWat, GcSelection::Guarded },
+        { "cast function guarded", SelectionRowId::TestCast, CastFunctionWat, GcSelection::Guarded },
+        { "cast function unguarded", SelectionRowId::TestCast, CastFunctionWat, GcSelection::Unguarded },
+        { "cast function barrier", SelectionRowId::TestCast, CastFunctionWat, GcSelection::Barrier },
+        { "cast of ref.cast", SelectionRowId::TestCast, CastTrapWat, GcSelection::Guarded },
+        { "cast of br_on_cast_fail", SelectionRowId::TestCast, CastBranchWat, GcSelection::Guarded },
+        { "cast past the scaled reach", SelectionRowId::TestCast, castFarTypeWat(), GcSelection::Guarded },
+    };
+    return cases;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Steps.captureOldCastEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldCastEmissions: run on the tree before
+    // TestCast's row is converted (#541's L0), and committed as testing/OldCastEmissions.inc.
+    auto const environment = core::LiveEnvironment {};
+    auto const path = environment.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& stageSeven: castCases())
+    {
+        INFO(stageSeven.name);
+        auto const selected = testing::selectOf(testing::bytesOf(stageSeven.wat), optionsOf(stageSeven));
+        CHECK(selected->statistics.hitsOf(stageSeven.row) >= 1);
+        out << "    { \"" << stageSeven.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
+namespace
+{
+
+/// What the old emitter of ref.test and ref.cast's test selected for castCases(), captured from the tree
+/// before TestCast's row was converted (Arm64Steps.captureOldCastEmissions).
+constexpr auto OldCastEmissions = std::to_array<StageSevenRecord>({
+#include <isoline/compiler/arm64/testing/OldCastEmissions.inc>
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.testCastEmitsTheOldCode")
+{
+    // ref.test and ref.cast's test (#541's L0): a kind mask for an abstract heap, else the target's TypeId,
+    // the referent's header (checked against the heap's bound) or dispatch row, and its supertype display,
+    // without a branch: steps(TestCast), past MaxRowSteps' old 32 steps.
+    checkStageSevenCases(castCases(), OldCastEmissions);
 }
