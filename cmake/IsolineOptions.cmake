@@ -42,6 +42,14 @@ isoline_option(ISOLINE_FETCH_DEPS
                "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
                OFF)
 
+# Where core-cpp comes from when the parent project brings none (cmake/IsolineCoreCpp.cmake).
+set_property(GLOBAL APPEND PROPERTY ISOLINE_OPTION_NAMES ISOLINE_CORE_CPP)
+set(ISOLINE_CORE_CPP "auto" CACHE STRING
+    "Which core-cpp to use: auto (an installed one if suitable, else the pinned release), system (an installed one, or an error) or fetch (the pinned release)")
+set_property(CACHE ISOLINE_CORE_CPP PROPERTY STRINGS auto system fetch)
+set(ISOLINE_CORE_CPP_SOURCE_DIR "" CACHE PATH
+    "A core-cpp source tree to build instead, for work on both projects at once; overrides ISOLINE_CORE_CPP")
+
 isoline_option(ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP
                "Leave core-cpp out of the build identity (cmake/IsolineBuildIdentity.cmake): only for a parent project \
 whose core-cpp has no MANIFEST and no core/Config.hpp, whose objects then survive a change of core-cpp (spec §14 rule 4)"

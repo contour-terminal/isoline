@@ -398,8 +398,8 @@ isoline_c_header_lint(HEADERS ${isolineLintedHeaders} wasm.h
 
 # --- position-independent code -------------------------------------------------
 #
-# Only the shared library pays for PIC: isoline_core and the core-cpp libraries are compiled as the
-# executables need them, and the shared library links their PIC twins, which compile the same sources
+# Only the shared library pays for PIC: isoline_core and the core-cpp libraries this build compiles are
+# compiled as the executables need them, and the shared library links their PIC twins, which compile the same sources
 # with the same command plus the PIC flags (cmake/IsolinePicTwins.cmake); and no link but the shared
 # library's links a twin. Read from Ninja's own commands, so a build with twins needs the Ninja generator,
 # which every preset uses: another is a configure error, since a check that quietly goes unregistered
@@ -422,6 +422,12 @@ endif()
 if(isolinePicTwinPairs)
     add_test(NAME c-pic-twins-selftest COMMAND "${CMAKE_COMMAND}" -DSELFTEST=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckPicTwins.cmake")
     set_tests_properties(c-pic-twins-selftest PROPERTIES LABELS lint)
+    # A twin alone builds where its original's directory generates a header it includes.
+    add_test(NAME c-pic-twins-generated-header
+             COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/pic-twins-generated-header"
+                     "-DMODULE_DIR=${PROJECT_SOURCE_DIR}/cmake" "-DNINJA=${CMAKE_MAKE_PROGRAM}"
+                     "-DCOMPILER=${CMAKE_CXX_COMPILER}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/pic-twins_test.cmake")
+    set_tests_properties(c-pic-twins-generated-header PROPERTIES LABELS lint TIMEOUT 120)
 endif()
 
 # --- clang-tidy over the C headers ---------------------------------------------
@@ -470,10 +476,16 @@ if(ISOLINE_INSTALL)
                         "-DCONTRACTS_PATH=${ISOLINE_CONTRACTS_PATH}")
         endif()
     endif()
+    # Whose archives of core-cpp a static link takes: copies beneath <libdir>/isoline/, or an installed core-cpp's own.
+    get_target_property(isolineCoreBaseIsImported core::base IMPORTED)
+    set(isolineCompilesCoreCpp ON)
+    if(isolineCoreBaseIsImported)
+        set(isolineCompilesCoreCpp OFF)
+    endif()
     add_test(NAME c-install-layout
              COMMAND "${CMAKE_COMMAND}" "-DBUILD=${PROJECT_BINARY_DIR}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
                      "-DPREFIX=${CMAKE_CURRENT_BINARY_DIR}/install-layout" "-DCONFIG=$<CONFIG>"
-                     "-DLIBDIR=${CMAKE_INSTALL_LIBDIR}"
+                     "-DLIBDIR=${CMAKE_INSTALL_LIBDIR}" "-DCOMPILES_CORE_CPP=${isolineCompilesCoreCpp}"
                      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
                      "-DCXX_FRONTEND=${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}" ${isolineConsumerArguments}
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckInstall.cmake")

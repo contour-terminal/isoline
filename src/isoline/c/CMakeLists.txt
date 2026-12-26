@@ -124,7 +124,9 @@ endfunction()
 
 ## @brief Appends to @p outVar, a depth-first post-order, @p target and the static libraries it links,
 ## transitively: each library after every library it links. @p visitedVar holds the libraries met so far.
-## An INTERFACE library of the build is walked through but not listed: what it links is linked as well.
+## An INTERFACE library is walked through but not listed: what it links is linked as well. Imported libraries, which
+## an installed core-cpp's are and what core-cpp links (libunicode's, OpenSSL's), are listed too, of whatever
+## kind they are: a static link needs them.
 function(_isoline_c_static_postorder target visitedVar outVar)
     set(visited ${${visitedVar}})
     set(order ${${outVar}})
@@ -134,8 +136,12 @@ function(_isoline_c_static_postorder target visitedVar outVar)
     endif()
     get_target_property(type ${target} TYPE)
     get_target_property(imported ${target} IMPORTED)
-    set(walked STATIC_LIBRARY INTERFACE_LIBRARY)
-    if(NOT type IN_LIST walked OR imported OR target IN_LIST visited)
+    set(listed STATIC_LIBRARY)
+    if(imported)
+        list(APPEND listed SHARED_LIBRARY UNKNOWN_LIBRARY)
+    endif()
+    set(walked ${listed} INTERFACE_LIBRARY)
+    if(NOT type IN_LIST walked OR target IN_LIST visited)
         return()
     endif()
     list(APPEND visited ${target})
@@ -146,7 +152,7 @@ function(_isoline_c_static_postorder target visitedVar outVar)
             _isoline_c_static_postorder(${library} visited order)
         endif()
     endforeach()
-    if(type STREQUAL "STATIC_LIBRARY")
+    if(type IN_LIST listed)
         list(APPEND order ${target})
     endif()
     set(${visitedVar} ${visited} PARENT_SCOPE)
@@ -186,11 +192,13 @@ endif()
 # --- isoline_c_shared ----------------------------------------------------------
 #
 # The shared library is built over position-independent twins of isoline_core and of the core-cpp
-# libraries it links (cmake/IsolinePicTwins.cmake), so that the executables and a static consumer keep
-# the position-dependent code they are compiled to without it: PIC costs Clang's call round trip about
-# 2 ns of 70 (P17a Unit B Task 5), and Isoline's bar is performance at or above Wasmtime's. A static
-# consumer that wants PIC configures with CMAKE_POSITION_INDEPENDENT_CODE, which compiles everything so
-# and makes no twin.
+# libraries it links (cmake/IsolinePicTwins.cmake), where this build compiles core-cpp. An installed
+# core-cpp has no sources to compile again: its libraries are linked as they are, and
+# cmake/IsolineCoreCpp.cmake has made sure that they are position-independent. The twins are there so that
+# the executables and a static consumer keep the position-dependent code they are compiled to without it:
+# PIC costs Clang's call round trip about 2 ns of 70 (P17a Unit B Task 5), and Isoline's bar is
+# performance at or above Wasmtime's. A static consumer that wants PIC configures with
+# CMAKE_POSITION_INDEPENDENT_CODE, which compiles everything so and makes no twin.
 #
 # GCC treats every global as interposable in PIC code (no inlining, no direct calls across functions);
 # -fno-semantic-interposition gives that up, which is sound here because the shared library exports the C
@@ -198,21 +206,29 @@ endif()
 include(IsolinePicTwins)
 set(isolineCoreClosure "")
 _isoline_c_static_closure(isolineCoreClosure isoline_wit_component isoline_wasi_http)
+# Of these, the ones this build compiles: the others are an installed core-cpp's, and what it links.
+set(isolineCoreCompiledClosure "")
+foreach(library IN LISTS isolineCoreClosure)
+    get_target_property(isImported ${library} IMPORTED)
+    if(NOT isImported)
+        list(APPEND isolineCoreCompiledClosure ${library})
+    endif()
+endforeach()
 isoline_pic_twins_wanted(isolinePicTwinsWanted)
 # The twins, as original=twin pairs, for the check that holds them to their originals (tests/c).
 set(isolinePicTwinPairs "")
 set(isolinePicTwinOptions "")
 if(isolinePicTwinsWanted)
-    # The imported targets the vendored core-cpp's libraries link (Threads::Threads, and OpenSSL's in a TLS
+    # The imported targets a core-cpp built here links (Threads::Threads, and OpenSSL's in a TLS
     # build) are global, so the twins link them from here (cmake/IsolineDependencies.cmake). A parent
     # project's core-cpp found Threads in its own directory: it is found here too.
     find_package(Threads REQUIRED)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
-    isoline_pic_twins(${isolineCoreClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
+    isoline_pic_twins(${isolineCoreCompiledClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
     set(isolineSharedCore isoline_wit_component_pic isoline_wasi_http_pic)
-    foreach(original IN LISTS isolineCoreClosure)
+    foreach(original IN LISTS isolineCoreCompiledClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")
     endforeach()
 else()
@@ -287,6 +303,12 @@ set(ISOLINE_PC_PREFIX "\${pcfiledir}/${isolinePcToPrefix}")
 set(isolineCStaticLibdir "${CMAKE_INSTALL_LIBDIR}/isoline")
 set(ISOLINE_PC_LIBS_PRIVATE "-L\${libdir}/isoline ")
 foreach(library IN LISTS isolineCoreClosure)
+    # An installed library stays where its own package put it, and is named by its path: CMake knows no base name of an
+    # imported target's file, and a -l could find another copy.
+    if(NOT library IN_LIST isolineCoreCompiledClosure)
+        string(APPEND ISOLINE_PC_LIBS_PRIVATE "$<TARGET_LINKER_FILE:${library}> ")
+        continue()
+    endif()
     string(APPEND ISOLINE_PC_LIBS_PRIVATE "-l$<TARGET_LINKER_FILE_BASE_NAME:${library}> ")
 endforeach()
 # The libraries a native language feature links its libraries with (cmake/IsolineLanguageFeatures.cmake): on a
@@ -319,10 +341,11 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/isoline-c.pc"
 # The static library's link closure is internal C++ libraries, which the CMake package does not export:
 # pkg-config --static names them (Libs.private). The closure installs, in the same component, beneath
 # <libdir>/isoline/, a directory of the C API's own, so that its archives (isoline_core, and the core-cpp
-# libraries it links) never stand in for the package's or a system's; Libs.private gives its -L.
+# libraries it links) never stand in for the package's or a system's; Libs.private gives its -L. An installed
+# core-cpp is not copied there: a static link needs core-cpp's development package.
 set_target_properties(isoline_c_shared PROPERTIES ISOLINE_INSTALL_HEADER_SUBDIRECTORY isoline)
 if(ISOLINE_INSTALL)
-    install(TARGETS isoline_c_static ${isolineCoreClosure}
+    install(TARGETS isoline_c_static ${isolineCoreCompiledClosure}
             ARCHIVE DESTINATION "${isolineCStaticLibdir}" COMPONENT isoline-c)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/isoline-c.pc" DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
             COMPONENT isoline-c)

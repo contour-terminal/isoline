@@ -1328,9 +1328,9 @@ if(ISOLINE_TESTING)
          "${PROJECT_SOURCE_DIR}/src\n${isolineIdentityGeneratedRoot}\n")
     # What a source is compiled with besides the roots: the contracts seam's forwarder and core-cpp's headers; the
     # seam's own headers are the one thing a source may read that the header set does not hold.
+    list(JOIN ISOLINE_CORE_CPP_INCLUDE_DIRECTORIES "\n" isolineIdentityCoreCppIncludes)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-includes.txt"
-         "${ISOLINE_PRIVATE_INCLUDE_DIR}\n${PROJECT_SOURCE_DIR}/vendor/core-cpp/src\n"
-         "${PROJECT_BINARY_DIR}/vendor/core-cpp/include\n")
+         "${ISOLINE_PRIVATE_INCLUDE_DIR}\n${isolineIdentityCoreCppIncludes}\n")
     isoline_language_feature_compile(isolineIdentityStandard isolineIdentityFeatureOptions)
     list(JOIN isolineIdentityFeatureOptions "\n" isolineIdentityFeatureLines)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-flags.txt"
@@ -1614,6 +1614,10 @@ endif()
 # defined its targets and their link libraries, since the identity covers every isoline_* target linked
 # into isoline_core (D3 of the AOT cache plan), and core-cpp through its MANIFEST and generated core/Config.hpp (spec §14 rule 4).
 isoline_build_identity(TARGET isoline_cache ROOT isoline_core INPUTS ${ISOLINE_CORE_CPP_IDENTITY_INPUTS})
+if(TARGET isoline_core_cpp_manifest)
+    # A core-cpp somebody works in (ISOLINE_CORE_CPP_SOURCE_DIR): each build takes its digests first.
+    add_dependencies(isoline_cache isoline_core_cpp_manifest)
+endif()
 
 # Engine-free (P8 rule 0): checked last, so that a link edge any directory adds to isoline_cache is seen.
 isoline_check_engine_free_closure(isoline_cache)

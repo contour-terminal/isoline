@@ -1122,6 +1122,27 @@ jobs:
       - name: Test
         run: ctest --preset clang-libcxx-hardened --output-on-failure --no-tests=error
 
+  # What a distribution builds (docs/design/external-core-cpp.md): core-cpp installed first, Isoline configured with
+  # ISOLINE_CORE_CPP=system and no network, then installed and consumed. Every other job builds the pinned core-cpp.
+  linux-system-core-cpp:
+    name: Linux Clang (installed core-cpp, offline)
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.groups), 'system-core-cpp')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja, Catch2 and pkg-config
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build catch2 pkg-config
+      - name: Install core-cpp, build Isoline against it without a network, and consume it
+        run: CC="clang-$LLVM_VERSION" CXX="clang++-$LLVM_VERSION" scripts/system-core-cpp.sh
+
   # The interrupt latency (spec §10: p99 interrupt-to-return within 10 ms) of arm64's compiled code, natively
   # in a release build: the one place it is measured on arm64 silicon. The rest of the perf label (the
   # isoline_interrupt_latency entry runs every [.perf] case) is measured on a quiet machine (the
