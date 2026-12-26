@@ -1304,6 +1304,87 @@ std::vector<TextCase> frameTextCases()
     };
 }
 
+/// The text cases of the calls' selection rows (#541's L4): a direct call of 0, 1, 7, 9 and 20 arguments of
+/// each class (some on the stack) and of results in registers and past them in an area; a host import's call,
+/// of few arguments and of more than its registers, under System V and Windows (its shadow space);
+/// call_indirect and call_ref; and a runtime stub's call (CallStub) of a word, of an I32 widened and of
+/// several words.
+std::vector<TextCase> callTextCases()
+{
+    using enum SelectionRowId;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    auto const on = SpectreGuard::Enabled;
+    auto const windows = OperatingSystemAbi::Windows;
+    // clang-format off
+    constexpr auto NoArgumentsText = std::string_view { R"((module
+        (func (call 1)) (func)))" };
+    constexpr auto OneText = std::string_view { R"((module
+        (func (param i32) (result i32) (call 1 (local.get 0))) (func (param i32) (result i32) (local.get 0))))" };
+    constexpr auto SevenText = std::string_view { R"((module
+        (func (param i32 i64 f32 f64 v128) (result f64)
+            (call 1 (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 0) (local.get 3)))
+        (func (param i32 i64 f32 f64 v128 i32 f64) (result f64) (local.get 6))))" };
+    constexpr auto NineText = std::string_view { R"((module
+        (func (param i32 i64) (result i64)
+            (call 1 (local.get 0) (local.get 1) (local.get 0) (local.get 1) (local.get 0) (local.get 1) (local.get 0)
+                    (local.get 1) (local.get 0)))
+        (func (param i32 i64 i32 i64 i32 i64 i32 i64 i32) (result i64) (local.get 7))))" };
+    constexpr auto TwentyText = std::string_view { R"((module
+        (func (param i32 i64 f32 f64 v128 externref) (result i32)
+            (call 1 (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+                    (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+                    (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
+                    (local.get 0) (local.get 3)))
+        (func (param i32 i64 f32 f64 v128 externref i32 i64 f32 f64 v128 externref i32 i64 f32 f64 v128 externref
+                     i32 f64) (result i32) (local.get 18))))" };
+    constexpr auto ResultsText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (call 1 (local.get 0)) (drop) (drop) (drop) (drop) (drop) (drop) (drop))
+        (func (param i32) (result i32 f64 i64 f32 v128 i32 f64 i32)
+            (local.get 0) (f64.const 1) (i64.const 2) (f32.const 3) (v128.const i64x2 4 5) (local.get 0)
+            (f64.const 6) (local.get 0))))" };
+    constexpr auto ImportText = std::string_view { R"((module
+        (import "m" "f" (func $f (param i32 i64 f64) (result i64)))
+        (func (param i32 i64 f64) (result i64) (call $f (local.get 0) (local.get 1) (local.get 2)))))" };
+    constexpr auto ImportManyText = std::string_view { R"((module
+        (import "m" "f" (func $f (param i32 i64 f32 f64 i32 i64 f32 f64 i32 i64) (result f64)))
+        (func (param i32 i64 f32 f64) (result f64)
+            (call $f (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 0) (local.get 1)
+                     (local.get 2) (local.get 3) (local.get 0) (local.get 1)))))" };
+    constexpr auto IndirectText = std::string_view { R"((module (type $t (func (param i32 f64) (result i32)))
+        (table 2 funcref)
+        (func (param i32 f64) (result i32) (call_indirect (type $t) (local.get 0) (local.get 1) (local.get 0)))))" };
+    constexpr auto ReferenceText = std::string_view { R"((module (type $t (func (param i32 f64) (result i32)))
+        (elem declare func 0)
+        (func (type $t) (call_ref $t (local.get 0) (local.get 1) (ref.func 0)))))" };
+    constexpr auto GrowText = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (memory.grow (local.get 0)))))" };
+    constexpr auto TableGrowText = std::string_view { R"((module (table 1 funcref)
+        (func (param i32) (result i32) (table.grow 0 (ref.null func) (local.get 0)))))" };
+    constexpr auto InitText = std::string_view { R"((module (memory 1) (data "abc")
+        (func (param i32 i32 i32) (memory.init 0 (local.get 0) (local.get 1) (local.get 2)))))" };
+    // clang-format on
+    return {
+        { "call", "call none", Call, on, NoArgumentsText },
+        { "call", "call one", Call, on, OneText },
+        { "call", "call seven", Call, on, SevenText },
+        { "call", "call nine", Call, on, NineText },
+        { "call", "call twenty", Call, on, TwentyText },
+        { "call", "call results", Call, on, ResultsText },
+        { "call", "call windows", Call, on, TwentyText, {}, {}, windows },
+        { "call", "import", CallImport, on, ImportText },
+        { "call", "import many", CallImport, on, ImportManyText },
+        { "call", "import windows", CallImport, on, ImportText, {}, {}, windows },
+        { "call", "import many windows", CallImport, on, ImportManyText, {}, {}, windows },
+        { "call", "indirect", CallIndirect, on, IndirectText },
+        { "call", "reference", CallReference, on, ReferenceText },
+        { "call", "stub grow", CallStub, on, GrowText },
+        { "call", "stub grow windows", CallStub, on, GrowText, {}, {}, windows },
+        { "call", "stub table grow", CallStub, on, TableGrowText },
+        { "call", "stub init", CallStub, on, InitText },
+    };
+}
+
 /// Every text case.
 std::vector<TextCase> textCases()
 {
@@ -2171,6 +2252,12 @@ constexpr auto OldBulkMemoryEmissions = std::to_array<OldEmission>({
 /// with their conversion).
 constexpr auto OldFrameEmissions = std::to_array<OldEmission>({
 #include "testing/OldFrameEmissions.inc"
+});
+
+/// What the old emitters of the calls' selection rows selected for their text cases (callTextCases()),
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldCallEmissions).
+constexpr auto OldCallEmissions = std::to_array<OldEmission>({
+#include "testing/OldCallEmissions.inc"
 });
 
 /// Whether a stage 7 case's row is steps yet.
@@ -4047,6 +4134,24 @@ TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
     }
 }
 
+TEST_CASE("X86_64Steps.captureOldCallEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldCallEmissions: run on the tree before the
+    // calls' selection rows are converted (#541's L4), and committed as testing/OldCallEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& text: callTextCases())
+    {
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of OldVectorEmissions for every vector case it
@@ -4563,6 +4668,15 @@ TEST_CASE("X86_64Steps.frameFamiliesEmitTheOldCode")
     // successors and Pseudo::Return of the registers and the bytes its ret pops.
     auto const cases = frameTextCases();
     checkStageSevenCases(cases, OldFrameEmissions);
+}
+
+TEST_CASE("X86_64Steps.callFamiliesEmitTheOldCode")
+{
+    // The calls' selection rows (#541's L4): a direct call's arguments and results by the internal
+    // convention, a host import's, call_indirect's and call_ref's dispatched call, and a runtime stub's call.
+    // Their rows are still C++ (RowConversion::Pending): the record pins their code until L4 converts them.
+    auto const cases = callTextCases();
+    checkStageSevenCases(cases, OldCallEmissions, RowConversion::Pending);
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")
