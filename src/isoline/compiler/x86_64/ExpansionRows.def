@@ -291,27 +291,27 @@ ISOLINE_X86_64_EXPANSION_ROW(CallStub,
 // them, and under the Spectre guard the count to 0 where above (cmova of the function's 0).
 #define ISOLINE_X86_64_COPY_RANGES(When, Unless, Slow)                                                           \
     when(When, unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd }))),          \
-    when(When.with(machine::ExpansionFact::WithinOneMemory),                                                    \
+    when((When).with(machine::ExpansionFact::WithinOneMemory),                                                  \
          unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkSourceEnd, SourceEnd }))),                   \
-    when(When.with(machine::ExpansionFact::WithinOneMemory),                                                    \
+    when((When).with(machine::ExpansionFact::WithinOneMemory),                                                  \
          unless(Unless, instruction(form(Mnemonic::Cmp64RR), { BulkScratch, BulkSourceEnd }))),                 \
-    when(When.with(machine::ExpansionFact::WithinOneMemory),                                                    \
+    when((When).with(machine::ExpansionFact::WithinOneMemory),                                                  \
          unless(Unless, instruction(form(Mnemonic::Cmovcc64RR),                                                 \
                                     { conditionOf(ConditionCode::Below), BulkScratch, BulkSourceEnd }))),       \
     when(When, unless(Unless, instruction(form(Mnemonic::Cmp64RM), { BulkScratch, DestinationBytes },           \
                                           ExpansionAccess::Memory))),                                           \
     when(When, unless(Unless, Slow)),                                                                           \
-    when(When.with(machine::ExpansionFact::CountClamped),                                                       \
+    when((When).with(machine::ExpansionFact::CountClamped),                                                     \
          unless(Unless, instruction(form(Mnemonic::Cmovcc64RM),                                                 \
                                     { conditionOf(ConditionCode::Above), CopyCount, CopyZero },                 \
                                     ExpansionAccess::Memory))),                                                 \
-    when(When, unless(Unless.with(machine::ExpansionFact::WithinOneMemory),                                     \
+    when(When, unless((Unless).with(machine::ExpansionFact::WithinOneMemory),                                   \
                       instruction(form(Mnemonic::Lea64RM), { BulkScratch, SourceEnd }))),                       \
-    when(When, unless(Unless.with(machine::ExpansionFact::WithinOneMemory),                                     \
+    when(When, unless((Unless).with(machine::ExpansionFact::WithinOneMemory),                                   \
                       instruction(form(Mnemonic::Cmp64RM), { BulkScratch, SourceBytes }, ExpansionAccess::Memory))), \
-    when(When, unless(Unless.with(machine::ExpansionFact::WithinOneMemory), Slow)),                             \
-    when(When.with(machine::ExpansionFact::CountClamped),                                                       \
-         unless(Unless.with(machine::ExpansionFact::WithinOneMemory),                                           \
+    when(When, unless((Unless).with(machine::ExpansionFact::WithinOneMemory), Slow)),                           \
+    when((When).with(machine::ExpansionFact::CountClamped),                                                     \
+         unless((Unless).with(machine::ExpansionFact::WithinOneMemory),                                         \
                 instruction(form(Mnemonic::Cmovcc64RM), { conditionOf(ConditionCode::Above), CopyCount, CopyZero }, \
                             ExpansionAccess::Memory)))
 
@@ -433,7 +433,7 @@ ISOLINE_X86_64_EXPANSION_ROW(SharedCopyMemory,
     when(When, unless(Unless, instruction(form(Mnemonic::Cmp64RM), { BulkScratch, DestinationBytes },           \
                                           ExpansionAccess::Memory))),                                           \
     when(When, unless(Unless, Slow)),                                                                           \
-    when(When.with(machine::ExpansionFact::CountClamped),                                                       \
+    when((When).with(machine::ExpansionFact::CountClamped),                                                     \
          unless(Unless, instruction(form(Mnemonic::Cmovcc64RM), { conditionOf(ConditionCode::Above), FillCount, FillZero }, \
                                     ExpansionAccess::Memory)))
 
