@@ -320,7 +320,7 @@ enum class EmitterKind : uint8_t
     /// A row written as steps (StepRows.def): its parameter is the StepRowId, emitSteps() interprets it.
     Steps,
     /// A runtime stub's call as data (StubRows.def, #528's E6): its parameter is the StubRowId, whose words
-    /// the selector passes to callStub().
+    /// the selector passes to its stub call, made by L4's stub call rows (#541's L6).
     StubCall,
 };
 

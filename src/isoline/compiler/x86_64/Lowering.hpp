@@ -551,9 +551,9 @@ class Writer
     /// stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
 
-    /// Names what the calls written from now on clobber (emitCall()): every register where the call being
-    /// selected is a safepoint with exception edges (P5b Decision D15), whose landing pads find every value
-    /// in a slot; the convention's unpreserved ones otherwise, as P5's calls do.
+    /// Names what the calls written from now on clobber (CallSpreads::clobbers): every register where the
+    /// call being selected is a safepoint with exception edges (P5b Decision D15), whose landing pads find
+    /// every value in a slot; the convention's unpreserved ones otherwise, as P5's calls do.
     void callsClobber(machine::ClobberScope scope) noexcept { _callClobbers = scope; }
 
     /// What the calls written now clobber (callsClobber()).
@@ -749,48 +749,12 @@ struct CounterStep
                                      std::span<intermediate::Type const> results,
                                      std::pmr::memory_resource& memory);
 
-/// A value passed to or returned from a call.
-struct CallValue
-{
-    machine::VirtualRegister reg {};                   ///< Its register.
-    intermediate::Type type = intermediate::Type::I64; ///< Its type.
-};
-
-/// Whether a call's operands end in its signature's types, as Immediates.
-enum class TrailingTypes : uint8_t
-{
-    No,  ///< They do not.
-    Yes, ///< The parameter count, each parameter's type, then each result's (CallDispatched's host path).
-};
-
 /// The position of @p reg among @p row's argument registers (General, then Float): a call's operand at it.
 /// @param row The convention.
 /// @param reg One of its argument registers.
 /// @return Its position.
 [[nodiscard]] std::size_t argumentIndexOf(machine::ConventionRow const& row,
                                           machine::PhysicalRegister reg) noexcept;
-
-/// What a call sequence emits around its pseudo-instruction.
-struct CallShape
-{
-    Pseudo pseudo;                                 ///< CallDirect, CallDispatched or CallStub.
-    CallLayout layout;                             ///< Its operands' layout.
-    machine::ConventionRow const& convention;      ///< Its convention.
-    std::span<machine::MachineOperand const> lead; ///< Its leading operands.
-    std::span<CallValue const> arguments;          ///< Its arguments.
-    std::span<intermediate::Type const> results;   ///< Its results' types.
-    TrailingTypes types = TrailingTypes::No;       ///< Whether its types follow as Immediates.
-    /// The outgoing bytes the call needs at least, beyond its own arguments and results: a dispatched call's
-    /// host-call path calls CallHost under the host convention from the same frame bottom.
-    uint32_t minimumOutgoing = 0;
-};
-
-/// A call under @p shape: stack arguments stored to the outgoing area, the result area's pointer passed
-/// when the convention returns through one, the pseudo-instruction with an argument at each register's
-/// position and a result at each result register's, the call site recorded with the outgoing bytes it needs,
-/// and the results in memory loaded after it.
-/// @return The results' registers, in order.
-std::pmr::vector<machine::VirtualRegister> emitCall(Writer const& writer, CallShape const& shape);
 
 /// How the prologue accounts for the frame (Pseudo::Entry's second Immediate): not at all, charged and given
 /// back at every exit, or only checked, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
@@ -800,14 +764,6 @@ enum class EntryFrame : uint8_t
     Charge, ///< The depth and the stack values charged.
     Check,  ///< Both tested as the charge would test them, neither stored.
 };
-
-/// callStub: runtime stub @p stub with the execution state, the instance context and @p operands (each a
-/// 64-bit word), under the host convention; a status other than StubSucceeded leaves through the trap exit.
-/// @return The stub's value.
-machine::VirtualRegister callStub(Writer const& writer,
-                                  CallConventions const& conventions,
-                                  RuntimeStub stub,
-                                  std::span<machine::VirtualRegister const> operands);
 
 /// The outgoing bytes a stub call under @p host with @p operands operands needs: its stack arguments and,
 /// for a convention that returns StubResult through memory, the result area.
@@ -1571,7 +1527,7 @@ inline constexpr auto HostAdapterRecord = Gpr::R11;
 using machine::HostAdapterStatus;
 
 /// The host-call path of a dispatched call (HostCallBody, #541's L4): its arguments marshalled into
-/// ExecutionState::hostScratch as RawValues, callStub(CallHost) with the function address, a failed status to
+/// ExecutionState::hostScratch as RawValues, CallHost's call with the function address, a failed status to
 /// the trap exit, the results read back into their registers or the result area, back to after the call.
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 

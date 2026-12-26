@@ -1177,6 +1177,7 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::TailCall,
                                StepRowId::TailCallImport,
                                StepRowId::TailCallThroughRow,
+                               StepRowId::PassPayload,
                                StepRowId::Throw,
                                StepRowId::ThrowReference,
                                StepRowId::ThrowStatus,
@@ -1573,8 +1574,8 @@ class IStepSelection
     /// (StepProvider::OperandRegister).
     [[nodiscard]] virtual machine::VirtualRegister operandRegisterOf(std::size_t position) = 0;
 
-    /// Calls runtime stub @p stub with @p words under the host convention, as callStub() does (a StubCall
-    /// step, #541's E16).
+    /// Calls runtime stub @p stub with @p words under the host convention (a StubCall step, #541's E16), by
+    /// L4's stub call rows (#541's L6).
     /// @return The stub's value.
     [[nodiscard]] virtual machine::VirtualRegister callStub(
         RuntimeStub stub, std::span<machine::VirtualRegister const> words) = 0;

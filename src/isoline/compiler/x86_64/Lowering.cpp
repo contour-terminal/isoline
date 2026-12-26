@@ -49,13 +49,6 @@ using runtime::TrapCode;
 
 namespace
 {
-    /// Which register files a call's argument positions cover.
-    enum class ArgumentFiles : uint8_t
-    {
-        General,         ///< General only: a stub, whose operands and results are all words.
-        GeneralAndFloat, ///< General, then Float: a Wasm call, its arguments and its results.
-    };
-
     constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
 
     /// The 32- or 64-bit form, by @p width.
@@ -531,109 +524,6 @@ std::size_t argumentIndexOf(ConventionRow const& row, PhysicalRegister reg) noex
     return 0;                 // uncovered(argument-register-of-another-row)
 }
 
-namespace
-{
-    /// The store of @p reg to the outgoing area at @p offset: its 8-byte slot, or a V128's 16 bytes.
-    void storeOutgoing(Writer const& writer, VirtualRegister reg, uint32_t offset)
-    {
-        auto const& function = writer.function();
-        auto const form = slotMoveOf(slotClassOf(function.width(reg), function.registerClass(reg))).store;
-        writer.emit(form, { at(Gpr::Rsp, offset), writer.use(reg) });
-    }
-
-    /// The load of a @p type value from [rsp + @p offset].
-    VirtualRegister loadFromStack(Writer const& writer, Type type, uint32_t offset)
-    {
-        auto const reg = writer.create(type);
-        auto const mnemonic = valueFormOf(type).load;
-        writer.emit(mnemonic, { writer.def(reg), at(Gpr::Rsp, offset) });
-        return reg;
-    }
-
-    /// The layout of a call of @p lead leading operands under @p row: its argument and result registers of
-    /// @p files, and its clobber set.
-    [[nodiscard]] CallLayout callLayoutOf(std::size_t lead,
-                                          ConventionRow const& row,
-                                          ArgumentFiles files) noexcept
-    {
-        auto const floats = files == ArgumentFiles::GeneralAndFloat;
-        return CallLayout { .lead = lead,
-                            .arguments =
-                                row.integerArguments.size() + (floats ? row.floatArguments.size() : 0),
-                            .results = row.integerResults.size() + (floats ? row.floatResults.size() : 0) };
-    }
-} // namespace
-
-std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const& shape)
-{
-    auto& function = writer.function();
-    auto& memory = function.memory();
-    auto parameterTypes = std::pmr::vector<Type> { &memory };
-    for (auto const& argument: shape.arguments)
-        parameterTypes.push_back(argument.type);
-    auto const assignment = machine::assignCall(shape.convention, parameterTypes, shape.results, memory);
-    auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &memory);
-    std::ranges::copy(shape.lead, operands.begin());
-    auto const place = [&](machine::ValueLocation const& location, VirtualRegister reg) {
-        if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
-            operands[shape.layout.argument(argumentIndexOf(shape.convention, *physicalRegister))] =
-                writer.use(reg);
-        else
-            storeOutgoing(writer, reg, std::get<machine::StackOffset>(location).bytes);
-    };
-    // The hidden pointer to the result area, which lies above the stack arguments, comes first.
-    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
-    auto const resultArea = assignment.arguments.memoryBytes;
-    for (auto const [index, argument]: core::views::enumerate(shape.arguments))
-        place(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)], argument.reg);
-    if (hidden != 0)
-    {
-        auto const pointer = writer.general();
-        writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), at(Gpr::Rsp, resultArea) });
-        place(*assignment.resultPointer, pointer);
-    }
-    // Every register the convention does not preserve is clobbered (every register for a call with exception
-    // edges, Writer::callsClobber()), and a result is a definition fixed to its register, written after the
-    // clobber.
-    auto results = std::pmr::vector<VirtualRegister> { &memory };
-    auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &memory };
-    operands[shape.layout.clobber()] =
-        machine::ClobberOperand { .convention = shape.convention.convention, .scope = writer.callClobbers() };
-    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
-    {
-        if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
-        {
-            auto const reg = writer.create(shape.results[static_cast<std::size_t>(index)]);
-            auto const position = resultIndexOf(shape.convention, *physicalRegister);
-            Require(position.value_or(shape.layout.results)
-                    < shape.layout.results); // one of the row's positions
-            operands[shape.layout.result(*position)] = writer.def(reg);
-            results.push_back(reg);
-        }
-        else
-        {
-            results.push_back(VirtualRegister {});
-            inMemory.emplace_back(static_cast<std::size_t>(index),
-                                  resultArea + std::get<machine::StackOffset>(location).bytes);
-        }
-    }
-    if (shape.types == TrailingTypes::Yes)
-    {
-        operands.push_back(immediate(static_cast<int64_t>(shape.arguments.size())));
-        for (auto const& argument: shape.arguments)
-            operands.push_back(immediate(std::to_underlying(argument.type)));
-        for (auto const type: shape.results)
-            operands.push_back(immediate(std::to_underlying(type)));
-    }
-    auto const call = writer.append(shape.pseudo, operands);
-    function.addCallSite(
-        call,
-        std::max(shape.minimumOutgoing, assignment.arguments.memoryBytes + assignment.results.memoryBytes));
-    for (auto const& [index, offset]: inMemory)
-        results[index] = loadFromStack(writer, shape.results[index], offset);
-    return results;
-}
-
 uint32_t poppedBytesOf(ConventionRow const& row,
                        std::span<Type const> arguments,
                        std::span<Type const> results,
@@ -653,49 +543,6 @@ namespace
         return stubOutgoingBytes(host, 1, memory);
     }
 } // namespace
-
-namespace
-{
-    /// A call of runtime stub @p stub with the execution state, the instance context and @p operands (each a
-    /// 64-bit word), under the host convention.
-    /// @return Its status and its value.
-    std::pmr::vector<VirtualRegister> callStubOnly(Writer const& writer,
-                                                   CallConventions const& conventions,
-                                                   RuntimeStub stub,
-                                                   std::span<VirtualRegister const> operands)
-    {
-        auto& memory = writer.function().memory();
-        auto arguments = std::pmr::vector<CallValue> { &memory };
-        auto const state = writer.general();
-        writer.emit(Mnemonic::Mov64RR, { writer.def(state), physicalOperand(Gpr::R15) });
-        auto const context = writer.general();
-        writer.emit(Mnemonic::Mov64RR, { writer.def(context), physicalOperand(Gpr::R14) });
-        arguments.push_back(CallValue { .reg = state, .type = Type::Pointer });
-        arguments.push_back(CallValue { .reg = context, .type = Type::Pointer });
-        for (auto const operand: operands)
-            arguments.push_back(CallValue { .reg = operand, .type = Type::I64 });
-        auto const lead = std::array { immediate(std::to_underlying(stub)) };
-        auto const resultTypes = std::array { Type::I64, Type::I64 };
-        return emitCall(writer,
-                        CallShape { .pseudo = Pseudo::CallStub,
-                                    .layout = callLayoutOf(1, conventions.host, ArgumentFiles::General),
-                                    .convention = conventions.host,
-                                    .lead = lead,
-                                    .arguments = arguments,
-                                    .results = resultTypes });
-    }
-} // namespace
-
-VirtualRegister callStub(Writer const& writer,
-                         CallConventions const& conventions,
-                         RuntimeStub stub,
-                         std::span<VirtualRegister const> operands)
-{
-    auto const results = callStubOnly(writer, conventions, stub, operands);
-    writer.emit(Mnemonic::Test64RR, { writer.use(results[0]), writer.use(results[0]) });
-    writer.emit(Pseudo::TrapIfPending, { conditionOperand(ConditionCode::NotEqual) });
-    return results[1];
-}
 
 uint32_t stubOutgoingBytes(ConventionRow const& host, std::size_t operands, std::pmr::memory_resource& memory)
 {
@@ -1476,7 +1323,9 @@ namespace
                 ? CallLayout { .lead = TailDispatchedLead,
                                .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
                                .results = 0 }
-                : callLayoutOf(DispatchedLead, internal, ArgumentFiles::GeneralAndFloat);
+                : CallLayout { .lead = DispatchedLead,
+                               .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
+                               .results = internal.integerResults.size() + internal.floatResults.size() };
         auto const trailing = operands.subspan(layout.size());
         Require(!trailing.empty());
         auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));

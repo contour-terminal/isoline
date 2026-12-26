@@ -455,7 +455,6 @@ compiler/x86_64/EncodingSamples.cpp | encodeSample | 1 | allocates (std::bad_all
 compiler/x86_64/InstructionText.cpp | instructionText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | Writer::emit | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | Writer::emitTrap | 2 | calls a function that may throw
-compiler/x86_64/Lowering.cpp | emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | callStubNow | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | Assembler::emit | 1 | calls a function that may throw
@@ -487,6 +486,8 @@ compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a fun
 compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::stubSpreadsOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::callStubOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::passPayload | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequenceStep | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::sequenceOperandOf | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::callSpreadsOf | 5 | allocates (std::bad_alloc reaches the P17 boundary)
