@@ -2864,6 +2864,63 @@ namespace
             return facts;
         }
 
+        /// The facts of the checks of its object so far in the block (the CheckedObject memo) that the field
+        /// access at @p index has, of those @p named holds; none of any other instruction (factsOf()).
+        [[nodiscard]] machine::Facts fieldFactsOf(uint32_t index, machine::Facts named) const
+        {
+            using machine::Fact;
+            auto facts = machine::Facts {};
+            auto const operation = _function.instruction(index).operation;
+            if ((operation != Operation::LoadField && operation != Operation::StoreField)
+                || !named.intersects(
+                    machine::Facts { Fact::ElementAccess, Fact::ObjectChecked, Fact::ReachGrows }))
+                return facts;
+            auto const access = fieldAccessOf(index);
+            if (access.kind == FieldKind::ArrayElement)
+                facts = facts.with(Fact::ElementAccess);
+            auto const* const checked = checkedAccessOf(access);
+            if (checked != nullptr)
+                facts = facts.with(Fact::ObjectChecked);
+            if (access.kind == FieldKind::StructField
+                && (checked == nullptr || access.reach > checked->checked.reach))
+                facts = facts.with(Fact::ReachGrows);
+            return facts;
+        }
+
+        /// The facts of the static offset of the access or memory check at @p index, of those @p named holds;
+        /// none of any other instruction (factsOf()).
+        [[nodiscard]] machine::Facts offsetFactsOf(uint32_t index, machine::Facts named) const
+        {
+            using machine::Fact;
+            using machine::Facts;
+            auto facts = Facts {};
+            if (!named.intersects(Facts { Fact::OffsetIsZero,
+                                          Fact::OffsetFitsDisplacement,
+                                          Fact::EndFitsDisplacement,
+                                          Fact::IndexClamp }))
+                return facts;
+            auto const operation = _function.instruction(index).operation;
+            auto const offsetOperation =
+                std::ranges::find(OffsetOperations, operation, &OffsetOperation::operation);
+            if (offsetOperation == OffsetOperations.end())
+                return facts;
+            auto const immediates = immediatesOf(index);
+            auto const offset = immediates[offsetOperation->offset];
+            if (offset == 0)
+                facts = facts.with(Fact::OffsetIsZero);
+            if (offset <= Int32Maximum)
+                facts = facts.with(Fact::OffsetFitsDisplacement);
+            if (!std::ranges::contains(MemoryCheckOperations, operation))
+                return facts;
+            auto const span = immediates[2];
+            if (!intermediate::staticEndOverflows(offset, span) && offset + span <= Int32Maximum)
+                facts = facts.with(Fact::EndFitsDisplacement);
+            if (intermediate::memoryClampOf(offset, span, memoryMinimumOf(immediates[0]))
+                == intermediate::MemoryClamp::Index)
+                facts = facts.with(Fact::IndexClamp);
+            return facts;
+        }
+
         /// What holds of the instruction at @p index of @p named, its row's facts, its operands in
         /// @p registers of which its row reads @p read (bit k for operand k; an operand it does not read has
         /// no register), as its row's steps test it: read once, before the first step, so that a step's write
@@ -2927,21 +2984,7 @@ namespace
                 if (named.contains(row.fact) && row.operation == instruction.operation
                     && row.holds(_context.module.module(), immediatesOf(index)))
                     facts = facts.with(row.fact);
-            // A field access's checks of its object so far in the block (the CheckedObject memo).
-            if ((instruction.operation == Operation::LoadField
-                 || instruction.operation == Operation::StoreField)
-                && named.intersects(Facts { Fact::ElementAccess, Fact::ObjectChecked, Fact::ReachGrows }))
-            {
-                auto const access = fieldAccessOf(index);
-                if (access.kind == FieldKind::ArrayElement)
-                    facts = facts.with(Fact::ElementAccess);
-                auto const* const checked = checkedAccessOf(access);
-                if (checked != nullptr)
-                    facts = facts.with(Fact::ObjectChecked);
-                if (access.kind == FieldKind::StructField
-                    && (checked == nullptr || access.reach > checked->checked.reach))
-                    facts = facts.with(Fact::ReachGrows);
-            }
+            facts = facts.unitedWith(fieldFactsOf(index, named));
             // A switch's index its own computation keeps within its targets (SwitchGuard::Bounded).
             if (instruction.operation == Operation::Switch && named.contains(Fact::SwitchIndexBounded)
                 && upperBoundOf(operands[0]) <= _function.targets(instruction).size() - 1)
@@ -2949,31 +2992,7 @@ namespace
             // A global.set's value is its operand, whose type no immediate names.
             if (instruction.operation == Operation::StoreGlobal && _function.typeOf(operands[0]) == Type::Ref)
                 facts = facts.with(Fact::ReferenceValue);
-            // The offset's facts, of an access or a memory check.
-            if (!named.intersects(Facts { Fact::OffsetIsZero,
-                                          Fact::OffsetFitsDisplacement,
-                                          Fact::EndFitsDisplacement,
-                                          Fact::IndexClamp }))
-                return facts;
-            auto const offsetOperation =
-                std::ranges::find(OffsetOperations, instruction.operation, &OffsetOperation::operation);
-            if (offsetOperation == OffsetOperations.end())
-                return facts;
-            auto const immediates = immediatesOf(index);
-            auto const offset = immediates[offsetOperation->offset];
-            if (offset == 0)
-                facts = facts.with(Fact::OffsetIsZero);
-            if (offset <= Int32Maximum)
-                facts = facts.with(Fact::OffsetFitsDisplacement);
-            if (!std::ranges::contains(MemoryCheckOperations, instruction.operation))
-                return facts;
-            auto const span = immediates[2];
-            if (!intermediate::staticEndOverflows(offset, span) && offset + span <= Int32Maximum)
-                facts = facts.with(Fact::EndFitsDisplacement);
-            if (intermediate::memoryClampOf(offset, span, memoryMinimumOf(immediates[0]))
-                == intermediate::MemoryClamp::Index)
-                facts = facts.with(Fact::IndexClamp);
-            return facts;
+            return facts.unitedWith(offsetFactsOf(index, named));
         }
 
         /// What holds of an unsigned 32-bit division by @p divisor (machine::unsignedDivision32()), as its
