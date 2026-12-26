@@ -31,11 +31,14 @@ so the lists only shrink, and a row that joins a list (a new special(), a new op
 refused even when its line was added to the file. The base is --base's file; without --base, it is the file as it
 was where HEAD left origin/master (`git merge-base HEAD origin/master`), when --root is a git checkout that has that
 ref and the file existed there. Where git, the ref or the file is missing (an offline tarball, a first version of
-the file), there is no base, and only the match with the tables is checked. A section the base has no heading for
-is new, and the base does not hold it.
+the file), there is no base, and only the match with the tables is checked, unless --require-base refuses a missing
+git, ref or merge base (a first version of the file still has none): CI's shallow checkouts have no merge base,
+so the job that holds the lists to it (build.yml's vendor-check, which fetches the history) passes --require-base,
+and a check that found no base fails there rather than passing unchecked. A section the base has no heading for is
+new, and the base does not hold it.
 
 Usage:
-  check-lowering-data.py [--root <dir>] [--base <older lists file> | --no-git-base]
+  check-lowering-data.py [--root <dir>] [--base <older lists file> | --no-git-base | --require-base]
   check-lowering-data.py [--root <dir>] --write      (writes the lists the tables compute; for its first version)
 """
 
@@ -318,9 +321,15 @@ def problemsOf(computed, recorded, base=None, baseSections=SECTIONS):
     return problems
 
 
+# What gitBaseText() gives where the merge base exists but has no lists file: the file's first version, which no
+# base holds, rather than a checkout that cannot say (which --require-base refuses).
+FIRST_VERSION = object()
+
+
 def gitBaseText(root, ref=BASE_REF):
     """The lists file as it was at the merge base of HEAD and @p ref in the git checkout @p root (its top level, not
-    a directory inside another checkout), or None where git, the checkout, the ref or the file there is missing."""
+    a directory inside another checkout); FIRST_VERSION where the merge base has no such file; or None where git,
+    the checkout, the ref or the merge base is missing."""
     def git(*arguments):
         try:
             completed = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True,
@@ -335,7 +344,8 @@ def gitBaseText(root, ref=BASE_REF):
     mergeBase = git("merge-base", "HEAD", ref)
     if mergeBase is None or not mergeBase.strip():
         return None
-    return git("show", f"{mergeBase.strip()}:{LISTS.as_posix()}")
+    text = git("show", f"{mergeBase.strip()}:{LISTS.as_posix()}")
+    return FIRST_VERSION if text is None else text
 
 
 def main(argv=None):
@@ -345,6 +355,8 @@ def main(argv=None):
                                        f"the merge base of HEAD and {BASE_REF}, where there is one)")
     parser.add_argument("--no-git-base", action="store_true",
                         help="do not read the base from git: without --base, there is none")
+    parser.add_argument("--require-base", action="store_true",
+                        help="fail where no base is found, rather than checking only the match with the tables")
     parser.add_argument("--write", action="store_true", help="write the lists the tables compute")
     arguments = parser.parse_args(argv)
     root = pathlib.Path(arguments.root)
@@ -360,6 +372,12 @@ def main(argv=None):
         baseText, baseName = gitBaseText(root), f"the merge base of HEAD and {BASE_REF}"
     else:
         baseText, baseName = None, None
+    if baseText is None and arguments.require_base:
+        print(f"no base to compare with ({baseName or '--no-git-base'}), and --require-base needs one: fetch "
+              f"{BASE_REF} with enough history to reach the merge base", file=sys.stderr)
+        return 1
+    if baseText is FIRST_VERSION:
+        baseText = None
     baseSections = set()
     base = readLists(baseText, baseSections) if baseText is not None else None
     problems = problemsOf(computed, recorded, base, baseSections)

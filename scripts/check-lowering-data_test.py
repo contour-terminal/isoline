@@ -221,6 +221,33 @@ class CheckLoweringDataTest(unittest.TestCase):
             self.git(root, "update-ref", "refs/remotes/origin/master", "HEAD")
             self.run_main("--root", directory, "--write")
             self.assertEqual(self.run_main("--root", directory), (0, ""))
+            # The file's first version: the merge base is there, so a required base is satisfied.
+            self.assertEqual(self.run_main("--root", directory, "--require-base"), (0, ""))
+
+    @unittest.skipIf(shutil.which("git") is None, "needs git")
+    def test_aRequiredBaseThatIsMissingFails(self):
+        # CI's shallow checkouts have no merge base: where --require-base asks for one, finding none fails.
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.gitTree(directory, self.BASE_LISTS)
+            self.git(root, "update-ref", "-d", "refs/remotes/origin/master")
+            self.run_main("--root", directory, "--write")
+            code, errors = self.run_main("--root", directory, "--require-base")
+            self.assertEqual(code, 1)
+            self.assertIn("no base to compare with", errors)
+            self.assertEqual(self.run_main("--root", directory, "--require-base", "--no-git-base")[0], 1)
+
+    @unittest.skipIf(shutil.which("git") is None, "needs git")
+    def test_aRequiredBaseThatIsFoundIsHeld(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.gitTree(directory, self.BASE_LISTS)
+            self.run_main("--root", directory, "--write")
+            self.git(root, "commit", "-q", "-am", "grow")
+            code, errors = self.run_main("--root", directory, "--require-base")
+            self.assertEqual(code, 1)
+            self.assertIn("[emitter] arm64:I32Add is new against the base", errors)
+            base = root / "base.txt"
+            base.write_text((root / checkLoweringData.LISTS).read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(self.run_main("--root", directory, "--require-base", "--base", str(base)), (0, ""))
 
     def test_outsideGitThereIsNoBase(self):
         with tempfile.TemporaryDirectory() as directory:

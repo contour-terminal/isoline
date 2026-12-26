@@ -2607,10 +2607,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, origin/master's included: the lowering-data lists are held to their copy at the
+          # merge base of HEAD and origin/master, which a shallow checkout has not.
+          fetch-depth: 0
       - name: Check vendor/core-cpp
         run: cmake -DMODE=check -DDEST=vendor/core-cpp -P vendor/core-cpp/cmake/CoreCppVendor.cmake
       - name: Check vendor/wasm-c-api
         run: cmake -DMODE=check -DDEST=vendor/wasm-c-api -P cmake/WasmCApiVendor.cmake
+      # The suite's lowering-data-current runs from shallow checkouts and finds no base there; this step requires
+      # one, so that the lists only shrink against origin/master (#528).
+      - name: The lowering-data lists only shrink
+        run: python3 -I scripts/check-lowering-data.py --root . --require-base
 
   # The README's endpoint badges (scripts/badges.py): measured from the nightly run's results on master and
   # force-pushed, as a single commit, to the orphan branch `badges`, whose raw files shields.io reads.
