@@ -979,6 +979,26 @@ inline constexpr auto ExpansionRowIndex = [] {
     return ExpansionRowTable[ExpansionRowIndex[std::to_underlying(pseudo)]];
 }
 
+/// The steps of @p P's row, a source of a compiled walk (machine::compiledExpansion(); Require:
+/// hasExpansionRow()).
+template <Pseudo P>
+struct ExpansionRowSteps
+{
+    /// @return The row's steps.
+    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    {
+        return expansionRowOf(P).used();
+    }
+};
+
+/// The steps of the constexpr array @p Steps, a source of a compiled walk (machine::compiledExpansion()).
+template <auto const& Steps>
+struct ExpansionArraySteps
+{
+    /// @return The steps.
+    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept { return Steps; }
+};
+
 static_assert(std::ranges::all_of(ExpansionRowTable,
                                   [](ExpansionRow const& row) {
                                       return std::ranges::count(

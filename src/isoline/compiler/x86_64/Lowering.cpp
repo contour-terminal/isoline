@@ -49,6 +49,31 @@ using runtime::TrapCode;
 
 namespace
 {
+    /// Expands @p pseudo, one of @p Candidates, by its row compiled at build time (expandCompiled()): one
+    /// instantiation per candidate, chosen at run time.
+    template <Pseudo... Candidates, typename Trait>
+    void expandRow(Assembler& assembler, Pseudo pseudo, Trait const& trait)
+    {
+        auto const expanded =
+            ((pseudo == Candidates && (expandCompiled<ExpansionRowSteps<Candidates>>(assembler, trait), true))
+             || ...);
+        Require(expanded); // the pseudo is a candidate
+    }
+
+    /// Emits the section @p section of @p pseudo's row, one of @p Candidates, compiled as expandRow() is.
+    template <Pseudo... Candidates, typename Trait>
+    void expandRowSection(Assembler& assembler,
+                          Pseudo pseudo,
+                          machine::DeferredSection<CodeLabel> const& section,
+                          Trait const& trait)
+    {
+        auto const expanded =
+            ((pseudo == Candidates
+              && (expandCompiledSection<ExpansionRowSteps<Candidates>>(assembler, section, trait), true))
+             || ...);
+        Require(expanded); // the pseudo is a candidate
+    }
+
     constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
 
     /// The 32- or 64-bit form, by @p width.
@@ -1249,26 +1274,35 @@ void FunctionEmitter::resumeSequence()
     expandSteps(*_assembler, frameRows::ResumeSequence, FrameTrait { *this, frameRows::IntelCetCode });
 }
 
+// Every OS ABI's frame is the one sequence of each part, which enterFrame(), leaveFrame() and
+// emitFrameSection() name at build time, compiled (#541's stage 7).
+static_assert(std::ranges::all_of(FrameRowTable,
+                                  [](machine::FrameRow const& row) {
+                                      return row.prologue.data() == frameRows::PrologueSequence.data()
+                                             && row.bodyEntry.data() == frameRows::BodyEntrySteps.data()
+                                             && row.epilogue.data()
+                                                    == expansionRowOf(Pseudo::Return).used().data();
+                                  }),
+              "every x86-64 OS ABI's frame row is the one prologue, body entry and epilogue");
+
 void enterFrame(FunctionEmitter& emitter)
 {
     // Every exit before the pushes is a pre-frame one (FramePhase::PreFrame), the entry's checks' trap site
     // among them, made with the frame.
     auto const exhausted =
         emitter.trapSiteOf(TrapCode::CallStackExhausted, FramePhase::PreFrame, std::nullopt);
-    auto const& row = emitter.frameRow();
     auto const trait = FrameTrait { emitter, emitter.frameValues().facts, 0, exhausted };
-    expandSteps(emitter.assembler(), row.prologue, trait);
-    expandSteps(emitter.assembler(), row.bodyEntry, trait);
+    expandCompiled<ExpansionArraySteps<frameRows::PrologueSequence>>(emitter.assembler(), trait);
+    expandCompiled<ExpansionArraySteps<frameRows::BodyEntrySteps>>(emitter.assembler(), trait);
 }
 
 void leaveFrame(FunctionEmitter& emitter, uint32_t popped)
 {
     auto const facts = emitter.frameValues().facts;
-    expandSteps(emitter.assembler(),
-                emitter.frameRow().epilogue,
-                FrameTrait { emitter,
-                             popped != 0 ? facts.with(machine::ExpansionFact::CalleeCleanup) : facts,
-                             popped });
+    expandCompiled<ExpansionRowSteps<Pseudo::Return>>(
+        emitter.assembler(),
+        FrameTrait {
+            emitter, popped != 0 ? facts.with(machine::ExpansionFact::CalleeCleanup) : facts, popped });
 }
 
 namespace
@@ -2834,7 +2868,8 @@ void FunctionEmitter::emitFrameSection(OutOfLinePath const& path)
         .label = path.label,
         .resume = placed.resumes ? std::optional { path.resume } : std::nullopt,
     };
-    expandSection(*_assembler, frameRow().prologue, section, FrameTrait { *this, frameValues().facts });
+    expandCompiledSection<ExpansionArraySteps<frameRows::PrologueSequence>>(
+        *_assembler, section, FrameTrait { *this, frameValues().facts });
 }
 
 namespace
@@ -3064,12 +3099,14 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
     switch (*pseudo)
     {
         case Pseudo::TrapIfSubject:
-            expandSection(*_assembler, steps, section, TrapSubjectTrait { *this, path.instruction });
+            expandRowSection<Pseudo::TrapIfSubject>(
+                *_assembler, *pseudo, section, TrapSubjectTrait { *this, path.instruction });
             return;
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
         case Pseudo::PollStored:
-            expandSection(*_assembler, steps, section, PollTrait { *this, path.instruction });
+            expandRowSection<Pseudo::Poll, Pseudo::PollCountdown, Pseudo::PollStored>(
+                *_assembler, *pseudo, section, PollTrait { *this, path.instruction });
             return;
         case Pseudo::CopyMemory:
         case Pseudo::SharedCopyMemory:
@@ -3103,15 +3140,16 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
     switch (*pseudo)
     {
         case Pseudo::Branch:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), BranchTrait { operands, 1, next, flags });
+            expandRow<Pseudo::Branch>(assembler, *pseudo, BranchTrait { operands, 1, next, flags });
             return;
         case Pseudo::CompareBranch:
         case Pseudo::FloatCompareBranch:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), BranchTrait { operands, 4, next, flags });
+            expandRow<Pseudo::CompareBranch, Pseudo::FloatCompareBranch>(
+                assembler, *pseudo, BranchTrait { operands, 4, next, flags });
             return;
         case Pseudo::Switch: {
             auto const trait = SwitchTrait { *this, instruction };
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), trait);
+            expandRow<Pseudo::Switch>(assembler, *pseudo, trait);
             defer(OutOfLinePath {
                 .kind = OutOfLinePath::Kind::JumpTable, .label = trait.table(), .instruction = instruction });
         }
@@ -3131,10 +3169,11 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::Trap:
         case Pseudo::TrapIf:
         case Pseudo::TrapIfPending:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), TrapTrait { *this, operands });
+            expandRow<Pseudo::Trap, Pseudo::TrapIf, Pseudo::TrapIfPending>(
+                assembler, *pseudo, TrapTrait { *this, operands });
             return;
         case Pseudo::TrapIfSubject:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), TrapSubjectTrait { *this, instruction });
+            expandRow<Pseudo::TrapIfSubject>(assembler, *pseudo, TrapSubjectTrait { *this, instruction });
             return;
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat:
@@ -3145,7 +3184,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
         case Pseudo::PollStored:
-            expandSteps(assembler, expansionRowOf(*pseudo).used(), PollTrait { *this, instruction });
+            expandRow<Pseudo::Poll, Pseudo::PollCountdown, Pseudo::PollStored>(
+                assembler, *pseudo, PollTrait { *this, instruction });
             return;
         case Pseudo::CallDirect:
         case Pseudo::CallStub:
@@ -3246,7 +3286,8 @@ void FunctionEmitter::emitExits(FramePhase phase, PendingExit pending)
         if (site.phase == phase)
         {
             assembler.bind(site.label);
-            expandSteps(assembler, TrapSiteBody, TrapSiteTrait { *this, site.code, site.countdown });
+            expandCompiled<ExpansionArraySteps<TrapSiteBody>>(
+                assembler, TrapSiteTrait { *this, site.code, site.countdown });
         }
     if (pending == PendingExit::Omitted)
         return;

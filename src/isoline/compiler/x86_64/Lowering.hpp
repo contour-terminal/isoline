@@ -985,6 +985,25 @@ void expandSection(Assembler& assembler,
         machine::deferredSectionOf(steps, section.entry), trait, sink, std::optional { section });
 }
 
+/// expandSteps() of the body @p Source gives (machine::ExpansionStepSource), compiled at build time
+/// (machine::compiledExpansion(), #541's stage 7): the same emissions, no step decoded at run time.
+template <machine::ExpansionStepSource Source, typename Trait>
+void expandCompiled(Assembler& assembler, Trait const& trait)
+{
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::compiledExpansion<Source, machine::CodeLabel>(trait, sink);
+}
+
+/// expandSection() of the body @p Source gives, compiled as expandCompiled() is.
+template <machine::ExpansionStepSource Source, typename Trait>
+void expandCompiledSection(Assembler& assembler,
+                           machine::DeferredSection<machine::CodeLabel> const& section,
+                           Trait const& trait)
+{
+    auto sink = ExpansionSink<Trait> { assembler, trait };
+    machine::compiledSection<Source, machine::CodeLabel>(trait, sink, section);
+}
+
 /// A path the encoder places after a function's body: its label and what it does.
 struct OutOfLinePath
 {

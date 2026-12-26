@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory_resource>
@@ -24,10 +25,12 @@
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/testing/ExpansionWalks.hpp>
 #include <isoline/compiler/testing/OldModuleBytes.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/compiler/x86_64/ExpansionRows.hpp>
+#include <isoline/compiler/x86_64/FrameRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -1022,4 +1025,35 @@ TEST_CASE("X86_64Expansion.bulkMemoryEmitsTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
+}
+
+namespace
+{
+
+/// The steps of ExpansionRowTable's row @p Row, a source of a compiled walk.
+template <std::size_t Row>
+struct TableRowSteps
+{
+    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    {
+        return x64::ExpansionRowTable[Row].used();
+    }
+};
+
+} // namespace
+
+TEST_CASE("X86_64Expansion.compiledBodiesEmitWhatTheInterpreterDoes")
+{
+    // Every row, the shared trap site and the frame's sequences compiled at build time (#541's stage 7)
+    // emit what the interpreter emits of them, their sections too, under every combination of the facts
+    // their steps name (machine/testing/ExpansionWalks.hpp).
+    using machine::testing::compiledWalkDifferences;
+    auto failing = std::vector<std::size_t> {};
+    [&]<std::size_t... Row>(std::index_sequence<Row...>) {
+        ((compiledWalkDifferences<TableRowSteps<Row>>() == 0 ? void() : failing.push_back(Row)), ...);
+    }(std::make_index_sequence<x64::ExpansionRowTable.size()> {});
+    CHECK(failing.empty());
+    CHECK(compiledWalkDifferences<x64::ExpansionArraySteps<x64::TrapSiteBody>>() == 0);
+    CHECK(compiledWalkDifferences<x64::ExpansionArraySteps<x64::frameRows::PrologueSequence>>() == 0);
+    CHECK(compiledWalkDifferences<x64::ExpansionArraySteps<x64::frameRows::BodyEntrySteps>>() == 0);
 }

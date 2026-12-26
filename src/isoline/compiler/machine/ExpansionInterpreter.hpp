@@ -37,6 +37,7 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -45,6 +46,7 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/Inline.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
@@ -392,12 +394,181 @@ template <typename Label, typename Trait>
     return {};
 }
 
+/// One walk of a body or a section's steps: what interpretExpansion() and compiledExpansion() share, the
+/// labels it made, the Resume labels of the sections it deferred and the operands of the step at hand. Its
+/// visit() is the meaning of one step; the walks differ only in how they reach the steps: the interpreter
+/// reads each from its span at run time, the compiled walk names each as a constant of its table, so that
+/// the compiler folds everything visit() decides of the step alone (#541's stage 7).
+template <typename Label, typename Trait, typename Sink>
+class ExpansionWalk
+{
+  public:
+    /// A walk of @p steps through @p sink, as @p trait says their slots are: a body, or the section
+    /// @p section of one, whose label it binds first.
+    ExpansionWalk(std::span<ExpansionStep const> steps,
+                  Trait const& trait,
+                  Sink& sink,
+                  std::optional<DeferredSection<Label>> const& section):
+        _steps { steps }, _trait { trait }, _sink { sink }, _section { section }
+    {
+        if (section)
+        {
+            _labels[section->entry] = section->label;
+            _made |= bitOf(section->entry);
+            _entries |= bitOf(section->entry);
+            sink.bind(section->label);
+        }
+    }
+
+    /// @return The facts the trait gives its body's steps.
+    [[nodiscard]] ExpansionFacts facts() const { return expansionFactsOf(_trait); }
+
+    /// @return How many elements @p iteration has.
+    [[nodiscard]] std::size_t countOf(ExpansionIteration iteration) const
+    {
+        return expansionCountOf(_trait, iteration);
+    }
+
+    /// @return The facts of @p element, where the trait gives them.
+    [[nodiscard]] ExpansionFacts elementFactsOf([[maybe_unused]] ExpansionElement const& element) const
+    {
+        if constexpr (requires { _trait.elementFacts(element); })
+            return _trait.elementFacts(element);
+        else
+            return ExpansionFacts {};
+    }
+
+    /// Emits @p step, one that holds, the walk's step at @p position, for @p element inside a ForEach's body.
+    ISOLINE_ALWAYS_INLINE void visit(ExpansionStep const& step,
+                                     std::optional<ExpansionElement> element,
+                                     std::size_t position)
+    {
+        // A sink that only counts reads no operand of an instruction or a record: none is made for it.
+        if (!isSizedAlone(step, _sink))
+            for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                _operands[index] = expansionOperandOf(step.operands[index], _trait, element);
+        auto const operandsOfStep = std::span<MachineOperand const> { _operands }.first(step.count);
+        switch (step.kind)
+        {
+            case ExpansionStepKind::Instruction:
+                // A table form inside a ForEach is the element's, where the trait gives it.
+                if constexpr (requires { _trait.elementForm(step.form, ExpansionElement {}); })
+                    if (element.has_value() && isExpansionTableForm(step.form))
+                    {
+                        _sink.instruction(_trait.elementForm(step.form, *element), operandsOfStep);
+                        return;
+                    }
+                _sink.instruction(step.form, operandsOfStep);
+                return;
+            case ExpansionStepKind::Bind: {
+                auto const named = functionLabelOf(step);
+                _sink.bind(named ? expansionFunctionLabelOf<Label>(*named, _trait, _section)
+                                 : labelOf(step.label));
+                return;
+            }
+            case ExpansionStepKind::BranchTo: {
+                auto const named = functionLabelOf(step);
+                if (!named)
+                {
+                    auto const reach = (_entries & bitOf(step.label)) != 0 ? ExpansionReach::Function
+                                                                           : ExpansionReach::Local;
+                    _sink.branch(step.form, operandsOfStep, labelOf(step.label), reach);
+                    return;
+                }
+                _sink.branch(step.form,
+                             operandsOfStep,
+                             expansionFunctionLabelOf<Label>(*named, _trait, _section),
+                             ExpansionReach::Function);
+                return;
+            }
+            case ExpansionStepKind::Defer: defer(step, position); return;
+            case ExpansionStepKind::Record:
+                if (!isSizedAlone(step, _sink))
+                    expansionRecordOf(step, operandsOfStep, _trait, _sink);
+                return;
+            case ExpansionStepKind::StubCall:
+                if constexpr (requires { _trait.stubCall(step.form, operandsOfStep); })
+                    _trait.stubCall(step.form, operandsOfStep);
+                else
+                    Require(false); // a trait of a body with a stub call makes it
+                return;
+            case ExpansionStepKind::EmitCode:
+                _sink.emitCode(expansionCodeOf(_sink.architecture(), static_cast<ExpansionCode>(step.form)));
+                return;
+            case ExpansionStepKind::BindResume: bindResumes(); return;
+            case ExpansionStepKind::ForEach:
+            case ExpansionStepKind::EndForEach:
+            case ExpansionStepKind::EndDefer: break;
+        }
+        Require(false); // a walk visits no loop's ends and no section's end
+    }
+
+    /// Binds the Resume labels of the sections deferred since the last BindResume: past the body's last step.
+    void bindResumes()
+    {
+        for (auto const& resume: std::span { _resumes }.first(_resumeCount))
+            _sink.bind(resume);
+        _resumeCount = 0;
+    }
+
+  private:
+    /// @return Label @p which's bit in a mask of labels.
+    [[nodiscard]] static constexpr uint32_t bitOf(uint8_t which) noexcept { return uint32_t { 1 } << which; }
+
+    /// @return Label @p which of this run, made where a step first names it.
+    [[nodiscard]] Label labelOf(uint8_t which)
+    {
+        if ((_made & bitOf(which)) == 0)
+        {
+            _labels[which] = _sink.label();
+            _made |= bitOf(which);
+        }
+        return _labels[which];
+    }
+
+    /// Hands the section of the Defer @p step, the walk's step at @p position, to the trait.
+    void defer(ExpansionStep const& step, std::size_t position)
+    {
+        auto deferred =
+            DeferredSection<Label> { .order = step.order, .entry = step.label, .label = labelOf(step.label) };
+        _entries |= bitOf(step.label);
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+            deferred.rejoins[index] = labelOf(static_cast<uint8_t>(step.operands[index].value));
+        if (sectionResumes(_steps, position))
+        {
+            deferred.resume = _sink.label();
+            _resumes[_resumeCount++] = *deferred.resume;
+        }
+        if constexpr (requires { _trait.defer(deferred); })
+            _trait.defer(deferred);
+        else
+            Require(false); // a trait of a body with a section places it
+    }
+
+    static_assert(MaxExpansionLabels <= 32, "a label's bit fits a 32-bit mask");
+
+    std::span<ExpansionStep const> _steps; ///< The steps walked, which a Defer's position is into.
+    Trait const& _trait;                   ///< What the slots are.
+    Sink& _sink;                           ///< Where the steps go.
+    std::optional<DeferredSection<Label>> const& _section; ///< The section walked; none for a body.
+    // The labels of this run, each made where a step first names it (bit k of `made` for label k); a
+    // section's entry is the one its body made, and the sections' entries (bit k of `entries`) are reached
+    // from anywhere in the function. Masks, not a std::optional and a std::bitset per label: a run is set up
+    // per pseudo-instruction, and most name a label or two (#541).
+    std::array<Label, MaxExpansionLabels> _labels {};
+    uint32_t _made = 0;
+    uint32_t _entries = 0;
+    std::array<Label, MaxExpansionSections> _resumes {}; ///< The Resume labels of the sections deferred.
+    std::size_t _resumeCount = 0;                        ///< How many of them are bound yet.
+    std::array<MachineOperand, MaxExpansionOperands> _operands {}; ///< The operands of the step at hand.
+};
+
 /// Emits @p steps through @p sink, as @p trait says their slots are: a body, or one of its out-of-line
-/// sections
-/// (@p section, as its body deferred it). Each step that holds under the trait's facts, in order, a ForEach's
-/// body once per element (runExpansion()); labels made where a step first names them; a Defer handed to the
-/// trait (DeferredSection), its section's labels its own, its Resume bound past the body's last step; a
-/// record, a stub call and a code row where the step stands.
+/// sections (@p section, as its body deferred it). Each step that holds under the trait's facts, in order, a
+/// ForEach's body once per element (runExpansion()); labels made where a step first names them; a Defer
+/// handed to the trait (DeferredSection), its section's labels its own, its Resume bound past the body's last
+/// step; a record, a stub call and a code row where the step stands. The reference compiledExpansion() is
+/// held to.
 /// @param steps A well-formed body (isWellFormedExpansion()), or a section's steps (deferredSectionOf()).
 /// @param trait What the slots are for the pseudo at hand (the members above).
 /// @param sink The target's emitter: `Label label()`, `void bind(Label)`, `void instruction(uint16_t form,
@@ -407,141 +578,163 @@ template <typename Label, typename Trait>
 ///        recordFrame(ReturnAddressSigning)`, `void recordUnwind(UnwindOperation, uint8_t, uint32_t)`;
 ///        optionally `bool readsOperands() const`, false for one that only counts (isSizedAlone()).
 /// @param section The section @p steps are, entered at its label, which the sink binds first; none for a
-/// body.
+///        body.
 template <typename Label, typename Trait, typename Sink>
 void interpretExpansion(std::span<ExpansionStep const> steps,
                         Trait const& trait,
                         Sink& sink,
                         std::optional<DeferredSection<Label>> const& section = std::nullopt)
 {
-    // The labels of this run, each made where a step first names it (bit k of `made` for label k); a
-    // section's entry is the one its body made, and the sections' entries (bit k of `entries`) are reached
-    // from anywhere in the function. Masks, not a std::optional and a std::bitset per label: a run is set up
-    // per pseudo-instruction, and most name a label or two (#541).
-    static_assert(MaxExpansionLabels <= 32, "a label's bit fits a 32-bit mask");
-    auto labels = std::array<Label, MaxExpansionLabels> {};
-    auto made = uint32_t { 0 };
-    auto entries = uint32_t { 0 };
-    // isWellFormedExpansion(): every label below MaxExpansionLabels.
-    auto const bitOf = [](uint8_t which) {
-        return uint32_t { 1 } << which;
-    };
-    if (section)
-    {
-        labels[section->entry] = section->label;
-        made |= bitOf(section->entry);
-        entries |= bitOf(section->entry);
-        sink.bind(section->label);
-    }
-    auto const labelOf = [&](uint8_t which) {
-        if ((made & bitOf(which)) == 0)
-        {
-            labels[which] = sink.label();
-            made |= bitOf(which);
-        }
-        return labels[which];
-    };
-    // The Resume labels of the sections this body deferred, bound past its last step.
-    auto resumes = std::array<Label, MaxExpansionSections> {};
-    auto resumeCount = std::size_t { 0 };
-    auto operandArray = std::array<MachineOperand, MaxExpansionOperands> {};
-    // An element's facts, where the trait gives them.
-    auto const elementFactsOf = [&](ExpansionElement const& element) {
-        if constexpr (requires { trait.elementFacts(element); })
-            return trait.elementFacts(element);
-        else
-            return ExpansionFacts {};
-    };
+    auto walk = ExpansionWalk<Label, Trait, Sink> { steps, trait, sink, section };
     runExpansion(
         steps,
-        expansionFactsOf(trait),
-        [&](ExpansionIteration iteration) { return expansionCountOf(trait, iteration); },
+        walk.facts(),
+        [&](ExpansionIteration iteration) { return walk.countOf(iteration); },
         [&](ExpansionStep const& step, std::optional<ExpansionElement> element) {
-            // A sink that only counts reads no operand of an instruction or a record: none is made for it.
-            if (!isSizedAlone(step, sink))
-                for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-                    operandArray[position] = expansionOperandOf(step.operands[position], trait, element);
-            auto const operandsOfStep = std::span<MachineOperand const> { operandArray }.first(step.count);
-            switch (step.kind)
-            {
-                case ExpansionStepKind::Instruction:
-                    // A table form inside a ForEach is the element's, where the trait gives it.
-                    if constexpr (requires { trait.elementForm(step.form, ExpansionElement {}); })
-                        if (element.has_value() && isExpansionTableForm(step.form))
-                        {
-                            sink.instruction(trait.elementForm(step.form, *element), operandsOfStep);
-                            return;
-                        }
-                    sink.instruction(step.form, operandsOfStep);
-                    return;
-                case ExpansionStepKind::Bind: {
-                    auto const named = functionLabelOf(step);
-                    sink.bind(named ? expansionFunctionLabelOf<Label>(*named, trait, section)
-                                    : labelOf(step.label));
-                    return;
-                }
-                case ExpansionStepKind::BranchTo: {
-                    auto const named = functionLabelOf(step);
-                    if (!named)
-                    {
-                        auto const reach = (entries & bitOf(step.label)) != 0 ? ExpansionReach::Function
-                                                                              : ExpansionReach::Local;
-                        sink.branch(step.form, operandsOfStep, labelOf(step.label), reach);
-                        return;
-                    }
-                    sink.branch(step.form,
-                                operandsOfStep,
-                                expansionFunctionLabelOf<Label>(*named, trait, section),
-                                ExpansionReach::Function);
-                    return;
-                }
-                case ExpansionStepKind::Defer: {
-                    auto deferred = DeferredSection<Label> { .order = step.order,
-                                                             .entry = step.label,
-                                                             .label = labelOf(step.label) };
-                    entries |= bitOf(step.label);
-                    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-                        deferred.rejoins[position] =
-                            labelOf(static_cast<uint8_t>(step.operands[position].value));
-                    if (sectionResumes(steps, static_cast<std::size_t>(&step - steps.data())))
-                    {
-                        deferred.resume = sink.label();
-                        resumes[resumeCount++] = *deferred.resume;
-                    }
-                    if constexpr (requires { trait.defer(deferred); })
-                        trait.defer(deferred);
-                    else
-                        Require(false); // a trait of a body with a section places it
-                    return;
-                }
-                case ExpansionStepKind::Record:
-                    if (!isSizedAlone(step, sink))
-                        expansionRecordOf(step, operandsOfStep, trait, sink);
-                    return;
-                case ExpansionStepKind::StubCall:
-                    if constexpr (requires { trait.stubCall(step.form, operandsOfStep); })
-                        trait.stubCall(step.form, operandsOfStep);
-                    else
-                        Require(false); // a trait of a body with a stub call makes it
-                    return;
-                case ExpansionStepKind::EmitCode:
-                    sink.emitCode(
-                        expansionCodeOf(sink.architecture(), static_cast<ExpansionCode>(step.form)));
-                    return;
-                case ExpansionStepKind::BindResume:
-                    for (auto const& resume: std::span { resumes }.first(resumeCount))
-                        sink.bind(resume);
-                    resumeCount = 0;
-                    return;
-                case ExpansionStepKind::ForEach:
-                case ExpansionStepKind::EndForEach:
-                case ExpansionStepKind::EndDefer: break;
-            }
-            Require(false); // runExpansion() visits no loop's ends and no section's end
+            walk.visit(step, element, static_cast<std::size_t>(&step - steps.data()));
         },
-        elementFactsOf);
-    for (auto const& resume: std::span { resumes }.first(resumeCount))
-        sink.bind(resume);
+        [&](ExpansionElement const& element) { return walk.elementFactsOf(element); });
+    walk.bindResumes();
+}
+
+/// The steps a compiled walk takes (compiledExpansion()): a source of them, a class whose static constexpr
+/// `steps()` gives a well-formed body of a table fixed at build time.
+template <typename Source>
+concept ExpansionStepSource = requires {
+    { Source::steps() } -> std::convertible_to<std::span<ExpansionStep const>>;
+};
+
+namespace detail
+{
+    /// @return The positions of @p steps from @p begin to @p end that a walk of that range reaches itself:
+    ///         every step but those inside a ForEach's or a Defer's body, and no EndForEach or EndDefer.
+    ///         Only the first @p Count are used; the rest are its size.
+    template <std::size_t Count>
+    [[nodiscard]] consteval std::array<std::size_t, Count> walkedPositions(
+        std::span<ExpansionStep const> steps, std::size_t begin, std::size_t end) noexcept
+    {
+        auto positions = std::array<std::size_t, Count> {};
+        positions.fill(steps.size());
+        auto count = std::size_t { 0 };
+        auto position = begin;
+        while (position < end)
+        {
+            auto const& step = steps[position];
+            positions[count++] = position;
+            position += step.kind == ExpansionStepKind::ForEach || step.kind == ExpansionStepKind::Defer
+                            ? bodyAt(steps, position).size() + 2
+                            : 1;
+        }
+        return positions;
+    }
+
+    /// @return How many positions walkedPositions() finds from @p begin to @p end.
+    [[nodiscard]] consteval std::size_t walkedCount(std::span<ExpansionStep const> steps,
+                                                    std::size_t begin,
+                                                    std::size_t end) noexcept
+    {
+        auto count = std::size_t { 0 };
+        auto position = begin;
+        while (position < end)
+        {
+            auto const& step = steps[position];
+            ++count;
+            position += step.kind == ExpansionStepKind::ForEach || step.kind == ExpansionStepKind::Defer
+                            ? bodyAt(steps, position).size() + 2
+                            : 1;
+        }
+        return count;
+    }
+
+    /// Visits the step at @p Position of @p Source's steps, where it holds under @p facts, for @p element:
+    /// its facts, its kind and its operands' slots constants of the instantiation.
+    template <ExpansionStepSource Source, std::size_t Position, typename Walk>
+    ISOLINE_ALWAYS_INLINE void compiledStep(Walk& walk,
+                                            ExpansionFacts facts,
+                                            std::optional<ExpansionElement> element)
+    {
+        constexpr auto const& step = Source::steps()[Position];
+        if constexpr (step.when.empty() && step.unless.empty())
+            walk.visit(step, element, Position);
+        else if (step.holdsUnder(facts))
+            walk.visit(step, element, Position);
+    }
+
+    /// Walks the step at @p Position, a ForEach's whole loop, of @p Source's steps under @p facts.
+    template <ExpansionStepSource Source, std::size_t Position, typename Walk>
+    ISOLINE_ALWAYS_INLINE void compiledAt(Walk& walk, ExpansionFacts facts)
+    {
+        constexpr auto const& step = Source::steps()[Position];
+        if constexpr (step.kind != ExpansionStepKind::ForEach)
+            compiledStep<Source, Position>(walk, facts, std::nullopt);
+        else
+        {
+            constexpr auto Extent = bodyAt(Source::steps(), Position).size();
+            for (auto const index: std::views::iota(std::size_t { 0 }, walk.countOf(step.iteration)))
+            {
+                auto const element = ExpansionElement { .iteration = step.iteration, .index = index };
+                auto const held = facts.unitedWith(walk.elementFactsOf(element));
+                [&]<std::size_t... Inner>(std::index_sequence<Inner...>) {
+                    (compiledStep<Source, Position + 1 + Inner>(walk, held, std::optional { element }), ...);
+                }(std::make_index_sequence<Extent> {});
+            }
+        }
+    }
+    /// Walks @p Source's steps from @p Begin to @p End as runExpansion() does, each step and each ForEach's
+    /// body named at build time.
+    template <ExpansionStepSource Source, std::size_t Begin, std::size_t End, typename Walk>
+    ISOLINE_ALWAYS_INLINE void compiledRun(Walk& walk, ExpansionFacts facts)
+    {
+        constexpr auto Count = walkedCount(Source::steps(), Begin, End);
+        constexpr auto Positions = walkedPositions<Count>(Source::steps(), Begin, End);
+        [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+            (compiledAt<Source, Positions[Index]>(walk, facts), ...);
+        }(std::make_index_sequence<Count> {});
+    }
+
+} // namespace detail
+
+/// interpretExpansion() of the body @p Source gives, compiled: the same walk, each step a constant of the
+/// instantiation, so that its kind, its facts, its operands' slots and its ForEach's extent cost nothing at
+/// run time (#541's stage 7). Its emissions are interpretExpansion()'s, step for step (ExpansionSteps_test).
+template <ExpansionStepSource Source, typename Label, typename Trait, typename Sink>
+void compiledExpansion(Trait const& trait, Sink& sink)
+{
+    constexpr auto Steps = Source::steps();
+    auto const section = std::optional<DeferredSection<Label>> {};
+    auto walk = ExpansionWalk<Label, Trait, Sink> { Steps, trait, sink, section };
+    detail::compiledRun<Source, 0, Steps.size()>(walk, walk.facts());
+    walk.bindResumes();
+}
+
+/// interpretExpansion() of the out-of-line section @p section of the body @p Source gives, compiled as
+/// compiledExpansion() is: the section its Defer's label names, chosen among the body's at run time.
+template <ExpansionStepSource Source, typename Label, typename Trait, typename Sink>
+void compiledSection(Trait const& trait, Sink& sink, DeferredSection<Label> const& section)
+{
+    constexpr auto Steps = Source::steps();
+    constexpr auto Count = detail::walkedCount(Steps, 0, Steps.size());
+    constexpr auto Positions = detail::walkedPositions<Count>(Steps, 0, Steps.size());
+    auto const walked = std::optional { section };
+    auto found = false;
+    [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+        (
+            [&] {
+                constexpr auto Position = Positions[Index];
+                if constexpr (Steps[Position].kind == ExpansionStepKind::Defer)
+                    if (!found && section.entry == Steps[Position].label)
+                    {
+                        found = true;
+                        auto walk = ExpansionWalk<Label, Trait, Sink> { Steps, trait, sink, walked };
+                        constexpr auto Begin = Position + 1;
+                        detail::compiledRun<Source, Begin, Begin + bodyAt(Steps, Position).size()>(
+                            walk, walk.facts());
+                        walk.bindResumes();
+                    }
+            }(),
+            ...);
+    }(std::make_index_sequence<Count> {});
+    Require(found); // the section is one of the body's
 }
 
 } // namespace isoline::compiler::machine
