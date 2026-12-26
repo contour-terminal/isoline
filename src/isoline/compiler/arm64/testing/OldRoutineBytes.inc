@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's generated routines as their C++ (Arm64Target's Trampoline.cpp, LoweringFrame.cpp's emitHostAdapter()) emitted
-// them before they became rows of Routines.def (#541's L8), printed by Arm64Routines.captureOldRoutineBytes: each routine's
+// them before they became rows of Routines.def (#541's L8), printed by Arm64Routines.captureOldRoutineBytes at 574a4ce76, since removed: each routine's
 // bytes in hex, then its frames and their unwind records; the wide ones as that text's size and FNV-1a hash.
 // clang-format off
     { "sysv trampoline", "3f2303d5df3f03d5fd7bb6a9f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096dfd030091ff4300d1300080d21f2503d57000003731253bd502000014f1031faaf10300f9fc0300aafb0301aaf0030091901700f970000010905300f940003fd690034139f001003500008052ff430091f35341a9f55b42a9f76343a9f96b44a9fb7345a9e827466dea2f476dec37486dee3f496dfd7bcaa8bf2303d5c0035fd6901740f91f020091300080d21f2503d510010037f00340f9d00000b431253bd53f0210eb6200005431772bd5fcffff1720008052e6ffff17 F0+232/56s1 u4:9:0:0 u12:5:29:160 u16:6:19:16 u20:6:21:32 u24:6:23:48 u28:6:25:64 u32:6:27:80 u36:7:8:96 u40:7:10:112 u44:7:12:128 u48:7:14:144 u52:1:29:0 u56:8:0:16" },

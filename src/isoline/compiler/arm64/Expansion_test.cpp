@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <iterator>
 #include <memory_resource>
 #include <optional>
@@ -889,19 +888,6 @@ constexpr auto ExceptionModule = std::string_view { R"((module
     return texts;
 }
 } // namespace
-
-TEST_CASE("Arm64Expansion.captureOldExceptionBytes", "[.capture]")
-{
-    // Run on the tree before the exceptions became steps (#541's L6): testing/OldExceptionBytes.inc.
-    for (auto const& [name, text]: exceptionTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
-
-TEST_CASE("Arm64Expansion.captureOldTailCallBytes", "[.capture]")
-{
-    for (auto const& [name, text]: tailCallTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
 
 TEST_CASE("Arm64Expansion.trapSubjectEmitsTheOldBytes")
 {

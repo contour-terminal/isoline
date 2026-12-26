@@ -3,8 +3,6 @@
 // operand for operand and register for register, under every combination of their facts. The expected texts
 // were printed from the tree before the conversion.
 
-#include <core/Environment.hpp>
-
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -13,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <memory_resource>
 #include <optional>
@@ -20934,32 +20931,7 @@ enum class TailPlace : uint8_t
     }
     return cases;
 }
-
-/// Writes, to the file ISOLINE_CAPTURE names, each of @p cases as the tree selects it, for its record; skips
-/// without the variable.
-void captureCalls(std::vector<CallCase> const& cases)
-{
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& call: cases)
-    {
-        INFO(call.name << ": " << call.wat);
-        auto const selected = selectedOf(call);
-        CHECK(selected->statistics.hitsOf(call.row) >= 1);
-        out << "    { \"" << call.name << "\",\n      R\"text(" << labelledTextOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
 } // namespace
-
-TEST_CASE("Arm64Steps.captureOldTailCallFamilyEmissions", "[.capture]")
-{
-    // Run on the tree before the tail calls' rows are converted (#541's L5):
-    // testing/OldTailCallEmissions.inc.
-    captureCalls(tailCallCases());
-}
 
 namespace
 {
@@ -21040,13 +21012,6 @@ namespace
     return cases;
 }
 } // namespace
-
-TEST_CASE("Arm64Steps.captureOldExceptionFamilyEmissions", "[.capture]")
-{
-    // Run on the tree before the exceptions' rows are converted (#541's L6):
-    // testing/OldExceptionEmissions.inc.
-    captureCalls(exceptionCases());
-}
 
 namespace
 {

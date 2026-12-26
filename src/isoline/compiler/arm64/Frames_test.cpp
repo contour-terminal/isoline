@@ -10,7 +10,6 @@
 #include <array>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <iterator>
 #include <limits>
 #include <memory_resource>
@@ -771,20 +770,6 @@ constexpr auto Abis = std::to_array({ machine::OperatingSystemAbi::SystemV,
                                       machine::OperatingSystemAbi::Apple });
 
 } // namespace
-
-TEST_CASE("Arm64Frames.captureOldExceptionBytes", "[.capture]")
-{
-    // Run on the tree before the exceptions became steps (#541's L6): testing/OldExceptionUnitBytes.inc.
-    for (auto const& [name, hex]: exceptionTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
-
-TEST_CASE("Arm64Frames.captureOldTailCallBytes", "[.capture]")
-{
-    // Run on the tree before the tail calls became steps (#541's L5): testing/OldTailCallUnitBytes.inc.
-    for (auto const& [name, hex]: tailCallTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
 
 TEST_CASE("Arm64Frames.prologueRowsEmitTheOldBytes")
 {

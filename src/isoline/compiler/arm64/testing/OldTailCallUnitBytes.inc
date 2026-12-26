@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Each arm64 tail call of tailCallTexts() lowered alone (#541's L5), its out-of-line paths after it, as its C++ emitted
-// it before it became post-allocation steps, printed by Arm64Frames.captureOldTailCallBytes: its bytes in hex, then its
+// it before it became post-allocation steps, printed by Arm64Frames.captureOldTailCallBytes at 3f94437ae, since removed: its bytes in hex, then its
 // frame records. #541's L5 dropped two of the 406 with the rows: every branch forced into its relaxed form, that over a
 // kept context's move among them, which spans one instruction and which no layout relaxes.
 // clang-format off

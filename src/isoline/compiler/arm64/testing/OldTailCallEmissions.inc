@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What arm64's C++ emitters of the tail calls (FunctionSelection::emitRow()'s TailCall and TailCallIndirect,
 // emitTailThroughRow(), emitTailCall()) selected for tailCallCases(), captured before their rows were converted to steps
-// (#541's L5) by Arm64Steps.captureOldTailCallFamilyEmissions: each case's name, then labelledTextOf() its function.
+// (#541's L5) by Arm64Steps.captureOldTailCallFamilyEmissions at 3f94437ae, since removed: each case's name, then labelledTextOf() its function.
 // clang-format off
     { "tail direct i32 x0 -> i64 at 0",
       R"text(Entry #1 #1 #4

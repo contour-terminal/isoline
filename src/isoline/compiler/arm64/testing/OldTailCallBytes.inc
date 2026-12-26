@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's tail calls (#541's L5) as their C++ (FunctionLowering::tailCall(), dispatchedTailTarget(), hostTailPath())
-// emitted them before they became post-allocation steps, printed by Arm64Expansion.captureOldTailCallBytes: each
+// emitted them before they became post-allocation steps, printed by Arm64Expansion.captureOldTailCallBytes at 3f94437ae, since removed: each
 // function of TailModule and CatchTailModule under each OS ABI and execution mode, as its bytes in hex, then each
 // module's whole code, its tail entries among it, as its size and FNV-1a hash.
 // clang-format off

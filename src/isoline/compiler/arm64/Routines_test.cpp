@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <iostream>
 #include <memory_resource>
 #include <ranges>
 #include <span>
@@ -305,12 +304,6 @@ void addHostAdapters(std::vector<std::pair<std::string, std::string>>& texts,
 }
 
 } // namespace
-
-TEST_CASE("Arm64Routines.captureOldRoutineBytes", "[.capture]")
-{
-    for (auto const& [name, text]: routineTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
-}
 
 TEST_CASE("Arm64Routines.everyRoutineEmitsTheOldBytes")
 {

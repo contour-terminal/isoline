@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What arm64's C++ emitters of exceptions (FunctionSelection::emitThrow(), emitCaughtValue()) selected for
 // exceptionCases(), captured before their rows were converted to steps (#541's L6) by
-// Arm64Steps.captureOldExceptionFamilyEmissions: each case's name, then labelledTextOf() its function.
+// Arm64Steps.captureOldExceptionFamilyEmissions at df5f83d3f, since removed: each case's name, then labelledTextOf() its function.
 // clang-format off
     { "throw i32 x0 in 0",
       R"text(Entry #1 #1 #2
