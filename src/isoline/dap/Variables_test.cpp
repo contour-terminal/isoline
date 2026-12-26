@@ -336,6 +336,11 @@ class Stop final: public server::IStoppedFrames, public server::IRequestWatch
         return std::format("{}:{}", place, address);
     }
 
+    [[nodiscard]] std::optional<std::string> whyReadOnly(std::size_t /*place*/) override
+    {
+        return std::nullopt;
+    }
+
     [[nodiscard]] bool isCancelled(int64_t seq) override { return seq == 7 && questions++ >= patience; }
 
     /// The answer to `evaluate`.

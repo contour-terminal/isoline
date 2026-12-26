@@ -283,7 +283,6 @@ class SessionLogic
     [[nodiscard]] Outcome configurationDone(Request const& request);
     [[nodiscard]] Outcome setExceptionBreakpoints(Request const& request);
     [[nodiscard]] Outcome threads(Request const& request);
-    [[nodiscard]] Outcome stackTrace(Request const& request);
     [[nodiscard]] Outcome resume(Request const& request);
     [[nodiscard]] Outcome pause(Request const& request);
     [[nodiscard]] Outcome terminate(Request const& request);

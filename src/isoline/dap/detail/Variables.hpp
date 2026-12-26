@@ -59,6 +59,11 @@ class IStoppedFrames
     /// @param address The byte.
     /// @return It; nothing where a reference cannot say it.
     [[nodiscard]] virtual std::optional<std::string> memoryReference(std::size_t place, uint64_t address) = 0;
+
+    /// Why the variables of a frame cannot be changed.
+    /// @param place The frame's place.
+    /// @return For a person; nothing where they can.
+    [[nodiscard]] virtual std::optional<std::string> whyReadOnly(std::size_t place) = 0;
 };
 
 /// Knows what the client wants no more.

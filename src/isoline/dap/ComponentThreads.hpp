@@ -74,7 +74,8 @@ namespace detail
         entries.push_back({ .id = id,
                             .name = nameOf(thread, id),
                             .state = detail::stateOf(thread.state),
-                            .waitsFor = std::string { wait.text } });
+                            .waitsFor = std::string { wait.text },
+                            .stack = thread.stack });
     }
     return entries;
 }

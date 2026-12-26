@@ -987,14 +987,13 @@ TEST_CASE("dap.SessionLogic: a pause in a wait shows a thread that waits, and on
     CHECK(bodyOf(world)
           == R"json({"threads":[{"id":1,"name":"main (waits for sleep)"},)json"
              R"json({"id":2,"name":"b (waits for the host)"},{"id":3,"name":"c (suspended)"}]})json");
-    static_cast<void>(world.request("stackTrace"));
+    // What a thread stands in is for the handlers to say.
+    handlers.served.clear();
+    CHECK(ask(world, "stackTrace") == Summary { "response:stackTrace" });
+    CHECK(handlers.served == std::vector<std::string> { "stackTrace" });
+    static_cast<void>(world.request("stackTrace", json::Object { { "threadId", 4 } }));
     world.serveAll();
-    CHECK(
-        bodyOf(world)
-        == R"({"stackFrames":[{"id":0,"name":"[waits for the host]","line":0,"column":0,"presentationHint":"label"}],"totalFrames":1})");
-    static_cast<void>(world.request("stackTrace", json::Object { { "threadId", 1 }, { "startFrame", 1 } }));
-    world.serveAll();
-    CHECK(bodyOf(world) == R"({"stackFrames":[],"totalFrames":1})");
+    CHECK(world.takeSummary() == Summary { "error:stackTrace:wrongArgument" });
     for (auto const command: { "next", "scopes", "evaluate" })
         CHECK(ask(world, command) == Summary { std::format("error:{}:notStopped", command) });
     // Breakpoints can be changed.

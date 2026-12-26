@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <isoline/api/Module.hpp>
+#include <isoline/api/StackId.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/meta/EnumRows.hpp>
@@ -128,6 +129,9 @@ struct ThreadEntry
     ThreadState state = ThreadState::Runs; ///< What it does.
     /// What it waits for, as said after "waits for"; empty for the host, and where it does not wait.
     std::string waitsFor {};
+    /// Its stack, for the session to find among the debugger's: of a component's thread that has one. Good
+    /// for one park.
+    std::optional<api::StackId> stack {};
 };
 
 /// What a core module of the program is.

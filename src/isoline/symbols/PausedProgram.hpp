@@ -49,6 +49,12 @@ class PausedProgram final: public IPausedProgram
                   debug::SuspendedStack const& waiting,
                   std::span<ModuleSymbols const> modules);
 
+    /// The stack of a thread between two turns of a component store's loop: its frames alone, of which
+    /// nothing is read, as PausedGuestStack says.
+    /// @param waiting The stack, which must outlive this.
+    /// @param modules As above.
+    PausedProgram(debug::SuspendedStack const& waiting, std::span<ModuleSymbols const> modules);
+
     PausedProgram(PausedProgram const&) = delete;
     PausedProgram& operator=(PausedProgram const&) = delete;
     PausedProgram(PausedProgram&&) = delete;
@@ -56,7 +62,10 @@ class PausedProgram final: public IPausedProgram
     ~PausedProgram() override;
 
     [[nodiscard]] InnermostCode innermost() override;
-    [[nodiscard]] bool answersPauseRequest() override { return _guest->answersPauseRequest(); }
+    [[nodiscard]] bool answersPauseRequest() override
+    {
+        return _guest != nullptr && _guest->answersPauseRequest();
+    }
     [[nodiscard]] debug::OffsetRange innermostBody() override;
     [[nodiscard]] std::size_t depth() override { return _guest->frames().size(); }
     [[nodiscard]] std::vector<LogicalFrame> frames() override;
@@ -88,7 +97,7 @@ class PausedProgram final: public IPausedProgram
     /// All frames of the stack.
     [[nodiscard]] std::span<debug::FrameInfo const> physicalFrames() const noexcept;
 
-    debug::PausedGuest* _guest;
+    debug::PausedGuest* _guest;                      ///< Null between two turns.
     debug::SuspendedStack const* _waiting = nullptr; ///< Whose frames they are; null for the guest's own.
     std::vector<Part> _parts;                        ///< In the order of the modules given.
 };
