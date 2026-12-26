@@ -29,7 +29,8 @@ the source archive. What the beta promises, and what may still change before 1.0
 - **`isoline build-exe` comes after 1.0.0**, in 1.1.
 - **The prebuilt binaries are built without TLS**: `https` from `wasi:http` is `configuration-error` there. A
   source build with `ISOLINE_WITH_TLS` has it.
-- **The installed CMake package needs core-cpp** ([vendor/core-cpp](vendor/core-cpp), v0.27.0) installed beside it,
+- **The installed CMake package needs core-cpp**
+  ([release 0.28](https://github.com/contour-terminal/core-cpp/releases)) installed beside it,
   as a source install does: the binary archives carry Isoline's libraries, headers and package, not core-cpp's. The
   C API's shared library (`isoline::c`, `isoline-c.pc`) needs nothing more.
 
