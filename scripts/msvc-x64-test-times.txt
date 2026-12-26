@@ -54,7 +54,7 @@
 52.60 isoline_differential_test.spec-compiled.2
 52.60 isoline_differential_test.spec-compiled.3
 50.38 isoline_differential_test.rest
-50.25 isoline_crosshost_x64_test
+16.75 isoline_crosshost_x64_test
 49.56 isoline_component_test.1
 47.07 isoline_test.Compiler
 47.05 isoline_hostile.arm64.largestBrTable
@@ -312,3 +312,31 @@
 1.72 spec.debug-sample.switch.wasm3.core.f32_cmp
 1.02 spec.debug-sample.switch.wasm3.core.call_ref
 1.01 spec.debug-sample.switch.wasm3.core.float_exprs
+# Estimated, not measured: the goldens split one entry per row and the CPU-tier and bounds-layout rows added
+# on 2026-12-25 (#534). isoline_crosshost_x64_test's time shared out evenly over its two rows and the rest,
+# each x86-64 matrix row as one of them, each arm64 matrix row as the mean of arm64's rows.
+16.75 isoline_crosshost_x64_test.systemv
+16.75 isoline_crosshost_x64_test.windows
+16.75 isoline_crosshost_matrix.x64-ssse3
+16.75 isoline_crosshost_matrix.x64-sse4.1
+16.75 isoline_crosshost_matrix.x64-sse4.2
+16.75 isoline_crosshost_matrix.x64-avx2
+16.75 isoline_crosshost_matrix.x64-avx512
+16.75 isoline_crosshost_matrix.x64-avx512-full
+16.75 isoline_crosshost_matrix.x64-scalar-gfni
+16.75 isoline_crosshost_matrix.x64-avx2-gfni-avxvnni
+16.75 isoline_crosshost_matrix.x64-zen5
+16.75 isoline_crosshost_matrix.x64-zen5-guard-parity
+16.75 isoline_crosshost_matrix.x64-zen5-guard-capped
+16.75 isoline_crosshost_matrix.x64-spectre-off
+16.75 isoline_crosshost_matrix.x64-polls
+29.52 isoline_crosshost_matrix.arm64-lse
+29.52 isoline_crosshost_matrix.arm64-cssc
+29.52 isoline_crosshost_matrix.arm64-lse-cssc
+29.52 isoline_crosshost_matrix.arm64-apple-lse
+29.52 isoline_crosshost_matrix.arm64-apple-lse-guard-parity
+29.52 isoline_crosshost_matrix.arm64-apple-lse-guard-capped
+29.52 isoline_crosshost_matrix.arm64-spectre-off
+29.52 isoline_crosshost_matrix.arm64-polls
+16.75 isoline_crosshost_matrix.x64-windows-zen5
+29.52 isoline_crosshost_matrix.arm64-windows-lse

@@ -67,12 +67,17 @@ class Version(unittest.TestCase):
     def test_version_from_project(self):
         self.assertEqual(hook.projectVersion("project(isoline\n    VERSION 0.1.0\n    LANGUAGES CXX)"), "0.1.0")
 
+    def test_version_with_its_prerelease(self):
+        cmakeLists = 'project(isoline\n    VERSION 1.0.0\n    LANGUAGES CXX)\nset(ISOLINE_VERSION_PRERELEASE "beta.1")\n'
+        self.assertEqual(hook.projectVersion(cmakeLists), "1.0.0-beta.1")
+        self.assertEqual(hook.projectVersion(cmakeLists.replace("beta.1", "")), "1.0.0")
+
     def test_missing_version_raises(self):
         with self.assertRaises(ValueError):
             hook.projectVersion("project(isoline LANGUAGES CXX)")
 
     def test_version_of_this_repository(self):
-        self.assertRegex(hook.readVersion(), r"^\d+\.\d+\.\d+$")
+        self.assertRegex(hook.readVersion(), r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 
     def test_commit_prefers_github_sha(self):
         self.assertEqual(hook.commitId({"GITHUB_SHA": "abc123"}, runGit=lambda: "def456"), "abc123")

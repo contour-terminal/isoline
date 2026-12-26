@@ -367,6 +367,8 @@ export namespace isoline::config
 using isoline::config::versionMajor;
 using isoline::config::versionMinor;
 using isoline::config::versionPatch;
+using isoline::config::versionPrerelease;
+using isoline::config::versionString;
 } // namespace isoline::config
 
 export namespace isoline::debug

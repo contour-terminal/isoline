@@ -326,6 +326,8 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::config::versionMajor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionMinor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionPatch` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
+| `isoline::config::versionPrerelease` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
+| `isoline::config::versionString` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::debug::BorrowedException` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1BorrowedException.html) |
 | `isoline::debug::BreakpointError` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1BreakpointError.html) |
 | `isoline::debug::BreakpointErrorCode` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |

@@ -24,7 +24,8 @@ inline constexpr uint32_t AuthorityRefused = 0x2'0000;
 /// response's body read to its end through consume-body: its length; `sum` is the sum of its bytes),
 /// `trailers` (the response's trailers future: 0 for ok, 1 | case << 8 for an error, at its end; read after
 /// `body`), and `body-result` (the request's own result future: 0 for ok, 1 | case << 8 for an error).
-inline constexpr auto HttpClientGuest = std::string_view { R"((component
+inline constexpr auto HttpClientGuest = std::string_view {
+    R"((component
   (type $mv (variant (case "get") (case "head") (case "post") (case "put") (case "delete") (case "connect")
     (case "options") (case "trace") (case "patch") (case "other" string)))
   (import "wasi:http/types@0.3.2" (instance $types
@@ -154,7 +155,9 @@ inline constexpr auto HttpClientGuest = std::string_view { R"((component
     (func $await (param $end i32) (param $status i32) (result i32)
       (local $set i32)
       (if (i32.ne (local.get $status) (i32.const -1))
-        (then (return (local.get $status))))
+)"
+    // A second literal, which the first continues: MSVC refuses a string literal of more than 16 KB (C2026).
+    R"(        (then (return (local.get $status))))
       (local.set $set (call $set-new))
       (call $join (local.get $end) (local.get $set))
       (drop (call $wait (local.get $set) (i32.const 65000)))
@@ -302,6 +305,7 @@ inline constexpr auto HttpClientGuest = std::string_view { R"((component
   (func (export "sum") async (result u32) (canon lift (core func $i "sum") async))
   (func (export "trailers") async (result u32) (canon lift (core func $i "trailers") async))
   (func (export "body-result") async (result u32) (canon lift (core func $i "body-result") async)))
-)" };
+)"
+};
 
 } // namespace isoline::wasi::http::testing

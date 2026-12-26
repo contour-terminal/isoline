@@ -1,0 +1,117 @@
+# Lowering as data (#528)
+
+Status: design for stage 1 (#535), written 2026-12-25 against `7ce85274e`. Stages 2 to 7 convert rows into it.
+
+## Intent
+
+Every row of both `Selection.def` files says what it emits as data, and what that computes, so that a solver can
+check a row (#531) and a new target or instruction form is a matter of rows. The generated code does not change:
+every pull request of #528 leaves every golden of #534 as it is, and compile time stays within 2 % of the
+baseline recorded in `docs/compiler.md`.
+
+## Constraints
+
+- **Same bytes, same virtual registers.** A converted row makes the same `Writer` calls in the same order as the
+  C++ it replaces: the same `general()`/`vector()`/`wide()` creations, the same `def`/`use`/`useDef`/`early`
+  operands, `emit` against `emitTrap`. The register allocator sees the order, so it is part of the bytes.
+- **Compile time.** Steps are interpreted once per selected instruction. What depends only on the row is decided at
+  build time (`constexpr`); what depends on the instruction is a fact computed once, then tested by mask.
+- **The build's constexpr budget** is already split (x86-64's `isWellFormed()` runs in 8 parts); new checks are
+  split the same way.
+
+## Approaches
+
+1. **One step form in `compiler/machine/`, interpreted through a per-target `Writer` trait** (chosen). Shared types
+   for steps, facts, slots and meanings; one interpreter skeleton; each target supplies its operand kinds, its
+   two-address and encoding rules and its derived-operand providers. A new target adds rows and a trait.
+2. **Grow each target's `SequenceStep` on its own**, with a shared meaning layer. The least churn, but two
+   interpreters, two well-formedness checks and two lints, against #528's aim that a new target be rows.
+3. **Pre-expanded variants**: flatten each row at build time into one step list per combination of the facts it
+   names, and index it by the instruction's fact mask. No step tests at compile time, but larger tables and more
+   constexpr work. Kept as the fallback should approach 1 miss the 2 % budget.
+
+## The step form
+
+```
+struct Step
+{
+    StepKind kind;          // Instruction, Pseudo, Trap, Constant, Copy, Derive, Bind
+    uint16_t form;          // the target's Mnemonic or Pseudo
+    std::array<StepOperand, 5> operands; uint8_t count;
+    Facts when;  Facts unless;   // the step applies when every `when` fact holds and no `unless` fact does
+    TrapCode trap;          // a Trap step's code
+};
+struct StepOperand { Slot slot; Role role; uint8_t a; uint8_t b; int32_t value; };
+```
+
+- **Slots** name values: the instruction's operands and result (`Operand0..3`, `Result`), temporaries of each
+  register class (`General0..n`, `Float0..n`, `Vector0..n`), and non-registers: `Immediate(value)`,
+  `InstructionImmediate(k, transform)` (an immediate of the IR instruction: an offset, a lane, a count, masked or
+  offset), `Condition(code)`, `Memory(base, index, scale, displacement)` built from slots, `ClampZero` (the
+  function's zero constant), and `Pool(constant)`.
+- **Roles** are the `Writer` operand kinds: `Def`, `Use`, `UseDef`, `Early`.
+- **Facts** are one `uint32_t` mask per instruction, computed once by the target before its row's steps run:
+  `OffsetIsZero`, `OffsetFitsDisplacement`, `ImmediateEncodes`, `SpectreGuard`, `SpeculationBarrier`,
+  `IndexClamp` (`memoryClampOf()`), `HighHalfZero`, `AddressFolded`, `SharedLimit`. CPU features stay in the row's
+  `requirement`, which is already decided when the row is chosen.
+- **Derived operands** (`Derive` steps) are small named providers that keep today's memos: `ZeroExtended(slot)`
+  (`zeroExtended()`, memoized per block by `Writer::zeroExtensionOf()`), `BoundLess(slot, size)`, arm64's
+  `WidenedFor(slot)`. Each has a meaning of its own, so it is as checkable as a step.
+- **Results** may be composite: a guard's `Bind` step returns a `GuardedAddress { base, index, displacement }` of
+  slots instead of one register.
+
+**Well-formedness at build time**, as `isWellFormed()` does today, under every combination of the facts a row
+names: each slot is defined once before it is read, each operand's kind is the form's (the encoding row's slot),
+each register is of its form's class. A row that names k facts is checked under 2^k masks; rows name few.
+
+## Meaning
+
+A meaning is an expression over bit vectors, a small DAG of nodes stored in tables:
+
+```
+struct MeaningNode { MeaningOp op; uint8_t width; uint16_t lhs, rhs, third; uint64_t literal; };
+```
+
+Ops: `Variable(slot)`, `Constant`, `Add`, `Sub`, `Mul`, `And`, `Or`, `Xor`, `Not`, `Shl`, `Lshr`, `Ashr`,
+`Rotl`, `Rotr`, `Extract(hi, lo)`, `ZeroExtend`, `SignExtend`, `Concat`, `Equal`, `UnsignedLess`, `SignedLess`,
+`IfThenElse`, `Load(address, bytes)` (an uninterpreted memory), and the flags of each target as explicit values
+(x86-64's CF, ZF, SF, OF; arm64's NZCV), so that a condition code is a predicate over them.
+
+- **Per IR operation**, beside `Operations.def`: `OperationMeanings.def` gives each operation's result and, where it
+  traps, its trap condition and `TrapCode`.
+- **Per `Mnemonic`**, beside each target's `Encodings.def`: `Meanings.def` gives what the instruction writes, its
+  operands named by their position in the encoding row.
+- A row's meaning is its steps' mnemonic meanings composed in order; the verifier (#531) proves that equal to the
+  operation's meaning under the row's pattern.
+
+Two readers over one visitor: a `constexpr` evaluator over `uint64_t` (and 128-bit pairs), which the unit tests
+use to spot-check rows on chosen values, and an SMT-LIB printer, used by tools only and never linked into the
+library.
+
+## The lint
+
+`check-lowering-data` (the `lint` label) computes from the tables two lists: the rows that still name a C++ emitter
+of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), and the rows without a
+meaning. It compares them with `scripts/lowering-data-lists.txt`. A name may leave a list, never join it, and a
+name that left is removed from the file in the same change, so the lists only shrink and reach empty at stage 7.
+
+## Stage 1's three rows
+
+- **Integer:** `I32Add` on both targets (x86-64's `special(AddRegisters)`, arm64's `of(Binary, AddW)`).
+- **A guard with a trap and a clamp:** `CheckMemoryIndex` (x86-64's `checkMemoryIndex32()`, arm64's
+  `GuardPageAddress` via `emitGuardPageAddress()`), plus x86-64's `CheckMemory` at 32 bits for its copy-or-`lea`
+  choice by offset.
+- **A vector sequence:** `I8x16Ne` (four sequences: x86-64 legacy, VEX and AVX-512, arm64), whose steps are data
+  already, so it proves the meaning layer.
+
+## Batching (owner, 2026-12-25)
+
+To save CI cycles, the stages are stacked: stage 0 lands alone, since no row converts before its goldens are on
+`master`; stages 1 and 2 go up together on top of it; stages 3 to 7, which are independent, go in as few pull
+requests as stay reviewable. Every pull request still names the goldens it ran and its compile time against the
+baseline.
+
+## Left to the builder
+
+The exact enumerators, the providers' names, how a target's trait plugs in (a template parameter, so that the
+interpreter inlines it), and where a meaning table is split to stay within the constexpr budget.

@@ -1,0 +1,328 @@
+# The release (core-cpp's draft-then-publish pattern): a tag v<version> builds the release assets on GitHub's hosted
+# runners alone, proves each one, and opens a draft pre-release holding them, their SHA256SUMS and an attestation of
+# each one's build provenance. Nothing here publishes: a maintainer reviews the draft and publishes it.
+#
+#   verify          the tag (a dispatch: the version) is the version CMakeLists.txt declares, and CHANGELOG.md has its
+#                   section, which becomes the release notes
+#   build           per platform: a release build, installed into a staging prefix (the package, the C API and the
+#                   isoline tool), archived with LICENSE, NOTICE, README and CHANGELOG; then smoked: `isoline
+#                   --version` names the version, the tool runs a module, and the installed package passes the
+#                   install tests of the C++ and C consumers and of the examples (tests/cmake/check-install.cmake)
+#   linux-distros   each Linux archive runs on the latest Fedora and Ubuntu, both architectures
+#   source          the source archive, by git archive (core-cpp is vendored in the tree)
+#   publish-draft   SHA256SUMS, the attestations and the draft; a tag's run only, never a dry run
+#
+# A dispatch is a dry run unless dry-run is false and it runs on a tag: everything but publish-draft, on any branch.
+# A push to a release branch (release/<version>) is a dry run too, so that the branch that prepares a release proves
+# its assets before the tag is made.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["release/**"]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Build and prove the assets, but open no draft release"
+        required: false
+        default: true
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push of a branch replaces its dry run; a tag's run is never cancelled.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
+  # (cmake/IsolineUnicodeData.cmake): each build fetches it first, pinned and cached (.github/actions/unicode-data).
+  ISOLINE_REQUIRE_UNICODE_DATA: "1"
+  CTEST_OUTPUT_ON_FAILURE: 1
+  # The LLVM toolchain of the Linux builds, as build.yml's.
+  LLVM_VERSION: "22"
+
+jobs:
+  verify:
+    name: Verify the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version, the tag and the changelog's section
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          # The version as the website stamps it (website/hooks/isoline.py, tested by its isoline_test.py):
+          # project()'s and ISOLINE_VERSION_PRERELEASE's, as 1.0.0-beta.1.
+          version="$(python3 -I -c 'import sys; sys.path.insert(0, "website/hooks"); import isoline; print(isoline.readVersion())')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::CMakeLists.txt declares the version '$version', which is no semantic version"; exit 1
+          fi
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $REF_NAME is not v$version, the version CMakeLists.txt declares"; exit 1
+          fi
+          awk -v heading="## $version " 'index($0, heading) == 1 { found = 1; next } found && /^## / { exit } found { print }' \
+            CHANGELOG.md > changelog-section.md
+          # The changelog's links are relative to the repository; on the release page they lead into the tree at the ref.
+          sed -E "s#\]\(([A-Za-z][^):]*)\)#](https://github.com/$GITHUB_REPOSITORY/blob/$REF_NAME/\1)#g" \
+            changelog-section.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section '## $version — <date>' with notes"; exit 1
+          fi
+          publish=false
+          if [ "$REF_TYPE" = tag ] && { [ "$EVENT" = push ] || [ "$DRY_RUN" = false ]; }; then publish=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Isoline $version (ref $REF_NAME, publish: $publish)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 14
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    # A cold build of the release libraries with no compile cache; MSVC on arm64 is the slowest.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # The Linux archives are built on Ubuntu 24.04, whose glibc and libstdc++ are the oldest they need.
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            configure: --preset clang-release -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            configure: --preset clang-release -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
+          - platform: macos-arm64
+            runner: macos-15
+            configure: --preset macos-clang -DCMAKE_BUILD_TYPE=Release
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            configure: --preset macos-clang -DCMAKE_BUILD_TYPE=Release
+          - platform: windows-x86_64
+            runner: windows-2025
+            msvc: x64
+            configure: --preset msvc-debug -DCMAKE_BUILD_TYPE=Release
+          - platform: windows-arm64
+            runner: windows-11-arm
+            msvc: arm64
+            configure: --preset msvc-debug -DCMAKE_BUILD_TYPE=Release
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      CONFIGURE: ${{ matrix.configure }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/unicode-data
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-llvm
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Install Ninja
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/macos-ninja
+      - name: Enter the MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ matrix.msvc }}
+      - name: Configure
+        # The tests stay on, so that the install tests are registered with this toolchain (the build makes none of
+        # them); the tests' CPU feature cap, which a shipped library must not read, is off.
+        run: |
+          # shellcheck disable=SC2086 # CONFIGURE is the matrix row's arguments, split on purpose.
+          cmake $CONFIGURE -B out/release -DISOLINE_TEST_CPU_FEATURE_CAP=OFF
+      - name: Build
+        # What the archive installs: the package's libraries, the C API's, and the tool. Ninja keeps going past a
+        # failed compile, so that one run reports every one.
+        run: >
+          cmake --build out/release --target isoline isoline_identity isoline_core isoline_text isoline_cache
+          isoline_dwarf isoline_json isoline_symbols isoline_c_shared isoline_c_static -- -k 0
+      - name: Install into the staging prefix and archive
+        run: |
+          set -euo pipefail
+          name="isoline-$VERSION-$PLATFORM"
+          # Relative, so that no POSIX path of Git Bash reaches a Windows program.
+          stage="out/stage/$name"
+          rm -rf out/stage out/dist
+          for component in isoline isoline-c isoline-cli; do
+            cmake --install out/release --prefix "$stage" --component "$component"
+          done
+          cp LICENSE NOTICE README.md CHANGELOG.md "$stage/"
+          mkdir -p out/dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path 'out/stage/$name' -DestinationPath 'out/dist/$name.zip'"
+          else
+            tar -C out/stage -cJf "out/dist/$name.tar.xz" "$name"
+          fi
+          echo "STAGE=$stage" >> "$GITHUB_ENV"
+          ls -l out/dist
+      - name: Smoke the installed tool
+        run: |
+          set -euo pipefail
+          tool="$STAGE/bin/isoline"
+          printed="$("$tool" --version | tr -d '\r')"
+          echo "$printed"
+          if ! printf '%s\n' "$printed" | grep -qx "Isoline $VERSION"; then
+            echo "::error::isoline --version printed '$printed', not 'Isoline $VERSION'"; exit 1
+          fi
+          result="$("$tool" run examples/website/cli/gcd.wat --no-cache --invoke gcd 12 18 | tr -d '\r')"
+          if [ "$result" != 6 ]; then echo "::error::gcd(12, 18) printed '$result', not 6"; exit 1; fi
+      - name: Smoke the installed package (C++ and C consumers, the examples)
+        # tests/cmake/check-install.cmake installs core-cpp from vendor/core-cpp and the components into fresh
+        # prefixes, moves them, and builds and runs a consumer against each; install-examples builds and runs
+        # examples/ (hello among them) against the moved prefix of include-text.
+        run: >
+          ctest --test-dir out/release --output-on-failure --no-tests=error
+          -R '^install-(core-cpp|include-text-consumer|c-consumer|examples)$'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isoline-${{ matrix.platform }}
+          path: out/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-distros:
+    name: Run on ${{ matrix.image }} (${{ matrix.platform }})
+    needs: [verify, build]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, linux-aarch64]
+        # The latest of each on purpose: the test is that the archive runs on what users have now.
+        image: ["fedora:latest", "ubuntu:latest"]
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: isoline-${{ matrix.platform }}
+          path: dist
+      - name: Unpack the archive and run it in the container
+        run: |
+          set -euo pipefail
+          name="isoline-$VERSION-$PLATFORM"
+          tar -C "$RUNNER_TEMP" -xJf "dist/$name.tar.xz"
+          # ISOLINE_VERSION, not VERSION, which /etc/os-release sets too.
+          docker run --rm -v "$RUNNER_TEMP/$name:/isoline:ro" -v "$PWD/examples/website/cli:/cli:ro" \
+            -e ISOLINE_VERSION="$VERSION" "$IMAGE" sh -euc '
+              . /etc/os-release && echo "$PRETTY_NAME ($(uname -m))"
+              printed="$(/isoline/bin/isoline --version)"
+              echo "$printed"
+              [ "$printed" = "Isoline $ISOLINE_VERSION" ] || { echo "isoline --version printed: $printed"; exit 1; }
+              result="$(/isoline/bin/isoline run /cli/gcd.wat --no-cache --invoke gcd 12 18)"
+              [ "$result" = 6 ] || { echo "gcd(12, 18) printed: $result"; exit 1; }
+              echo "isoline $ISOLINE_VERSION runs on $PRETTY_NAME"'
+
+  source:
+    name: Source archive
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Archive the source
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git archive --format=tar --prefix="isoline-$VERSION/" HEAD | xz -9 > "dist/isoline-$VERSION.tar.xz"
+          tar -tJf "dist/isoline-$VERSION.tar.xz" "isoline-$VERSION/vendor/core-cpp/MANIFEST" > /dev/null
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isoline-source
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-draft:
+    name: Draft the release
+    needs: [verify, build, linux-distros, source]
+    if: needs.verify.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # the draft release and its assets
+      id-token: write # the attestations' signing certificate
+      attestations: write # the attestations themselves
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: isoline-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Attest the build provenance of every asset
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Open the draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prerelease=""
+          case "$VERSION" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft $prerelease \
+            --title "Isoline $VERSION" --notes-file notes/release-notes.md dist/*

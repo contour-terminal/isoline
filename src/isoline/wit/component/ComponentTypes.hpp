@@ -78,7 +78,7 @@ class ComponentTypeBuilder
 {
   public:
     /// A builder over @p resolve, interning into @p arena; both must outlive it.
-    ComponentTypeBuilder(Resolve const& resolve, isoline::component::types::TypeArena& arena):
+    ComponentTypeBuilder(Resolve const& resolve, isoline::component::types::TypeArena& arena) noexcept:
         ComponentTypeBuilder { resolve, arena, nullptr }
     {
     }
@@ -89,7 +89,7 @@ class ComponentTypeBuilder
     /// @param binding The binding; none when null. Precondition (checked): its arena is @p arena.
     ComponentTypeBuilder(Resolve const& resolve,
                          isoline::component::types::TypeArena& arena,
-                         IResourceBinding* binding);
+                         IResourceBinding* binding) noexcept;
 
     /// The component value type of a WIT type.
     /// @param root A type of the graph.

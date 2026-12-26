@@ -2,7 +2,7 @@
 #
 # Isoline as an installed CMake package, and the tests that install it.
 #
-#   find_package(isoline 0.1 REQUIRED COMPONENTS core)
+#   find_package(isoline 1.0 REQUIRED COMPONENTS core)
 #   target_link_libraries(app PRIVATE isoline::core)          # or isoline::core_module, to import it
 #
 # Included last by the top-level CMakeLists.txt, once every library target exists.
@@ -196,6 +196,12 @@ endfunction()
 if(ISOLINE_INSTALL)
     include(CMakePackageConfigHelpers)
     isoline_install()
+    # The command-line tool, in an install component of its own that a plain `cmake --install` leaves out: a
+    # release archive installs it beside the package (.github/workflows/release.yml), by
+    # `cmake --install <build> --component isoline-cli`.
+    if(TARGET isoline)
+        install(TARGETS isoline RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT isoline-cli EXCLUDE_FROM_ALL)
+    endif()
 endif()
 
 # --- the tests that install the package ------------------------------------------------------------

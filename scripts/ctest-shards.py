@@ -52,7 +52,8 @@ BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", 
 # fails on a change that the rest passes. Two rules, both data:
 #  - QUICK_SKIP_EXECUTABLES: the executables, the part of an entry's name before its first dot, whose entries are
 #    stress, differential, fuzz, benchmark, timing and memory-cap runs: in run 47235346180 (2026-12-04) they
-#    were 259 of the 347 minutes the ASan suite took serially on x86-64.
+#    were 259 of the 347 minutes the ASan suite took serially on x86-64. isoline_crosshost_matrix is the goldens
+#    of every CPU tier and bounds layout (#534), which a pull request of #528 runs by their ctest label `goldens`.
 #  - QUICK_MAX_SECONDS: any other entry the build's table measured above this; the 19 such ASan entries were
 #    54 more minutes.
 # What remains takes 46 minutes under ASan, 23 under GCC debug, 30 under MSVC and 32 under Apple Clang (the
@@ -60,7 +61,7 @@ BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", 
 # Entries sharing a fixture stay together: a group with one left-out member is left out whole, since ctest
 # would run the member's fixture setups anyway.
 QUICK_SKIP_EXECUTABLES = re.compile(
-    r"^isoline_(hostile|differential_test|fuzz_test|benchmark|component_benchmark|timing)|memory")
+    r"^isoline_(hostile|differential_test|fuzz_test|benchmark|component_benchmark|timing|crosshost_matrix)|memory")
 QUICK_MAX_SECONDS = 90.0
 #  - QUICK_SKIP_ENTRIES: entries, by their whole name, that are differential runs inside an executable that is
 #    not: the threads lanes' T1 parts, 1'000 programs compared on every engine (60 s each under ASan), and the spec

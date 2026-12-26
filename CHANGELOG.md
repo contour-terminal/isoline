@@ -1,10 +1,37 @@
 # Changelog
 
-The changes an embedder notices, newest first. Isoline has not made a release yet: everything below is on
-`master`, under "Unreleased", until the first one. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The changes an embedder notices, newest first. What is on `master` and in no release yet is under "Unreleased".
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions
+[Semantic Versioning](https://semver.org/) as [docs/stability.md](docs/stability.md) states it.
 
 ## Unreleased
+
+## 1.0.0-beta.1 — 2026-12-25
+
+The first public pre-release of Isoline, a WebAssembly runtime written in C++23. It runs WebAssembly 3.0, garbage
+collection included, on two interpreters and, on x86-64 and arm64, compiled to native code ahead of time or on load,
+with an AOT cache whose objects are sealed under a per-user key. It hosts components of the component model with
+async, and all of WASI 0.3: command line, clocks, randomness, files, sockets and HTTP, behind grants that deny
+everything by default. It is embedded from C++ (`isoline::core` and its companions, a CMake package and a C++ module)
+or from C (`wasm.h` and `isoline.h`), and the `isoline` tool compiles, disassembles, runs and serves WebAssembly from
+the command line. Prebuilt `isoline` binaries for Linux, macOS and Windows on x86-64 and arm64 come with it, beside
+the source archive. What the beta promises, and what may still change before 1.0.0, is
+[docs/stability.md](docs/stability.md).
+
+### Known limitations of the beta
+
+- **The 1.0 fuzzing gate has not run yet.** The fuzz targets exist and run in CI, but the campaign that 1.0.0
+  requires (P15a) has not been run to its hours.
+- **No mutation testing and no published benchmarks yet.** Both are 1.0.0 work: the mutation score of the tests,
+  and the benchmark against Wasmtime, WAMR and V8 at stated, equal safety settings.
+- **The C ABI is a candidate.** `wasm.h` and `isoline.h` may still change before 1.0.0; every change is a changelog
+  entry. It is frozen at 1.0.0.
+- **`isoline build-exe` comes after 1.0.0**, in 1.1.
+- **The prebuilt binaries are built without TLS**: `https` from `wasi:http` is `configuration-error` there. A
+  source build with `ISOLINE_WITH_TLS` has it.
+- **The installed CMake package needs core-cpp** ([vendor/core-cpp](vendor/core-cpp), v0.27.0) installed beside it,
+  as a source install does: the binary archives carry Isoline's libraries, headers and package, not core-cpp's. The
+  C API's shared library (`isoline::c`, `isoline-c.pc`) needs nothing more.
 
 ### Added
 

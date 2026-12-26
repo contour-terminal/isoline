@@ -151,7 +151,10 @@ TEST_CASE("Writer.realNumbersStayReal")
 
 TEST_CASE("Writer.escapesWhatAStringCannotHold")
 {
-    CHECK(write("\"\\/\b\f\n\r\t") == R"("\"\\/\b\f\n\r\t")");
+    // A constant of its own, not a raw string within CHECK's arguments, whose escapes MSVC's modules build
+    // reads.
+    constexpr auto Escaped = std::string_view { R"("\"\\/\b\f\n\r\t")" };
+    CHECK(write("\"\\/\b\f\n\r\t") == Escaped);
     CHECK(write(Object { { "a\nb", 1 } }) == R"({"a\nb":1})");
     for (auto const byte: std::views::iota(0, 0x20))
         for (auto const offset: std::views::iota(std::size_t { 0 }, std::size_t { 9 }))

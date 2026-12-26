@@ -56,7 +56,7 @@
 25.62 isoline_benchmark_javascript_test.1
 25.62 isoline_benchmark_javascript_test.2
 25.62 isoline_benchmark_javascript_test.3
-25.49 isoline_crosshost_x64_test
+8.50 isoline_crosshost_x64_test
 24.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 23.93 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 23.88 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
@@ -258,3 +258,31 @@
 1.28 spec.debug-sample.switch.wasm3.core.f64
 1.20 spec.debug-sample.switch.wasm3.core.simd.simd_f32x4_pmin_pmax
 1.07 spec.debug-sample.switch.wasm3.core.simd.simd_f64x2_pmin_pmax
+# Estimated, not measured: the goldens split one entry per row and the CPU-tier and bounds-layout rows added
+# on 2026-12-25 (#534). isoline_crosshost_x64_test's time shared out evenly over its two rows and the rest,
+# each x86-64 matrix row as one of them, each arm64 matrix row as the mean of arm64's rows.
+8.50 isoline_crosshost_x64_test.systemv
+8.50 isoline_crosshost_x64_test.windows
+8.50 isoline_crosshost_matrix.x64-ssse3
+8.50 isoline_crosshost_matrix.x64-sse4.1
+8.50 isoline_crosshost_matrix.x64-sse4.2
+8.50 isoline_crosshost_matrix.x64-avx2
+8.50 isoline_crosshost_matrix.x64-avx512
+8.50 isoline_crosshost_matrix.x64-avx512-full
+8.50 isoline_crosshost_matrix.x64-scalar-gfni
+8.50 isoline_crosshost_matrix.x64-avx2-gfni-avxvnni
+8.50 isoline_crosshost_matrix.x64-zen5
+8.50 isoline_crosshost_matrix.x64-zen5-guard-parity
+8.50 isoline_crosshost_matrix.x64-zen5-guard-capped
+8.50 isoline_crosshost_matrix.x64-spectre-off
+8.50 isoline_crosshost_matrix.x64-polls
+14.79 isoline_crosshost_matrix.arm64-lse
+14.79 isoline_crosshost_matrix.arm64-cssc
+14.79 isoline_crosshost_matrix.arm64-lse-cssc
+14.79 isoline_crosshost_matrix.arm64-apple-lse
+14.79 isoline_crosshost_matrix.arm64-apple-lse-guard-parity
+14.79 isoline_crosshost_matrix.arm64-apple-lse-guard-capped
+14.79 isoline_crosshost_matrix.arm64-spectre-off
+14.79 isoline_crosshost_matrix.arm64-polls
+8.50 isoline_crosshost_matrix.x64-windows-zen5
+14.79 isoline_crosshost_matrix.arm64-windows-lse

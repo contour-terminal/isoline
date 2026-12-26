@@ -352,28 +352,37 @@ isoline_error_t* ISOLINE_CALL isoline_stream_destination_write(isoline_stream_de
     *outWritten = 0;
     if (length == 0)
         return nullptr;
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        // Into the guest's bytes in place: the guest's read buffer is the only copy.
-        *outWritten = destination->destination->writeDirect([&](std::span<std::byte> into) {
+    // A generic lambda, so that the branch a target does not take is never instantiated: the direct path
+    // exists on little-endian targets alone (HostStreams.hpp's IsDirectRow), and a discarded branch of a
+    // function that is not a template is still compiled.
+    return [&](auto& stream) -> isoline_error_t* {
+        auto const fill = [&](std::span<std::byte> into) {
             auto const count = std::min(into.size(), length);
             std::memcpy(into.data(), bytes, count);
             return static_cast<uint32_t>(count);
-        });
-        return nullptr;
-    }
-    else
-    {
-        return detail::boundary(
-            [&]() -> isoline_error_t* {
-                auto written = destination->destination->write(std::span { bytes, length });
-                if (!written)
-                    return invalid("the guest's read refused the bytes");
-                *outWritten = *written;
-                return nullptr;
-            },
-            outOfMemory);
-    }
+        };
+        static_assert(
+            std::endian::native != std::endian::little || requires { stream.writeDirect(fill); },
+            "a little-endian target takes the direct path");
+        if constexpr (requires { stream.writeDirect(fill); })
+        {
+            // Into the guest's bytes in place: the guest's read buffer is the only copy.
+            *outWritten = stream.writeDirect(fill);
+            return nullptr;
+        }
+        else
+        {
+            return detail::boundary(
+                [&]() -> isoline_error_t* {
+                    auto written = stream.write(std::span { bytes, length });
+                    if (!written)
+                        return invalid("the guest's read refused the bytes");
+                    *outWritten = *written;
+                    return nullptr;
+                },
+                outOfMemory);
+        }
+    }(*destination->destination);
 }
 
 uint32_t ISOLINE_CALL isoline_stream_source_remaining(isoline_stream_source_t const* source) noexcept
@@ -391,30 +400,37 @@ isoline_error_t* ISOLINE_CALL isoline_stream_source_read(isoline_stream_source_t
     *outRead = 0;
     if (capacity == 0)
         return nullptr;
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        // Out of the guest's bytes in place.
-        *outRead = source->source->readDirect([&](std::span<std::byte const> from) {
+    // A generic lambda, as isoline_stream_destination_write()'s: the direct path exists on little-endian
+    // targets alone.
+    return [&](auto& stream) -> isoline_error_t* {
+        auto const take = [&](std::span<std::byte const> from) {
             auto const count = std::min(from.size(), capacity);
             std::memcpy(bytes, from.data(), count);
             return static_cast<uint32_t>(count);
-        });
-        return nullptr;
-    }
-    else
-    {
-        return detail::boundary(
-            [&]() -> isoline_error_t* {
-                auto read =
-                    source->source->read(static_cast<uint32_t>(std::min<size_t>(capacity, UINT32_MAX)));
-                if (!read)
-                    return invalid("the guest's write refused the read");
-                std::memcpy(bytes, read->data(), read->size());
-                *outRead = static_cast<uint32_t>(read->size());
-                return nullptr;
-            },
-            outOfMemory);
-    }
+        };
+        static_assert(
+            std::endian::native != std::endian::little || requires { stream.readDirect(take); },
+            "a little-endian target takes the direct path");
+        if constexpr (requires { stream.readDirect(take); })
+        {
+            // Out of the guest's bytes in place.
+            *outRead = stream.readDirect(take);
+            return nullptr;
+        }
+        else
+        {
+            return detail::boundary(
+                [&]() -> isoline_error_t* {
+                    auto read = stream.read(static_cast<uint32_t>(std::min<size_t>(capacity, UINT32_MAX)));
+                    if (!read)
+                        return invalid("the guest's write refused the read");
+                    std::memcpy(bytes, read->data(), read->size());
+                    *outRead = static_cast<uint32_t>(read->size());
+                    return nullptr;
+                },
+                outOfMemory);
+        }
+    }(*source->source);
 }
 
 isoline_stream_waker_t* ISOLINE_CALL isoline_stream_waker_copy(isoline_stream_waker_t const* waker) noexcept

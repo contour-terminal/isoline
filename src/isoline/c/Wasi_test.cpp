@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // wasi.h (plan P17b Task 10): grants, options and the WASI host, its stores driven on its own loop.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -14,8 +16,8 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <random>
 #include <ranges>
 #include <sstream>
@@ -43,12 +45,15 @@ namespace
 
 constexpr auto Second = uint64_t { 1'000'000'000 };
 
-/// The text of the test component @p name (tests/c/data/components/).
+/// The text of the test component @p name (tests/c/data/components/), read through the platform's file system
+/// rather than an iostream: GCC 14's release build reports a potential null dereference inside
+/// std::istreambuf_iterator (-Werror=null-dereference).
 auto componentText(std::string_view name) -> std::string
 {
-    auto file = std::ifstream { std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name };
-    REQUIRE(file.good());
-    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto text = core::platform::NativeFileSystem::instance().readFile(
+        std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name);
+    REQUIRE(text.has_value());
+    return std::move(*text);
 }
 
 /// The process's threads; 0 where the platform cannot tell.
@@ -953,8 +958,7 @@ TEST_CASE("wasi.blockingWorkAfterHostIsNoOp", "[c-api][wasi][threading]")
             == nullptr);
     auto* grants = tree.grants();
     {
-        auto rig =
-            std::optional<WasiRig> { std::in_place, componentText("preopen-open.wat"), options, grants };
+        auto rig = std::make_unique<WasiRig>(componentText("preopen-open.wat"), options, grants);
         executor.isStashing = 1;
         auto* call = rig->start("try-open", [](isoline_component_value_builder_t* builder) {
             REQUIRE(isoline_component_value_builder_string(builder, "inside.txt", 10) == nullptr);
@@ -995,8 +999,7 @@ TEST_CASE("wasi.hostEndsWithPoolWorkInFlight", "[c-api][wasi][threading]")
     for (auto const round: std::views::iota(0, 20))
     {
         static_cast<void>(round);
-        auto rig =
-            std::optional<WasiRig> { std::in_place, componentText("preopen-open.wat"), nullptr, grants };
+        auto rig = std::make_unique<WasiRig>(componentText("preopen-open.wat"), nullptr, grants);
         auto* call = rig->start("try-open", [](isoline_component_value_builder_t* builder) {
             REQUIRE(isoline_component_value_builder_string(builder, "inside.txt", 10) == nullptr);
             for (auto const value: { SymlinkFollow, uint32_t { 0 }, DescriptorRead })
