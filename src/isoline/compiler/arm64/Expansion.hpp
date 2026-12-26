@@ -11,10 +11,11 @@
 // scaled 12-bit offset (`add x16, sp, #hi, lsl #12`), x17 a slot-to-slot move's value and the probe loop's
 // page count.
 
+#include <core/Assert.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -28,6 +29,7 @@
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ExpansionInterpreter.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -310,16 +312,48 @@ void expandExclusiveLoop(IAssembler& assembler,
                          Pseudo pseudo,
                          std::span<machine::MachineOperand const> operands);
 
-/// Emits the post-allocation steps @p steps (#528's E8, machine/ExpansionSteps.hpp), each in order, its
-/// labels made where a step first names them.
+/// Emits the post-allocation steps @p steps (#528's E8, machine/ExpansionSteps.hpp): each that holds under
+/// the trait's facts, in order, a ForEach's body once per element (machine::runExpansion()), its labels made
+/// where a step first names them.
 /// @param assembler Where they are emitted.
 /// @param steps A well-formed body (machine::isWellFormedExpansion()).
-/// @param operandOf The machine operand of each step operand.
-/// @param formOf The Mnemonic of each step's form (a table form resolved).
-void expandSteps(IAssembler& assembler,
-                 std::span<machine::ExpansionStep const> steps,
-                 std::function<machine::MachineOperand(machine::ExpansionOperand const&)> const& operandOf,
-                 std::function<Mnemonic(uint16_t)> const& formOf);
+/// @param trait What the slots are for the pseudo at hand (machine/ExpansionInterpreter.hpp's members), and
+///        `Mnemonic formOf(uint16_t)`: the Mnemonic of each step's form, a table form resolved.
+template <typename Trait>
+void expandSteps(IAssembler& assembler, std::span<machine::ExpansionStep const> steps, Trait const& trait)
+{
+    // Its labels, each made where a step first names it.
+    auto labels = std::array<std::optional<LocalLabel>, machine::MaxExpansionLabels> {};
+    auto const labelOf = [&](uint8_t which) {
+        if (!labels[which].has_value())
+            labels[which] = assembler.label();
+        return *labels[which];
+    };
+    auto operandArray = std::array<machine::MachineOperand, machine::MaxExpansionOperands> {};
+    machine::runExpansion(
+        steps,
+        machine::expansionFactsOf(trait),
+        [&](machine::ExpansionIteration iteration) { return machine::expansionCountOf(trait, iteration); },
+        [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> element) {
+            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                operandArray[position] = machine::expansionOperandOf(step.operands[position], trait, element);
+            auto const operandsOfStep =
+                std::span<machine::MachineOperand const> { operandArray }.first(step.count);
+            switch (step.kind)
+            {
+                case machine::ExpansionStepKind::Instruction:
+                    assembler.emit(trait.formOf(step.form), operandsOfStep);
+                    return;
+                case machine::ExpansionStepKind::Bind: assembler.bind(labelOf(step.label)); return;
+                case machine::ExpansionStepKind::BranchTo:
+                    assembler.branchTo(trait.formOf(step.form), operandsOfStep, labelOf(step.label));
+                    return;
+                case machine::ExpansionStepKind::ForEach:
+                case machine::ExpansionStepKind::EndForEach: break;
+            }
+            Require(false); // runExpansion() visits no loop's ends
+        });
+}
 
 /// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
 /// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The

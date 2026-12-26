@@ -30,21 +30,14 @@ namespace isoline::compiler::arm64
 namespace
 {
     using machine::MachineOperand;
-    using machine::MemoryOperand;
     using machine::RegisterName;
     using machine::RegisterOperand;
-    using machine::VirtualRegister;
 
     /// The value an LL/SC loop stores, or a compare-exchange's wrapped expected value: x16.
     constexpr auto LoopValue = FirstScratch;
 
     /// The status stlxr writes, 0 on success: w17.
     constexpr auto LoopStatus = SecondScratch;
-
-    [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
-    {
-        return machine::Immediate { .value = value };
-    }
 
     [[nodiscard]] MachineOperand reg(GeneralRegister general) noexcept
     {
@@ -167,65 +160,65 @@ namespace
         int64_t target = 0; ///< Its target's offset.
     };
 
-    /// The register of the expansion slot @p slot: the pseudo's operand, a scratch register or the zero
-    /// register.
-    [[nodiscard]] MachineOperand expansionOperandOf(machine::ExpansionOperand const& operand,
-                                                    std::span<MachineOperand const> operands,
-                                                    AtomicWidthForms const& width)
+    /// What an LL/SC loop's slots are (machine/ExpansionInterpreter.hpp's trait): the pseudo's operands, x16
+    /// and w17 its scratch registers, the zero register, its width's compare top bit, and its forms by its
+    /// width and operation (none for a compare-exchange): a form's own Mnemonic, or the one its ExclusiveForm
+    /// takes from AtomicWidthTable and AtomicOperationTable.
+    class ExclusiveLoopTrait
     {
-        using machine::ExpansionSlot;
-        switch (operand.slot)
+      public:
+        ExclusiveLoopTrait(std::span<MachineOperand const> operands,
+                           AtomicWidthForms const& width,
+                           std::optional<binary::AtomicOperation> operation) noexcept:
+            _operands { operands }, _width { &width }, _operation { operation }
         {
-            case ExpansionSlot::Operand0:
-            case ExpansionSlot::Operand1:
-            case ExpansionSlot::Operand2:
-            case ExpansionSlot::Operand3:
-            case ExpansionSlot::Operand4:
-            case ExpansionSlot::Operand5: {
-                auto const position = static_cast<std::size_t>(std::to_underlying(operand.slot));
-                Require(position < operands.size());
-                return operands[position];
-            }
-            case ExpansionSlot::Scratch0: return reg(LoopValue);
-            case ExpansionSlot::Scratch1: return reg(LoopStatus);
-            case ExpansionSlot::Zero: return reg(GeneralRegister::Zero);
-            case ExpansionSlot::Immediate: return immediate(operand.value);
-            case ExpansionSlot::TableImmediate:
-                // ExclusiveImmediate::CompareTopBit, the only one.
-                Require(static_cast<ExclusiveImmediate>(operand.value) == ExclusiveImmediate::CompareTopBit);
-                return immediate(width.zeroExtendTopBit);
-            case ExpansionSlot::Label: return MachineOperand { machine::LabelOperand {} };
-            case ExpansionSlot::None: break;
         }
-        Require(false); // a well-formed body names no other
-        return {};
-    }
 
-    /// The form @p form of a loop of @p width and @p operation (none for a compare-exchange): its own
-    /// Mnemonic, or the one its ExclusiveForm takes from AtomicWidthTable and AtomicOperationTable.
-    [[nodiscard]] Mnemonic expansionFormOf(uint16_t form,
-                                           AtomicWidthForms const& width,
-                                           std::optional<binary::AtomicOperation> operation)
-    {
-        if (!machine::isExpansionTableForm(form))
-            return static_cast<Mnemonic>(form);
-        auto const isDoubleword = width.registers == OperandWidth::X64;
-        switch (static_cast<ExclusiveForm>(form - machine::ExpansionTableFormBase))
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
         {
-            case ExclusiveForm::Load: return width.exclusiveLoad;
-            case ExclusiveForm::Store: return width.exclusiveStore;
-            case ExclusiveForm::Compare: return isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW;
-            case ExclusiveForm::Operation: {
-                Require(operation.has_value()); // a read-modify-write's
-                auto const& row = atomicOperationForms(*operation);
-                auto const step = isDoubleword ? row.exclusiveX : row.exclusiveW;
-                Require(step.has_value()); // ExclusiveLoop::Operation: not an exchange
-                return *step;
-            }
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2); // its scratch alone
+            return reg(index == 0 ? LoopValue : LoopStatus);
         }
-        Require(false); // uncovered(exhaustive-switch)
-        return Mnemonic::Brk;
-    }
+
+        [[nodiscard]] MachineOperand zero() const noexcept { return reg(GeneralRegister::Zero); }
+
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            // ExclusiveImmediate::CompareTopBit, the only one.
+            ISOLINE_PRECONDITION(static_cast<ExclusiveImmediate>(which) == ExclusiveImmediate::CompareTopBit);
+            return _width->zeroExtendTopBit;
+        }
+
+        /// @return The Mnemonic of @p form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            if (!machine::isExpansionTableForm(form))
+                return static_cast<Mnemonic>(form);
+            auto const isDoubleword = _width->registers == OperandWidth::X64;
+            switch (static_cast<ExclusiveForm>(form - machine::ExpansionTableFormBase))
+            {
+                case ExclusiveForm::Load: return _width->exclusiveLoad;
+                case ExclusiveForm::Store: return _width->exclusiveStore;
+                case ExclusiveForm::Compare: return isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW;
+                case ExclusiveForm::Operation: {
+                    ISOLINE_PRECONDITION(_operation.has_value()); // a read-modify-write's
+                    auto const& row = atomicOperationForms(*_operation);
+                    auto const step = isDoubleword ? row.exclusiveX : row.exclusiveW;
+                    ISOLINE_INVARIANT(step.has_value()); // ExclusiveLoop::Operation: not an exchange
+                    return *step;
+                }
+            }
+            ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+            return Mnemonic::Brk;
+        }
+
+      private:
+        std::span<MachineOperand const> _operands;
+        AtomicWidthForms const* _width;
+        std::optional<binary::AtomicOperation> _operation;
+    };
 
     /// The loop @p pseudo of @p operands expands into: by its operation (an exchange stores its operand as it
     /// is) or by its width (a narrow compare-exchange wraps the expected value first).
@@ -266,44 +259,9 @@ void expandExclusiveLoop(IAssembler& assembler, Pseudo pseudo, std::span<Machine
                                ? std::optional { static_cast<binary::AtomicOperation>(
                                      std::get<machine::Immediate>(operands[3]).value) }
                                : std::nullopt;
-    expandSteps(
-        assembler,
-        exclusiveLoop(exclusiveLoopOf(pseudo, width, operation)).used(),
-        [&](machine::ExpansionOperand const& operand) {
-            return expansionOperandOf(operand, operands, width);
-        },
-        [&](uint16_t form) { return expansionFormOf(form, width, operation); });
-}
-
-void expandSteps(IAssembler& assembler,
-                 std::span<machine::ExpansionStep const> steps,
-                 std::function<MachineOperand(machine::ExpansionOperand const&)> const& operandOf,
-                 std::function<Mnemonic(uint16_t)> const& formOf)
-{
-    // Its labels, each made where a step first names it.
-    auto labels = std::array<std::optional<LocalLabel>, machine::MaxExpansionLabels> {};
-    auto const labelOf = [&](uint8_t which) {
-        if (!labels[which].has_value())
-            labels[which] = assembler.label();
-        return *labels[which];
-    };
-    auto operandArray = std::array<MachineOperand, machine::MaxExpansionOperands> {};
-    for (auto const& step: steps)
-    {
-        for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-            operandArray[position] = operandOf(step.operands[position]);
-        auto const operandsOfStep = std::span<MachineOperand const> { operandArray }.first(step.count);
-        switch (step.kind)
-        {
-            case machine::ExpansionStepKind::Instruction:
-                assembler.emit(formOf(step.form), operandsOfStep);
-                break;
-            case machine::ExpansionStepKind::Bind: assembler.bind(labelOf(step.label)); break;
-            case machine::ExpansionStepKind::BranchTo:
-                assembler.branchTo(formOf(step.form), operandsOfStep, labelOf(step.label));
-                break;
-        }
-    }
+    expandSteps(assembler,
+                exclusiveLoop(exclusiveLoopOf(pseudo, width, operation)).used(),
+                ExclusiveLoopTrait { operands, width, operation });
 }
 
 std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code)

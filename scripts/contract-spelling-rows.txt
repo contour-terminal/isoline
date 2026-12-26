@@ -294,8 +294,6 @@ compiler/arm64/Hardening.cpp | verifyEmittedHardening | 2 | allocates (std::bad_
 compiler/arm64/Hardening.cpp | verifyTailBranches | 1 | a throwing interface
 compiler/arm64/Immediates.cpp | synthesizeConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Lowering.cpp | Writer::emitTrap | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAtomics.cpp | expansionOperandOf | 3 | a throwing interface
-compiler/arm64/LoweringAtomics.cpp | expansionFormOf | 3 | a throwing interface
 compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | CellCursor::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::callUnwindingStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)

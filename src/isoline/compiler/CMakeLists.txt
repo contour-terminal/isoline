@@ -119,6 +119,7 @@ target_sources(isoline_core
             machine/Contracts.hpp
             machine/ConstantDivision.hpp
             machine/Disassembly.hpp
+            machine/ExpansionInterpreter.hpp
             machine/ExpansionSteps.hpp
             machine/FaultSiteLocation.hpp
             machine/FloatMeaning.hpp
