@@ -237,6 +237,7 @@ ISOLINE_LAST_ENUMERATOR(api::LastPrepareError, "sizes the C API's EnumErrorRows 
 ISOLINE_LAST_ENUMERATOR(api::LastCallFailure, "its table is the C API's: c/EnumTables.def's CallFailureRows row checks it there")
 ISOLINE_LAST_ENUMERATOR(runtime::LastDebugCode, "no table is indexed by it: it bounds the identity encoding's value and the interpreter's CodeKind bit")
 ISOLINE_LAST_ENUMERATOR(runtime::LastMismatchKind, "no table is indexed by it: the C API reports each enumerator as an error detail")
+ISOLINE_LAST_ENUMERATOR(runtime::LastHostFailureKind, "sizes the C API's HostFailureTexts (c/detail/TrapRows.hpp), one text per enumerator with no key to check")
 
 // isoline::cli: cli::LastRefusal is the tool's exit refusals, not runtime::LastRefusal.
 ISOLINE_ENUM_TABLE(cli::FeatureChoices, cli::LastFeatureChoice, cli::FeatureChoiceRow::choice)
