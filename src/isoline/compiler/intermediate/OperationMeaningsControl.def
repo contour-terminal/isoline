@@ -118,6 +118,35 @@ ISOLINE_CONTRACT_OPERATION_MEANING(CallStub,
                                   build.variable(operationVariableOf(ImmediateField::Stub), 64)));
 }))
 
+// The tail calls (#541's L5), terminators: each is its call's contract meaning, the callee its operands and
+// immediates name (CalleeKind), its results the callee's, which it returns to its function's caller. The frame it
+// leaves is leave_frame's, before it (every check first): what the callee may do is a call's (CallEffects).
+// return_call(arguments...) [function]: the function its `function` index names, the module's or an import.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCall,
+    contractOf(CalleeKind::Function, CallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Function, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// return_call_indirect(row, arguments...) [type_index, table]: the function of the dispatch row its first operand
+// is, which loadTableRow returned of its table and checked against its type.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallIndirect,
+    contractOf(CalleeKind::Table, CallEffects, CallOperands::Omitted), 4, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Table, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                  build.variable(operationVariableOf(ImmediateField::Table), 64)));
+}))
+
+// return_call_reference(row, arguments...) [type_index]: the function of the dispatch row its first operand is,
+// which checkFunctionReference returned of its reference.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallReference,
+    contractOf(CalleeKind::Reference, CallEffects, CallOperands::Omitted), 3, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Reference, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
 // Control flow and traps (#541's L1). A terminator's meaning is which of its successors it takes, where it
 // takes more than one; its edges' arguments are moves the edges make, no terms of its own.
 

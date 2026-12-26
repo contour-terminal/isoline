@@ -1568,7 +1568,9 @@ target or instruction form is a matter of rows.
   the calls (#541's L4), whose callee no fixed stub is but what their operands name (`CalleeKind`: a function, an
   import, a table's row, a reference's row, the stub `call_stub`'s immediate names), which the call reads first
   (`CalleeKindTable`); their arguments are variadic (`CallOperands::Omitted`) and their effects any call's
-  (`CallEffects`: memory, countdown, traps, collections, throws).
+  (`CallEffects`: memory, countdown, traps, collections, throws). The tail calls (#541's L5), terminators, state
+  the same of the callee they leave by: `return_call`'s a function, `return_call_indirect`'s a table's row,
+  `return_call_reference`'s a reference's row.
 - **Post-allocation steps** (#528's E8, grown by #541's E20; `machine/ExpansionSteps.hpp`). A pseudo-instruction
   the allocator sees as one instruction expands into a row of its target's `ExpansionRows.def`: instructions over
   its allocated operands (six named, and a variadic tail's by position), role registers (`ExpansionRole`: the

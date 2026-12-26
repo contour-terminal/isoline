@@ -118,7 +118,9 @@ TEST_CASE("X86_64Contracts.stubCallRowsCallTheirMeaningsCallee")
         ++checked;
     }
     CHECK(checked == 4);
-    CHECK(calls == 9); // call, call_indirect, call_reference, call_import, call_stub and bulk memory's four
+    // call, call_indirect, call_reference, call_import, call_stub, bulk memory's four and the three tail
+    // calls
+    CHECK(calls == 12);
 }
 
 namespace

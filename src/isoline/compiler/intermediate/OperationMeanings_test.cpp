@@ -180,7 +180,6 @@ TEST_CASE("OperationMeanings.checkMemoryIndexAgreesWithGuards")
 
 TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
 {
-    CHECK_FALSE(meaningOf(Operation::ReturnCall).has_value());
     CHECK_FALSE(meaningOf(Operation::Throw).has_value());
 }
 
@@ -1056,16 +1055,20 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
     // its result, or where it has none its meaning's root, is the uninterpreted call of its contract's
     // callee, and it states no trap condition and no write of its own, which its contract's effects state.
     // The stub-call rows' contracts name the stubs their selection rows call, and collect exactly where that
-    // stub records its exit frame (an allocation's); a call's callee its operands name (#541's L4).
+    // stub records its exit frame (an allocation's); a call's callee its operands name (#541's L4). A tail
+    // call's effect is a terminator's (Effect::Control), but it leaves by a call of its callee: it states
+    // that call by its contract too (#541's L5).
     using isoline::compiler::RuntimeStub;
     using isoline::compiler::intermediate::ContractEffect;
     using isoline::compiler::intermediate::Effect;
     using isoline::compiler::intermediate::effectOf;
     using isoline::compiler::machine::MeaningOp;
+    constexpr auto TailCalls = std::to_array(
+        { Operation::ReturnCall, Operation::ReturnCallIndirect, Operation::ReturnCallReference });
     auto contracted = std::vector<Operation> {};
     for (auto const& row: isoline::compiler::intermediate::OperationMeaningTable)
     {
-        if (effectOf(row.operation) != Effect::Call)
+        if (effectOf(row.operation) != Effect::Call && !std::ranges::contains(TailCalls, row.operation))
         {
             CHECK_FALSE(row.contract.has_value());
             continue;
@@ -1183,6 +1186,61 @@ TEST_CASE("OperationMeanings.callsStateTheirCallee")
     CHECK(calleeLiteralOf(isoline::compiler::intermediate::contractOf(
               CalleeKind::Function, isoline::compiler::intermediate::CallEffects, CallOperands::Omitted))
           > std::to_underlying(isoline::compiler::LastRuntimeStub));
+}
+
+TEST_CASE("OperationMeanings.tailCallsStateTheirCallee")
+{
+    // A tail call's meaning is its call's (#541's L5): the uninterpreted call of the callee its operands and
+    // immediates name, as call's, call_indirect's and call_reference's: a function by its index (return_call,
+    // a module's function or an import), a table's row of its type and table (return_call_indirect, the row
+    // its operand 0 is), a reference's row of its type (return_call_reference). Its arguments are variadic,
+    // so its contract says CallOperands::Omitted, and the callee's results are its function's, returned to
+    // its caller. What the callee may do is a call's effects.
+    using isoline::compiler::intermediate::CalleeKind;
+    using isoline::compiler::intermediate::calleeLiteralOf;
+    using isoline::compiler::intermediate::CallOperands;
+    using isoline::compiler::intermediate::ContractEffect;
+    using isoline::compiler::machine::testing::smtLibOf;
+    struct Callee
+    {
+        Operation operation;
+        CalleeKind kind;
+        std::vector<uint16_t> identity; ///< The variables that name its callee, which its call reads.
+    };
+    auto const operand0 = operationVariableOf(0U);
+    auto const callees = std::to_array<Callee>({
+        { Operation::ReturnCall, CalleeKind::Function, { operationVariableOf(ImmediateField::Function) } },
+        { Operation::ReturnCallIndirect,
+          CalleeKind::Table,
+          { operand0,
+            operationVariableOf(ImmediateField::TypeIndex),
+            operationVariableOf(ImmediateField::Table) } },
+        { Operation::ReturnCallReference,
+          CalleeKind::Reference,
+          { operand0, operationVariableOf(ImmediateField::TypeIndex) } },
+    });
+    for (auto const& [operation, kind, identity]: callees)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        auto const meaning = meaningOf(operation);
+        REQUIRE(meaning.has_value());
+        REQUIRE(meaning->contract.has_value());
+        CHECK(meaning->contract->calleeKind == kind);
+        CHECK(meaning->contract->operands == CallOperands::Omitted);
+        REQUIRE(meaning->call.has_value());
+        auto const& call = meaning->nodes[*meaning->call];
+        CHECK(call.op == isoline::compiler::machine::MeaningOp::Call);
+        CHECK(isoline::compiler::machine::calleeOf(call.literal) == calleeLiteralOf(*meaning->contract));
+        auto const text = smtLibOf(meaning->nodes, *meaning->call);
+        for (auto const variable: identity)
+            CHECK(text.contains(std::format(" v{}", variable)));
+        for (auto const effect: { ContractEffect::ClobbersMemory,
+                                  ContractEffect::Countdown,
+                                  ContractEffect::Traps,
+                                  ContractEffect::Collects,
+                                  ContractEffect::Throws })
+            CHECK(meaning->contract->effects.contains(effect));
+    }
 }
 
 TEST_CASE("OperationMeanings.branchConditionIsOneBit")
