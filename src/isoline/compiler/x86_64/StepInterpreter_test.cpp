@@ -5350,13 +5350,18 @@ struct RowEmission
     [[nodiscard]] bool operator==(RowEmission const&) const = default;
 };
 
-/// @return What @p row emits under @p facts, through the compiled path (emitStepRow()) where @p compiled,
-/// else
-///         through the interpreter (emitSteps()), on a function of its own: four operands, immediates 1 to 4,
-///         two successor blocks, the given selection's registers.
+/// Which way a row emits: through the interpreter, the reference, or through its compiled function.
+enum class EmissionPath : uint8_t
+{
+    Interpreted, ///< emitSteps() of its steps.
+    Compiled,    ///< emitStepRow(), its function compiled at build time.
+};
+
+/// @return What @p row emits under @p facts through @p path, on a function of its own: four operands,
+///         immediates 1 to 4, two successor blocks, the given selection's registers.
 [[nodiscard]] RowEmission emissionOf(isoline::compiler::x86_64::StepRowId row,
                                      isoline::compiler::machine::Facts facts,
-                                     bool compiled)
+                                     EmissionPath path)
 {
     namespace x64 = isoline::compiler::x86_64;
     auto memory = std::pmr::monotonic_buffer_resource {};
@@ -5389,8 +5394,8 @@ struct RowEmission
                                           .typeValue = 4,
                                           .edges = edges,
                                           .selection = &selection };
-    auto const bindings =
-        compiled ? x64::emitStepRow(writer, row, inputs) : x64::emitSteps(writer, x64::stepsOf(row), inputs);
+    auto const bindings = path == EmissionPath::Compiled ? x64::emitStepRow(writer, row, inputs)
+                                                         : x64::emitSteps(writer, x64::stepsOf(row), inputs);
     auto emission = RowEmission {};
     for (auto const index: function.instructions(block))
     {
@@ -5495,7 +5500,8 @@ TEST_CASE("X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes")
             for (auto const position: std::views::iota(std::size_t { 0 }, named.size()))
                 if (((bits >> position) & 1U) != 0)
                     facts = facts.with(named[position]);
-            CHECK(emissionOf(stepRow.row, facts, true) == emissionOf(stepRow.row, facts, false));
+            CHECK(emissionOf(stepRow.row, facts, EmissionPath::Compiled)
+                  == emissionOf(stepRow.row, facts, EmissionPath::Interpreted));
         }
     }
     INFO(rows);
@@ -5656,13 +5662,12 @@ class LoggingSelection final: public isoline::compiler::x86_64::IStepSelection
     });
 }
 
-/// @return What @p row emits under @p facts through its compiled function (emitStepRow()) where
-///         @p compiled, else through the interpreter (emitSteps()), of inputs that give whatever a row reads:
+/// @return What @p row emits under @p facts through @p path, of inputs that give whatever a row reads:
 ///         four operands and their guarded addresses, six immediates, a constant, a type value, two edges, a
 ///         call of two arguments and a result, and LoggingSelection; its instructions, its bindings and the
 ///         selection's log.
 [[nodiscard]] std::pair<RowEmission, std::vector<std::string>> wideEmissionOf(
-    isoline::compiler::x86_64::StepRowId row, isoline::compiler::machine::Facts facts, bool compiled)
+    isoline::compiler::x86_64::StepRowId row, isoline::compiler::machine::Facts facts, EmissionPath path)
 {
     namespace x64 = isoline::compiler::x86_64;
     using isoline::compiler::intermediate::Type;
@@ -5737,8 +5742,8 @@ class LoggingSelection final: public isoline::compiler::x86_64::IStepSelection
                           .result = x64::ResultClass::General,
                           .selection = &selection,
                           .call = &call };
-    auto const bindings =
-        compiled ? x64::emitStepRow(writer, row, inputs) : x64::emitSteps(writer, x64::stepsOf(row), inputs);
+    auto const bindings = path == EmissionPath::Compiled ? x64::emitStepRow(writer, row, inputs)
+                                                         : x64::emitSteps(writer, x64::stepsOf(row), inputs);
     auto emission = RowEmission {};
     for (auto const index: function.instructions(block))
     {
@@ -5768,16 +5773,70 @@ TEST_CASE("X86_64Steps.everyCompiledRowEmitsWhatTheInterpreterDoes")
     namespace x64 = isoline::compiler::x86_64;
     namespace machine = isoline::compiler::machine;
     using machine::Fact;
-    auto rows = std::size_t { 0 };
+    // A row of its selection row's forms (machine::RowFormFirstValue on) or of forms the selector chooses
+    // (ChosenFormFirst on, chooseForms()) emits forms whose operands only its selection gives: the selector's
+    // tests and the goldens hold those. These are they, by name: a new row skipped is a change of this list.
+    auto const skippedRows = std::vector<std::string_view> {
+        "TwoAddress",
+        "TwoAddressImmediate",
+        "ShiftImmediate",
+        "ThreeAddressImmediate",
+        "RotateLeftImmediate",
+        "RotateRightImmediate",
+        "LeaImmediate",
+        "Compare",
+        "CompareImmediate",
+        "TestZero",
+        "Unary",
+        "LeaOfAdd",
+        "ScaledAdd",
+        "ThreeAddress",
+        "CompareSelect",
+        "TwoAddressMemory",
+        "CarryChain",
+        "CarryChainImmediate",
+        "WideProduct",
+        "WideProductInRegisters",
+        "FloatBinary",
+        "FloatBinaryMemory",
+        "FloatBinaryConstant",
+        "FloatBinaryConstantLeft",
+        "FloatCompare",
+        "FloatCompareSwapped",
+        "FloatEqual",
+        "FloatNotEqual",
+        "RoundCeil",
+        "RoundFloor",
+        "RoundTruncate",
+        "RoundNearest",
+        "FloatMinMax32",
+        "FloatMinMax64",
+        "ConvertU32",
+        "Load",
+        "Store",
+        "StoreImmediate",
+        "AtomicStore",
+        "AtomicReadModifyWrite",
+        "AtomicCompareExchange",
+        "AtomicUnusedReadModifyWrite",
+        "AtomicUnusedReadModifyWriteImmediate",
+        "StoredReadModifyWrite",
+        "StoredReadModifyWriteImmediate",
+        "LoadGlobal",
+        "StoreGlobal",
+        "LoadField",
+        "StoreField",
+        "TrapIfCompare",
+    };
+    auto skipped = std::vector<std::string_view> {};
     for (auto const& stepRow: x64::StepRowTable)
     {
         INFO(stepRow.name);
-        // A row of its selection row's forms (machine::RowFormFirstValue on) or of forms the selector chooses
-        // (ChosenFormFirst on, chooseForms()) emits forms whose operands only its selection gives: the
-        // selector's tests and the goldens hold those.
         if (takesFormsIn(stepRow.steps, x64::ChosenFormFirst, uint32_t { 0x10000 }))
+        {
+            skipped.push_back(stepRow.name);
             continue;
-        ++rows;
+        }
         auto named = std::vector<Fact> {};
         for (auto const value:
              std::views::iota(std::size_t { 0 }, std::size_t { std::to_underlying(machine::LastFact) } + 1))
@@ -5795,9 +5854,9 @@ TEST_CASE("X86_64Steps.everyCompiledRowEmitsWhatTheInterpreterDoes")
                     facts = facts.with(named[position]);
             if (!machine::isPossible(facts, stepRow.named))
                 continue;
-            CHECK(wideEmissionOf(stepRow.row, facts, true) == wideEmissionOf(stepRow.row, facts, false));
+            CHECK(wideEmissionOf(stepRow.row, facts, EmissionPath::Compiled)
+                  == wideEmissionOf(stepRow.row, facts, EmissionPath::Interpreted));
         }
     }
-    INFO(rows);
-    CHECK(rows * 2 >= x64::StepRowTable.size()); // half the rows at least
+    CHECK(skipped == skippedRows);
 }

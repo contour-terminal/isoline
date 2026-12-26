@@ -21089,15 +21089,22 @@ class LoggingProviders final: public isoline::compiler::arm64::StepProviders
     });
 }
 
-/// @return What the steps @p part of @p row emit under @p facts, through the compiled row (emitStepRow())
-///         where @p compiled, else through the interpreter (emitSteps()): the function's text, what the steps
+/// Which way a row emits: through the interpreter, the reference, or through its compiled function.
+enum class EmissionPath : uint8_t
+{
+    Interpreted, ///< emitSteps() of its steps.
+    Compiled,    ///< emitStepRow(), its function compiled at build time.
+};
+
+/// @return What the steps @p part of @p row emit under @p facts through @p path: the function's text, what
+/// the steps
 ///         bound and the providers' calls, of every input a row may read (a call of two arguments and a
 ///         result, or the stub words and results its steps name; the heap, a checked object, a folded
 ///         comparison and shift, a limit, a widened index, a tested bit, two edges).
 [[nodiscard]] std::string arm64EmissionOf(isoline::compiler::arm64::StepRowId row,
                                           isoline::compiler::arm64::StepRowPart part,
                                           machine::Facts facts,
-                                          bool compiled)
+                                          EmissionPath path)
 {
     namespace arm64 = isoline::compiler::arm64;
     using isoline::compiler::intermediate::Type;
@@ -21184,8 +21191,9 @@ class LoggingProviders final: public isoline::compiler::arm64::StepProviders
                                             .call = &call,
                                             .edges = edges };
     auto const interpreted = part == arm64::StepRowPart::Whole ? steps : arm64::comparisonFlagSteps(row);
-    auto const bindings = compiled ? arm64::emitStepRow(writer, row, part, facts, inputs)
-                                   : arm64::emitSteps(writer, interpreted, facts, inputs);
+    auto const bindings = path == EmissionPath::Compiled
+                              ? arm64::emitStepRow(writer, row, part, facts, inputs)
+                              : arm64::emitSteps(writer, interpreted, facts, inputs);
     auto text = textOf(function);
     for (auto const slot: std::views::iota(std::size_t { 0 }, machine::SlotCount))
         if (auto const& reg = bindings.registers[slot])
@@ -21243,8 +21251,8 @@ TEST_CASE("Arm64Steps.compiledRowsEmitWhatTheInterpreterDoes")
                 // Only what some instruction can have (machine::isPossible()), as the selector computes it.
                 if (!machine::isPossible(facts, stepRow.named))
                     continue;
-                CHECK(arm64EmissionOf(stepRow.row, part, facts, true)
-                      == arm64EmissionOf(stepRow.row, part, facts, false));
+                CHECK(arm64EmissionOf(stepRow.row, part, facts, EmissionPath::Compiled)
+                      == arm64EmissionOf(stepRow.row, part, facts, EmissionPath::Interpreted));
             }
     }
     CHECK(rows == arm64::StepRowTable.size());
