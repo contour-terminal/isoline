@@ -30,6 +30,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/TypedHostFunction.hpp>
@@ -110,6 +111,7 @@ Outcome callGuest(Path path,
                   uint32_t argument,
                   std::optional<uint32_t> secondArgument = std::nullopt)
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     config.store.maxSteps = setting.maxSteps;
@@ -330,6 +332,7 @@ std::string wideGuest()
 /// Calls @p exportName of the wide guest, its import made @p path's way.
 std::tuple<int64_t, double, isoline::api::V128, uint32_t> callWide(Path path, std::string_view exportName)
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -460,6 +463,7 @@ struct VectorMix
 /// Calls the ten-vector guest's once, its import made @p path's way.
 V128 callVectors(Path path)
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -574,6 +578,7 @@ struct VectorOutcome
 /// interrupting the store first per @p interrupts, and ending per @p ending.
 VectorOutcome callVector(Path path, Interrupts interrupts, Ending ending)
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -651,6 +656,7 @@ TEST_CASE("TypedHostLeaf.aThrownExceptionIsAResultMismatch", "[typed-host]")
 {
     // A leaf takes no HostContext, so no exception of the store is its to throw: whatever it names, its
     // Thrown is a HostFailure{ResultMismatch}, which no handler catches.
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };

@@ -26,6 +26,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
@@ -162,6 +163,7 @@ struct Outcome
 Outcome callGuest(
     Path path, Behaviour behaviour, Setting setting, std::string_view exportName, uint32_t argument)
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     config.store.maxSteps = setting.maxSteps;
@@ -268,6 +270,7 @@ Reentered reenterObjectGuest(Path path,
                              std::string_view target,
                              std::unique_ptr<isoline::garbagecollection::ICollector> (*collector)())
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
