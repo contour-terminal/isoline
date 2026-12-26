@@ -972,7 +972,7 @@ class Assembler
 
 /// The sink x86-64's expansion interpreter emits through (machine::interpretExpansion()): its forms the
 /// trait's Mnemonics, a branch step's form Jmp, or Jcc with its condition as its first operand, or Lea64RM of
-/// a register and the label, which loads the label's address.
+/// a register and the label, which loads the label's address, or Call of a function label (#541's L4).
 template <typename Trait>
 class ExpansionSink
 {
@@ -1002,6 +1002,12 @@ class ExpansionSink
                 machine::ExpansionReach /*reach*/)
     {
         auto const mnemonic = _trait->formOf(form);
+        if (mnemonic == Mnemonic::Call)
+        {
+            // A call of a function label (#541's L4): a module's function, a host adapter.
+            _assembler->callTo(target);
+            return;
+        }
         if (mnemonic == Mnemonic::Lea64RM)
         {
             // A label's address (#541's Task L8: where a fault resumes): its register, RIP-relative.
@@ -1617,13 +1623,9 @@ inline constexpr auto HostAdapterRecord = Gpr::R11;
 
 using machine::HostAdapterStatus;
 
-/// A dispatched call: the row's code null takes the host-call path (hostCallPath()) out of line; else r14
-/// from the row's context and a call of its code.
-void callDispatched(FunctionEmitter& emitter, uint32_t instruction);
-
-/// The host-call path of a dispatched call: its arguments marshalled into ExecutionState::hostScratch as
-/// RawValues, callStub(CallHost) with the function address, a failed status to the trap exit, the results
-/// read back into their registers or the result area, back to after the call.
+/// The host-call path of a dispatched call (HostCallBody, #541's L4): its arguments marshalled into
+/// ExecutionState::hostScratch as RawValues, callStub(CallHost) with the function address, a failed status to
+/// the trap exit, the results read back into their registers or the result area, back to after the call.
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// A dispatched tail call's host-call path (a host row): hostCallPath()'s marshalling and CallHost, the

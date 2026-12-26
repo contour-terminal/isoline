@@ -237,6 +237,54 @@ ISOLINE_X86_64_EXPANSION_ROW(LoadVectorConstant,
     when(IdiomInVex, instruction(table(VectorConstantForm::Idiom), { Operand0, Operand0, Operand0 })),
     unless(Idiom, instruction(form(Mnemonic::MovdquRM), { Operand0, PoolEntry }, ExpansionAccess::Memory)))
 
+// A direct call (its code index, the bytes its callee pops, whether the callee returns with the caller's context;
+// #541's L4): call of its callee, its return address a safepoint's where the function has any (P5b Decision D16);
+// then what follows a call of a Wasm function: the stack arguments it popped (callee-pop, P5b Decision D7) taken
+// back, so that the frame's bottom is where every call leaves from, and, in a module that reloads its context, r14
+// from the context slot (a cross-instance tail call may have returned with another instance's), unless the callee
+// returns with the caller's (ContextOnReturn::Kept).
+ISOLINE_X86_64_EXPANSION_ROW(CallDirect,
+    branchToFunction(form(Mnemonic::Call), { functionLabel(FunctionLabel::Callee, 0) }),
+    when(ExitsRecorded, record(ExpansionRecord::ReturnAddress)),
+    when(PopsStackArguments, instruction(form(Mnemonic::Sub64RI), { StackRegister, CalleePopped })),
+    when(ReloadsContext, instruction(form(Mnemonic::Mov64RM), { ContextRegister, CallContextSlot }, ExpansionAccess::Memory)))
+
+// A call through the dispatch row in r10: r11 its code, null for a host function's row, which the host path calls
+// (HostCallBody). Then r14 the row's context: loaded, one instruction, where the policy says so (ContextAlwaysLoaded:
+// the strict one's); else, the default, compared and moved only where it differs (RowContextEntry::SameInstanceKept).
+// The call, its return address the safepoint's, which the host path's CallHost records as its exit instead (P5b
+// Decision D15). A dispatched callee may be any instance's; the host path pops nothing, so it goes back past the
+// stack arguments' retaking.
+ISOLINE_X86_64_EXPANSION_ROW(CallDispatched,
+    instruction(form(Mnemonic::Mov64RM), { RowScratch, RowCode }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Test64RR), { RowScratch, RowScratch }),
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), functionLabel(FunctionLabel::HostPath) }),
+    unless(LoadsContext, instruction(form(Mnemonic::Cmp64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, SameContext)),
+    instruction(form(Mnemonic::Mov64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory),
+    unless(LoadsContext, bind(SameContext)),
+    instruction(form(Mnemonic::Call64R), { RowScratch }),
+    when(ExitsRecorded, record(ExpansionRecord::ReturnAddress)),
+    bindFunction(FunctionLabel::ReturnSite),
+    when(PopsStackArguments, instruction(form(Mnemonic::Sub64RI), { StackRegister, CalleePopped })),
+    when(ReloadsContext, instruction(form(Mnemonic::Mov64RM), { ContextRegister, CallContextSlot }, ExpansionAccess::Memory)),
+    bindFunction(FunctionLabel::HostResume))
+
+// A stub's call, its words in place (the stub first): its entry from the execution state's table, called. One that may
+// unwind (LeavesExitFrame: a throw, a wait, an allocation) records its exit frame first (P5b Decision D17): its own
+// return address, rip-relative through rax, which the stub table is loaded into next, and rbp; its call is a
+// safepoint.
+ISOLINE_X86_64_EXPANSION_ROW(CallStub,
+    when(ExitLeft, branchTo(form(Mnemonic::Lea64RM), { CallScratch, label() }, StubReturned)),
+    when(ExitLeft, instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::ExitReturnAddress), CallScratch },
+                               ExpansionAccess::Memory)),
+    when(ExitLeft, instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::ExitFramePointer), FrameRegister },
+                               ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::Mov64RM), { CallScratch, stateAddress(StateField::Stubs) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Call64M), { StubEntry }, ExpansionAccess::Memory),
+    when(ExitLeft, bind(StubReturned)),
+    when(ExitLeftAndRecorded, record(ExpansionRecord::ReturnAddress)))
+
 // memory.copy's ranges checked against its memories' bytes (#541's L7), Ranges(When, Unless, Slow): within one
 // memory the further of the two ends (lea, lea, cmp, cmovb), so that one cmova stands between the bound's load
 // and the count, else each range's end; each compared with its memory's bytes, Slow (ja to the slow path) past

@@ -151,6 +151,9 @@ enum class StateField : uint8_t
     CallDepthLeft,    ///< The call depth left (ExecutionStateField::CallDepthLeft).
     ExitFramePointer, ///< The exit frame an unwinder starts at, its return address the next word (#541's L4).
     HostScratch,      ///< The host scratch's cells' address (ExecutionStateField::HostScratch).
+    /// The exit frame's return address, the word past ExitFramePointer
+    /// (ExecutionStateField::ExitReturnAddress: x86-64 stores it alone, #541's L4).
+    ExitReturnAddress,
 };
 
 /// A value an ExpansionStep's operand names.

@@ -25,11 +25,15 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/OldModuleBytes.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
+#include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace
 {
@@ -514,10 +518,42 @@ TEST_CASE("X86_64Expansion.trapSubjectEmitsTheOldBytes")
     }
 }
 
-TEST_CASE("X86_64Expansion.captureOldCallBytes", "[.capture]")
+TEST_CASE("X86_64Expansion.callsEmitTheOldBytes")
 {
-    for (auto const& [name, hex]: callTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+    // The calls are rows of ExpansionRows.def (#541's L4): a direct call's call of its callee, its return
+    // address recorded, the stack arguments its callee popped taken back and r14 reloaded; a dispatched
+    // call's row code, its host path deferred, the row's context entered, its call; a stub's entry called,
+    // its exit frame recorded first where it may unwind. The host path is a shared body (HostCallBody): the
+    // typed leaf adapter's branch, each parameter to its cell, CallHost and the results from their cells.
+    // Together they emit what FunctionEmitter::expand(), callDispatched(), afterWasmCall(), callStubEntry()
+    // and hostCall() emitted, within whole functions under every OS ABI and execution mode.
+    using x64::Pseudo;
+    for (auto const pseudo: { Pseudo::CallDirect, Pseudo::CallDispatched, Pseudo::CallStub })
+    {
+        INFO(std::to_underlying(pseudo));
+        REQUIRE(x64::hasExpansionRow(pseudo));
+        CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(pseudo).used())
+              == machine::ExpansionWellFormedness::Ok);
+    }
+    // ReloadCallModule reloads its instance context after every call (its tail call of an import makes it):
+    // its calls' reloads of r14 are what its entries record.
+    auto const bytes = isoline::text::compileText(ReloadCallModule, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const reloading = isoline::compiler::translation::testing::translateOf(*bytes);
+    REQUIRE(reloading->module != nullptr);
+    CHECK(isoline::compiler::translation::contextReloadOf(*reloading->module)
+          == machine::ContextReload::AfterEveryCall);
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldCallBytes.inc"
+    });
+    auto const texts = callTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
 }
 
 TEST_CASE("X86_64Expansion.branchesAndTrapsEmitTheOldBytes")

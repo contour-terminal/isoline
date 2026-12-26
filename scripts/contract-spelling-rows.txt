@@ -467,7 +467,7 @@ compiler/x86_64/Lowering.cpp | throwStub | 1 | allocates (std::bad_alloc reaches
 compiler/x86_64/Lowering.cpp | Assembler::emit | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | allocateStack | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 2 | a throwing interface
+compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | FunctionEmitter::emitSection | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | TrapTrait::functionLabel | 1 | calls a function that may throw
@@ -476,6 +476,10 @@ compiler/x86_64/Lowering.cpp | FrameTrait::stubCall | 1 | calls a function that 
 compiler/x86_64/Lowering.cpp | VectorConstantTrait::VectorConstantTrait | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | BulkMemoryTrait::BulkMemoryTrait | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | BulkMemoryTrait::tableOperand | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | CallTrait::CallTrait | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | CallTrait::functionLabel | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | HostCallTrait::functionLabel | 2 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | HostCallTrait::stubCall | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
@@ -526,7 +530,7 @@ compiler/x86_64/StepInterpreter.cpp | StepRun::conditionOf | 1 | allocates (std:
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitForm | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::emitTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::checkedArray | 4 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 24 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/StepInterpreter.cpp | StepRun::derive | 25 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::scaleOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/StepInterpreter.cpp | StepRun::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)

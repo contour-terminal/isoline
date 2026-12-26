@@ -456,7 +456,7 @@ ISOLINE_ENUM_TABLE(compiler::x86_64::RoutineStepTable, compiler::x86_64::Routine
 ISOLINE_ENUM_TABLE(compiler::x86_64::RoutineTable, compiler::x86_64::RoutineKind::HostAdapter, compiler::machine::RoutineRow<compiler::x86_64::RoutineKind>::kind)
 
 // isoline::compiler::machine and intermediate: the forms of lowering as data (#528).
-ISOLINE_ENUM_TABLE(compiler::machine::StateFieldTable, compiler::machine::StateField::HostScratch, compiler::machine::StateFieldRow::field)
+ISOLINE_ENUM_TABLE(compiler::machine::StateFieldTable, compiler::machine::StateField::ExitReturnAddress, compiler::machine::StateFieldRow::field)
 ISOLINE_ENUM_TABLE(compiler::machine::SlotKinds, compiler::machine::Slot::None, compiler::machine::SlotKindRow::slot)
 ISOLINE_KEYED_TABLE(compiler::machine::FactImplications, "one row per fact that implies another, keyed by it: a fact that implies none has no row")
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFact, "Fact indexes no table: a Facts holds one bit per enumerator, within FactCapacity")

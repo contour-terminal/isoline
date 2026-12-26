@@ -86,6 +86,7 @@ inline constexpr auto StateFieldTable = std::to_array<StateFieldRow>({
     { .field = StateField::CallDepthLeft, .state = ExecutionStateField::CallDepthLeft },
     { .field = StateField::ExitFramePointer, .state = ExecutionStateField::ExitFramePointer },
     { .field = StateField::HostScratch, .state = ExecutionStateField::HostScratch },
+    { .field = StateField::ExitReturnAddress, .state = ExecutionStateField::ExitReturnAddress },
 });
 
 static_assert(
@@ -94,7 +95,7 @@ static_assert(
         for (auto const& row: StateFieldTable)
             if (std::to_underlying(row.field) != index++)
                 return false;
-        return index == std::size_t { std::to_underlying(StateField::HostScratch) } + 1;
+        return index == std::size_t { std::to_underlying(StateField::ExitReturnAddress) } + 1;
     }(),
     "StateFieldTable holds one row per StateField, at its index");
 

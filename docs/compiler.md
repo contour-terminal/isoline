@@ -1620,8 +1620,12 @@ target or instruction form is a matter of rows.
   poll's slow path are the prologue's `Last` sections, which go back past the poll to a `BindResume` step, and a
   branch to a section's entry may stand under facts of its own (the Defer binds it under none). CET's other sites
   are hardening rows too: a landing pad's `endbr64` and the resume sequence's shadow-stack pop. `Entry`'s row is
-  empty; `LoadIncoming*`, `RestoreInstanceContext` and `LoadVectorConstant` (its idioms as facts) are rows. Each
-  target's traps branch to its shared trap site, a body of its own (`TrapSiteBody`).
+  empty; `LoadIncoming*`, `RestoreInstanceContext` and `LoadVectorConstant` (its idioms as facts) are rows; and its
+  calls (#541's L4): `CallDirect` (a `Call` of the `Callee` function label), `CallDispatched` and `CallStub`, whose
+  rows take the popped stack arguments back and reload r14 as facts say, and a dispatched call's host path is its
+  own `HostCallBody` (the typed leaf branch, `ForEach` over the `Parameters` to their cells by `HostCellTable`, a
+  `StubCall` of CallHost and the `ResultCells` back). Each target's traps branch to its shared trap site, a body
+  of its own (`TrapSiteBody`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

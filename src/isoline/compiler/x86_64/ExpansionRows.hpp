@@ -21,7 +21,10 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
+#include <isoline/compiler/machine/Routines.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
@@ -226,6 +229,46 @@ enum class BulkOperand : uint8_t
     StubOperand4,
 };
 
+/// A form of a call's table (#541's L4): an element's of a dispatched call's host path (its trait's
+/// elementForm()), by its type.
+enum class CallForm : uint8_t
+{
+    LoadSlot,  ///< A parameter's load from its stack slot, at its type's own width (ValueFormRow::load).
+    StoreCell, ///< Its store into its cell (ValueFormRow::store).
+    LoadCell,  ///< A result's load from its cell.
+    /// A result's store to its stack slot, whole: a v128's 16 bytes, any other's word (movsd or mov).
+    StoreSlot,
+};
+
+/// An operand of a call's table: a memory operand of its fixed registers, or the host path's keeper of the
+/// function address.
+enum class CallOperand : uint8_t
+{
+    RowCode,     ///< [r10 + code]: the dispatch row's compiled code, null for a host function's.
+    RowContext,  ///< [r10 + context]: its instance's context, or a typed leaf host's record.
+    RowAddress,  ///< [r10 + address]: its function's address.
+    StubEntry,   ///< [rax + 8 × stub]: the stub's entry in the execution state's table.
+    ContextSlot, ///< [rbp − 8]: the frame's context slot (ContextLayout.hpp's contextSlot()).
+    HostAddress, ///< xmm14: the function address, kept there until CallHost's call.
+};
+
+/// An immediate of a call's table.
+enum class CallImmediate : uint8_t
+{
+    PoppedBytes, ///< The bytes of the stack arguments its callee popped (callee-pop, P5b Decision D7).
+};
+
+/// A part of an element of a host path's lists (machine::ExpansionIteration::Parameters, ResultCells).
+enum class CallElement : uint8_t
+{
+    /// The register it is passed in, or for one on the stack the one it goes through: a parameter's rax (a
+    /// Ref), xmm15 (a float or a v128) or r10; a result's r10 or xmm15.
+    Value,
+    Slot,     ///< Its stack slot: a parameter's [rsp + offset], a result's past the arguments.
+    Cell,     ///< Its cell's first word, [r11 + 16 × index].
+    CellHigh, ///< Its cell's second word.
+};
+
 /// One pseudo-instruction's body.
 struct ExpansionRow
 {
@@ -420,7 +463,8 @@ namespace expansionRows
     /// The pre-frame trap site of CallStackExhausted, which every check of the entry branches to.
     inline constexpr auto PreFrameTrap = functionLabel(FunctionLabel::TrapSite);
     inline constexpr auto PopCount = role(machine::ExpansionRole::Scratch, 0); ///< rax: the entries to pop.
-    inline constexpr auto PopChunk = machine::expansion::physical(std::to_underlying(Gpr::Rcx)); ///< rcx: what one incsspq pops.
+    inline constexpr auto PopChunk =
+        machine::expansion::physical(std::to_underlying(Gpr::Rcx)); ///< rcx: what one incsspq pops.
 
     /// The frame's table form @p form.
     constexpr uint16_t frameTable(FrameForm form) noexcept
@@ -453,6 +497,41 @@ namespace expansionRows
     inline constexpr auto Idiom = machine::ExpansionFacts { VectorIdiom };
     inline constexpr auto Vex = machine::ExpansionFacts { VexEncoded };
     inline constexpr auto IdiomInVex = machine::ExpansionFacts { VectorIdiom, VexEncoded };
+
+    // A call's (#541's L4): its facts, its table's operands and immediate, its registers, and its host
+    // path's elements' parts.
+    inline constexpr auto ExitsRecorded = machine::ExpansionFacts { RecordsExits };
+    inline constexpr auto PopsStackArguments = machine::ExpansionFacts { PopsArguments };
+    inline constexpr auto ReloadsContext = machine::ExpansionFacts { KeepsContext };
+    inline constexpr auto LoadsContext = machine::ExpansionFacts { ContextAlwaysLoaded };
+    inline constexpr auto ExitLeft = machine::ExpansionFacts { LeavesExitFrame };
+    inline constexpr auto ExitLeftAndRecorded = machine::ExpansionFacts { LeavesExitFrame, RecordsExits };
+    inline constexpr auto RowCode = tableOperand(std::to_underlying(CallOperand::RowCode));
+    inline constexpr auto RowContext = tableOperand(std::to_underlying(CallOperand::RowContext));
+    inline constexpr auto RowAddress = tableOperand(std::to_underlying(CallOperand::RowAddress));
+    inline constexpr auto StubEntry = tableOperand(std::to_underlying(CallOperand::StubEntry));
+    inline constexpr auto CallContextSlot = tableOperand(std::to_underlying(CallOperand::ContextSlot));
+    inline constexpr auto HostAddress = tableOperand(std::to_underlying(CallOperand::HostAddress));
+    inline constexpr auto CalleePopped = tableImmediate(std::to_underlying(CallImmediate::PoppedBytes));
+    /// rax: a stub table's address, an exit's return address, the host function's address.
+    inline constexpr auto CallScratch = machine::expansion::physical(std::to_underlying(Gpr::Rax));
+    /// r11: a row's code, a typed leaf host's record and the status its adapter left, the host scratch's
+    /// cells.
+    inline constexpr auto RowScratch = machine::expansion::physical(std::to_underlying(Gpr::R11));
+    inline constexpr auto RefScratch = machine::expansion::physical(std::to_underlying(Gpr::R10));
+    inline constexpr auto RefHighScratch = machine::expansion::physical(std::to_underlying(Gpr::R9));
+
+    /// The call's table form @p form.
+    constexpr uint16_t table(CallForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The part @p part of a host path's element.
+    constexpr machine::ExpansionOperand part(CallElement part) noexcept
+    {
+        return element(std::to_underlying(part));
+    }
 
     /// A stack parameter's load form @p form.
     constexpr uint16_t table(IncomingForm form) noexcept
@@ -489,6 +568,18 @@ namespace expansionRows
     inline constexpr auto PastSpanRejoin = uint8_t { 3 }; ///< Where the checks past the span go back to.
     inline constexpr auto CopyForwards = uint8_t { 4 };   ///< A shared copy's rep movsb.
     inline constexpr auto CopyDone = uint8_t { 5 };       ///< Past its transfer.
+
+    // A call's (#541's L4).
+    inline constexpr auto SameContext =
+        uint8_t { 0 }; ///< Past a dispatched call's move of the row's context.
+    inline constexpr auto StubReturned = uint8_t { 0 }; ///< A stub call's return address.
+    // HostCallBody's.
+    inline constexpr auto HostEntry = uint8_t { 0 }; ///< The path: its section's entry.
+    inline constexpr auto LeafCall = uint8_t { 1 };  ///< The typed leaf adapter's call.
+    inline constexpr auto NotTaken =
+        uint8_t { 2 }; ///< Where the adapter did not make the call, or it failed.
+    inline constexpr auto GenericCall = uint8_t { 3 }; ///< The generic path: the call through CallHost.
+    inline constexpr auto CellResults = uint8_t { 4 }; ///< The results in the host scratch's cells.
 
     /// The row of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept
@@ -530,6 +621,159 @@ inline constexpr auto TrapSiteBody = [] {
 
 static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::ExpansionWellFormedness::Ok,
               "the shared trap site's body must be well formed");
+
+/// A dispatched call's path for a host function's row (#541's L4), an out-of-line section of its own that
+/// CallDispatched branches to (FunctionLabel::HostPath) and goes back from (Resume). Every register but r14,
+/// r15 and those the internal convention preserves is free here: the call declared them clobbered. r11 the
+/// host scratch's cells; r10 the row until the function address is read from it into xmm14, where it waits
+/// for the stub's call, and then, with xmm15, a value read from the stack; rax a stack Ref's word; r9 a
+/// temporary once the call returned.
+///
+/// First, where the signature is one a typed leaf host function may have
+/// (docs/design/typed-host-functions.md) and the module holds adapters: r11 the row's record, if it has one,
+/// and a call of the signature's adapter, its status then in r11 (HostAdapterStatus). A context callable may
+/// throw (the record's bit 0): where the function records exits, this one's first, as CallHost's; a leaf
+/// records none, so that no pair outlives its call. Its one result is in its register, several in the cells.
+/// Otherwise the generic path makes the call, nothing being done yet; or it failed: the pending exit, or the
+/// resume sequence, as after CallHost (StubResumed in rax).
+///
+/// Then the arguments to their cells, as machine::HostCellTable's row of each type says: a Ref's word split
+/// (refWordToCell()); a v128's 16 bytes at once; any other's bits in word 0, zero-extended, and 0 in word 1.
+/// CallHost of the address, its exit the dispatched call's site (P5b Decision D15), a failed status to the
+/// unwound exit, or, where the function records none, the pending exit. The results from their cells to
+/// their registers, or through one to the outgoing result area.
+inline constexpr auto HostCallBody = [] {
+    using namespace expansionRows;
+    using machine::ExpansionIteration;
+    constexpr auto Typed = machine::ExpansionFacts { TypedLeaf };
+    constexpr auto TypedAndRecorded = machine::ExpansionFacts { TypedLeaf, RecordsExits };
+    constexpr auto Several = machine::ExpansionFacts { ResultsInCells };
+    constexpr auto TypedAndSeveral = machine::ExpansionFacts { TypedLeaf, ResultsInCells };
+    constexpr auto Reference = machine::ExpansionFacts { ElementReference };
+    constexpr auto ReferenceOrVector = machine::ExpansionFacts { ElementReference, ElementVector };
+    constexpr auto Passed = machine::ExpansionFacts { ElementInRegister };
+    constexpr auto StatusOf = [](machine::HostAdapterStatus is) {
+        return imm(std::to_underlying(is));
+    };
+    constexpr auto Shift = imm(intermediate::RefWordAddressShift);
+    return machine::measured(std::to_array<machine::ExpansionStep>({
+        defer(DeferredOrder::Body, HostEntry),
+        when(Typed,
+             instruction(form(Mnemonic::Mov64RM), { RowScratch, RowContext }, ExpansionAccess::Memory)),
+        when(Typed, instruction(form(Mnemonic::Test64RR), { RowScratch, RowScratch })),
+        when(Typed,
+             branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
+        when(TypedAndRecorded, instruction(form(Mnemonic::Test64RI), { RowScratch, imm(1) })),
+        when(TypedAndRecorded,
+             branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, LeafCall)),
+        when(TypedAndRecorded,
+             branchToFunction(form(Mnemonic::Lea64RM),
+                              { CallScratch, functionLabel(FunctionLabel::ReturnSite) })),
+        when(TypedAndRecorded,
+             instruction(form(Mnemonic::Mov64MR),
+                         { stateAddress(StateField::ExitReturnAddress), CallScratch },
+                         ExpansionAccess::Memory)),
+        when(TypedAndRecorded,
+             instruction(form(Mnemonic::Mov64MR),
+                         { stateAddress(StateField::ExitFramePointer), FrameRegister },
+                         ExpansionAccess::Memory)),
+        when(TypedAndRecorded, bind(LeafCall)),
+        when(Typed, branchToFunction(form(Mnemonic::Call), { functionLabel(FunctionLabel::HostAdapter) })),
+        when(Typed, instruction(form(Mnemonic::Test64RR), { RowScratch, RowScratch })),
+        when(Typed,
+             branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, NotTaken)),
+        when(TypedAndSeveral, branchTo(form(Mnemonic::Jmp), { label() }, CellResults)),
+        when(
+            Typed,
+            unless(Several, branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }))),
+        when(Typed, bind(NotTaken)),
+        when(Typed,
+             instruction(form(Mnemonic::Cmp64RI8),
+                         { RowScratch, StatusOf(machine::HostAdapterStatus::Generic) })),
+        when(Typed,
+             branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
+        when(TypedAndRecorded,
+             instruction(form(Mnemonic::Cmp64RI8),
+                         { RowScratch, StatusOf(machine::HostAdapterStatus::Resumed) })),
+        when(TypedAndRecorded,
+             branchToFunction(
+                 form(Mnemonic::Jcc),
+                 { conditionOf(ConditionCode::NotEqual), functionLabel(FunctionLabel::PendingExit) })),
+        when(TypedAndRecorded,
+             instruction(form(Mnemonic::Mov64RI), { CallScratch, imm(static_cast<int32_t>(StubResumed)) })),
+        when(TypedAndRecorded,
+             branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::UnwoundExit) })),
+        when(Typed,
+             unless(ExitsRecorded,
+                    branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::PendingExit) }))),
+        when(Typed, bind(GenericCall)),
+        instruction(form(Mnemonic::Mov64RM),
+                    { RowScratch, stateAddress(StateField::HostScratch) },
+                    ExpansionAccess::Memory),
+        instruction(form(Mnemonic::MovdXM), { HostAddress, RowAddress }, ExpansionAccess::Memory),
+        forEach(ExpansionIteration::Parameters),
+        unless(Passed,
+               instruction(table(CallForm::LoadSlot),
+                           { part(CallElement::Value), part(CallElement::Slot) },
+                           ExpansionAccess::Memory)),
+        when(Reference, instruction(form(Mnemonic::Movzx32R16), { RefScratch, part(CallElement::Value) })),
+        when(Reference,
+             instruction(
+                 form(Mnemonic::Mov64MR), { part(CallElement::Cell), RefScratch }, ExpansionAccess::Memory)),
+        when(Reference, instruction(form(Mnemonic::Mov64RR), { RefScratch, part(CallElement::Value) })),
+        when(Reference, instruction(form(Mnemonic::Shr64RI8), { RefScratch, Shift })),
+        when(Reference,
+             instruction(form(Mnemonic::Mov64MR),
+                         { part(CallElement::CellHigh), RefScratch },
+                         ExpansionAccess::Memory)),
+        unless(ReferenceOrVector,
+               instruction(
+                   form(Mnemonic::Mov64MI32), { part(CallElement::Cell), imm(0) }, ExpansionAccess::Memory)),
+        unless(ReferenceOrVector,
+               instruction(form(Mnemonic::Mov64MI32),
+                           { part(CallElement::CellHigh), imm(0) },
+                           ExpansionAccess::Memory)),
+        unless(Reference,
+               instruction(table(CallForm::StoreCell),
+                           { part(CallElement::Cell), part(CallElement::Value) },
+                           ExpansionAccess::Memory)),
+        endForEach(),
+        instruction(form(Mnemonic::MovqRX), { CallScratch, HostAddress }),
+        stubCall(std::to_underlying(RuntimeStub::CallHost), { StateRegister, ContextRegister, CallScratch }),
+        when(TypedAndSeveral, bind(CellResults)),
+        instruction(form(Mnemonic::Mov64RM),
+                    { RowScratch, stateAddress(StateField::HostScratch) },
+                    ExpansionAccess::Memory),
+        forEach(ExpansionIteration::ResultCells),
+        when(Reference,
+             instruction(form(Mnemonic::Movzx32M16),
+                         { part(CallElement::Value), part(CallElement::Cell) },
+                         ExpansionAccess::Memory)),
+        when(Reference,
+             instruction(form(Mnemonic::Mov32RM),
+                         { RefHighScratch, part(CallElement::CellHigh) },
+                         ExpansionAccess::Memory)),
+        when(Reference, instruction(form(Mnemonic::Shl64RI8), { RefHighScratch, Shift })),
+        when(Reference, instruction(form(Mnemonic::Or64RR), { part(CallElement::Value), RefHighScratch })),
+        unless(Reference,
+               instruction(table(CallForm::LoadCell),
+                           { part(CallElement::Value), part(CallElement::Cell) },
+                           ExpansionAccess::Memory)),
+        unless(Passed,
+               instruction(table(CallForm::StoreSlot),
+                           { part(CallElement::Slot), part(CallElement::Value) },
+                           ExpansionAccess::Memory)),
+        endForEach(),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
+        endDefer(),
+    }));
+}();
+
+// Its one section is entered from the call's own body (FunctionLabel::HostPath), not from this one: of the
+// checks isWellFormedExpansion() makes, it fails only the last, SectionNeverEntered (as arm64's).
+static_assert(machine::isWellFormedExpansion(HostCallBody, machine::MaxRoutineSteps)
+                  == machine::ExpansionWellFormedness::SectionNeverEntered,
+              "a dispatched call's host path must be well formed, its section entered from the call's body");
 
 /// The index in ExpansionRowTable of each Pseudo's row, at its enumerator's index; NoExpansionRow for a
 /// pseudo whose body is still C++. A lookup per expanded instruction, not a search of the table's rows.

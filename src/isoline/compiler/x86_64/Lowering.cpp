@@ -1675,22 +1675,6 @@ void leaveFrame(FunctionEmitter& emitter, uint32_t popped)
 
 namespace
 {
-    /// What follows a call of a Wasm function: the stack arguments it popped (@p popped bytes, callee-pop,
-    /// P5b Decision D7) subtracted again, so that the frame's bottom is where every call leaves from; then,
-    /// in a module that reloads its context, r14 from the context slot (a cross-instance tail call may have
-    /// returned with another instance's), unless the callee returns with the caller's (@p onReturn Kept).
-    void afterWasmCall(FunctionEmitter& emitter, uint32_t popped, machine::ContextOnReturn onReturn)
-    {
-        auto& assembler = emitter.assembler();
-        if (popped != 0)
-            assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(popped) });
-        if (emitter.function().contextReload() == machine::ContextReload::AfterEveryCall
-            && onReturn == machine::ContextOnReturn::MayDiffer)
-            assembler.emit(
-                Mnemonic::Mov64RM,
-                { gpr(Gpr::R14), at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset) });
-    }
-
     /// The callee-saved registers the prologue pushed, restored from their slots by mov (a tail call's step
     /// 2, P5b Decision D7: never pop, which would move rsp off the frame's bottom). The context slot's r14 is
     /// not: the callee's context is the row's, or this one, already in r14.
@@ -1865,38 +1849,6 @@ void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction)
         emitter.assembler().buffer().recordReturnAddress(instruction);
 }
 
-void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
-{
-    // r10 holds the row (the instruction's fixed operand); r11 carries no argument of the internal
-    // convention.
-    auto& assembler = emitter.assembler();
-    auto const host = assembler.label();
-    auto const resume = assembler.label();
-    assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
-    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
-    assembler.jumpTo(host, ConditionCode::Equal);
-    enterRowContext(emitter);
-    assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
-    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
-    // records this one as its exit instead (P5b Decision D15).
-    recordReturnAddress(emitter, instruction);
-    auto site = std::optional<CodeLabel> {};
-    if (emitter.recordsExits())
-    {
-        site = assembler.label();
-        assembler.bind(*site);
-    }
-    // A dispatched callee may be any instance's.
-    afterWasmCall(
-        emitter, dispatchedPoppedBytesOf(emitter, instruction), machine::ContextOnReturn::MayDiffer);
-    assembler.bind(resume);
-    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
-                                  .label = host,
-                                  .resume = resume,
-                                  .site = site,
-                                  .instruction = instruction });
-}
-
 namespace
 {
     [[nodiscard]] Signature signatureOf(FunctionEmitter const& emitter, uint32_t instruction)
@@ -1925,29 +1877,6 @@ namespace
 
 namespace
 {
-    /// How a host-call path ends.
-    enum class HostCallEnding : uint8_t
-    {
-        Resumes, ///< Back after its call (CallDispatched), its results in memory in the outgoing result area.
-        Returns, ///< The function's epilogue (TailCallDispatched), its results in memory through the
-                 ///< forwarded result pointer, kept in the outgoing area across the host call.
-    };
-
-    void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending);
-} // namespace
-
-void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
-{
-    hostCall(emitter, path, HostCallEnding::Resumes);
-}
-
-void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
-{
-    hostCall(emitter, path, HostCallEnding::Returns);
-}
-
-namespace
-{
     /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
     /// V128s alone (runtime::IsTypedHostSignature).
     [[nodiscard]] bool typedLeafSignature(std::span<Type const> parameters, std::span<Type const> results)
@@ -1958,13 +1887,13 @@ namespace
         return std::ranges::all_of(parameters, typed) && std::ranges::all_of(results, typed);
     }
 
-    /// A host-call path's typed leaf branch (docs/design/typed-host-functions.md): when r10's row holds a
-    /// runtime::TypedHostRecord, call the module's adapter of the signature (emitHostAdapter()), then on to
-    /// @p cellResults (results in cells), the path's end, the generic path @p generic or the pending exit, as
-    /// its status (r11) says; otherwise on to @p generic.
+    /// A dispatched tail call's host-call path's typed leaf branch (docs/design/typed-host-functions.md; a
+    /// dispatched call's is HostCallBody's): when r10's row holds a runtime::TypedHostRecord, call the
+    /// module's adapter of the signature (emitHostAdapter()), then on to @p cellResults (results in cells),
+    /// the function's epilogue, the generic path @p generic or the pending exit, as its status (r11) says;
+    /// otherwise on to @p generic.
     void typedLeafSite(FunctionEmitter& emitter,
                        OutOfLinePath const& path,
-                       HostCallEnding ending,
                        machine::CallAssignment const& assignment,
                        std::span<Type const> parameters,
                        std::span<Type const> results,
@@ -1978,7 +1907,7 @@ namespace
         assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
         assembler.jumpTo(generic, ConditionCode::Equal);
         // A tail call's result pointer goes where the generic path keeps it, read again by its cells' tail.
-        auto const* const pointer = ending == HostCallEnding::Returns && assignment.resultPointer.has_value()
+        auto const* const pointer = assignment.resultPointer.has_value()
                                         ? std::get_if<PhysicalRegister>(&*assignment.resultPointer)
                                         : nullptr;
         if (pointer != nullptr)
@@ -1987,20 +1916,16 @@ namespace
                 { at(Gpr::Rsp,
                      static_cast<int64_t>(tailPointerSlotOf(emitter.conventions().host, emitter.memory()))),
                   operandOf(*pointer) });
-        // A context callable may throw: where the function records exception sites, its exit, as the generic
-        // path's CallHost records it, which the executor's frame around the call spends. A leaf records none,
-        // so that no pair outlives its call.
+        // A context callable may throw: where the function records exception sites, a tail call's exit would
+        // be its own return address, which the generic path's CallHost records as the instruction's one
+        // Discarded site, so a context callable's tail call takes the generic path. A leaf records none, so
+        // that no pair outlives its call.
         if (emitter.recordsExits())
         {
             auto const leaf = assembler.label();
             assembler.emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
             assembler.jumpTo(leaf, ConditionCode::Equal);
-            // A tail call's exit would be its own return address, which the generic path's CallHost records
-            // as the instruction's one Discarded site: a context callable's tail call takes the generic path.
-            if (ending == HostCallEnding::Returns || !path.site)
-                assembler.jumpTo(generic);
-            else
-                recordExitFrame(assembler, *path.site);
+            assembler.jumpTo(generic);
             assembler.bind(leaf);
         }
         assembler.callTo(emitter.labels().hostAdapters->labelOf(parameters, results));
@@ -2008,8 +1933,6 @@ namespace
         assembler.jumpTo(slow, ConditionCode::NotEqual);
         if (results.size() > 1)
             assembler.jumpTo(cellResults);
-        else if (ending == HostCallEnding::Resumes)
-            assembler.jumpTo(path.resume);
         else
             leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
         // Not taken: the generic path, nothing done yet, or the pending exit.
@@ -2033,155 +1956,508 @@ namespace
     }
 } // namespace
 
-namespace
+void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
-    void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending)
+    // Every register but r14, r15 and those the internal convention preserves is free here: the call
+    // declared them clobbered. r11 holds the scratch; r10 holds the row until the function address is
+    // read from it into xmm14, where it waits for the stub call, and then, with xmm15, a value read from
+    // the stack; rax a stack Ref's word; r9 a temporary once the call returned.
+    auto& assembler = emitter.assembler();
+    auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+        assembler.emit(mnemonic, operands);
+    };
+    auto const signature = signatureOf(emitter, path.instruction);
+    auto const assignment = machine::assignCall(
+        emitter.conventions().internal, signature.parameters, signature.results, emitter.memory());
+    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+    auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
+    constexpr auto Cell = static_cast<int64_t>(sizeof(runtime::RawValue));
+    constexpr auto Word = int64_t { 8 };
+    auto const scratchOf = [](Type type) {
+        if (type == Type::Ref)
+            return physical(Gpr::Rax);
+        return machine::registerClassOf(type) == RegisterClass::Float ? physical(Xmm::Xmm15)
+                                                                      : physical(Gpr::R10);
+    };
+    assembler.bind(path.label);
+    // A typed leaf host function's row holds its record: called natively, its cell results (if any) read
+    // by the generic path's tail below (docs/design/typed-host-functions.md).
+    auto const cellResults = assembler.label();
+    if (emitter.labels().hostAdapters != nullptr
+        && typedLeafSignature(signature.parameters, signature.results))
     {
-        // Every register but r14, r15 and those the internal convention preserves is free here: the call
-        // declared them clobbered. r11 holds the scratch; r10 holds the row until the function address is
-        // read from it into xmm14, where it waits for the stub call, and then, with xmm15, a value read from
-        // the stack; rax a stack Ref's word; r9 a temporary once the call returned.
-        auto& assembler = emitter.assembler();
-        auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-            assembler.emit(mnemonic, operands);
-        };
-        auto const signature = signatureOf(emitter, path.instruction);
-        auto const assignment = machine::assignCall(
-            emitter.conventions().internal, signature.parameters, signature.results, emitter.memory());
-        auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
-        auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
-        constexpr auto Cell = static_cast<int64_t>(sizeof(runtime::RawValue));
-        constexpr auto Word = int64_t { 8 };
-        auto const scratchOf = [](Type type) {
-            if (type == Type::Ref)
-                return physical(Gpr::Rax);
-            return machine::registerClassOf(type) == RegisterClass::Float ? physical(Xmm::Xmm15)
-                                                                          : physical(Gpr::R10);
-        };
-        assembler.bind(path.label);
-        // A typed leaf host function's row holds its record: called natively, its cell results (if any) read
-        // by the generic path's tail below (docs/design/typed-host-functions.md).
-        auto const cellResults = assembler.label();
-        if (emitter.labels().hostAdapters != nullptr
-            && typedLeafSignature(signature.parameters, signature.results))
+        auto const generic = assembler.label();
+        typedLeafSite(
+            emitter, path, assignment, signature.parameters, signature.results, cellResults, generic);
+        assembler.bind(generic);
+    }
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
+    assembler.emit(Mnemonic::MovdXM,
+                   { physicalOperand(Xmm::Xmm14), at(Gpr::R10, offsetOf(FunctionDispatchField::Address)) });
+    for (auto const [index, type]: core::views::enumerate(signature.parameters))
+    {
+        auto const cell = static_cast<int64_t>(index) * Cell;
+        auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+        auto const* reg = std::get_if<PhysicalRegister>(&location);
+        auto const source = reg != nullptr ? *reg : scratchOf(type);
+        if (reg == nullptr)
+            assembler.emit(
+                valueFormOf(type).load,
+                { operandOf(source),
+                  at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
+        // The cell as machine::HostCellTable's row of the type says.
+        switch (machine::hostCellFormOf(type))
         {
-            auto const generic = assembler.label();
-            typedLeafSite(emitter,
-                          path,
-                          ending,
-                          assignment,
-                          signature.parameters,
-                          signature.results,
-                          cellResults,
-                          generic);
-            assembler.bind(generic);
-        }
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
-        assembler.emit(
-            Mnemonic::MovdXM,
-            { physicalOperand(Xmm::Xmm14), at(Gpr::R10, offsetOf(FunctionDispatchField::Address)) });
-        for (auto const [index, type]: core::views::enumerate(signature.parameters))
-        {
-            auto const cell = static_cast<int64_t>(index) * Cell;
-            auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-            auto const* reg = std::get_if<PhysicalRegister>(&location);
-            auto const source = reg != nullptr ? *reg : scratchOf(type);
-            if (reg == nullptr)
-                assembler.emit(
-                    valueFormOf(type).load,
-                    { operandOf(source),
-                      at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
-            // The cell as machine::HostCellTable's row of the type says.
-            switch (machine::hostCellFormOf(type))
-            {
-                case machine::HostCellForm::ReferenceWords:
-                    refWordToCell(
-                        emit,
-                        [&](RefRegister which, OperandRole /*role*/) {
-                            return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
-                        },
-                        at(Gpr::R11, cell),
-                        at(Gpr::R11, cell + Word));
-                    break;
-                case machine::HostCellForm::LowWord:
-                    // Its bits in word 0, zero-extended, and 0 in word 1.
-                    assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
-                    assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
-                    assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
-                    break;
-                case machine::HostCellForm::TwoWords:
-                    // Both words at once, the low 64 bits first (P5b Decision D4).
-                    assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
-                    break;
-            }
-        }
-        assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
-        // A tail call's results in memory go through the pointer it was given and forwards (rdi), which the
-        // host call would clobber: kept past the stub's outgoing area, which the tail call reserved.
-        auto const pointerSlot =
-            static_cast<int64_t>(tailPointerSlotOf(emitter.conventions().host, emitter.memory()));
-        auto const pointer = ending == HostCallEnding::Returns && hidden != 0
-                                 ? std::get_if<PhysicalRegister>(&*assignment.resultPointer)
-                                 : nullptr;
-        if (pointer != nullptr)
-            assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, pointerSlot), operandOf(*pointer) });
-        auto const arguments =
-            std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
-        // A host that throws unwinds from the dispatched call's site, or, on a tail call's path, from this
-        // call's own Discarded one (P5b Decisions D7, D15): its exit recorded, and Resume taken.
-        auto unwinding = std::optional<StubUnwinding> {};
-        if (emitter.recordsExits())
-            unwinding = ending == HostCallEnding::Returns ? StubUnwinding { .site = path.instruction }
-                                                          : StubUnwinding { .exit = path.site };
-        callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body, unwinding);
-        assembler.bind(cellResults);
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
-        if (pointer != nullptr)
-            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R8), at(Gpr::Rsp, pointerSlot) });
-        for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
-        {
-            auto const type = signature.results[static_cast<std::size_t>(index)];
-            auto const cell = static_cast<int64_t>(index) * Cell;
-            auto const* reg = std::get_if<PhysicalRegister>(&location);
-            auto target = type == Type::Ref ? physical(Gpr::R10) : scratchOf(type);
-            if (reg != nullptr)
-                target = *reg;
-            if (type == Type::Ref)
-                refWordFromCell(
+            case machine::HostCellForm::ReferenceWords:
+                refWordToCell(
                     emit,
                     [&](RefRegister which, OperandRole /*role*/) {
-                        return which == RefRegister::Word ? operandOf(target) : gpr(Gpr::R9);
+                        return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
                     },
                     at(Gpr::R11, cell),
                     at(Gpr::R11, cell + Word));
-            else
-                assembler.emit(valueFormOf(type).load, { operandOf(target), at(Gpr::R11, cell) });
-            if (reg == nullptr)
-            {
-                // r8 returns nothing under the internal convention, nor does it hold a value read here.
-                auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
-                // A stack result takes its slot whole: a word, or a vector's 16 bytes.
-                auto const wordStore =
-                    target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR : Mnemonic::Mov64MR;
-                assembler.emit(machine::hostCellFormOf(type) == machine::HostCellForm::TwoWords
-                                   ? valueFormOf(type).store
-                                   : wordStore,
-                               { pointer != nullptr ? at(Gpr::R8, offset) : at(Gpr::Rsp, resultArea + offset),
-                                 operandOf(target) });
-            }
+                break;
+            case machine::HostCellForm::LowWord:
+                // Its bits in word 0, zero-extended, and 0 in word 1.
+                assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
+                assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
+                assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
+                break;
+            case machine::HostCellForm::TwoWords:
+                // Both words at once, the low 64 bits first (P5b Decision D4).
+                assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
+                break;
         }
-        if (ending == HostCallEnding::Resumes)
-        {
-            assembler.jumpTo(path.resume);
-            return;
-        }
-        // The tail call released the frame before its callee, as the reference's tailCall does: the host's
-        // results are the function's, returned to its caller.
-        leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
     }
+    assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
+    // A tail call's results in memory go through the pointer it was given and forwards (rdi), which the
+    // host call would clobber: kept past the stub's outgoing area, which the tail call reserved.
+    auto const pointerSlot =
+        static_cast<int64_t>(tailPointerSlotOf(emitter.conventions().host, emitter.memory()));
+    auto const pointer = hidden != 0 ? std::get_if<PhysicalRegister>(&*assignment.resultPointer) : nullptr;
+    if (pointer != nullptr)
+        assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, pointerSlot), operandOf(*pointer) });
+    auto const arguments =
+        std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
+    // A host that throws unwinds from this call's own Discarded site (P5b Decisions D7, D15): its exit
+    // recorded, and Resume taken.
+    auto unwinding = std::optional<StubUnwinding> {};
+    if (emitter.recordsExits())
+        unwinding = StubUnwinding { .site = path.instruction };
+    callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body, unwinding);
+    assembler.bind(cellResults);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
+    if (pointer != nullptr)
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R8), at(Gpr::Rsp, pointerSlot) });
+    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
+    {
+        auto const type = signature.results[static_cast<std::size_t>(index)];
+        auto const cell = static_cast<int64_t>(index) * Cell;
+        auto const* reg = std::get_if<PhysicalRegister>(&location);
+        auto target = type == Type::Ref ? physical(Gpr::R10) : scratchOf(type);
+        if (reg != nullptr)
+            target = *reg;
+        if (type == Type::Ref)
+            refWordFromCell(
+                emit,
+                [&](RefRegister which, OperandRole /*role*/) {
+                    return which == RefRegister::Word ? operandOf(target) : gpr(Gpr::R9);
+                },
+                at(Gpr::R11, cell),
+                at(Gpr::R11, cell + Word));
+        else
+            assembler.emit(valueFormOf(type).load, { operandOf(target), at(Gpr::R11, cell) });
+        if (reg == nullptr)
+        {
+            // r8 returns nothing under the internal convention, nor does it hold a value read here.
+            auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
+            // A stack result takes its slot whole: a word, or a vector's 16 bytes.
+            auto const wordStore =
+                target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR : Mnemonic::Mov64MR;
+            assembler.emit(machine::hostCellFormOf(type) == machine::HostCellForm::TwoWords
+                               ? valueFormOf(type).store
+                               : wordStore,
+                           { pointer != nullptr ? at(Gpr::R8, offset) : at(Gpr::Rsp, resultArea + offset),
+                             operandOf(target) });
+        }
+    }
+    // The tail call released the frame before its callee, as the reference's tailCall does: the host's
+    // results are the function's, returned to its caller.
+    leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
+}
+
+namespace
+{
+    /// The register of @p role a call's rows name: the execution state's, the instance context's, the frame
+    /// pointer or the stack pointer.
+    [[nodiscard]] MachineOperand callRoleOf(machine::ExpansionRole role) noexcept
+    {
+        switch (role)
+        {
+            case machine::ExpansionRole::ExecutionState:
+                return physicalOperand(static_cast<Gpr>(X64RegisterRoles.executionState));
+            case machine::ExpansionRole::InstanceContext:
+                return physicalOperand(static_cast<Gpr>(X64RegisterRoles.instanceContext));
+            case machine::ExpansionRole::FramePointer: return gpr(Gpr::Rbp);
+            default: break;
+        }
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::StackPointer);
+        return gpr(Gpr::Rsp);
+    }
+
+    /// The operand @p which (CallOperand) of a call's table, of the stub @p stub where it names a stub's.
+    [[nodiscard]] MachineOperand callOperandOf(int32_t which, int64_t stub) noexcept
+    {
+        switch (static_cast<CallOperand>(which))
+        {
+            case CallOperand::RowCode: return at(Gpr::R10, offsetOf(FunctionDispatchField::Code));
+            case CallOperand::RowContext: return at(Gpr::R10, offsetOf(FunctionDispatchField::Context));
+            case CallOperand::RowAddress: return at(Gpr::R10, offsetOf(FunctionDispatchField::Address));
+            case CallOperand::StubEntry:
+                return at(Gpr::Rax, stub * static_cast<int64_t>(sizeof(void const*)));
+            case CallOperand::ContextSlot:
+                return at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset);
+            case CallOperand::HostAddress: break;
+        }
+        return physicalOperand(Xmm::Xmm14);
+    }
+
+    /// What a call's slots are (Pseudo::CallDirect's, CallDispatched's and CallStub's rows, #541's L4): its
+    /// facts, the bytes its callee popped, its callee, and of a dispatched call the labels of its host path,
+    /// which the emitter defers past the call (hostPath()), the return address that path records as its exit,
+    /// and where it goes back to.
+    class CallTrait
+    {
+      public:
+        /// The trait of instruction @p instruction, a call of @p pseudo, emitted by @p emitter.
+        CallTrait(FunctionEmitter& emitter, uint32_t instruction, Pseudo pseudo):
+            _emitter { &emitter },
+            _instruction { instruction },
+            _operands { emitter.function().operands(instruction) }
+        {
+            using machine::ExpansionFact;
+            auto const add = [this](bool holds, ExpansionFact fact) {
+                if (holds)
+                    _facts = _facts.with(fact);
+            };
+            add(emitter.recordsExits(), ExpansionFact::RecordsExits);
+            if (pseudo == Pseudo::CallStub)
+            {
+                _stub = immediateOf(_operands[0]);
+                add(recordsExitFrame(static_cast<uint64_t>(_stub)), ExpansionFact::LeavesExitFrame);
+                return;
+            }
+            auto const& function = emitter.function();
+            // A dispatched callee may be any instance's; a direct one returns with the caller's where its
+            // operand says Kept.
+            auto onReturn = machine::ContextOnReturn::MayDiffer;
+            if (pseudo == Pseudo::CallDirect)
+            {
+                Require(static_cast<std::size_t>(immediateOf(_operands[0]))
+                        < emitter.labels().functions.size());
+                _popped = immediateOf(_operands[1]);
+                onReturn = static_cast<machine::ContextOnReturn>(immediateOf(_operands[2]));
+            }
+            else
+            {
+                _popped = dispatchedPoppedBytesOf(emitter, instruction);
+                add(rowContextEntryOf(function.speculationBarrier(), function.rowContextEntry())
+                        == RowContextEntry::AlwaysLoaded,
+                    ExpansionFact::ContextAlwaysLoaded);
+                _hostPath = emitter.assembler().label();
+                _hostResume = emitter.assembler().label();
+            }
+            add(_popped != 0, ExpansionFact::PopsArguments);
+            add(function.contextReload() == machine::ContextReload::AfterEveryCall
+                    && onReturn == machine::ContextOnReturn::MayDiffer,
+                ExpansionFact::KeepsContext);
+        }
+
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+        /// @return The Mnemonic of @p form: the rows name no table form.
+        [[nodiscard]] static Mnemonic formOf(uint16_t form) noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        [[nodiscard]] static MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) noexcept
+        {
+            return callRoleOf(role);
+        }
+
+        /// @return The General register numbered @p number: rax, r10 or r11, which the call clobbers.
+        [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+        {
+            return gpr(static_cast<Gpr>(number));
+        }
+
+        [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+        {
+            return callOperandOf(which, _stub);
+        }
+
+        /// @return The bytes of the stack arguments its callee popped.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(CallImmediate::PoppedBytes)));
+            return _popped;
+        }
+
+        [[nodiscard]] uint32_t instruction() const noexcept { return _instruction; }
+
+        /// @return A direct call's callee; or, of a dispatched one, its host path, the label of the return
+        /// address that path records as its exit, made here, or where the path goes back to.
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t index) const
+        {
+            switch (label)
+            {
+                case machine::FunctionLabel::Callee:
+                    return _emitter->labels()
+                        .functions[static_cast<std::size_t>(immediateOf(_operands[index]))];
+                case machine::FunctionLabel::HostPath: return _hostPath;
+                case machine::FunctionLabel::ReturnSite: _site = _emitter->assembler().label(); return *_site;
+                default: break;
+            }
+            Require(label == machine::FunctionLabel::HostResume);
+            return _hostResume;
+        }
+
+        /// @return A dispatched call's host path, out of line past the body (hostCallPath()).
+        [[nodiscard]] OutOfLinePath hostPath() const noexcept
+        {
+            return OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
+                                   .label = _hostPath,
+                                   .resume = _hostResume,
+                                   .site = _site,
+                                   .instruction = _instruction };
+        }
+
+      private:
+        FunctionEmitter* _emitter;
+        uint32_t _instruction;
+        std::span<MachineOperand const> _operands;
+        machine::ExpansionFacts _facts {};
+        int64_t _stub = 0;   ///< The stub a CallStub calls.
+        int64_t _popped = 0; ///< The bytes of the stack arguments its callee popped.
+        CodeLabel _hostPath {};
+        CodeLabel _hostResume {};
+        /// The dispatched call's return address, where the function records exits (the row's ReturnSite).
+        mutable std::optional<CodeLabel> _site {};
+    };
+
+    /// What a dispatched call's host path's slots are (HostCallBody, #541's L4): its signature's parameters
+    /// and results as elements, each with its place under the internal convention and its cell; the exit it
+    /// records, the dispatched call's return address; and the typed leaf adapter of its signature, where one
+    /// may be called.
+    class HostCallTrait
+    {
+      public:
+        /// The trait of the host path @p path, emitted by @p emitter.
+        HostCallTrait(FunctionEmitter& emitter, OutOfLinePath const& path):
+            _emitter { &emitter },
+            _path { &path },
+            _signature { signatureOf(emitter, path.instruction) },
+            _assignment { machine::assignCall(emitter.conventions().internal,
+                                              _signature.parameters,
+                                              _signature.results,
+                                              emitter.memory()) },
+            _hidden { _assignment.arguments.locations.size() - _signature.parameters.size() }
+        {
+            using machine::ExpansionFact;
+            if (emitter.recordsExits())
+                _facts = _facts.with(ExpansionFact::RecordsExits);
+            if (_signature.results.size() > 1)
+                _facts = _facts.with(ExpansionFact::ResultsInCells);
+            if (emitter.labels().hostAdapters != nullptr
+                && typedLeafSignature(_signature.parameters, _signature.results))
+                _facts = _facts.with(ExpansionFact::TypedLeaf);
+        }
+
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+        /// @return The Mnemonic of @p form; a table form's is its element's (elementForm()).
+        [[nodiscard]] static Mnemonic formOf(uint16_t form) noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The form of @p form for @p element: its slot's or its cell's access by its type.
+        [[nodiscard]] uint16_t elementForm(uint16_t form, machine::ExpansionElement element) const
+        {
+            auto const type = typeOf(element);
+            auto const mnemonic = [&] {
+                switch (static_cast<CallForm>(form - machine::ExpansionTableFormBase))
+                {
+                    case CallForm::LoadSlot:
+                    case CallForm::LoadCell: return valueFormOf(type).load;
+                    case CallForm::StoreCell: return valueFormOf(type).store;
+                    case CallForm::StoreSlot: break;
+                }
+                // A stack result takes its slot whole: a vector's 16 bytes, or a word.
+                if (machine::hostCellFormOf(type) == machine::HostCellForm::TwoWords)
+                    return valueFormOf(type).store;
+                return machine::registerClassOf(type) == RegisterClass::Float ? Mnemonic::MovsdMR
+                                                                              : Mnemonic::Mov64MR;
+            }();
+            return std::to_underlying(mnemonic);
+        }
+
+        [[nodiscard]] static MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) noexcept
+        {
+            return callRoleOf(role);
+        }
+
+        /// @return The General register numbered @p number: rax, r9, r10 or r11, which the call clobbers.
+        [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+        {
+            return gpr(static_cast<Gpr>(number));
+        }
+
+        [[nodiscard]] static MachineOperand tableOperand(int32_t which) noexcept
+        {
+            return callOperandOf(which, std::to_underlying(RuntimeStub::CallHost));
+        }
+
+        /// @return How many parameters or results it has.
+        [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+        {
+            ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::Parameters
+                                 || iteration == machine::ExpansionIteration::ResultCells);
+            return isParameters(iteration) ? _signature.parameters.size() : _signature.results.size();
+        }
+
+        /// @return An element's place (ElementInRegister) and its cell's form (ElementReference,
+        /// ElementVector).
+        [[nodiscard]] machine::ExpansionFacts elementFacts(machine::ExpansionElement element) const
+        {
+            using machine::ExpansionFact;
+            auto facts = machine::ExpansionFacts {};
+            switch (machine::hostCellFormOf(typeOf(element)))
+            {
+                case machine::HostCellForm::ReferenceWords:
+                    facts = facts.with(ExpansionFact::ElementReference);
+                    break;
+                case machine::HostCellForm::TwoWords: facts = facts.with(ExpansionFact::ElementVector); break;
+                case machine::HostCellForm::LowWord: break;
+            }
+            if (std::holds_alternative<PhysicalRegister>(locationOf(element)))
+                facts = facts.with(ExpansionFact::ElementInRegister);
+            return facts;
+        }
+
+        /// @return The part of @p element its step names (CallElement).
+        [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const
+        {
+            constexpr auto Cell = static_cast<int64_t>(sizeof(runtime::RawValue));
+            auto const cell = static_cast<int64_t>(element.index) * Cell;
+            switch (static_cast<CallElement>(element.part))
+            {
+                case CallElement::Value: return valueOf(element);
+                case CallElement::Slot: {
+                    auto const offset =
+                        static_cast<int64_t>(std::get<machine::StackOffset>(locationOf(element)).bytes);
+                    return at(Gpr::Rsp,
+                              isParameters(element.iteration)
+                                  ? offset
+                                  : static_cast<int64_t>(_assignment.arguments.memoryBytes) + offset);
+                }
+                case CallElement::Cell: return at(HostCells, cell);
+                case CallElement::CellHigh: break;
+            }
+            return at(HostCells, cell + static_cast<int64_t>(sizeof(uint64_t)));
+        }
+
+        /// @return The dispatched call's return address, the pending or unwound exit, or the module's adapter
+        /// of its signature.
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
+        {
+            switch (label)
+            {
+                case machine::FunctionLabel::ReturnSite:
+                    Require(_path->site.has_value());
+                    return *_path->site;
+                case machine::FunctionLabel::PendingExit: return _emitter->pendingExit(FramePhase::Body);
+                case machine::FunctionLabel::UnwoundExit: return _emitter->unwoundExit();
+                default: break;
+            }
+            Require(label == machine::FunctionLabel::HostAdapter);
+            return _emitter->labels().hostAdapters->labelOf(_signature.parameters, _signature.results);
+        }
+
+        /// Calls CallHost of its words (the execution state, the instance context, the function address) as
+        /// callStubNow() does: a host that throws unwinds from the dispatched call's site where the function
+        /// records exits (P5b Decision D15), its exit recorded, and Resume taken.
+        void stubCall(uint16_t stub, std::span<MachineOperand const> words) const
+        {
+            auto arguments = std::array<StubArgument, 3> {};
+            Require(words.size() == arguments.size());
+            for (auto const [position, word]: core::views::enumerate(words))
+                arguments[static_cast<std::size_t>(position)] =
+                    StubArgument { .reg = static_cast<Gpr>(registerOf(word).number) };
+            auto unwinding = std::optional<StubUnwinding> {};
+            if (_facts.contains(machine::ExpansionFact::RecordsExits))
+                unwinding = StubUnwinding { .exit = _path->site };
+            callStubNow(*_emitter, static_cast<RuntimeStub>(stub), arguments, FramePhase::Body, unwinding);
+        }
+
+      private:
+        static constexpr auto HostCells = Gpr::R11; ///< The host scratch's cells' base.
+
+        [[nodiscard]] static bool isParameters(machine::ExpansionIteration iteration) noexcept
+        {
+            return iteration == machine::ExpansionIteration::Parameters;
+        }
+
+        [[nodiscard]] Type typeOf(machine::ExpansionElement element) const
+        {
+            return (isParameters(element.iteration) ? _signature.parameters
+                                                    : _signature.results)[element.index];
+        }
+
+        [[nodiscard]] machine::ValueLocation const& locationOf(machine::ExpansionElement element) const
+        {
+            return isParameters(element.iteration) ? _assignment.arguments.locations[_hidden + element.index]
+                                                   : _assignment.results.locations[element.index];
+        }
+
+        /// @return The register @p element is passed in; for one on the stack a parameter's rax (a Ref),
+        /// xmm15 (a float or a vector) or r10, a result's r10 or xmm15.
+        [[nodiscard]] MachineOperand valueOf(machine::ExpansionElement element) const
+        {
+            if (auto const* passed = std::get_if<PhysicalRegister>(&locationOf(element)))
+                return operandOf(*passed);
+            auto const type = typeOf(element);
+            if (type == Type::Ref)
+                return gpr(isParameters(element.iteration) ? Gpr::Rax : Gpr::R10);
+            return machine::registerClassOf(type) == RegisterClass::Float ? physicalOperand(Xmm::Xmm15)
+                                                                          : gpr(Gpr::R10);
+        }
+
+        FunctionEmitter* _emitter;
+        OutOfLinePath const* _path;
+        Signature _signature;
+        machine::CallAssignment _assignment;
+        /// The arguments' locations before the first parameter's: the result area's pointer's.
+        std::size_t _hidden;
+        machine::ExpansionFacts _facts {};
+    };
 } // namespace
+
+void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    expandSection(emitter.assembler(),
+                  HostCallBody,
+                  machine::DeferredSection<CodeLabel> { .order = machine::DeferredOrder::Body,
+                                                        .entry = expansionRows::HostEntry,
+                                                        .label = path.label,
+                                                        .resume = path.resume },
+                  HostCallTrait { emitter, path });
+}
 
 namespace
 {
@@ -3164,30 +3440,14 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::PollStored:
             expandSteps(assembler, expansionRowOf(*pseudo).used(), PollTrait { *this, instruction });
             return;
-        case Pseudo::CallDirect: {
-            auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
-            Require(codeIndex < _labels->functions.size());
-            assembler.callTo(_labels->functions[codeIndex]);
-            recordReturnAddress(*this, instruction);
-            afterWasmCall(*this,
-                          static_cast<uint32_t>(immediateOf(operands[1])),
-                          static_cast<machine::ContextOnReturn>(immediateOf(operands[2])));
-        }
+        case Pseudo::CallDirect:
+        case Pseudo::CallStub:
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), CallTrait { *this, instruction, *pseudo });
             return;
-        case Pseudo::CallDispatched: callDispatched(*this, instruction); return;
-        case Pseudo::CallStub: {
-            auto const stub = immediateOf(operands[0]);
-            // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17): its
-            // own return address, where the walk starts. So is a wait's, which may suspend its fiber while
-            // another of the store sweeps (ExitRecordingStubs).
-            auto const records = recordsExitFrame(static_cast<uint64_t>(stub));
-            auto const returned = assembler.label();
-            if (records)
-                recordExitFrame(assembler, returned);
-            callStubEntry(assembler, static_cast<RuntimeStub>(stub));
-            assembler.bind(returned);
-            if (records)
-                recordReturnAddress(*this, instruction);
+        case Pseudo::CallDispatched: {
+            auto const trait = CallTrait { *this, instruction, *pseudo };
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), trait);
+            defer(trait.hostPath());
         }
             return;
         case Pseudo::ThrowExit:
