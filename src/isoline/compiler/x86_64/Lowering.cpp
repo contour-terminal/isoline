@@ -3542,7 +3542,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::SharedCopyMemory: copyMemory(*this, instruction); return;
         case Pseudo::FillMemory:
         case Pseudo::SharedFillMemory: fillMemory(*this, instruction); return;
-        case Pseudo::AtomicLoop: atomicLoop(*this, instruction); return;
+        case Pseudo::AtomicLoop: expandAtomicLoop(assembler, operands); return;
         case Pseudo::LoadVectorConstant: {
             // Zero is pxor and all ones pcmpeqd of the register with itself, which no instruction before
             // need have written; any other constant is RIP-relative to its entry in the module's pool (P5b

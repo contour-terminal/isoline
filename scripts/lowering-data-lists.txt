@@ -190,7 +190,6 @@ arm64:TrapIfPending
 arm64:TrapIfSubject
 arm64:TrapIfZero
 arm64:TrapIfZeroSubject
-x86_64:AtomicLoop
 x86_64:Branch
 x86_64:CallDirect
 x86_64:CallDispatched

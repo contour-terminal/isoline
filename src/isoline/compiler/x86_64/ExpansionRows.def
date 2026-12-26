@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's pseudo-instruction bodies as post-allocation steps (#541's E20, machine/ExpansionSteps.hpp): one row
+// per pseudo whose expansion is steps. ExpansionRows.hpp generates ExpansionRowTable's rows from them;
+// scripts/check-lowering-data.py's [expansion] list names every Pseudo no row names, whose expansion is still a
+// C++ case of FunctionEmitter::expand() (#541's E23).
+//
+//     ISOLINE_X86_64_EXPANSION_ROW(Pseudo, Steps...)
+//
+// Pseudo   the Pseudo enumerator the row expands.
+// Steps    its body, machine::ExpansionSteps over expansionRows' slots, labels and forms.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_EXPANSION_ROW.
+//
+// clang-format off
+
+// An atomic and, or or xor whose result is read: the scratch register a copy of what rax holds, the operation of
+// the operand into it, lock cmpxchg of it, which reloads rax where another agent wrote the bytes since, and back
+// while it did (jne). One pseudo-instruction, so that nothing is spilled or reloaded within the loop.
+ISOLINE_X86_64_EXPANSION_ROW(AtomicLoop,
+    bind(Again),
+    instruction(form(Mnemonic::Mov64RR), { LoopScratch, LoopOld }),
+    instruction(table(AtomicLoopForm::Operation), { LoopScratch, LoopValue }),
+    instruction(table(AtomicLoopForm::CompareExchange), { LoopAccess, LoopScratch }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { imm(std::to_underlying(ConditionCode::NotEqual)), label() }, Again))
+
+// clang-format on

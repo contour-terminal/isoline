@@ -44,6 +44,8 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ExpansionInterpreter.hpp>
+#include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -985,6 +987,57 @@ class Assembler
     std::optional<EncodeError> _failure {};
 };
 
+/// Emits the post-allocation steps @p steps (#541's E20, machine/ExpansionSteps.hpp): each that holds under
+/// the trait's facts, in order, a ForEach's body once per element (machine::runExpansion()), its labels made
+/// where a step first names them. A branch step's form is Jmp, or Jcc with its condition as its first
+/// operand.
+/// @param assembler Where they are emitted.
+/// @param steps A well-formed body (machine::isWellFormedExpansion()).
+/// @param trait What the slots are for the pseudo at hand (machine/ExpansionInterpreter.hpp's members), and
+///        `Mnemonic formOf(uint16_t)`: the Mnemonic of each step's form, a table form resolved.
+template <typename Trait>
+void expandSteps(Assembler& assembler, std::span<machine::ExpansionStep const> steps, Trait const& trait)
+{
+    // Its labels, each made where a step first names it.
+    auto labels = std::array<std::optional<machine::CodeLabel>, machine::MaxExpansionLabels> {};
+    auto const labelOf = [&](uint8_t which) {
+        if (!labels[which].has_value())
+            labels[which] = assembler.label();
+        return *labels[which];
+    };
+    auto operandArray = std::array<machine::MachineOperand, machine::MaxExpansionOperands> {};
+    machine::runExpansion(
+        steps,
+        machine::expansionFactsOf(trait),
+        [&](machine::ExpansionIteration iteration) { return machine::expansionCountOf(trait, iteration); },
+        [&](machine::ExpansionStep const& step, std::optional<machine::ExpansionElement> element) {
+            for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                operandArray[position] = machine::expansionOperandOf(step.operands[position], trait, element);
+            auto const operandsOfStep =
+                std::span<machine::MachineOperand const> { operandArray }.first(step.count);
+            switch (step.kind)
+            {
+                case machine::ExpansionStepKind::Instruction:
+                    assembler.emit(trait.formOf(step.form), operandsOfStep);
+                    return;
+                case machine::ExpansionStepKind::Bind: assembler.bind(labelOf(step.label)); return;
+                case machine::ExpansionStepKind::BranchTo: {
+                    auto const form = trait.formOf(step.form);
+                    Require(form == Mnemonic::Jmp || (form == Mnemonic::Jcc && step.count == 2));
+                    auto const condition = form == Mnemonic::Jcc
+                                               ? std::optional { static_cast<ConditionCode>(
+                                                     std::get<machine::Immediate>(operandsOfStep[0]).value) }
+                                               : std::nullopt;
+                    assembler.jumpTo(labelOf(step.label), condition);
+                    return;
+                }
+                case machine::ExpansionStepKind::ForEach:
+                case machine::ExpansionStepKind::EndForEach: break;
+            }
+            Require(false); // runExpansion() visits no loop's ends
+        });
+}
+
 /// A path the encoder places after a function's body: its label and what it does.
 struct OutOfLinePath
 {
@@ -1516,11 +1569,12 @@ static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidt
 /// @return The imm8, sign-extended; none where the value needs more.
 [[nodiscard]] std::optional<int64_t> inMemoryImmediateOf(uint64_t value, uint64_t size) noexcept;
 
-/// Pseudo::AtomicLoop: the operation of its AtomicReadModifyWriteRow on a copy of what rax holds and the
-/// operand, then lock cmpxchg of the copy, again while another agent wrote the bytes since rax was read (the
-/// cmpxchg reloaded rax then). One pseudo-instruction, so that nothing is spilled or reloaded within the
-/// loop.
-void atomicLoop(FunctionEmitter& emitter, uint32_t instruction);
+/// Expands Pseudo::AtomicLoop, its operands allocated: its ExpansionRows.def row (the operation of its
+/// AtomicReadModifyWriteRow on a copy of what rax holds and the operand, then lock cmpxchg of the copy, again
+/// while another agent wrote the bytes since rax was read), its forms by its operation and width.
+/// @param assembler Where it is emitted.
+/// @param operands Its operation, width, memory operand, operand, rax and scratch register.
+void expandAtomicLoop(Assembler& assembler, std::span<machine::MachineOperand const> operands);
 
 /// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
 /// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site

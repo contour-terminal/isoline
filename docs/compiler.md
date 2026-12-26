@@ -1551,6 +1551,20 @@ target or instruction form is a matter of rows.
   its meaning's root) is the uninterpreted call of its contract's callee (`MeaningOp::Call`) over its arguments,
   and what it writes, charges, traps with and collects is its contract's effects (`OperationContract`), not
   terms of its own. `AllocateStruct`, `AllocateArray`, `BulkArray` and `CopyArrayInline` are such rows.
+- **Post-allocation steps** (#528's E8, grown by #541's E20; `machine/ExpansionSteps.hpp`). A pseudo-instruction
+  the allocator sees as one instruction expands into a row of its target's `ExpansionRows.def`: instructions over
+  its allocated operands (six named, and a variadic tail's by position), role registers (`ExpansionRole`: the
+  execution state, the instance context, the countdown, the stack and frame pointers, the link register, scratch
+  registers, a stub's arguments, results), frame quantities and execution-state fields that C++ computes
+  (`FrameQuantity`), physical registers, immediates and table forms its operands choose, and up to sixteen local
+  labels, in at most 64 steps. A step may hold only under expansion facts (`ExpansionFact`, a 64-bit space of its
+  own: `when`, `unless`), and `ForEach`/`EndForEach` repeat a body over a list (`ExpansionIteration`: saved and
+  kept registers, stack argument and tail words, parameters, result cells), checked once since every iteration
+  begins as the first. `isWellFormedExpansion()` refuses at build time memory inside an exclusive pair, a label
+  bound twice, inside a loop or under other facts than its branches, and a loop nested, unclosed or under facts.
+  Each target interprets a row with `expandSteps(assembler, steps, trait)`, a template over a trait class
+  (`machine/ExpansionInterpreter.hpp`) that says what the slots are for the pseudo at hand. Rows so far: arm64's
+  exclusive loops, x86-64's atomic loop (`AtomicLoop`).
 - **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
   defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
   combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one

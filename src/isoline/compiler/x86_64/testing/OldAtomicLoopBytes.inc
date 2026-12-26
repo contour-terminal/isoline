@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// x86-64's atomic loop (Pseudo::AtomicLoop) as its C++ (atomicLoop()) emitted it before it became post-allocation
+// steps (#541's F5), printed by X86_64Expansion.captureOldAtomicLoopBytes: per assignment, per width (1, 2, 4, 8),
+// and, or and xor. Its operation, width and assignment, then its bytes as hex.
+// clang-format off
+    { "and 1 rcx rdx [rbx]", "4889c221caf00fb0130f85f1ffffff" },
+    { "or 1 rcx rdx [rbx]", "4889c209caf00fb0130f85f1ffffff" },
+    { "xor 1 rcx rdx [rbx]", "4889c231caf00fb0130f85f1ffffff" },
+    { "and 2 rcx rdx [rbx]", "4889c221ca66f00fb1130f85f0ffffff" },
+    { "or 2 rcx rdx [rbx]", "4889c209ca66f00fb1130f85f0ffffff" },
+    { "xor 2 rcx rdx [rbx]", "4889c231ca66f00fb1130f85f0ffffff" },
+    { "and 4 rcx rdx [rbx]", "4889c221caf00fb1130f85f1ffffff" },
+    { "or 4 rcx rdx [rbx]", "4889c209caf00fb1130f85f1ffffff" },
+    { "xor 4 rcx rdx [rbx]", "4889c231caf00fb1130f85f1ffffff" },
+    { "and 8 rcx rdx [rbx]", "4889c24821caf0480fb1130f85efffffff" },
+    { "or 8 rcx rdx [rbx]", "4889c24809caf0480fb1130f85efffffff" },
+    { "xor 8 rcx rdx [rbx]", "4889c24831caf0480fb1130f85efffffff" },
+    { "and 1 r9 r11 [r12+r13+16] faulting", "4989c34521cbf0470fb05c2c100f85edffffff" },
+    { "or 1 r9 r11 [r12+r13+16] faulting", "4989c34509cbf0470fb05c2c100f85edffffff" },
+    { "xor 1 r9 r11 [r12+r13+16] faulting", "4989c34531cbf0470fb05c2c100f85edffffff" },
+    { "and 2 r9 r11 [r12+r13+16] faulting", "4989c34521cb66f0470fb15c2c100f85ecffffff" },
+    { "or 2 r9 r11 [r12+r13+16] faulting", "4989c34509cb66f0470fb15c2c100f85ecffffff" },
+    { "xor 2 r9 r11 [r12+r13+16] faulting", "4989c34531cb66f0470fb15c2c100f85ecffffff" },
+    { "and 4 r9 r11 [r12+r13+16] faulting", "4989c34521cbf0470fb15c2c100f85edffffff" },
+    { "or 4 r9 r11 [r12+r13+16] faulting", "4989c34509cbf0470fb15c2c100f85edffffff" },
+    { "xor 4 r9 r11 [r12+r13+16] faulting", "4989c34531cbf0470fb15c2c100f85edffffff" },
+    { "and 8 r9 r11 [r12+r13+16] faulting", "4989c34d21cbf04f0fb15c2c100f85edffffff" },
+    { "or 8 r9 r11 [r12+r13+16] faulting", "4989c34d09cbf04f0fb15c2c100f85edffffff" },
+    { "xor 8 r9 r11 [r12+r13+16] faulting", "4989c34d31cbf04f0fb15c2c100f85edffffff" },
+// clang-format on
