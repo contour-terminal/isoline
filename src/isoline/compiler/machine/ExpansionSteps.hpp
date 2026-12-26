@@ -208,10 +208,21 @@ enum class ExpansionFact : uint8_t
     SwitchBarrier,
     /// A switch's count of targets takes a second instruction to make (arm64: a movk past its low halfword).
     SwitchCountWide,
+    /// A branch's true edge is the block emitted next, which it falls through to (#541's L1).
+    TrueEdgeNext,
+    /// A branch's false edge is the block emitted next.
+    FalseEdgeNext,
+    /// The flags hold the zero test of a branch's condition already: the instruction just before set them by
+    /// the condition's register (x86-64's ConditionFlags::ZeroOfCondition).
+    ConditionFlagsSet,
+    /// A switch bounds its index by a branch to its fallback past its targets (x86-64's SwitchGuard::Branch).
+    SwitchBranches,
+    /// A switch clamps its index to its fallback's entry past its targets (x86-64's SwitchGuard::Clamp).
+    SwitchClamps,
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::SwitchCountWide;
+inline constexpr auto LastExpansionFact = ExpansionFact::SwitchClamps;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };

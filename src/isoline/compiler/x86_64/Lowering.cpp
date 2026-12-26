@@ -2525,81 +2525,6 @@ void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.jumpTo(path.resume);
 }
 
-void trapSite(FunctionEmitter& emitter,
-              TrapCode code,
-              std::optional<PhysicalRegister> subject,
-              std::optional<PhysicalRegister> countdown)
-{
-    auto& assembler = emitter.assembler();
-    if (countdown)
-        assembler.emit(Mnemonic::Mov64MR,
-                       { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), operandOf(*countdown) });
-    // kind, code and subject presence are one byte each within PendingAbrupt's first word: one store.
-    constexpr auto Pending = offsetOf(ExecutionStateField::Pending);
-    constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
-    constexpr auto CodeAt = layoutOf(PendingAbruptField::Code).offset;
-    constexpr auto SubjectAt = layoutOf(PendingAbruptField::Subject).offset;
-    static_assert(KindAt < 4 && CodeAt < 4 && SubjectAt < 4 && layoutOf(PendingAbruptField::Kind).size == 1
-                      && layoutOf(PendingAbruptField::Code).size == 1
-                      && layoutOf(PendingAbruptField::Subject).size == 1,
-                  "a trap site writes kind, code and subject in one 32-bit store");
-    auto const presence = subject ? SubjectPresence::Present : SubjectPresence::Absent;
-    auto const word = (uint64_t { std::to_underlying(PendingKind::Trap) } << (8 * KindAt))
-                      | (uint64_t { std::to_underlying(code) } << (8 * CodeAt))
-                      | (uint64_t { std::to_underlying(presence) } << (8 * SubjectAt));
-    assembler.emit(Mnemonic::Mov32MI, { at(Gpr::R15, Pending), immediate(static_cast<int64_t>(word)) });
-    if (subject)
-        assembler.emit(
-            Mnemonic::Mov64MR,
-            { at(Gpr::R15, Pending + offsetOf(PendingAbruptField::SubjectBits)), operandOf(*subject) });
-    assembler.jumpTo(emitter.labels().trapExit);
-}
-
-void switchTable(FunctionEmitter& emitter, uint32_t instruction)
-{
-    auto& assembler = emitter.assembler();
-    auto const operands = emitter.function().operands(instruction);
-    auto const index = operands[0];
-    auto const clamped = operands[1];
-    auto const table = operands[2];
-    auto const count = immediateOf(operands[3]);
-    auto const guard = static_cast<SwitchGuard>(immediateOf(operands[4]));
-    auto const fallback = std::get<machine::LabelOperand>(operands[5]);
-    // The index, zero-extended (an I32's high half is not its own).
-    assembler.emit(Mnemonic::Mov32RR, { clamped, index });
-    switch (guard)
-    {
-        case SwitchGuard::Branch:
-            assembler.emit(Mnemonic::Cmp32RI, { clamped, immediate(count) });
-            assembler.emit(Mnemonic::Jcc, { conditionOperand(ConditionCode::AboveOrEqual), fallback });
-            break;
-        case SwitchGuard::Clamp:
-            // Past the targets the index becomes the fallback's entry, the last of count + 1, before the
-            // load: a mispredicted bound never loads past the table.
-            assembler.emit(Mnemonic::Mov32RI, { table, immediate(count) });
-            assembler.emit(Mnemonic::Cmp64RR, { clamped, table });
-            assembler.emit(Mnemonic::Cmovcc64RR,
-                           { conditionOperand(ConditionCode::AboveOrEqual), clamped, table });
-            break;
-        case SwitchGuard::Bounded: break;
-    }
-    auto const label = assembler.label();
-    auto const constants = std::array { label };
-    auto const tableAddress = std::array { table, MachineOperand { machine::ConstantOperand { .slot = 0 } } };
-    assembler.emit(Mnemonic::Lea64RM, tableAddress, constants);
-    auto const entry =
-        MachineOperand { machine::MemoryOperand { .base = std::get<RegisterOperand>(table).name,
-                                                  .index = std::get<RegisterOperand>(clamped).name,
-                                                  .scale = 4 } };
-    assembler.emit(Mnemonic::Movsxd64M32, { clamped, entry });
-    assembler.emit(Mnemonic::Add64RR, { table, clamped });
-    // notrack: IBT does not check a jump-table jump (as GCC's -fcf-protection switch tables), so the targets,
-    // which only the table names, carry no landing pad.
-    assembler.emit(Mnemonic::NotrackJmp, { table });
-    emitter.defer(
-        OutOfLinePath { .kind = OutOfLinePath::Kind::JumpTable, .label = label, .instruction = instruction });
-}
-
 namespace
 {
     /// A dispatched call's signature, from its trailing Immediates.
@@ -3384,26 +3309,6 @@ namespace
 
 namespace
 {
-    /// Branches to @p ifTrue on @p condition, else to @p ifFalse, falling through to the next block.
-    void branchTo(Assembler& assembler,
-                  ConditionCode condition,
-                  MachineOperand const& ifTrue,
-                  MachineOperand const& ifFalse,
-                  std::optional<machine::BlockId> next)
-    {
-        auto const isNext = [&](MachineOperand const& label) {
-            return next && std::get<machine::LabelOperand>(label).block == *next;
-        };
-        if (isNext(ifTrue))
-        {
-            assembler.emit(Mnemonic::Jcc, { conditionOperand(inverse(condition)), ifFalse });
-            return;
-        }
-        assembler.emit(Mnemonic::Jcc, { conditionOperand(condition), ifTrue });
-        if (!isNext(ifFalse))
-            assembler.emit(Mnemonic::Jmp, { ifFalse });
-    }
-
     /// The trap code of @p operand, an Immediate.
     [[nodiscard]] TrapCode trapCodeOf(MachineOperand const& operand) noexcept
     {
@@ -3488,6 +3393,229 @@ namespace
         uint32_t _instruction;
         std::span<MachineOperand const> _operands;
     };
+
+    /// What a branch's slots are (Pseudo::Branch's, CompareBranch's and FloatCompareBranch's rows, #541's
+    /// L1): its operands, a compare branch's form and inverse condition, and which of its edges falls
+    /// through.
+    class BranchTrait
+    {
+      public:
+        /// The trait of a branch of @p operands whose true edge is its operand @p trueEdge, the false edge
+        /// the one after it, expanded before the block @p next with @p flags.
+        BranchTrait(std::span<MachineOperand const> operands,
+                    std::size_t trueEdge,
+                    std::optional<machine::BlockId> next,
+                    ConditionFlags flags) noexcept:
+            _operands { operands }, _facts { factsOf(operands, trueEdge, next, flags) }
+        {
+        }
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+        /// @return The Mnemonic of @p form: a compare branch's comparison its operand 0's.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            if (!machine::isExpansionTableForm(form))
+                return static_cast<Mnemonic>(form);
+            ISOLINE_PRECONDITION(form == expansionRows::table(BranchForm::Comparison));
+            return static_cast<Mnemonic>(immediateOf(_operands[0]));
+        }
+
+        /// @return The inverse of a compare branch's condition, its operand 1.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(
+                std::cmp_equal(which, std::to_underlying(BranchImmediate::InverseCondition)));
+            return std::to_underlying(inverse(static_cast<ConditionCode>(immediateOf(_operands[1]))));
+        }
+
+      private:
+        [[nodiscard]] static machine::ExpansionFacts factsOf(std::span<MachineOperand const> operands,
+                                                             std::size_t trueEdge,
+                                                             std::optional<machine::BlockId> next,
+                                                             ConditionFlags flags) noexcept
+        {
+            auto const isNext = [&](MachineOperand const& label) {
+                return next && std::get<machine::LabelOperand>(label).block == *next;
+            };
+            auto facts = machine::ExpansionFacts {};
+            if (isNext(operands[trueEdge]))
+                facts = facts.with(machine::ExpansionFact::TrueEdgeNext);
+            if (isNext(operands[trueEdge + 1]))
+                facts = facts.with(machine::ExpansionFact::FalseEdgeNext);
+            if (flags == ConditionFlags::ZeroOfCondition)
+                facts = facts.with(machine::ExpansionFact::ConditionFlagsSet);
+            return facts;
+        }
+
+        std::span<MachineOperand const> _operands;
+        machine::ExpansionFacts _facts;
+    };
+
+    /// What a switch's slots are (Pseudo::Switch's row, #541's L1): its operands (index, clamped, table,
+    /// count, guard, fallback, targets), its guard as facts, and its jump table's label and entry.
+    class SwitchTrait
+    {
+      public:
+        /// The trait of instruction @p instruction, a Switch, emitted by @p emitter: its jump table's label
+        /// made.
+        SwitchTrait(FunctionEmitter& emitter, uint32_t instruction):
+            _operands { emitter.function().operands(instruction) }, _table { emitter.assembler().label() }
+        {
+        }
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        /// @return SwitchBranches or SwitchClamps by its guard (operand 4), neither where it is Bounded.
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+        {
+            switch (static_cast<SwitchGuard>(immediateOf(_operands[4])))
+            {
+                case SwitchGuard::Branch:
+                    return machine::ExpansionFacts { machine::ExpansionFact::SwitchBranches };
+                case SwitchGuard::Clamp:
+                    return machine::ExpansionFacts { machine::ExpansionFact::SwitchClamps };
+                case SwitchGuard::Bounded: break;
+            }
+            return {};
+        }
+
+        /// @return The Mnemonic of @p form: the row names no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The jump table's address (its one constant, constants()'s label) or its entry of the
+        /// index.
+        [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+        {
+            if (std::cmp_equal(which, std::to_underlying(SwitchOperand::TableAddress)))
+                return machine::ConstantOperand { .slot = 0 };
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(SwitchOperand::Entry)));
+            return machine::MemoryOperand { .base = std::get<RegisterOperand>(_operands[2]).name,
+                                            .index = std::get<RegisterOperand>(_operands[1]).name,
+                                            .scale = 4 };
+        }
+
+        /// @return The label of its one constant, the jump table.
+        [[nodiscard]] std::span<CodeLabel const> constants() const noexcept { return { &_table, 1 }; }
+
+        /// @return The jump table's label.
+        [[nodiscard]] CodeLabel table() const noexcept { return _table; }
+
+      private:
+        std::span<MachineOperand const> _operands;
+        CodeLabel _table;
+    };
+
+    /// What a trap's slots are (Pseudo::Trap's, TrapIf's and TrapIfPending's rows, #541's L1): its operands,
+    /// the shared trap site of its code and the body's pending exit.
+    class TrapTrait
+    {
+      public:
+        /// The trait of a trap of @p operands, emitted by @p emitter.
+        TrapTrait(FunctionEmitter& emitter, std::span<MachineOperand const> operands) noexcept:
+            _emitter { &emitter }, _operands { operands }
+        {
+        }
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        /// @return The Mnemonic of @p form: the rows name no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The trap site of the code its operand @p index names, storing the countdown its next
+        /// operand names, if any (TrapSite); or the body's pending exit (PendingExit).
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t index) const
+        {
+            if (label == machine::FunctionLabel::PendingExit)
+                return _emitter->pendingExit(FramePhase::Body);
+            Require(label == machine::FunctionLabel::TrapSite);
+            return _emitter->trapSiteOf(trapCodeOf(_operands[index]),
+                                        FramePhase::Body,
+                                        trapCountdownOf(_operands, index + std::size_t { 1 }));
+        }
+
+      private:
+        FunctionEmitter* _emitter;
+        std::span<MachineOperand const> _operands;
+    };
+
+    /// What a shared trap site's slots are (TrapSiteBody, #541's L1): the countdown it stores first, if any,
+    /// as its operand 0, its code's pending word, the execution state's register and the module's trap exit.
+    class TrapSiteTrait
+    {
+      public:
+        /// The trait of the site of @p code storing @p countdown first, if any, in @p emitter's function.
+        TrapSiteTrait(FunctionEmitter const& emitter,
+                      TrapCode code,
+                      std::optional<PhysicalRegister> countdown):
+            _emitter { &emitter },
+            _code { code },
+            _countdown { countdown ? std::array { operandOf(*countdown) }
+                                   : std::array<MachineOperand, 1> {} },
+            _count { countdown ? std::size_t { 1 } : std::size_t { 0 } }
+        {
+        }
+
+        TrapSiteTrait(TrapSiteTrait const&) = delete;
+        TrapSiteTrait& operator=(TrapSiteTrait const&) = delete;
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept
+        {
+            return std::span { _countdown }.first(_count);
+        }
+
+        /// @return CountdownOperand where the site stores the countdown first.
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept
+        {
+            return _count != 0 ? machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand }
+                               : machine::ExpansionFacts {};
+        }
+
+        /// @return The Mnemonic of @p form: the body names no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return The execution state's register, the one role the body names.
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) const noexcept
+        {
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::ExecutionState);
+            return physicalOperand(static_cast<Gpr>(X64RegisterRoles.executionState));
+        }
+
+        /// @return The pending word of the site's code, no subject present.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(
+                std::cmp_equal(which, std::to_underlying(TrapSiteImmediate::PendingWordAbsent)));
+            return machine::pendingTrapWord(_code, SubjectPresence::Absent);
+        }
+
+        /// @return The module's trap exit, the one function label the body names.
+        [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
+        {
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapExit);
+            return _emitter->labels().trapExit;
+        }
+
+      private:
+        FunctionEmitter const* _emitter;
+        TrapCode _code;
+        std::array<MachineOperand, 1> _countdown;
+        std::size_t _count;
+    };
 } // namespace
 
 void FunctionEmitter::emitSection(OutOfLinePath const& path)
@@ -3515,38 +3643,29 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
     switch (*pseudo)
     {
         case Pseudo::Branch:
-            if (flags != ConditionFlags::ZeroOfCondition)
-                assembler.emit(Mnemonic::Test32RR, { operands[0], operands[0] });
-            branchTo(assembler, ConditionCode::NotEqual, operands[1], operands[2], next);
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), BranchTrait { operands, 1, next, flags });
             return;
         case Pseudo::CompareBranch:
         case Pseudo::FloatCompareBranch:
-            assembler.emit(static_cast<Mnemonic>(immediateOf(operands[0])), { operands[2], operands[3] });
-            branchTo(assembler,
-                     static_cast<ConditionCode>(immediateOf(operands[1])),
-                     operands[4],
-                     operands[5],
-                     next);
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), BranchTrait { operands, 4, next, flags });
             return;
-        case Pseudo::Switch: switchTable(*this, instruction); return;
+        case Pseudo::Switch: {
+            auto const trait = SwitchTrait { *this, instruction };
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), trait);
+            defer(OutOfLinePath {
+                .kind = OutOfLinePath::Kind::JumpTable, .label = trait.table(), .instruction = instruction });
+        }
+            return;
         case Pseudo::Return: leaveFrame(*this, static_cast<uint32_t>(immediateOf(operands[4]))); return;
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched: tailCall(*this, instruction); return;
         case Pseudo::Trap:
-            assembler.jumpTo(
-                trapSiteOf(trapCodeOf(operands[0]), FramePhase::Body, trapCountdownOf(operands, 1)));
-            return;
         case Pseudo::TrapIf:
-            assembler.jumpTo(
-                trapSiteOf(trapCodeOf(operands[1]), FramePhase::Body, trapCountdownOf(operands, 2)),
-                static_cast<ConditionCode>(immediateOf(operands[0])));
+        case Pseudo::TrapIfPending:
+            expandSteps(assembler, expansionRowOf(*pseudo).used(), TrapTrait { *this, operands });
             return;
         case Pseudo::TrapIfSubject:
             expandSteps(assembler, expansionRowOf(*pseudo).used(), TrapSubjectTrait { *this, instruction });
-            return;
-        case Pseudo::TrapIfPending:
-            assembler.jumpTo(pendingExit(FramePhase::Body),
-                             static_cast<ConditionCode>(immediateOf(operands[0])));
             return;
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat:
@@ -3731,7 +3850,7 @@ void FunctionEmitter::emitExits(FramePhase phase, PendingExit pending)
         if (site.phase == phase)
         {
             assembler.bind(site.label);
-            trapSite(*this, site.code, std::nullopt, site.countdown);
+            expandSteps(assembler, TrapSiteBody, TrapSiteTrait { *this, site.code, site.countdown });
         }
     if (pending == PendingExit::Omitted)
         return;

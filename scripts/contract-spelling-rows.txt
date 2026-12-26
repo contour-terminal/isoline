@@ -453,6 +453,7 @@ compiler/x86_64/Lowering.cpp | repMovsb | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 3 | a throwing interface
 compiler/x86_64/Lowering.cpp | FunctionEmitter::emitSection | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | TrapTrait::functionLabel | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface

@@ -1690,3 +1690,16 @@ ISOLINE_X86_64_STEP_ROW(CopyArrayInline,
     instruction(Mnemonic::Lea64RM, { def(General37), memory(General7, General16, TypeValueScale, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
                 {}, Facts { WideElement }),
     stubCall(RuntimeStub::CopyElements, { use(General35), use(General37), use(General33) }))
+
+// A branch on a register (#541's L1): Pseudo::Branch of its condition and its two edges' labels, the true edge
+// first; its expansion tests the condition and branches (ExpansionRows.def's Branch).
+ISOLINE_X86_64_STEP_ROW(Branch, pseudo(Pseudo::Branch, { use(Operand0), edge(0), edge(1) }))
+
+// trap [trap]: the block has no successors, then Pseudo::Trap of its code, a trap site.
+ISOLINE_X86_64_STEP_ROW(Trap, setEdges(), trapAlways(0))
+
+// trap_if(condition) [trap] of a condition in a register: test of it, then a trap site of its code on not-equal.
+ISOLINE_X86_64_STEP_ROW(TrapIf,
+    instruction(Mnemonic::Test32RR, { use(Operand0), use(Operand0) }),
+    trapIfCode(NotEqual, 0))
+

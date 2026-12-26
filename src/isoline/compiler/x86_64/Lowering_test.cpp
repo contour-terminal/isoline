@@ -42,6 +42,7 @@
 #include <isoline/compiler/testing/DispatchSamples.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Disassembler.hpp>
+#include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
@@ -1535,13 +1536,16 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
     }
     SECTION("trap sites write pending in one store, after the countdown a site names")
     {
-        auto harness = EncodeHarness {};
-        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt, std::nullopt);
-        x64::trapSite(
-            harness.emitter, TrapCode::UndefinedElement, x64::physical(x64::Gpr::Rcx), std::nullopt);
-        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt, x64::physical(x64::Gpr::Rdx));
-        CHECK(harness.names()
-              == Names { "Mov32MI", "Jmp", "Mov32MI", "Mov64MR", "Jmp", "Mov64MR", "Mov32MI", "Jmp" });
+        // The shared trap site is steps (TrapSiteBody, #541's L1): the countdown stored only where the site
+        // names it, then pending in one 32-bit store, then on to the trap exit. A subject's site is
+        // TrapIfSubject's section (X86_64Expansion.trapSubjectEmitsTheOldBytes).
+        constexpr auto const& Body = x64::TrapSiteBody;
+        STATIC_CHECK(Body.size() == 3);
+        STATIC_CHECK(Body[0].form == std::to_underlying(x64::Mnemonic::Mov64MR));
+        STATIC_CHECK(Body[0].when.contains(isoline::compiler::machine::ExpansionFact::CountdownOperand));
+        STATIC_CHECK(Body[1].form == std::to_underlying(x64::Mnemonic::Mov32MI));
+        STATIC_CHECK(Body[1].when.empty());
+        STATIC_CHECK(Body[2].form == std::to_underlying(x64::Mnemonic::Jmp));
     }
 }
 

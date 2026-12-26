@@ -1034,6 +1034,115 @@ std::vector<TextCase> providerTextCases()
     };
 }
 
+/// The text cases of the control families (#541's L1): a branch on a register, a branch of each comparison
+/// folded into it (an integer compare, of an immediate, a zero test, an and's test, a float ordering, a null
+/// test), an unconditional trap, and a trap on a condition, folded (a zero divisor, a null) and not (a
+/// signed division's overflow).
+std::vector<TextCase> branchTrapTextCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    // clang-format off
+    constexpr auto BranchText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (if (result i32) (local.get 0) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto BranchLoopText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+    constexpr auto CompareText = std::string_view { R"((module
+        (func (param i32 i32) (result i32)
+            (if (result i32) (i32.lt_s (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto CompareImmediateText = std::string_view { R"((module
+        (func (param i64) (result i32)
+            (if (result i32) (i64.gt_u (local.get 0) (i64.const 1000)) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto ZeroTestText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (loop $l (br_if $l (i32.eqz (local.get 0)))) (local.get 0))))" };
+    constexpr auto AndTestText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (if (result i32) (i32.and (local.get 0) (i32.const 4)) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto FloatText = std::string_view { R"((module
+        (func (param f64 f64) (result i32)
+            (if (result i32) (f64.lt (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto NullTestText = std::string_view { R"((module
+        (func (param externref) (result i32)
+            (if (result i32) (ref.is_null (local.get 0)) (then (i32.const 1)) (else (i32.const 2))))))" };
+    constexpr auto TrapText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (if (local.get 0) (then (unreachable))) (local.get 0))))" };
+    constexpr auto DivideText = std::string_view { R"((module
+        (func (param i32 i32) (result i32) (i32.div_u (local.get 0) (local.get 1)))))" };
+    constexpr auto SignedDivideText = std::string_view { R"((module
+        (func (param i64 i64) (result i64) (i64.div_s (local.get 0) (local.get 1)))))" };
+    constexpr auto NonNullText = std::string_view { R"((module
+        (func (param externref) (result externref) (ref.as_non_null (local.get 0)))))" };
+    constexpr auto LoopDivideText = std::string_view { R"((module
+        (func (param i32 i32) (result i32)
+            (loop $l (local.set 0 (i32.div_u (local.get 0) (local.get 1))) (br_if $l (local.get 0)))
+            (local.get 0))))" };
+    // clang-format on
+    return {
+        { "branchTrap", "branch of an if", Branch, on, BranchText },
+        { "branchTrap", "branch of a loop", Branch, on, BranchLoopText },
+        { "branchTrap", "branch compare", BranchCompare, on, CompareText },
+        { "branchTrap", "branch compare immediate", BranchCompare, on, CompareImmediateText },
+        { "branchTrap", "branch zero test", BranchCompare, on, ZeroTestText },
+        { "branchTrap", "branch and test", BranchCompare, on, AndTestText },
+        { "branchTrap", "branch float", BranchCompare, on, FloatText },
+        { "branchTrap", "branch null test", BranchCompare, on, NullTestText },
+        { "branchTrap", "trap", Trap, on, TrapText },
+        { "branchTrap", "trap if overflow", TrapIf, on, SignedDivideText },
+        { "branchTrap", "trap if zero divisor", TrapIfCompare, on, DivideText },
+        { "branchTrap", "trap if null", TrapIfCompare, on, NonNullText },
+        { "branchTrap", "trap if in a loop", TrapIfCompare, on, LoopDivideText },
+    };
+}
+
+/// The text cases of the context and poll families (#541's L2): the step countdown and memory 0's base and
+/// bound loaded, the countdown stored before a call, named to a trap site, and taken past a callee's entry,
+/// the interrupt flag's address, a loop's poll of both and of the countdown alone. (A stored poll past the
+/// function's entry, PollStored's own row, comes of no module: translation emits only the entry's.)
+std::vector<TextCase> pollTextCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    // clang-format off
+    constexpr auto LoopText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+    constexpr auto MemoryText = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (i32.load (local.get 0)))))" };
+    constexpr auto CallText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (call $g (local.get 0)))
+        (func $g (param i32) (result i32)
+            (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+    constexpr auto LeafCallText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (i32.add (call $leaf (local.get 0)) (call $leaf (local.get 0))))
+        (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))))" };
+    constexpr auto LoopCallText = std::string_view { R"((module
+        (func (param i32) (result i32)
+            (loop $l (br_if $l (call $g (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))) (local.get 0))
+        (func $g (param i32) (result i32)
+            (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))))" };
+    constexpr auto TrapCountdownText = std::string_view { R"((module
+        (func (param i32 i32) (result i32)
+            (loop $l (local.set 0 (i32.div_u (local.get 0) (local.get 1))) (br_if $l (local.get 0)))
+            (local.get 0))))" };
+    // clang-format on
+    return {
+        { "poll", "load countdown", LoadContext, on, LoopText },
+        { "poll", "load memory", LoadContext, on, MemoryText },
+        { "poll", "store countdown", StoreContext, on, CallText },
+        { "poll", "trap countdown", TrapCountdown, on, TrapCountdownText },
+        { "poll", "countdown past entry", CountdownPastEntry, on, LeafCallText },
+        { "poll", "interrupt flag address", InterruptFlagAddress, on, LoopText },
+        { "poll", "poll", Poll, on, LoopText },
+        { "poll", "poll countdown", PollCountdown, on, LoopCallText },
+    };
+}
+
 /// Every text case.
 std::vector<TextCase> textCases()
 {
@@ -1872,6 +1981,12 @@ void checkProviderFamily(std::string_view family, std::string_view provider)
     CHECK(checked > 0);
     CHECK_FALSE(providerEmitsCode(provider));
 }
+
+/// What the old emitters of the branches and traps selected for their text cases (branchTrapTextCases()),
+/// captured from the tree before their rows were converted (X86_64Steps.captureOldControlFamilyEmissions).
+constexpr auto OldBranchTrapEmissions = std::to_array<OldEmission>({
+#include "testing/OldBranchTrapEmissions.inc"
+});
 
 /// Whether a stage 7 case's row is steps yet.
 enum class RowConversion : uint8_t
@@ -3783,6 +3898,32 @@ TEST_CASE("X86_64Steps.captureOldProviderEmissions", "[.capture]")
     }
 }
 
+TEST_CASE("X86_64Steps.captureOldControlFamilyEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldBranchTrapEmissions, and to the one
+    // ISOLINE_CAPTURE_COPY names those of OldPollEmissions: run on the tree before their rows are converted
+    // (#541's L1 and L2), and committed as testing/OldBranchTrapEmissions.inc and
+    // testing/OldPollEmissions.inc.
+    auto const environment = core::LiveEnvironment {};
+    auto const control = environment.get("ISOLINE_CAPTURE");
+    auto const polls = environment.get("ISOLINE_CAPTURE_COPY");
+    if (!control || !polls)
+        SKIP("ISOLINE_CAPTURE or ISOLINE_CAPTURE_COPY names no file");
+    for (auto const& [path, cases]:
+         { std::pair { *control, branchTrapTextCases() }, std::pair { *polls, pollTextCases() } })
+    {
+        auto out = std::ofstream { path };
+        for (auto const& text: cases)
+        {
+            INFO(text.name);
+            auto const selected = selectedOf(text);
+            CHECK(selected->statistics.hitsOf(text.row) >= 1);
+            out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+                << ")text\" },\n";
+        }
+    }
+}
+
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of OldVectorEmissions for every vector case it
@@ -4238,6 +4379,32 @@ TEST_CASE("X86_64Steps.dispatchRowsEmitsTheOldCode")
 {
     // The store's dispatch rows (DispatchRows), through the execution state.
     checkProviderFamily("dispatchRows", "DispatchRows");
+}
+
+TEST_CASE("X86_64Steps.controlFamiliesEmitTheOldCode")
+{
+    // A branch on a register (Pseudo::Branch of it and its two edges), an unconditional trap (no successors,
+    // Pseudo::Trap of its code) and a trap on a condition in a register (test, a trap site on not-equal) are
+    // steps (#541's L1). A branch or trap of a folded comparison (BranchCompare, TrapIfCompare) waits for the
+    // folded comparison's operands (#541's L9): its record pins it until then.
+    using enum SelectionRowId;
+    auto const cases = branchTrapTextCases();
+    for (auto const& [row, conversion]: { std::pair { Branch, RowConversion::Steps },
+                                          std::pair { Trap, RowConversion::Steps },
+                                          std::pair { TrapIf, RowConversion::Steps },
+                                          std::pair { BranchCompare, RowConversion::Pending },
+                                          std::pair { TrapIfCompare, RowConversion::Pending } })
+    {
+        auto const ofRow = std::views::filter(cases, [row](TextCase const& text) { return text.row == row; })
+                           | std::ranges::to<std::vector>();
+        auto const old =
+            std::views::filter(OldBranchTrapEmissions,
+                               [&ofRow](OldEmission const& emission) {
+                                   return std::ranges::contains(ofRow, emission.name, &TextCase::name);
+                               })
+            | std::ranges::to<std::vector>();
+        checkStageSevenCases(ofRow, old, conversion);
+    }
 }
 
 TEST_CASE("X86_64Steps.copyArrayInlineEmitsTheOldCode")

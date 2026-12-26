@@ -4022,33 +4022,13 @@ namespace
                     define(index, value);
             }
                 return;
-            case EmitterKind::TrapIf:
             case EmitterKind::CompareTrapIf: {
-                // A folded comparison sets the flags its condition is; any other condition is tested for
-                // non-zero.
-                auto const trapsOn = [&] {
-                    if (emitter.kind == EmitterKind::CompareTrapIf)
-                    {
-                        auto const compare = definitionOf(operands[0]);
-                        Require(compare.has_value());
-                        return compareFolded(*compare);
-                    }
-                    auto const condition = registerOf(operands[0]);
-                    _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
-                    return ConditionCode::NotEqual;
-                }();
-                _writer.emitTrap(
-                    Pseudo::TrapIf,
-                    { conditionOperand(trapsOn), immediate(static_cast<int64_t>(immediates[0])) });
-            }
-                return;
-            case EmitterKind::Branch: {
-                auto const condition = registerOf(operands[0]);
-                auto const labels = edgesOf(index);
-                _writer.emit(Pseudo::Branch,
-                             { _writer.use(condition),
-                               machine::LabelOperand { .block = labels[0] },
-                               machine::LabelOperand { .block = labels[1] } });
+                // A folded comparison sets the flags its condition is.
+                auto const compare = definitionOf(operands[0]);
+                Require(compare.has_value());
+                _writer.emitTrap(Pseudo::TrapIf,
+                                 { conditionOperand(compareFolded(*compare)),
+                                   immediate(static_cast<int64_t>(immediates[0])) });
             }
                 return;
             case EmitterKind::CompareBranch: {
@@ -4074,10 +4054,6 @@ namespace
                                                                                : EntryFrame::Check));
                 entry[2] = immediate(static_cast<int64_t>(immediates[0]));
             }
-                return;
-            case EmitterKind::Trap:
-                _machine.setEdges(_writer.block(), {});
-                _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediates[0])) });
                 return;
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:

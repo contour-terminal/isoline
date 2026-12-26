@@ -728,6 +728,19 @@ namespace rowSteps
         return stepOf(StepKind::Trap, 0, { condition(cc), immediateOf(which) }, when, unless);
     }
 
+    /// An unconditional trap site of the code the instruction's immediate @p which names (Pseudo::Trap): a
+    /// Trap step of no condition (#541's L1).
+    [[nodiscard]] constexpr Step trapAlways(uint8_t which) noexcept
+    {
+        return stepOf(StepKind::Trap, 0, { immediateOf(which) }, {}, {});
+    }
+
+    /// The block's successors set to none (StepKind::SetEdges of no edges): a trap's.
+    [[nodiscard]] constexpr Step setEdges() noexcept
+    {
+        return machine::setEdges();
+    }
+
     /// The pseudo-instruction @p form of @p operands, emitted as an instruction (Writer::emit()), not a trap
     /// site.
     [[nodiscard]] constexpr Step pseudo(Pseudo form,
@@ -979,7 +992,10 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::Switch,
                                StepRowId::EntryPoll,
                                StepRowId::ArrayCheck,
-                               StepRowId::SourceArrayCheck });
+                               StepRowId::SourceArrayCheck,
+                               StepRowId::Branch,
+                               StepRowId::Trap,
+                               StepRowId::TrapIf });
 
 /// One row of StepRowTable.
 struct StepRow

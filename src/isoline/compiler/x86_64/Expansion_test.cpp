@@ -19,6 +19,8 @@
 
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -26,6 +28,8 @@
 #include <isoline/compiler/testing/OldModuleBytes.hpp>
 #include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace
@@ -219,6 +223,131 @@ struct TrapSubjectCase
     return texts;
 }
 
+/// Each function of @p wat compiled for x86-64 under SystemV in Production mode, its config adjusted by
+/// @p adjust: its name (`<variant> f<code index>`) and its bytes as hex, as functionTextsOf() cuts them.
+template <typename Adjust>
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> variantTextsOf(std::string_view wat,
+                                                                              std::string_view variant,
+                                                                              Adjust const& adjust)
+{
+    namespace testing = isoline::execution::testing;
+    auto texts = std::vector<std::pair<std::string, std::string>> {};
+    auto const module = testing::moduleOf(wat);
+    auto config =
+        testing::configFor(machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+    config.target.abi = machine::OperatingSystemAbi::SystemV;
+    adjust(config);
+    auto const code = testing::compileModule(*module, config);
+    REQUIRE(code.has_value());
+    auto const& compiled = (*code)->compiled();
+    auto starts =
+        std::vector<uint32_t> { compiled.codeBytes, compiled.trampolineOffset, compiled.trapExitOffset };
+    for (auto const offsets: { std::span<uint32_t const> { compiled.functionOffsets },
+                               std::span<uint32_t const> { compiled.adapterOffsets },
+                               std::span<uint32_t const> { compiled.tailCodeOffsets },
+                               std::span<uint32_t const> { compiled.typedEntryOffsets },
+                               std::span<uint32_t const> { compiled.hostAdapterOffsets } })
+        starts.insert(starts.end(), offsets.begin(), offsets.end());
+    if (compiled.constantPoolOffset != 0)
+        starts.push_back(compiled.constantPoolOffset);
+    std::ranges::sort(starts);
+    auto const bytes = std::as_bytes(std::span { compiled.code });
+    for (auto const index: std::views::iota(std::size_t { 0 }, compiled.functionOffsets.size()))
+    {
+        auto const offset = compiled.functionOffsets[index];
+        auto const end = *std::ranges::upper_bound(starts, offset);
+        texts.emplace_back(std::format("{} f{}", variant, index),
+                           isoline::compiler::testing::hexOfBytes(bytes.subspan(offset, end - offset)));
+    }
+    return texts;
+}
+
+/// A module of the control families (#541's L1): branches on a register and on each comparison folded into
+/// them (an integer compare, an immediate's, a zero test, an and's test, float orderings, a null test), a
+/// branch whose true edge falls through, switches (clamped or branched by the Spectre guard, bounded by the
+/// index's range, of shared edges), an unconditional trap, traps on a condition (folded and not, in a loop
+/// that stores the countdown first), and a stub's failed status (TrapIfPending).
+constexpr auto BranchTrapModule = std::string_view { R"((module
+  (memory 1)
+  (func (param i32) (result i32) (if (result i32) (local.get 0) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param i32 i32) (result i32)
+    (if (result i32) (i32.lt_s (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param i64) (result i32)
+    (if (result i32) (i64.gt_u (local.get 0) (i64.const 1000)) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param i32) (result i32)
+    (if (result i32) (i32.and (local.get 0) (i32.const 4)) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param f64 f64) (result i32)
+    (if (result i32) (f64.lt (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param f32 f32) (result i32)
+    (if (result i32) (f32.ge (local.get 0) (local.get 1)) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param externref) (result i32)
+    (if (result i32) (ref.is_null (local.get 0)) (then (i32.const 1)) (else (i32.const 2))))
+  (func (param i32) (result i32)
+    (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))
+  (func (param i32) (result i32)
+    (loop $l (br_if $l (i32.eqz (local.get 0)))) (local.get 0))
+  (func (param i32) (result i32)
+    (block $c (block $b (block $a (br_table $a $b $c (local.get 0))) (return (i32.const 1)))
+      (return (i32.const 2)))
+    (i32.const 3))
+  (func (param i32) (result i32)
+    (block $c (block $b (block $a (br_table $a $b $c (i32.and (local.get 0) (i32.const 1))))
+      (return (i32.const 1))) (return (i32.const 2)))
+    (i32.const 3))
+  (func (param i32) (result i32)
+    (block $b (block $a (br_table $a $a $b $a (local.get 0))) (return (i32.const 1)))
+    (i32.const 3))
+  (func (param i32) (result i32) (if (local.get 0) (then (unreachable))) (local.get 0))
+  (func (param i32 i32) (result i32) (i32.div_u (local.get 0) (local.get 1)))
+  (func (param i64 i64) (result i64) (i64.div_s (local.get 0) (local.get 1)))
+  (func (param externref) (result externref) (ref.as_non_null (local.get 0)))
+  (func (param i32 i32) (result i32)
+    (loop $l (local.set 0 (i32.div_u (local.get 0) (local.get 1))) (br_if $l (local.get 0)))
+    (local.get 0))
+  (func (param i32) (result i32) (memory.grow (local.get 0)))
+  (func (param i32) (result i32) (memory.fill (i32.const 0) (local.get 0) (local.get 0)) (local.get 0))
+))" };
+
+/// A module of the context and poll families (#541's L2): loops whose back edges poll the countdown and the
+/// interrupt flag, the countdown alone (a call in the loop polls at its callee's entry), polls of a stored
+/// countdown, calls that store the countdown and take it past a leaf callee's entry, a trap that stores it,
+/// memory 0's base and bound, and an atomic wait, whose poll charges nothing.
+constexpr auto PollModule = std::string_view { R"((module
+  (memory 1 1 shared)
+  (func $g (param i32) (result i32)
+    (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0))
+  (func (param i32) (result i32)
+    (loop $l (br_if $l (call $g (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))) (local.get 0))
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func (param i32) (result i32) (i32.add (call $leaf (local.get 0)) (call $leaf (local.get 0))))
+  (func (param i32 i32) (result i32)
+    (loop $l (local.set 0 (i32.div_u (local.get 0) (local.get 1))) (br_if $l (local.get 0)))
+    (local.get 0))
+  (func (param i32) (result i32) (i32.load (local.get 0)))
+  (func (param i32) (result i32) (memory.fill (i32.const 0) (local.get 0) (local.get 0)) (local.get 0))
+  (func (param i32) (result i32) (memory.atomic.wait32 (local.get 0) (i32.const 0) (i64.const 0)))
+  (func (param i32 i32) (result i32)
+    (loop $l (local.set 1 (i32.add (local.get 1) (i32.load (local.get 0))))
+      (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 4)))))
+    (local.get 1))
+))" };
+
+/// Each function of @p wat under every OS ABI and execution mode, then under SystemV in Production mode
+/// without the Spectre guard and with the observer polls emitted.
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> familyTextsOf(std::string_view wat)
+{
+    auto texts = isoline::compiler::testing::functionTextsOf(wat, machine::Architecture::X64);
+    for (auto& text: variantTextsOf(wat, "unguarded", [](isoline::compiler::CompileConfig& config) {
+             config.spectre = isoline::compiler::SpectreGuard::Disabled;
+         }))
+        texts.push_back(std::move(text));
+    for (auto& text: variantTextsOf(wat, "observed", [](isoline::compiler::CompileConfig& config) {
+             config.observerPolls = isoline::compiler::ObserverPolls::Emitted;
+         }))
+        texts.push_back(std::move(text));
+    return texts;
+}
+
 } // namespace
 
 TEST_CASE("X86_64Expansion.captureOldAtomicLoopBytes", "[.capture]")
@@ -265,6 +394,52 @@ TEST_CASE("X86_64Expansion.trapSubjectEmitsTheOldBytes")
 #include "testing/OldTrapSiteBytes.inc"
     });
     auto const texts = trapSubjectTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("X86_64Expansion.captureOldBranchTrapBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: familyTextsOf(BranchTrapModule))
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Expansion.captureOldPollBytes", "[.capture]")
+{
+    for (auto const& [name, hex]: familyTextsOf(PollModule))
+        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
+}
+
+TEST_CASE("X86_64Expansion.branchesAndTrapsEmitTheOldBytes")
+{
+    // The branches, the switch and the traps are rows of ExpansionRows.def, well formed, and the trap sites
+    // they branch to a body of steps (TrapSiteBody): together they emit what FunctionEmitter::expand(),
+    // switchTable() and trapSite() emitted, within whole functions under every OS ABI and execution mode,
+    // without the Spectre guard (a switch's branched bound) and with the observer polls.
+    using x64::Pseudo;
+    for (auto const pseudo: { Pseudo::Branch,
+                              Pseudo::CompareBranch,
+                              Pseudo::FloatCompareBranch,
+                              Pseudo::Switch,
+                              Pseudo::Trap,
+                              Pseudo::TrapIf,
+                              Pseudo::TrapIfPending })
+    {
+        INFO(std::to_underlying(pseudo));
+        REQUIRE(x64::hasExpansionRow(pseudo));
+        CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(pseudo).used())
+              == machine::ExpansionWellFormedness::Ok);
+    }
+    STATIC_CHECK(machine::isWellFormedExpansion(x64::TrapSiteBody) == machine::ExpansionWellFormedness::Ok);
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldBranchTrapBytes.inc"
+    });
+    auto const texts = familyTextsOf(BranchTrapModule);
     REQUIRE(texts.size() == Old.size());
     for (auto const& [old, text]: std::views::zip(Old, texts))
     {

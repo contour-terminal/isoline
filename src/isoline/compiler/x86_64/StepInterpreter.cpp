@@ -100,9 +100,9 @@ namespace
                     return;         // uncovered(step-form-no-row-uses)
                 case StepKind::SetEdges:
                     // A block of no successor (a trap's): the edges a terminator names, edgesOf() set.
-                    Require(operands.empty());                        // uncovered(step-form-no-row-uses)
-                    _writer.function().setEdges(_writer.block(), {}); // uncovered(step-form-no-row-uses)
-                    return;                                           // uncovered(step-form-no-row-uses)
+                    Require(operands.empty());
+                    _writer.function().setEdges(_writer.block(), {});
+                    return;
                 case StepKind::StubCall: callStub(step, operands); return;
                 case StepKind::EntryOperand:
                     Require(operands.size() == 1 && _inputs.selection != nullptr);
@@ -533,6 +533,13 @@ namespace
         /// immediate its second operand names.
         void emitTrap(Step const& step) const
         {
+            // A trap of no condition (rowSteps::trapAlways()): Pseudo::Trap of its code.
+            if (step.count == 1 && step.operands[0].slot != Slot::Condition)
+            {
+                _writer.emitTrap(Pseudo::Trap,
+                                 { immediate(static_cast<int64_t>(immediateValueOf(step.operands[0]))) });
+                return;
+            }
             Require((step.count == 1 || step.count == 2) && step.operands[0].slot == Slot::Condition);
             auto const code = step.count == 2 ? immediateValueOf(step.operands[1])
                                               : uint64_t { std::to_underlying(step.trap) };

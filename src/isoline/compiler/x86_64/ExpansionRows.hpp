@@ -2,10 +2,11 @@
 #pragma once
 
 // x86-64's pseudo-instruction bodies as post-allocation steps (#541's E20, machine/ExpansionSteps.hpp), rows
-// of ExpansionRows.def: the atomic and, or and xor's lock cmpxchg loop (Pseudo::AtomicLoop) and the trap that
-// names its subject (Pseudo::TrapIfSubject, #541's E21: its site an out-of-line section) so far. A row's
-// table forms come of its pseudo's operands (AtomicLoopForm: the operation and the width), so that no row
-// names a width; expandSteps() (Lowering.hpp) interprets them.
+// of ExpansionRows.def: the atomic and, or and xor's lock cmpxchg loop (Pseudo::AtomicLoop), the trap that
+// names its subject (Pseudo::TrapIfSubject, #541's E21: its site an out-of-line section), and the branches,
+// the switch and the traps (#541's L1) with the shared trap site they branch to (TrapSiteBody) so far. A
+// row's table forms come of its pseudo's operands (AtomicLoopForm: the operation and the width), so that no
+// row names a width; expandSteps() (Lowering.hpp) interprets them.
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,28 @@ enum class TrapSiteImmediate : uint8_t
 {
     PendingWord, ///< PendingAbrupt's first word (machine::pendingTrapWord()) of its code, its subject
                  ///< present.
+    /// PendingAbrupt's first word of a shared trap site's code, no subject present (TrapSiteBody, #541's L1).
+    PendingWordAbsent,
+};
+
+/// A form of a compare branch's table (machine::expansionTableForm()), chosen by its pseudo's operands
+/// (#541's L1).
+enum class BranchForm : uint8_t
+{
+    Comparison, ///< Its folded comparison's form: cmp, test, ucomiss or ucomisd (its immediate 0).
+};
+
+/// An immediate of a compare branch's table, computed of its pseudo's operands.
+enum class BranchImmediate : uint8_t
+{
+    InverseCondition, ///< The inverse of its condition (its immediate 1): the jcc to its false edge.
+};
+
+/// An operand of a switch's table (machine::ExpansionSlot::TableOperand), made of its pseudo's registers.
+enum class SwitchOperand : uint8_t
+{
+    TableAddress, ///< The jump table's address, rip-relative (the switch's own constant label).
+    Entry,        ///< The entry [table + index × 4]: the target's 32-bit displacement from the table.
 };
 
 /// One pseudo-instruction's body.
@@ -90,6 +113,42 @@ namespace expansionRows
     /// Where the pseudo names the step countdown (its operand 3).
     inline constexpr auto Counted = machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand };
 
+    /// A compare branch's table form @p form.
+    constexpr uint16_t table(BranchForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    // A branch's facts (#541's L1): which edge falls through, and whether the flags hold its zero test.
+    inline constexpr auto TrueNext = machine::ExpansionFacts { machine::ExpansionFact::TrueEdgeNext };
+    inline constexpr auto EitherNext = machine::ExpansionFacts { machine::ExpansionFact::TrueEdgeNext,
+                                                                 machine::ExpansionFact::FalseEdgeNext };
+    inline constexpr auto FlagsSet = machine::ExpansionFacts { machine::ExpansionFact::ConditionFlagsSet };
+    // A switch's facts: its guard, Branch or Clamp, else Bounded (SwitchGuard).
+    inline constexpr auto SwitchBranched = machine::ExpansionFacts { machine::ExpansionFact::SwitchBranches };
+    inline constexpr auto SwitchClamped = machine::ExpansionFacts { machine::ExpansionFact::SwitchClamps };
+
+    // A pseudo's operands by position, as the register allocator left them.
+    inline constexpr auto Operand0 = slot(ExpansionSlot::Operand0); ///< Its first operand.
+    inline constexpr auto Operand1 = slot(ExpansionSlot::Operand1); ///< Its second.
+    inline constexpr auto Operand2 = slot(ExpansionSlot::Operand2); ///< Its third.
+    inline constexpr auto Operand3 = slot(ExpansionSlot::Operand3); ///< Its fourth.
+    inline constexpr auto Operand4 = slot(ExpansionSlot::Operand4); ///< Its fifth.
+    inline constexpr auto Operand5 = slot(ExpansionSlot::Operand5); ///< Its sixth.
+    /// A compare branch's inverse condition.
+    inline constexpr auto InverseCondition =
+        tableImmediate(std::to_underlying(BranchImmediate::InverseCondition));
+    /// A switch's jump table's address.
+    inline constexpr auto JumpTableAddress = tableOperand(std::to_underlying(SwitchOperand::TableAddress));
+    /// A switch's jump table's entry of its index.
+    inline constexpr auto JumpTableEntry = tableOperand(std::to_underlying(SwitchOperand::Entry));
+
+    /// The condition code @p condition, as a jcc's immediate.
+    constexpr machine::ExpansionOperand conditionOf(ConditionCode condition) noexcept
+    {
+        return imm(std::to_underlying(condition));
+    }
+
     // A body's local labels.
     inline constexpr auto Again = uint8_t { 0 }; ///< The atomic loop's start: its copy of rax.
     inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
@@ -112,6 +171,28 @@ inline constexpr auto ExpansionRowTable = [] {
 #undef ISOLINE_X86_64_EXPANSION_ROW
     });
 }();
+
+/// The shared trap site of a code (#541's L1), which a Trap or TrapIf branches to (FunctionLabel::TrapSite)
+/// and FunctionEmitter::emitExits() emits once per code, phase and countdown, after the body's paths: the
+/// step countdown stored first where the site names it (its operand 0, CountdownOperand), PendingAbrupt's
+/// kind, code and no subject in one store, and on to the module's trap exit.
+inline constexpr auto TrapSiteBody = [] {
+    using namespace expansionRows;
+    return std::to_array<machine::ExpansionStep>({
+        when(Counted,
+             instruction(form(Mnemonic::Mov64MR),
+                         { stateAddress(StateField::StepsLeft), Operand0 },
+                         ExpansionAccess::Memory)),
+        instruction(form(Mnemonic::Mov32MI),
+                    { stateAddress(StateField::Pending),
+                      tableImmediate(std::to_underlying(TrapSiteImmediate::PendingWordAbsent)) },
+                    ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::TrapExit) }),
+    });
+}();
+
+static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::ExpansionWellFormedness::Ok,
+              "the shared trap site's body must be well formed");
 
 /// @return Whether @p pseudo's body is a row of ExpansionRowTable.
 [[nodiscard]] constexpr bool hasExpansionRow(Pseudo pseudo) noexcept

@@ -1007,7 +1007,11 @@ class ExpansionSink
 
     void instruction(uint16_t form, std::span<machine::MachineOperand const> operands)
     {
-        _assembler->emit(_trait->formOf(form), operands);
+        // A trait whose operands name constants of its own (a switch's jump table) gives their labels.
+        if constexpr (requires { _trait->constants(); })
+            _assembler->emit(_trait->formOf(form), operands, _trait->constants());
+        else
+            _assembler->emit(_trait->formOf(form), operands);
     }
 
     void branch(uint16_t form,
@@ -1619,16 +1623,6 @@ static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidt
 /// @param operands Its operation, width, memory operand, operand, rax and scratch register.
 void expandAtomicLoop(Assembler& assembler, std::span<machine::MachineOperand const> operands);
 
-/// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
-/// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site
-/// that names no countdown finds it stored: every trap site is preceded by the IR's storeContext or
-/// trapCountdown (VerifierErrorCode::CountdownNotStored), and a prologue's trap comes before the function
-/// changed it.
-void trapSite(FunctionEmitter& emitter,
-              runtime::TrapCode code,
-              std::optional<machine::PhysicalRegister> subject,
-              std::optional<machine::PhysicalRegister> countdown);
-
 /// How a switch keeps its index within its jump table: Pseudo::Switch's guard immediate.
 enum class SwitchGuard : uint8_t
 {
@@ -1636,10 +1630,6 @@ enum class SwitchGuard : uint8_t
     Clamp,   ///< cmovae of the index to the fallback's entry, the last of count + 1 (SpectreGuard::Enabled).
     Bounded, ///< None: the index's own computation keeps it within the count + 1 entries, speculated or not.
 };
-
-/// The jump table of a switch: its SwitchGuard, then lea of the table, movsxd of the entry, add and jmp; the
-/// table (one TableEntry32 per entry) deferred after the body.
-void switchTable(FunctionEmitter& emitter, uint32_t instruction);
 
 /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the function
 /// has safepoints (machine::CodeBuffer::recordReturnAddress(), P5b Decision D16).

@@ -38,4 +38,60 @@ ISOLINE_X86_64_EXPANSION_ROW(TrapIfSubject,
     endDefer(),
     branchTo(form(Mnemonic::Jcc), { TrapCondition, label() }, Site))
 
+// A branch on a register (#541's L1): test of it, unless the flags hold its zero test already, then jne to the
+// true edge and jmp to the false one; where the true edge is the next block, je to the false one alone, and
+// where the false one is, no jmp.
+ISOLINE_X86_64_EXPANSION_ROW(Branch,
+    unless(FlagsSet, instruction(form(Mnemonic::Test32RR), { Operand0, Operand0 })),
+    when(TrueNext, instruction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), Operand2 })),
+    unless(TrueNext, instruction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), Operand1 })),
+    unless(EitherNext, instruction(form(Mnemonic::Jmp), { Operand2 })))
+
+// A branch on a comparison folded into it: the comparison's form of its two operands, then as Branch's, its
+// condition in place of not-equal (its inverse in place of equal).
+ISOLINE_X86_64_EXPANSION_ROW(CompareBranch,
+    instruction(table(BranchForm::Comparison), { Operand2, Operand3 }),
+    when(TrueNext, instruction(form(Mnemonic::Jcc), { InverseCondition, Operand5 })),
+    unless(TrueNext, instruction(form(Mnemonic::Jcc), { Operand1, Operand4 })),
+    unless(EitherNext, instruction(form(Mnemonic::Jmp), { Operand5 })))
+
+// A branch on a float ordering folded into it: CompareBranch's, ucomiss or ucomisd its form.
+ISOLINE_X86_64_EXPANSION_ROW(FloatCompareBranch,
+    instruction(table(BranchForm::Comparison), { Operand2, Operand3 }),
+    when(TrueNext, instruction(form(Mnemonic::Jcc), { InverseCondition, Operand5 })),
+    unless(TrueNext, instruction(form(Mnemonic::Jcc), { Operand1, Operand4 })),
+    unless(EitherNext, instruction(form(Mnemonic::Jmp), { Operand5 })))
+
+// A switch (index, clamped, table, count, guard, fallback, targets...): the index zero-extended into clamped;
+// under SwitchGuard::Branch cmp of it with the count and jae to the fallback; under Clamp, past the targets the
+// index the fallback's entry, the last of count + 1, by mov, cmp and cmovae before the load, so that a
+// mispredicted bound never loads past the table; Bounded neither. Then the table's address (lea, rip-relative to
+// its own label), its entry's displacement sign-extended, added, and notrack jmp: IBT does not check a
+// jump-table jump (as GCC's -fcf-protection switch tables), so the targets carry no landing pad. The table
+// itself, the targets' displacements, is placed after the body (OutOfLinePath::Kind::JumpTable).
+ISOLINE_X86_64_EXPANSION_ROW(Switch,
+    instruction(form(Mnemonic::Mov32RR), { Operand1, Operand0 }),
+    when(SwitchBranched, instruction(form(Mnemonic::Cmp32RI), { Operand1, Operand3 })),
+    when(SwitchBranched, instruction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::AboveOrEqual), Operand5 })),
+    when(SwitchClamped, instruction(form(Mnemonic::Mov32RI), { Operand2, Operand3 })),
+    when(SwitchClamped, instruction(form(Mnemonic::Cmp64RR), { Operand1, Operand2 })),
+    when(SwitchClamped, instruction(form(Mnemonic::Cmovcc64RR), { conditionOf(ConditionCode::AboveOrEqual), Operand1, Operand2 })),
+    instruction(form(Mnemonic::Lea64RM), { Operand2, JumpTableAddress }),
+    instruction(form(Mnemonic::Movsxd64M32), { Operand1, JumpTableEntry }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Add64RR), { Operand2, Operand1 }),
+    instruction(form(Mnemonic::NotrackJmp), { Operand2 }))
+
+// A trap (code and, where it stores one, countdown): jmp to the shared trap site of its code (TrapSiteBody).
+ISOLINE_X86_64_EXPANSION_ROW(Trap,
+    branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::TrapSite, 0) }))
+
+// A trap on a condition (condition, code and, where it stores one, countdown): jcc to the shared trap site of
+// its code.
+ISOLINE_X86_64_EXPANSION_ROW(TrapIf,
+    branchToFunction(form(Mnemonic::Jcc), { TrapCondition, functionLabel(FunctionLabel::TrapSite, 1) }))
+
+// A stub's failed status (its condition): jcc to the body's pending exit, straight on to the trap exit.
+ISOLINE_X86_64_EXPANSION_ROW(TrapIfPending,
+    branchToFunction(form(Mnemonic::Jcc), { TrapCondition, functionLabel(FunctionLabel::PendingExit) }))
+
 // clang-format on

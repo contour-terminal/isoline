@@ -28,7 +28,6 @@ arm64:StoreContext
 arm64:Throw
 arm64:ThrowReference
 arm64:TrapCountdown
-x86_64:Branch
 x86_64:BranchCompare
 x86_64:Call
 x86_64:CallImport
@@ -56,9 +55,7 @@ x86_64:SharedFillMemory
 x86_64:StoreContext
 x86_64:Throw
 x86_64:ThrowReference
-x86_64:Trap
 x86_64:TrapCountdown
-x86_64:TrapIf
 x86_64:TrapIfCompare
 
 [meaning]
@@ -158,15 +155,12 @@ arm64:Return
 arm64:TailCallDirect
 arm64:TailCallDispatched
 arm64:ThrowExit
-x86_64:Branch
 x86_64:CallDirect
 x86_64:CallDispatched
 x86_64:CallStub
-x86_64:CompareBranch
 x86_64:CopyMemory
 x86_64:Entry
 x86_64:FillMemory
-x86_64:FloatCompareBranch
 x86_64:LoadIncomingFloat
 x86_64:LoadIncomingGeneral
 x86_64:LoadIncomingVector
@@ -178,13 +172,9 @@ x86_64:RestoreInstanceContext
 x86_64:Return
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
-x86_64:Switch
 x86_64:TailCallDirect
 x86_64:TailCallDispatched
 x86_64:ThrowExit
-x86_64:Trap
-x86_64:TrapIf
-x86_64:TrapIfPending
 
 [routine]
 arm64:EntryAdapter
