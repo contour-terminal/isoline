@@ -724,6 +724,14 @@ TEST_CASE("X86_64Expansion.tailCallsEmitTheOldBytes")
     // tailHostCallPath() emitted, within whole functions under every OS ABI and execution mode, with every
     // module's frame descriptions: equal, growing and shrinking stack arguments, the function itself, the
     // forwarded result area, dispatched tail calls and their host paths.
+    using x64::Pseudo;
+    for (auto const pseudo: { Pseudo::TailCallDirect, Pseudo::TailCallDispatched })
+    {
+        INFO(std::to_underlying(pseudo));
+        REQUIRE(x64::hasExpansionRow(pseudo));
+        CHECK(machine::isWellFormedExpansion(x64::expansionRowOf(pseudo).used())
+              == machine::ExpansionWellFormedness::Ok);
+    }
     constexpr auto Old = std::to_array<OldBytes>({
 #include "testing/OldTailCallBytes.inc"
     });

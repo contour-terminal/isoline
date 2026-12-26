@@ -88,6 +88,10 @@ ISOLINE_X86_64_STEP_PROVIDER(CallContext, EmitsNothing,
 ISOLINE_X86_64_STEP_PROVIDER(CallSite, EmitsNothing,
     "Records the call just emitted as a call site of the outgoing bytes it needs (CallSpreads::outgoingBytes, "
     "IStepSelection::addCallSite(), #541's L4): it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(DiscardedSite, EmitsNothing,
+    "Records the dispatched tail call just emitted as a safepoint of a native frame only (SiteKind::Discarded, "
+    "IStepSelection::addDiscardedSite(), #541's L5), its host path's call of CallHost, where the module's calls are "
+    "sites: it defines no register.")
 ISOLINE_X86_64_STEP_PROVIDER(StubPointers, EmitsNothing,
     "Names its two Use operands, the copies of the execution state and the instance context, as the pointers a stub "
     "call passes before its words (CallSpreads::pointers, #541's L4): it defines no register.")

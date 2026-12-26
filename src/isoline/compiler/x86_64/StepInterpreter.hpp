@@ -274,6 +274,9 @@ enum class ImmediateTransform : uint8_t
     CallPoppedBytes,     ///< The bytes of its stack arguments its ret pops (poppedBytesOf()).
     CallContextOnReturn, ///< Whether it returns with the caller's instance context
                          ///< (machine::ContextOnReturn).
+    /// How a direct tail call reaches its callee (TailJump, #541's L5): through r11 to the function's own
+    /// entry, else by a jmp rel32.
+    TailCallJump,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -1159,7 +1162,10 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::RestoreContext,
                                StepRowId::StubWords,
                                StepRowId::CallStub,
-                               StepRowId::StubStatus });
+                               StepRowId::StubStatus,
+                               StepRowId::TailCall,
+                               StepRowId::TailCallImport,
+                               StepRowId::TailCallThroughRow });
 
 /// Which facts the selector computes for a row before its first step (#541's L3).
 enum class FactSource : uint8_t
@@ -1510,6 +1516,11 @@ struct CallSpreads
     machine::ClobberScope clobbers = machine::ClobberScope::Unpreserved;
     /// The host's convention, which a stub call's clobbers name (HostClobber).
     machine::Convention host = machine::Convention::SystemV;
+    /// How a direct tail call reaches its callee (ImmediateTransform::TailCallJump, #541's L5).
+    TailJump tailJump = TailJump::Relative;
+    /// A tail call's two stack-argument areas (SpreadRule::TailAreas): the bytes of its function's own,
+    /// which its jump leaves, and of its callee's.
+    std::array<uint32_t, 2> tailAreas {};
 };
 
 /// What a row's steps reach of the selection beyond the instruction's operands: the loads and comparisons
@@ -1575,6 +1586,11 @@ class IStepSelection
     /// Records the instruction just emitted, a call, as a call site of @p outgoingBytes
     /// (StepProvider::CallSite, #541's L4).
     virtual void addCallSite(uint32_t outgoingBytes) = 0;
+
+    /// Records the instruction just emitted, a dispatched tail call, as a Discarded safepoint where the
+    /// module's calls are sites: its host path's call of CallHost, a native frame only (StepProvider::
+    /// DiscardedSite, #541's L5).
+    virtual void addDiscardedSite() = 0;
 
     /// How many elements the instruction's list of @p rule has (a ForEach over a spread, #541's E15).
     [[nodiscard]] virtual std::size_t spreadSizeOf(machine::SpreadRule rule) = 0;

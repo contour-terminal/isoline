@@ -205,15 +205,7 @@ ISOLINE_X86_64_EXPANSION_ROW(Entry)
 // Zen 5, #248), or, for an allocation no imm32 holds, from the frame pointer (lea rsp, [rbp − pushed]); the pops in
 // reverse of the pushes, rbp last; then ret, which pops the function's own stack arguments too under the internal
 // convention (callee-pop, P5b Decision D7).
-ISOLINE_X86_64_EXPANSION_ROW(Return,
-    when(AllocatesWide, instruction(form(Mnemonic::Lea64RM), { StackRegister, BelowPushes })),
-    when(AllocatesSome, unless(AllocatesWide, instruction(form(Mnemonic::Add64RI), { StackRegister, AllocatedBytes }))),
-    forEach(machine::ExpansionIteration::RestoredRegisters),
-        instruction(form(Mnemonic::Pop64R), { element() }, ExpansionAccess::Memory),
-    endForEach(),
-    instruction(form(Mnemonic::Pop64R), { FrameRegister }, ExpansionAccess::Memory),
-    unless(CalleeCleans, instruction(form(Mnemonic::Ret), {})),
-    when(CalleeCleans, instruction(form(Mnemonic::RetI16), { PoppedBytes })))
+ISOLINE_X86_64_EXPANSION_ROW(Return, ISOLINE_X86_64_EPILOGUE(ISOLINE_X86_64_ALWAYS, BelowPushes))
 
 // A stack parameter (its register, then its offset among the incoming arguments): its slot class's load from above
 // the frame, [rsp + the frame's bytes + the offset].
@@ -284,6 +276,67 @@ ISOLINE_X86_64_EXPANSION_ROW(CallStub,
     instruction(form(Mnemonic::Call64M), { StubEntry }, ExpansionAccess::Memory),
     when(ExitLeft, bind(StubReturned)),
     when(ExitLeftAndRecorded, record(ExpansionRecord::ReturnAddress)))
+
+// A tail call (P5b Decision D7; #541's L5): the callee-saved registers the prologue pushed restored from their slots by
+// mov, never pop, which would move rsp off the frame's bottom (r14's context slot is not: the callee's context is the
+// row's, or this one, already in r14). Where the two stack-argument areas differ in size (CoversFrame) the frame link
+// moves, in a code range of its own after the exits (DeferredOrder::AfterExits), whose frame description says so: the
+// first such section of a function opens the link-only range (OpensLinkRange), entered with rbp pushed and established
+// at the moved link (P7's frames-are-code-ranges rule). The areas are whole 16-byte units, so the link moves by a
+// multiple of 16 and never overlaps its old place: below it when the area grows (into the restored saves and the
+// spills), above it when it shrinks (into the stale incoming area); rbp then names it. Otherwise the link stays, and
+// the arguments land where the caller's caller left the area. The stack arguments move from the outgoing area at rsp to
+// their place above the link at rbp, a word at a time through rax (no argument register of the internal convention):
+// both areas are disjoint wherever they move, so the order is free. The frame row's TailLeave (FrameRows.def) follows.
+#define ISOLINE_X86_64_IF_LINK_STAYS(...) unless(LinkMoves, __VA_ARGS__)
+#define ISOLINE_X86_64_TAIL_RESTORE                                                                                  \
+    forEach(machine::ExpansionIteration::SavedRegisters),                                                            \
+        instruction(form(Mnemonic::Mov64RM), { element(), elementAddress() }, ExpansionAccess::Memory),              \
+    endForEach()
+#define ISOLINE_X86_64_TAIL_MOVE(If)                                                                                 \
+    forEach(machine::ExpansionIteration::TailWords),                                                                 \
+        If(instruction(form(Mnemonic::Mov64RM), { CallScratch, tailPart(TailElement::Source) }, ExpansionAccess::Memory)), \
+        If(instruction(form(Mnemonic::Mov64MR), { tailPart(TailElement::Target), CallScratch }, ExpansionAccess::Memory)), \
+    endForEach()
+#define ISOLINE_X86_64_TAIL_ARGUMENTS                                                                                \
+    defer(DeferredOrder::AfterExits, TailShuffle),                                                                   \
+        when(LinkOpens, record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) })), \
+        when(LinkOpens, record(ExpansionRecord::UnwindStep,                                                           \
+                               { unwindOperation(UnwindOperation::PushNonvolatile), FrameRegister, imm(0) })),        \
+        when(LinkOpens, record(ExpansionRecord::UnwindStep,                                                           \
+                               { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) })),        \
+        instruction(form(Mnemonic::Mov64RM), { CallScratch, LinkLow }, ExpansionAccess::Memory),                     \
+        instruction(form(Mnemonic::Mov64MR), { MovedLink, CallScratch }, ExpansionAccess::Memory),                   \
+        instruction(form(Mnemonic::Mov64RM), { CallScratch, LinkHigh }, ExpansionAccess::Memory),                    \
+        instruction(form(Mnemonic::Mov64MR), { MovedLinkHigh, CallScratch }, ExpansionAccess::Memory),               \
+        instruction(form(Mnemonic::Lea64RM), { FrameRegister, MovedLink }),                                          \
+        ISOLINE_X86_64_TAIL_MOVE(ISOLINE_X86_64_ALWAYS),                                                             \
+    endDefer(),                                                                                                      \
+    when(LinkMoves, branchTo(form(Mnemonic::Jmp), { label() }, TailShuffle)),                                         \
+    ISOLINE_X86_64_TAIL_MOVE(ISOLINE_X86_64_IF_LINK_STAYS)
+
+// To a function of the module (its code index, how it jumps, the two areas' bytes).
+ISOLINE_X86_64_EXPANSION_ROW(TailCallDirect,
+    ISOLINE_X86_64_TAIL_RESTORE,
+    ISOLINE_X86_64_TAIL_ARGUMENTS)
+
+// Through the dispatch row in r10 (the row, the two areas' bytes): r11 its code, null for a host function's row, whose
+// path calls it with the frame as it is (HostTailBody), so before the restores; then r14 the row's context, as a
+// dispatched call enters it (ContextAlwaysLoaded, else compared and moved only where it differs).
+ISOLINE_X86_64_EXPANSION_ROW(TailCallDispatched,
+    instruction(form(Mnemonic::Mov64RM), { RowScratch, RowCode }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Test64RR), { RowScratch, RowScratch }),
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), functionLabel(FunctionLabel::HostPath) }),
+    unless(LoadsContext, instruction(form(Mnemonic::Cmp64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, SameContext)),
+    instruction(form(Mnemonic::Mov64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory),
+    unless(LoadsContext, bind(SameContext)),
+    ISOLINE_X86_64_TAIL_RESTORE,
+    ISOLINE_X86_64_TAIL_ARGUMENTS)
+#undef ISOLINE_X86_64_TAIL_ARGUMENTS
+#undef ISOLINE_X86_64_TAIL_MOVE
+#undef ISOLINE_X86_64_TAIL_RESTORE
+#undef ISOLINE_X86_64_IF_LINK_STAYS
 
 // memory.copy's ranges checked against its memories' bytes (#541's L7), Ranges(When, Unless, Slow): within one
 // memory the further of the two ends (lea, lea, cmp, cmovb), so that one cmova stands between the bound's load

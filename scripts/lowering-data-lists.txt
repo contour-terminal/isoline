@@ -6,9 +6,6 @@
 
 [emitter]
 x86_64:CaughtValue
-x86_64:ReturnCall
-x86_64:ReturnCallIndirect
-x86_64:ReturnCallReference
 x86_64:Throw
 x86_64:ThrowReference
 
@@ -29,8 +26,6 @@ x86_64:ThrowReference
 [provider]
 
 [expansion]
-x86_64:TailCallDirect
-x86_64:TailCallDispatched
 x86_64:ThrowExit
 
 [routine]

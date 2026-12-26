@@ -95,13 +95,13 @@ ISOLINE_X86_64_PSEUDO_CONTRACT(AtomicLoop,
     noClobbers(), noStubs(), None, None, None, (FaultSite))
 ISOLINE_X86_64_PSEUDO_CONTRACT(TailCallDirect,
     (notRead(), notRead(), notRead(), notRead(), arguments(InternalRow, IntegerThenFloat), clobber()),
-    clobbersOf(InternalRow), noStubs(), None, Settles, ReleasesFrame, ())
+    clobbersOf(InternalRow), noStubs(), None, Settles, ReleasesFrame, (UnwindStep))
 // Its signature's Immediates follow its clobbers: one operand past them, not read, which they all take.
 ISOLINE_X86_64_PSEUDO_CONTRACT(TailCallDispatched,
     (fixedTo(Use, physical(Gpr::R10)), notRead(), notRead(), arguments(InternalRow, IntegerThenFloat), clobber(),
      notRead()),
     clobbersOf(InternalRow), calls({ CallHost, PollSlow, TypedHostFailed }), None, Settles, ReleasesFrame,
-    (Safepoint, ReturnAddress))
+    (Safepoint, ReturnAddress, UnwindStep))
 ISOLINE_X86_64_PSEUDO_CONTRACT(Entry, (notRead(), notRead(), notRead()),
     noClobbers(), calls({ PollSlow }), TrapExit, Charges, BuildsFrame, (UnwindStep))
 ISOLINE_X86_64_PSEUDO_CONTRACT(ThrowExit, (result(Use, HostRow, General, 0)),
