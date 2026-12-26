@@ -118,20 +118,31 @@ ISOLINE_CONTRACT_OPERATION_MEANING(CallStub,
                                   build.variable(operationVariableOf(ImmediateField::Stub), 64)));
 }))
 
-// The tail calls (#541's L5), terminators: each is its call's contract meaning, the callee its operands and
-// immediates name (CalleeKind), its results the callee's, which it returns to its function's caller. The frame it
-// leaves is leave_frame's, before it (every check first): what the callee may do is a call's (CallEffects).
-// return_call(arguments...) [function]: the function its `function` index names, the module's or an import.
+// The tail calls (#541's L5), terminators that leave their function by their call: each is its call's contract
+// meaning, the callee its operands and immediates name (CalleeKind), its results the callee's, which it returns to
+// its function's caller, and no code of its function runs after it (ContractEffect::LeavesFunction): a lowering
+// that calls and falls through, as its call's does, computes something else. The frame it leaves is leave_frame's,
+// before it (every check first), or, where its target moves that give-back into it (arm64's
+// LeaveFrameIntoTailCall, OperationContext::ReleaseIntoTailCall), its own or its callee's tail entry's, a write
+// ClobbersMemory covers. What the callee may do is a call's (TailCallEffects).
+// return_call(arguments...) [function]: the module's function its `function` index names.
 ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCall,
-    contractOf(CalleeKind::Function, CallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    contractOf(CalleeKind::Function, TailCallEffects, CallOperands::Omitted), 2, ([](auto& build) {
     return transitionTerms(callOf(CalleeKind::Function, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// return_call_import(arguments...) [function]: the imported function its `function` index names, as call_import's.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallImport,
+    contractOf(CalleeKind::Import, TailCallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Import, 64,
                                   build.variable(operationVariableOf(ImmediateField::Function), 64)));
 }))
 
 // return_call_indirect(row, arguments...) [type_index, table]: the function of the dispatch row its first operand
 // is, which loadTableRow returned of its table and checked against its type.
 ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallIndirect,
-    contractOf(CalleeKind::Table, CallEffects, CallOperands::Omitted), 4, ([](auto& build) {
+    contractOf(CalleeKind::Table, TailCallEffects, CallOperands::Omitted), 4, ([](auto& build) {
     return transitionTerms(callOf(CalleeKind::Table, 64,
                                   build.variable(operationVariableOf(0U), 64),
                                   build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
@@ -141,7 +152,7 @@ ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallIndirect,
 // return_call_reference(row, arguments...) [type_index]: the function of the dispatch row its first operand is,
 // which checkFunctionReference returned of its reference.
 ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallReference,
-    contractOf(CalleeKind::Reference, CallEffects, CallOperands::Omitted), 3, ([](auto& build) {
+    contractOf(CalleeKind::Reference, TailCallEffects, CallOperands::Omitted), 3, ([](auto& build) {
     return transitionTerms(callOf(CalleeKind::Reference, 64,
                                   build.variable(operationVariableOf(0U), 64),
                                   build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
@@ -150,18 +161,21 @@ ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallReference,
 // The exceptions (#541's L6, P5b Decision D15). A throw is a terminator that leaves by its stub's call, which makes
 // the exception, or takes the one its operand is, and unwinds to the handler that catches it: a contract meaning
 // whose root is that call; the stub never returns StubSucceeded. It writes the host scratch's cells and the exception
-// it makes (ClobbersMemory), traps where no handler catches it or its exnref is null (Traps), and unwinds (Throws);
-// a throwing stub's exit frame is no collection's site.
+// it makes (ClobbersMemory), traps where no handler catches it or its exnref is null (Traps), and unwinds (Throws).
 // throw(values...) [tag]: the Throw stub of its tag; its values cross the host scratch's cells, one each, a variadic
-// list no fixed variable names (CallOperands::Omitted).
+// list no fixed variable names (CallOperands::Omitted). The exception it makes takes a slot of the store's arena,
+// which may collect to make room (Store::addException(): a stress safepoint, or a full arena's collection), a
+// moving one, over the compiled frames its recorded exit frame starts the walk at (Collects).
 ISOLINE_CONTRACT_OPERATION_MEANING(Throw,
-    contractOf(RuntimeStub::Throw, { ContractEffect::ClobbersMemory, ContractEffect::Traps, ContractEffect::Throws },
+    contractOf(RuntimeStub::Throw, { ContractEffect::ClobbersMemory, ContractEffect::Traps, ContractEffect::Collects,
+                                     ContractEffect::Throws },
                CallOperands::Omitted),
     2, ([](auto& build) {
     return transitionTerms(callOf(RuntimeStub::Throw, 64, build.variable(operationVariableOf(ImmediateField::Tag), 64)));
 }))
 
-// throw_ref(exnref): the ThrowReference stub of its exnref, its one operand (CallOperands::Stated).
+// throw_ref(exnref): the ThrowReference stub of its exnref, its one operand (CallOperands::Stated). It makes no
+// exception, so it allocates nothing and never collects: its exit frame is recorded for the unwinder's walk alone.
 ISOLINE_CONTRACT_OPERATION_MEANING(ThrowReference,
     contractOf(RuntimeStub::ThrowReference, { ContractEffect::ClobbersMemory, ContractEffect::Traps,
                                               ContractEffect::Throws }, CallOperands::Stated),
@@ -209,11 +223,13 @@ ISOLINE_OPERATION_MEANING(Branch, 4, ([](auto& build) {
     return operationTerms(meaning::bitNot(isZero(build.variable(operationVariableOf(0), 32))));
 }))
 
-// switch(index, arguments...) [targets...]: the successor it takes past its fallback, its I32 index, where the
-// index is below the number of its other targets; the fallback where it is not, which the lowering's bound
-// check or clamp decides, a count no operand holds.
-ISOLINE_OPERATION_MEANING(Switch, 1, ([](auto& build) {
-    return operationTerms(build.variable(operationVariableOf(0), 32));
+// switch(index, arguments...) [targets...]: which successor it takes past its fallback: its I32 index where the
+// index is below the number of its other targets (OperationContext::SwitchTargets), else that number, the
+// fallback's, which the lowering's bound check or clamp decides.
+ISOLINE_OPERATION_MEANING(Switch, 8, ([](auto& build) {
+    auto const index = build.variable(operationVariableOf(0), 32);
+    auto const targets = build.variable(operationVariableOf(OperationContext::SwitchTargets), 32);
+    return operationTerms(meaning::ifThenElse(meaning::unsignedLess(index, targets), index, targets));
 }))
 
 // trap [trap]: traps with its `trap` code, always.
@@ -226,29 +242,53 @@ ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(TrapIf, 4, ([](auto& build) {
     return resultlessTerms(meaning::bitNot(isZero(build.variable(operationVariableOf(0), 32))));
 }))
 
+// The frame's charge (#541's L3) is what its function's frame accounting (OperationContext::FrameAccounting) and its
+// target's choice of where to give it back (OperationContext::ReleaseIntoTailCall) make it: each row below states
+// what every pattern of it computes, so that a verifier binds those two variables per selected row, by no name.
+// A write that gives nothing back stores what the count holds, which no reader tells from no write.
+
 // leave_frame [frame_cost]: gives back what its function's enter_frame charged, the call depth's one and the
-// frame's stack values (ExecutionStateField::CallDepthLeft, StackValuesLeft), which no add borrows past. A frame
-// only checked (FrameAccounting::CheckedOnly) gave them back at its enter_frame, after the checks, so that its
-// leave_frame emits nothing (x86-64's LeaveCheckedFrame): the state is the same at the leave.
-ISOLINE_OPERATION_MEANING(LeaveFrame, 16, ([](auto& build) {
+// frame's stack values (ExecutionStateField::CallDepthLeft, StackValuesLeft), which no add carries past, where
+// the frame is charged (FrameAccounting::Charged) and the give-back is its own. Nothing where the frame is only
+// checked (FrameAccounting::CheckedOnly): its enter_frame gave the charge back already (LeaveCheckedFrame, which
+// emits nothing on both targets). Nothing where its target moves the give-back into the tail call right after
+// it (ReleaseIntoTailCall: arm64's LeaveFrameIntoTailCall, which emits nothing): that tail call's contract
+// states the write (ClobbersMemory).
+ISOLINE_OPERATION_MEANING(LeaveFrame, 32, ([](auto& build) {
     auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
     auto const depth = meaning::add(state, build.constant(layoutOf(ExecutionStateField::CallDepthLeft).offset, 64));
     auto const values =
         meaning::add(state, build.constant(layoutOf(ExecutionStateField::StackValuesLeft).offset, 64));
+    auto const charged =
+        meaning::equal(build.variable(operationVariableOf(OperationContext::FrameAccounting), 8),
+                       build.constant(std::to_underlying(FrameAccounting::Charged), 8));
+    auto const givesBack = meaning::bitAnd(
+        charged, meaning::bitNot(build.variable(operationVariableOf(OperationContext::ReleaseIntoTailCall), 1)));
+    auto const depthLeft = meaning::load(depth, 4);
+    auto const valuesLeft = meaning::load(values, 8);
     auto terms = noTerms(build);
-    terms = withEffect(terms, meaning::store(depth, meaning::add(meaning::load(depth, 4), build.constant(1, 32))));
-    return withEffect(terms,
-                      meaning::store(values,
-                                     meaning::add(meaning::load(values, 8),
-                                                  build.variable(operationVariableOf(ImmediateField::FrameCost), 64))));
+    terms = withEffect(terms,
+                       meaning::store(depth, meaning::ifThenElse(givesBack,
+                                                                 meaning::add(depthLeft, build.constant(1, 32)),
+                                                                 depthLeft)));
+    return withEffect(
+        terms,
+        meaning::store(values,
+                       meaning::ifThenElse(givesBack,
+                                           meaning::add(valuesLeft,
+                                                        build.variable(operationVariableOf(ImmediateField::FrameCost), 64)),
+                                           valuesLeft)));
 }))
 
-// enter_frame [frame_cost]: charges its function's frame, the call depth's one and the frame's stack values
-// (ExecutionStateField::CallDepthLeft, StackValuesLeft), and traps with CallStackExhausted where either has too few
-// left, a sub that borrows. A frame charged keeps the charge until its leave_frame gives it back (#541's L3); one
-// only checked (FrameAccounting::CheckedOnly) gives it back at once, after the checks, which leaves the state as
-// it was and its leave_frame nothing to do: the charge stated here is a charged frame's, as leave_frame's add is.
-ISOLINE_TRAPPING_OPERATION_MEANING(EnterFrame, 24, CallStackExhausted, ([](auto& build) {
+// enter_frame [frame_cost]: checks its function's frame, the call depth's one and the frame's stack values
+// (ExecutionStateField::CallDepthLeft, StackValuesLeft), and traps with CallStackExhausted where either has too
+// few left, a sub that borrows. Where the frame is charged (FrameAccounting::Charged) it keeps the charge, both
+// counts less it, until its leave_frame gives it back; where it is only checked (CheckedOnly) the counts are as
+// they were after it. Where it traps, its lowering may have written either count (TrapWrites::ResetByTrapExit):
+// x86-64's EnterFrame subs the depth in memory before its first check and the stack values before its second,
+// and gives a frame only checked both back after them; arm64's writes nothing before its checks. The trap exit
+// sets both counts back to the invocation's own, so no reader sees what it wrote.
+ISOLINE_TRAPPING_OPERATION_MEANING(EnterFrame, 40, CallStackExhausted, ([](auto& build) {
     auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
     auto const depth = meaning::add(state, build.constant(layoutOf(ExecutionStateField::CallDepthLeft).offset, 64));
     auto const values =
@@ -256,10 +296,18 @@ ISOLINE_TRAPPING_OPERATION_MEANING(EnterFrame, 24, CallStackExhausted, ([](auto&
     auto const depthLeft = meaning::load(depth, 4);
     auto const valuesLeft = meaning::load(values, 8);
     auto const cost = build.variable(operationVariableOf(ImmediateField::FrameCost), 64);
+    auto const charged =
+        meaning::equal(build.variable(operationVariableOf(OperationContext::FrameAccounting), 8),
+                       build.constant(std::to_underlying(FrameAccounting::Charged), 8));
     auto terms = resultlessTerms(meaning::bitOr(meaning::unsignedLess(depthLeft, build.constant(1, 32)),
                                                 meaning::unsignedLess(valuesLeft, cost)));
-    terms = withEffect(terms, meaning::store(depth, meaning::sub(depthLeft, build.constant(1, 32))));
-    return withEffect(terms, meaning::store(values, meaning::sub(valuesLeft, cost)));
+    terms.trapWrites = TrapWrites::ResetByTrapExit;
+    terms = withEffect(terms,
+                       meaning::store(depth, meaning::ifThenElse(charged,
+                                                                 meaning::sub(depthLeft, build.constant(1, 32)),
+                                                                 depthLeft)));
+    return withEffect(terms,
+                      meaning::store(values, meaning::ifThenElse(charged, meaning::sub(valuesLeft, cost), valuesLeft)));
 }))
 
 // return(values...): the function's results, its values in order, each where the internal convention returns it

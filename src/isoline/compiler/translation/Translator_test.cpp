@@ -1932,7 +1932,8 @@ TEST_CASE("Translator.returnCallIndirectChecksBeforeLeaving")
 TEST_CASE("Translator.returnCallOfAWasmImportJumpsThroughTheRow")
 {
     // A return_call of an import is a true tail call through the import's row, as return_call_indirect's is
-    // (P5b Decision D7): one terminator, return_call naming the import, after the frame's release, never a
+    // (P5b Decision D7): one terminator, return_call_import naming the import (as a call of one is
+    // call_import), after the frame's release, never a
     // call_import followed by a return. Like return_call_indirect, it makes its module reload the context
     // after every call (contextReloadOf()), since the import may be another instance's function; a
     // return_call of the module's own function does not. Going through the row is the targets' (P5b Tasks 6
@@ -1950,13 +1951,13 @@ TEST_CASE("Translator.returnCallOfAWasmImportJumpsThroughTheRow")
     auto const text = translated->text();
     INFO(text);
     auto const lines = linesOf(text);
-    auto const jump = operationLine(lines, "return_call");
+    auto const jump = operationLine(lines, "return_call_import");
     REQUIRE(jump >= 2);
     CHECK(lines[jump].contains("[function=0]"));
     CHECK(lines[jump - 1].contains("leave_frame"));
     CHECK(lines[jump - 2].contains("store_context"));
     CHECK(countOf(text, "leave_frame") == 1);
-    CHECK(countOf(text, "call_import") == 0);
+    CHECK(countOf(text, "call_import") == countOf(text, "return_call_import")); // no call_import of its own
     // Nothing after it: no reload of the context, no return of the results, which the callee returns.
     REQUIRE(jump + 1 < lines.size());
     CHECK_FALSE(lines[jump + 1].starts_with("  ")); // the block's last line: a block label or the text's end

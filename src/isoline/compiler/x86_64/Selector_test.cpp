@@ -599,6 +599,13 @@ std::vector<Example> examples()
     imports.importFunction("host", "f", 1);
     imports.function(0, {}, code({ localGet(0), isoline::binary::testing::call(0), { 0x1A } }));
     result.push_back(Example { .name = "a call of an import", .module = std::move(imports), .options = {} });
+    // A tail call of an import: return_call_import, through the import's dispatch row.
+    auto tailImports = ModuleBuilder {};
+    tailImports.type(FuncType { .params = { i32 }, .results = { i32 } });
+    tailImports.importFunction("host", "f", 0);
+    tailImports.function(0, {}, code({ localGet(0), { 0x12, 0x00 } }));
+    result.push_back(
+        Example { .name = "a tail call of an import", .module = std::move(tailImports), .options = {} });
     // A throw with its payload, caught in its own frame (P5b Decision D15): the pad reads the caught value
     // (caughtValue's row).
     auto caught = ModuleBuilder {};

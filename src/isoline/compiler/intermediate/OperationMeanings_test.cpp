@@ -11,6 +11,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -56,6 +57,17 @@ constexpr BitVector word(uint64_t bits)
 constexpr BitVector resultOf(OperationMeaning const& row, Variables const& variables)
 {
     return evaluate(row.nodes, *row.result, variables);
+}
+
+/// Whether the SMT-LIB text @p text reads the variable @p index: its name whole, not the prefix of another's
+/// (v1 of v10).
+[[nodiscard]] bool readsVariable(std::string_view text, uint16_t index)
+{
+    auto const name = std::format(" v{}", index);
+    for (auto at = text.find(name); at != std::string_view::npos; at = text.find(name, at + 1))
+        if (auto const end = at + name.size(); end == text.size() || text[end] < '0' || text[end] > '9')
+            return true;
+    return false;
 }
 
 /// The 32-bit edge set: 0, 1, -1, INT32_MIN, INT32_MAX, and the powers of two and their neighbours, 64
@@ -1007,7 +1019,10 @@ TEST_CASE("OperationMeanings.resultVariableIsNoOtherVariable")
                                OperationContext::ExecutionState,
                                OperationContext::MemoryMinimum,
                                OperationContext::TypeKind,
-                               OperationContext::TypeDepth })
+                               OperationContext::TypeDepth,
+                               OperationContext::FrameAccounting,
+                               OperationContext::ReleaseIntoTailCall,
+                               OperationContext::SwitchTargets })
         others.push_back(operationVariableOf(context));
     for (auto const other: others)
         CHECK(other != operationResultVariable());
@@ -1024,15 +1039,12 @@ TEST_CASE("OperationMeanings.copyArrayInlineCallsOverEveryOperand")
     REQUIRE(meaning.has_value());
     REQUIRE(meaning->call.has_value());
     auto const call = smtLibOf(meaning->nodes, *meaning->call);
-    auto const variable = [](uint16_t index) {
-        return std::format(" v{}", index);
-    };
     for (auto const operand: std::views::iota(0U, 6U))
     {
         INFO(operand);
-        CHECK(call.contains(variable(operationVariableOf(operand))));
+        CHECK(readsVariable(call, operationVariableOf(operand)));
     }
-    CHECK(call.contains(variable(operationVariableOf(ImmediateField::TypeIndex))));
+    CHECK(readsVariable(call, operationVariableOf(ImmediateField::TypeIndex)));
     REQUIRE(meaning->contract.has_value());
     CHECK(meaning->contract->operands == isoline::compiler::intermediate::CallOperands::Stated);
 }
@@ -1067,6 +1079,7 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
     using isoline::compiler::intermediate::effectOf;
     using isoline::compiler::machine::MeaningOp;
     constexpr auto TailCalls = std::to_array({ Operation::ReturnCall,
+                                               Operation::ReturnCallImport,
                                                Operation::ReturnCallIndirect,
                                                Operation::ReturnCallReference,
                                                Operation::Throw,
@@ -1103,9 +1116,13 @@ TEST_CASE("OperationMeanings.stubCallsStateTheirContracts")
         // A call of a callee its operands name may do anything a call may (callsStateTheirCallee).
         if (row.contract->calleeKind != isoline::compiler::intermediate::CalleeKind::Stub)
             continue;
+        // A stub that records its exit frame does so for a walk of the compiled frames: a collection's, which
+        // a throw's exception (Store::addException()) and an allocation may run. throw_ref's stub makes no
+        // exception: it records its exit frame for the unwinder's walk alone, and allocates nothing.
+        auto const callee = std::to_underlying(row.contract->callee);
         CHECK(row.contract->effects.contains(ContractEffect::Collects)
-              == (isoline::compiler::recordsExitFrame(std::to_underlying(row.contract->callee))
-                  && !isoline::compiler::isThrowingStub(std::to_underlying(row.contract->callee))));
+              == (isoline::compiler::recordsExitFrame(callee)
+                  && row.contract->callee != RuntimeStub::ThrowReference));
     }
     auto const pilots = std::to_array<std::pair<Operation, RuntimeStub>>({
         { Operation::AllocateStruct, RuntimeStub::AllocateObject },
@@ -1180,13 +1197,15 @@ TEST_CASE("OperationMeanings.callsStateTheirCallee")
         CHECK(isoline::compiler::machine::calleeOf(call.literal) == calleeLiteralOf(*meaning->contract));
         auto const text = smtLibOf(meaning->nodes, *meaning->call);
         for (auto const variable: identity)
-            CHECK(text.contains(std::format(" v{}", variable)));
+            CHECK(readsVariable(text, variable));
         for (auto const effect: { ContractEffect::ClobbersMemory,
                                   ContractEffect::Countdown,
                                   ContractEffect::Traps,
                                   ContractEffect::Collects,
                                   ContractEffect::Throws })
             CHECK(meaning->contract->effects.contains(effect));
+        // It returns to the instruction after it: it leaves no function.
+        CHECK_FALSE(meaning->contract->effects.contains(ContractEffect::LeavesFunction));
     }
     // A callee kind's call is no stub's: its callee byte names no RuntimeStub.
     CHECK(calleeLiteralOf(isoline::compiler::intermediate::contractOf(
@@ -1194,13 +1213,23 @@ TEST_CASE("OperationMeanings.callsStateTheirCallee")
           > std::to_underlying(isoline::compiler::LastRuntimeStub));
 }
 
+namespace
+{
+/// Whether a throw's stub may run a collection.
+enum class Collection : uint8_t
+{
+    Never,  ///< It allocates nothing.
+    MayRun, ///< It allocates, and may collect to make room.
+};
+} // namespace
+
 TEST_CASE("OperationMeanings.exceptionsStateTheirStubs")
 {
     // A throw's meaning is its stub's call (#541's L6): the Throw stub of its tag, whose values cross the
     // host scratch (CallOperands::Omitted), or the ThrowReference stub of its exnref (Stated); each may write
-    // memory, trap and throw, and collects nowhere (a throwing stub's exit frame is no collection's site). A
-    // caught value is no call: its value is the host-scratch cell its immediate names, read as load_global
-    // reads a global's.
+    // memory, trap and throw. A throw makes its exception in the store's arena, which may collect to make
+    // room (Store::addException()); throw_ref makes none and collects nowhere. A caught value is no call: its
+    // value is the host-scratch cell its immediate names, read as load_global reads a global's.
     using isoline::compiler::RuntimeStub;
     using isoline::compiler::intermediate::CallOperands;
     using isoline::compiler::intermediate::ContractEffect;
@@ -1210,19 +1239,22 @@ TEST_CASE("OperationMeanings.exceptionsStateTheirStubs")
         Operation operation;
         RuntimeStub stub;
         CallOperands operands;
-        uint16_t identity; ///< The variable its call reads: the tag, or the exnref.
+        uint16_t identity;   ///< The variable its call reads: the tag, or the exnref.
+        Collection collects; ///< Whether its stub may collect.
     };
     auto const throwers = std::to_array<Thrower>({
         { Operation::Throw,
           RuntimeStub::Throw,
           CallOperands::Omitted,
-          operationVariableOf(ImmediateField::Tag) },
+          operationVariableOf(ImmediateField::Tag),
+          Collection::MayRun },
         { Operation::ThrowReference,
           RuntimeStub::ThrowReference,
           CallOperands::Stated,
-          operationVariableOf(0U) },
+          operationVariableOf(0U),
+          Collection::Never },
     });
-    for (auto const& [operation, stub, operands, identity]: throwers)
+    for (auto const& [operation, stub, operands, identity, collects]: throwers)
     {
         INFO(isoline::compiler::intermediate::nameOf(operation));
         auto const meaning = meaningOf(operation);
@@ -1232,11 +1264,12 @@ TEST_CASE("OperationMeanings.exceptionsStateTheirStubs")
         CHECK(meaning->contract->operands == operands);
         CHECK_FALSE(meaning->result.has_value());
         REQUIRE(meaning->call.has_value());
-        CHECK(smtLibOf(meaning->nodes, *meaning->call).contains(std::format(" v{}", identity)));
+        CHECK(readsVariable(smtLibOf(meaning->nodes, *meaning->call), identity));
         CHECK(meaning->contract->effects.contains(ContractEffect::Throws));
         CHECK(meaning->contract->effects.contains(ContractEffect::Traps));
         CHECK(meaning->contract->effects.contains(ContractEffect::ClobbersMemory));
-        CHECK_FALSE(meaning->contract->effects.contains(ContractEffect::Collects));
+        CHECK(meaning->contract->effects.contains(ContractEffect::Collects)
+              == (collects == Collection::MayRun));
         CHECK_FALSE(meaning->contract->effects.contains(ContractEffect::Countdown));
     }
     auto const caught = meaningOf(Operation::CaughtValue);
@@ -1247,17 +1280,19 @@ TEST_CASE("OperationMeanings.exceptionsStateTheirStubs")
     for (auto const variable: { operationVariableOf(OperationContext::ExecutionState),
                                 operationVariableOf(ImmediateField::Cell),
                                 operationVariableOf(ImmediateField::Type) })
-        CHECK(text.contains(std::format(" v{}", variable)));
+        CHECK(readsVariable(text, variable));
 }
 
 TEST_CASE("OperationMeanings.tailCallsStateTheirCallee")
 {
     // A tail call's meaning is its call's (#541's L5): the uninterpreted call of the callee its operands and
     // immediates name, as call's, call_indirect's and call_reference's: a function by its index (return_call,
-    // a module's function or an import), a table's row of its type and table (return_call_indirect, the row
-    // its operand 0 is), a reference's row of its type (return_call_reference). Its arguments are variadic,
-    // so its contract says CallOperands::Omitted, and the callee's results are its function's, returned to
-    // its caller. What the callee may do is a call's effects.
+    // a module's function; return_call_import, an import, as call_import's), a table's row of its type and
+    // table (return_call_indirect, the row its operand 0 is), a reference's row of its type
+    // (return_call_reference). Its arguments are variadic, so its contract says CallOperands::Omitted, and
+    // the callee's results are its function's, returned to its caller: it leaves its function by its call
+    // (ContractEffect::LeavesFunction), which a call that falls through does not. What the callee may do is a
+    // call's effects.
     using isoline::compiler::intermediate::CalleeKind;
     using isoline::compiler::intermediate::calleeLiteralOf;
     using isoline::compiler::intermediate::CallOperands;
@@ -1272,6 +1307,9 @@ TEST_CASE("OperationMeanings.tailCallsStateTheirCallee")
     auto const operand0 = operationVariableOf(0U);
     auto const callees = std::to_array<Callee>({
         { Operation::ReturnCall, CalleeKind::Function, { operationVariableOf(ImmediateField::Function) } },
+        { Operation::ReturnCallImport,
+          CalleeKind::Import,
+          { operationVariableOf(ImmediateField::Function) } },
         { Operation::ReturnCallIndirect,
           CalleeKind::Table,
           { operand0,
@@ -1295,14 +1333,48 @@ TEST_CASE("OperationMeanings.tailCallsStateTheirCallee")
         CHECK(isoline::compiler::machine::calleeOf(call.literal) == calleeLiteralOf(*meaning->contract));
         auto const text = smtLibOf(meaning->nodes, *meaning->call);
         for (auto const variable: identity)
-            CHECK(text.contains(std::format(" v{}", variable)));
+            CHECK(readsVariable(text, variable));
         for (auto const effect: { ContractEffect::ClobbersMemory,
                                   ContractEffect::Countdown,
                                   ContractEffect::Traps,
                                   ContractEffect::Collects,
-                                  ContractEffect::Throws })
+                                  ContractEffect::Throws,
+                                  ContractEffect::LeavesFunction })
             CHECK(meaning->contract->effects.contains(effect));
     }
+    // A tail call's callee is its call's, one uninterpreted function each: return_call_import's is
+    // call_import's, return_call's call's.
+    for (auto const& [tail, call]: std::to_array<std::pair<Operation, Operation>>({
+             { Operation::ReturnCall, Operation::Call },
+             { Operation::ReturnCallImport, Operation::CallImport },
+             { Operation::ReturnCallIndirect, Operation::CallIndirect },
+             { Operation::ReturnCallReference, Operation::CallReference },
+         }))
+    {
+        INFO(isoline::compiler::intermediate::nameOf(tail));
+        CHECK(calleeLiteralOf(*meaningOf(tail)->contract) == calleeLiteralOf(*meaningOf(call)->contract));
+    }
+}
+
+TEST_CASE("OperationMeanings.switchTakesItsFallbackPastItsTargets")
+{
+    // switch(index) takes its index's target where the index is below the number of its targets past the
+    // fallback, else the fallback, numbered past them: an off-by-one bound check computes something else
+    // (#541's L1).
+    auto const row = meaningOf(Operation::Switch);
+    REQUIRE(row.has_value());
+    REQUIRE(row->result.has_value());
+    CHECK_FALSE(row->trapsWhen.has_value());
+    auto variables = Variables {};
+    for (auto const targets: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 3 } })
+        for (auto const index:
+             { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 0xFFFF'FFFF } })
+        {
+            CAPTURE(targets, index);
+            variables[operationVariableOf(0)] = word(0xABCD'0000'0000'0000 | index);
+            variables[operationVariableOf(OperationContext::SwitchTargets)] = word(targets);
+            CHECK(resultOf(*row, variables).low == (index < targets ? index : targets));
+        }
 }
 
 TEST_CASE("OperationMeanings.branchConditionIsOneBit")
@@ -1391,44 +1463,165 @@ TEST_CASE("OperationMeanings.pollDecrementsTheCountdown")
     }
 }
 
+namespace
+{
+/// What a frame row leaves of the frame counts.
+enum class Counts : uint8_t
+{
+    Unchanged, ///< What they held: no charge stays, or none is given back.
+    Changed,   ///< Less the charge (enter_frame), or plus it (leave_frame).
+};
+
+using isoline::compiler::intermediate::FrameAccounting;
+
+/// A pattern of a frame's rows that a verifier tells apart by the two variables it binds per selected row
+/// (OperationContext::FrameAccounting, ReleaseIntoTailCall), and what the row leaves of the counts.
+struct FramePattern
+{
+    char const* name;           ///< The rows it stands for.
+    FrameAccounting accounting; ///< The function's frame accounting.
+    uint64_t intoTailCall;      ///< ReleaseIntoTailCall's bit.
+    Counts counts;              ///< What the row leaves of the counts.
+};
+
+/// Every pattern of enter_frame's rows: x86-64's and arm64's EnterFrame and EnterFrameAtEntry, charged or
+/// only checked.
+constexpr auto EnterFramePatterns = std::to_array<FramePattern>({
+    { "EnterFrame of a frame charged", FrameAccounting::Charged, 0, Counts::Changed },
+    { "EnterFrame of a frame only checked", FrameAccounting::CheckedOnly, 0, Counts::Unchanged },
+});
+
+/// Every pattern of leave_frame's rows on either target.
+constexpr auto LeaveFramePatterns = std::to_array<FramePattern>({
+    { "LeaveFrame", FrameAccounting::Charged, 0, Counts::Changed },
+    { "LeaveCheckedFrame (emits nothing)", FrameAccounting::CheckedOnly, 0, Counts::Unchanged },
+    { "arm64's LeaveFrameIntoTailCall (emits nothing)", FrameAccounting::Charged, 1, Counts::Unchanged },
+});
+
+/// The address and value of @p effect of @p row under @p variables and @p memory.
+std::pair<uint64_t, uint64_t> writtenBy(OperationMeaning const& row,
+                                        isoline::compiler::machine::MemoryEffect const& effect,
+                                        Variables const& variables,
+                                        Memory const& memory)
+{
+    return std::pair { evaluate(row.nodes, effect.address, variables, memory.bytes()).low,
+                       evaluate(row.nodes, effect.value, variables, memory.bytes()).low };
+}
+} // namespace
+
 TEST_CASE("OperationMeanings.enterFrameChargesItsFrame")
 {
     // enter_frame [frame_cost] traps with CallStackExhausted where the call depth left is 0 or the stack
-    // values left are fewer than its cost, and writes both less its charge, 1 and the cost; return computes
-    // nothing
-    // (#541's L3).
+    // values left are fewer than its cost (#541's L3). A frame charged keeps both counts less the charge, 1
+    // and the cost; one only checked leaves them as they were (its rows give the charge back, or never store
+    // it), whichever the function's frame accounting is a variable of the meaning. Where it traps, it may
+    // have written either count (x86-64 subs in memory before each check), which the trap exit resets.
     using isoline::compiler::ExecutionStateField;
     using isoline::compiler::layoutOf;
+    using isoline::compiler::intermediate::TrapWrites;
     auto const row = meaningOf(Operation::EnterFrame);
     REQUIRE(row.has_value());
     CHECK_FALSE(row->result.has_value());
     CHECK(row->trap == isoline::runtime::TrapCode::CallStackExhausted);
+    CHECK(row->trapWrites == TrapWrites::ResetByTrapExit);
     REQUIRE(row->effects.size() == 2);
     constexpr auto State = uint64_t { 4'096 };
     auto const depthAt = State + layoutOf(ExecutionStateField::CallDepthLeft).offset;
     auto const valuesAt = State + layoutOf(ExecutionStateField::StackValuesLeft).offset;
     auto variables = Variables {};
     variables[operationVariableOf(OperationContext::ExecutionState)] = word(State);
-    for (auto const depth: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 900 } })
-        for (auto const values: { uint64_t { 0 }, uint64_t { 4 }, uint64_t { 5 }, uint64_t { 1 } << 40U })
-            for (auto const cost: { uint64_t { 0 }, uint64_t { 5 }, uint64_t { 1 } << 33U })
-            {
-                CAPTURE(depth, values, cost);
-                auto memory = Memory {};
-                memory.write(depthAt, depth, 4);
-                memory.write(valuesAt, values);
-                variables[operationVariableOf(ImmediateField::FrameCost)] = word(cost);
-                CHECK(trapsOn(*row, variables, memory) == (depth == 0 || values < cost));
-                auto const written = [&](isoline::compiler::machine::MemoryEffect const& effect) {
-                    return std::pair { evaluate(row->nodes, effect.address, variables, memory.bytes()).low,
-                                       evaluate(row->nodes, effect.value, variables, memory.bytes()).low };
-                };
-                CHECK(written(row->effects[0]) == std::pair { depthAt, (depth - 1) & 0xFFFF'FFFFU });
-                CHECK(written(row->effects[1]) == std::pair { valuesAt, values - cost });
-            }
+    for (auto const& pattern: EnterFramePatterns)
+        for (auto const depth: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 900 } })
+            for (auto const values: { uint64_t { 0 }, uint64_t { 4 }, uint64_t { 5 }, uint64_t { 1 } << 40U })
+                for (auto const cost: { uint64_t { 0 }, uint64_t { 5 }, uint64_t { 1 } << 33U })
+                {
+                    CAPTURE(pattern.name, depth, values, cost);
+                    auto memory = Memory {};
+                    memory.write(depthAt, depth, 4);
+                    memory.write(valuesAt, values);
+                    variables[operationVariableOf(ImmediateField::FrameCost)] = word(cost);
+                    variables[operationVariableOf(OperationContext::FrameAccounting)] =
+                        word(std::to_underlying(pattern.accounting));
+                    variables[operationVariableOf(OperationContext::ReleaseIntoTailCall)] =
+                        word(pattern.intoTailCall);
+                    CHECK(trapsOn(*row, variables, memory) == (depth == 0 || values < cost));
+                    auto const charged = pattern.counts == Counts::Changed;
+                    CHECK(writtenBy(*row, row->effects[0], variables, memory)
+                          == std::pair { depthAt, charged ? (depth - 1) & 0xFFFF'FFFFU : depth });
+                    CHECK(writtenBy(*row, row->effects[1], variables, memory)
+                          == std::pair { valuesAt, charged ? values - cost : values });
+                }
     auto const returned = meaningOf(Operation::Return);
     REQUIRE(returned.has_value());
     CHECK_FALSE(returned->result.has_value());
     CHECK_FALSE(returned->trapsWhen.has_value());
     CHECK(returned->effects.empty());
+}
+
+TEST_CASE("OperationMeanings.leaveFrameGivesBackWhatWasCharged")
+{
+    // leave_frame [frame_cost] gives back the call depth's one and the frame's stack values where its frame
+    // is charged and the give-back is its own; where the frame is only checked (LeaveCheckedFrame), or the
+    // target moves the give-back into the tail call after it (arm64's LeaveFrameIntoTailCall), it writes back
+    // what the counts hold: rows that emit nothing compute it (#541's L3).
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    auto const row = meaningOf(Operation::LeaveFrame);
+    REQUIRE(row.has_value());
+    CHECK_FALSE(row->result.has_value());
+    CHECK_FALSE(row->trapsWhen.has_value());
+    REQUIRE(row->effects.size() == 2);
+    constexpr auto State = uint64_t { 8'192 };
+    auto const depthAt = State + layoutOf(ExecutionStateField::CallDepthLeft).offset;
+    auto const valuesAt = State + layoutOf(ExecutionStateField::StackValuesLeft).offset;
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::ExecutionState)] = word(State);
+    for (auto const& pattern: LeaveFramePatterns)
+        for (auto const depth: { uint64_t { 0 }, uint64_t { 7 } })
+            for (auto const values: { uint64_t { 0 }, uint64_t { 1 } << 40U })
+                for (auto const cost: { uint64_t { 0 }, uint64_t { 5 } })
+                {
+                    CAPTURE(pattern.name, depth, values, cost);
+                    auto memory = Memory {};
+                    memory.write(depthAt, depth, 4);
+                    memory.write(valuesAt, values);
+                    variables[operationVariableOf(ImmediateField::FrameCost)] = word(cost);
+                    variables[operationVariableOf(OperationContext::FrameAccounting)] =
+                        word(std::to_underlying(pattern.accounting));
+                    variables[operationVariableOf(OperationContext::ReleaseIntoTailCall)] =
+                        word(pattern.intoTailCall);
+                    auto const givesBack = pattern.counts == Counts::Changed;
+                    CHECK(writtenBy(*row, row->effects[0], variables, memory)
+                          == std::pair { depthAt, givesBack ? depth + 1 : depth });
+                    CHECK(writtenBy(*row, row->effects[1], variables, memory)
+                          == std::pair { valuesAt, givesBack ? values + cost : values });
+                }
+}
+
+TEST_CASE("OperationMeanings.writesBeforeATrapAreTheTrapExits")
+{
+    // Where an operation traps it writes nothing, every write ordered after its checks; enter_frame alone may
+    // have written the frame counts before the check that traps (x86-64's subs in memory), which the trap
+    // exit sets back to the invocation's own (TrapWrites::ResetByTrapExit): each write of such a row is one
+    // of those two counts, and no other row writes before a trap.
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    using isoline::compiler::intermediate::TrapWrites;
+    constexpr auto State = uint64_t { 4'096 };
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::ExecutionState)] = word(State);
+    auto const resets = std::array { State + layoutOf(ExecutionStateField::CallDepthLeft).offset,
+                                     State + layoutOf(ExecutionStateField::StackValuesLeft).offset };
+    auto rows = std::vector<Operation> {};
+    for (auto const& row: isoline::compiler::intermediate::OperationMeaningTable)
+    {
+        if (row.trapWrites == TrapWrites::Nothing)
+            continue;
+        INFO(isoline::compiler::intermediate::nameOf(row.operation));
+        rows.push_back(row.operation);
+        CHECK(row.trapsWhen.has_value());
+        for (auto const& effect: row.effects)
+            CHECK(std::ranges::contains(resets, writtenBy(row, effect, variables, Memory {}).first));
+    }
+    CHECK(rows == std::vector { Operation::EnterFrame });
 }

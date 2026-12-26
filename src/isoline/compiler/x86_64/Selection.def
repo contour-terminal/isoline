@@ -365,6 +365,7 @@ ISOLINE_SELECTION(Branch,            Branch,            Any,               Basel
 ISOLINE_SELECTION(Switch,            Switch,            Any,               Baseline, 8,  steps(StepRowId::Switch))
 ISOLINE_SELECTION(Return,            Return,            Any,               Baseline, 6,  steps(StepRowId::Return))
 ISOLINE_SELECTION(ReturnCall,        ReturnCall,        Any,               Baseline, 6,  steps(StepRowId::TailCall))
+ISOLINE_SELECTION(ReturnCallImport,  ReturnCallImport,  Any,               Baseline, 6,  steps(StepRowId::TailCall))
 ISOLINE_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,             Baseline, 10, steps(StepRowId::TailCallThroughRow))
 ISOLINE_SELECTION(ReturnCallReference, ReturnCallReference, Any,           Baseline, 10, steps(StepRowId::TailCallThroughRow))
 ISOLINE_SELECTION(Throw,             Throw,             Any,               Baseline, 8,  steps(StepRowId::Throw))

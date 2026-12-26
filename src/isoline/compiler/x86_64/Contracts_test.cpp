@@ -122,9 +122,52 @@ TEST_CASE("X86_64Contracts.stubCallRowsCallTheirMeaningsCallee")
         ++checked;
     }
     CHECK(checked == 6); // the four stub rows' and the two throws'
-    // call, call_indirect, call_reference, call_import, call_stub, bulk memory's four and the three tail
+    // call, call_indirect, call_reference, call_import, call_stub, bulk memory's four and the four tail
     // calls
-    CHECK(calls == 12);
+    CHECK(calls == 13);
+}
+
+namespace
+{
+/// Whether @p steps leave their function by a call: a pseudo-instruction that releases the frame and hands
+/// its callee the countdown (a tail call's), where a call's falls through to the code after it.
+[[nodiscard]] bool leavesTheFunction(std::span<machine::Step const> steps)
+{
+    return std::ranges::any_of(steps, [](machine::Step const& step) {
+        if (step.kind != machine::StepKind::Pseudo)
+            return false;
+        auto const& contract = x64::PseudoContractTable[step.form];
+        return contract.stack == machine::ContractStack::ReleasesFrame
+               && contract.countdown == machine::ContractCountdown::Settles;
+    });
+}
+} // namespace
+
+TEST_CASE("X86_64Contracts.tailCallRowsLeaveTheFunction")
+{
+    // A tail call's meaning leaves its function (ContractEffect::LeavesFunction, #541's L5): every selection
+    // row of such an operation leaves by its call, and a lowering that calls and falls through, a call's, is
+    // refused.
+    using isoline::compiler::intermediate::ContractEffect;
+    auto leaving = std::size_t { 0 };
+    for (auto const& row: x64::SelectionTable)
+    {
+        auto const meaning = isoline::compiler::intermediate::meaningOf(row.root);
+        if (!meaning || !meaning->contract
+            || !meaning->contract->effects.contains(ContractEffect::LeavesFunction))
+            continue;
+        INFO(row.name);
+        REQUIRE(row.emitter.kind == x64::EmitterKind::Steps);
+        CHECK(leavesTheFunction(x64::StepRowTable[row.emitter.parameter].steps));
+        ++leaving;
+    }
+    CHECK(leaving == 4); // return_call, return_call_import, return_call_indirect, return_call_reference
+    // return_call lowered as call's row, which returns to the code after it: refused.
+    CHECK_FALSE(leavesTheFunction(x64::StepRowTable[std::to_underlying(x64::StepRowId::Call)].steps));
+    CHECK_FALSE(leavesTheFunction(x64::StepRowTable[std::to_underlying(x64::StepRowId::CallImport)].steps));
+    // So is the row's own return, which leaves by no call.
+    CHECK_FALSE(leavesTheFunction(x64::StepRowTable[std::to_underlying(x64::StepRowId::Return)].steps));
+    CHECK(leavesTheFunction(x64::StepRowTable[std::to_underlying(x64::StepRowId::TailCallImport)].steps));
 }
 
 namespace

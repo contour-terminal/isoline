@@ -21,6 +21,7 @@
 
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
@@ -63,6 +64,19 @@ enum class ClampRule : uint8_t
     OwnCondition,
 };
 
+/// What an operation may have written where it traps (OperationMeaning::effects).
+enum class TrapWrites : uint8_t
+{
+    /// Nothing: where it traps, it writes nothing, every write of it ordered after its checks.
+    Nothing,
+    /// The execution state's frame counts (ExecutionStateField::CallDepthLeft, StackValuesLeft), any value:
+    /// its lowering may write them before a check that traps, as x86-64's enter_frame subs each count in
+    /// memory before the borrow it traps on. No reader sees what it wrote: a trap leaves through the trap
+    /// exit, which ends the invocation, and the invocation sets both counts back to its own
+    /// (execution::CompiledExecutor's EntryStatus::Pending path); nothing runs in between.
+    ResetByTrapExit,
+};
+
 /// What an operation whose effect is a call or a runtime transition does beside its result (#541's E19).
 enum class ContractEffect : uint8_t
 {
@@ -73,10 +87,16 @@ enum class ContractEffect : uint8_t
     /// It may throw: an exception its callee raises unwinds through it to a handler (P5b Decision D15; a
     /// call's, #541's L4).
     Throws,
+    /// It leaves its function by its call: a terminator whose callee returns to its function's caller, its
+    /// results the function's, no code of the function running after it (a tail call, #541's L5). A lowering
+    /// that calls and falls through computes something else.
+    LeavesFunction,
 };
 
 /// The last ContractEffect enumerator.
-inline constexpr auto LastContractEffect = ContractEffect::Throws;
+inline constexpr auto LastContractEffect = ContractEffect::LeavesFunction;
+
+static_assert(std::to_underlying(LastContractEffect) < 8, "ContractEffects holds one bit per ContractEffect");
 
 /// A set of ContractEffects.
 class ContractEffects
@@ -198,6 +218,12 @@ inline constexpr auto CallEffects = ContractEffects { ContractEffect::ClobbersMe
                                                       ContractEffect::Collects,
                                                       ContractEffect::Throws };
 
+/// What a tail call may do (#541's L5): what its callee may do (CallEffects), and it leaves its function.
+inline constexpr auto TailCallEffects =
+    ContractEffects { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                      ContractEffect::Traps,          ContractEffect::Collects,
+                      ContractEffect::Throws,         ContractEffect::LeavesFunction };
+
 /// The contract of an operation that calls the callee its operands name, of @p kind (not Stub), with
 /// @p effects, its call naming @p operands (#541's L4).
 [[nodiscard]] constexpr OperationContract contractOf(CalleeKind kind,
@@ -259,9 +285,10 @@ struct OperationMeaning
     /// (machine::meaning::isAllowedUnderAnyNan()); none under every other rule.
     std::optional<uint16_t> accepts;
     /// What it writes, in order (#528's E7), each term over the memory before its first write; none for an
-    /// operation that writes nothing. Where it traps, it writes nothing.
+    /// operation that writes nothing. Where it traps, it writes nothing, unless trapWrites says otherwise.
     std::span<machine::MemoryEffect const> effects {};
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives (E7's label).
+    TrapWrites trapWrites = TrapWrites::Nothing;              ///< What it may have written where it traps.
     /// The contract of an operation whose effect is a call or a runtime transition (#541's E19): its result
     /// is a MeaningOp::Call of the contract's callee, and what it writes, charges, traps with and collects is
     /// the contract's effects, not its effects and trapsWhen; none for every other operation.
@@ -362,10 +389,24 @@ enum class OperationContext : uint8_t
     TypeKind,
     /// No record: that type's supertype depth, its declared supertypes (D11, supertypeDepthOf()).
     TypeDepth,
+    /// No record: how the function accounts for its frame (FrameAccounting.hpp), the enumerator, 8 bits:
+    /// whether enter_frame keeps its charge (Charged) or gives it back at once, after its checks, and
+    /// leave_frame then has nothing to give back (CheckedOnly). What a target selects by (its
+    /// CheckedOnlyFrame rows), which no operand or immediate holds.
+    FrameAccounting,
+    /// No record: whether the target moves a leave_frame's give-back into the tail call right after it, 1
+    /// bit: arm64's LeaveFrameIntoTailCall emits nothing, and the callee's tail entry gives the frame back
+    /// with its own charge (its pending release), or, through a dispatch row without one, the tail call
+    /// itself; the tail call's contract covers that write (ClobbersMemory). 0 where leave_frame gives back
+    /// on its own.
+    ReleaseIntoTailCall,
+    /// No record: the number of a switch's targets past its fallback, 32 bits: what its bound check or clamp
+    /// compares its index with, a count its immediates' length holds and no variable does.
+    SwitchTargets,
 };
 
 /// The last OperationContext enumerator, which operationResultVariable() follows.
-inline constexpr auto LastOperationContext = OperationContext::TypeDepth;
+inline constexpr auto LastOperationContext = OperationContext::SwitchTargets;
 
 /// The variable of an operation's meaning that holds the address @p context names, 64 bits: after the
 /// operands' types.
@@ -410,6 +451,7 @@ struct OperationTerms
     std::optional<machine::MeaningTerm<N>> accepts = std::nullopt;
     machine::EffectTerms<N> effects {};                       ///< What it writes, in order (#528's E7).
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
+    TrapWrites trapWrites = TrapWrites::Nothing;              ///< What it may have written where it traps.
     /// A contract meaning's call where the operation has no result (#541's E19): its meaning's root.
     std::optional<machine::MeaningTerm<N>> transition = std::nullopt;
 };
@@ -539,6 +581,7 @@ struct BuiltOperationMeaning
     std::optional<uint16_t> accepts;   ///< The node of its NanRule::AnyNan predicate, if any.
     machine::BuiltEffects effects {};  ///< What it writes, in order.
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
+    TrapWrites trapWrites = TrapWrites::Nothing;              ///< What it may have written where it traps.
 };
 
 /// Builds a row's meaning with @p build.
@@ -582,7 +625,8 @@ template <std::size_t N, typename Build>
              .clampWhen = terms.clampWhen.transform(indexOf),
              .accepts = terms.accepts.transform(indexOf),
              .effects = machine::builtEffectsOf(terms.effects),
-             .order = terms.order };
+             .order = terms.order,
+             .trapWrites = terms.trapWrites };
 }
 
 // The integer operations' building blocks (Task 8 of #536): what Wasm's integer instructions share.
@@ -1380,7 +1424,8 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
     .secondTrap = detail::Name##Meaning.secondTrap, .clamp = detail::Name##Meaning.clamp,               \
     .clampedResult = detail::Name##Meaning.clampedResult, .clampWhen = detail::Name##Meaning.clampWhen, \
     .nanRule = machine::NanRule::Rule, .accepts = detail::Name##Meaning.accepts,                        \
-    .effects = detail::Name##Meaning.effects.view(), .order = detail::Name##Meaning.order
+    .effects = detail::Name##Meaning.effects.view(), .order = detail::Name##Meaning.order,              \
+    .trapWrites = detail::Name##Meaning.trapWrites
 #define ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source, Rule) \
     { ISOLINE_OPERATION_MEANING_FIELDS(Name, Trap, Source, Rule) },
 #define ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build) \

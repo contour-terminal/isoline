@@ -328,6 +328,7 @@ ISOLINE_ARM64_SELECTION(Branch,             Branch,            Any,             
 ISOLINE_ARM64_SELECTION(Switch,             Switch,            Any,                    Baseline, 8,  steps(arm64::StepRowId::Switch))
 ISOLINE_ARM64_SELECTION(Return,             Return,            Any,                    Baseline, 6,  steps(arm64::StepRowId::Return))
 ISOLINE_ARM64_SELECTION(ReturnCall,         ReturnCall,        Any,                    Baseline, 8,  steps(arm64::StepRowId::TailCall))
+ISOLINE_ARM64_SELECTION(ReturnCallImport,   ReturnCallImport,  Any,                    Baseline, 8,  steps(arm64::StepRowId::TailCall))
 ISOLINE_ARM64_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,                   Baseline, 12, steps(arm64::StepRowId::TailCallThroughRow))
 ISOLINE_ARM64_SELECTION(ReturnCallReference, ReturnCallReference, Any,                 Baseline, 12, steps(arm64::StepRowId::TailCallThroughRow))
 ISOLINE_ARM64_SELECTION(Throw,              Throw,             Any,                    Baseline, 8,  steps(arm64::StepRowId::Throw))

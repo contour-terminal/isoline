@@ -33,6 +33,7 @@ enum class FrameAccounting : uint8_t
 /// their callee, and the throws, whose stub unwinds.
 inline constexpr auto ControlTransfersOut = std::to_array<Operation>({
     Operation::ReturnCall,
+    Operation::ReturnCallImport,
     Operation::ReturnCallIndirect,
     Operation::ReturnCallReference,
     Operation::Throw,

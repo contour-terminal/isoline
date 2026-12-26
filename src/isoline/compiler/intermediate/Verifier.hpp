@@ -203,6 +203,7 @@ inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
     // A tail call's callee reads the countdown its caller stored, at its FunctionEntry poll.
     { .operation = Operation::ReturnCall, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ReturnCallImport, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::ReturnCallIndirect, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::ReturnCallReference, .rule = CountdownRule::ReadsStored },
     // A throw's stub reads the countdown its sweep charges and its unwinding leaves for the landing pad,
@@ -220,6 +221,7 @@ static_assert(isInOperationOrder(CountdownRuleTable, &CountdownRuleRow::operatio
 /// check of its callee traps with the frame still charged, and nothing runs between the release and the jump.
 inline constexpr auto FrameReleasingTerminators = std::to_array({
     Operation::ReturnCall,
+    Operation::ReturnCallImport,
     Operation::ReturnCallIndirect,
     Operation::ReturnCallReference,
 });

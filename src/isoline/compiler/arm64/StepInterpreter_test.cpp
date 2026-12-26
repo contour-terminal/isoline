@@ -20904,7 +20904,7 @@ enum class TailPlace : uint8_t
 [[nodiscard]] std::vector<CallCase> tailCallCases()
 {
     constexpr auto Rows = std::to_array<SelectionRowId>({ SelectionRowId::ReturnCall,
-                                                          SelectionRowId::ReturnCall,
+                                                          SelectionRowId::ReturnCallImport,
                                                           SelectionRowId::ReturnCallIndirect,
                                                           SelectionRowId::ReturnCallReference });
     auto cases = std::vector<CallCase> {};
