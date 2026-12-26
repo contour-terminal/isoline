@@ -1915,7 +1915,7 @@ namespace
         {
             if (element.iteration == machine::ExpansionIteration::SavedRegisters)
                 return operandOf(_saved[element.index]);
-            auto const word = static_cast<int64_t>(element.index * sizeof(uint64_t));
+            auto const word = static_cast<int64_t>(element.index) * static_cast<int64_t>(sizeof(uint64_t));
             if (static_cast<TailElement>(element.part) == TailElement::Source)
                 return at(Gpr::Rsp, word);
             auto const link = int64_t { X64StackRule.returnAddressBytes } + X64StackRule.framePointerBytes;

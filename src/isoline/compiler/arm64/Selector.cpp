@@ -1643,10 +1643,9 @@ namespace
                                          .payload = std::pmr::vector<SpreadElement> { &_memory },
                                          .clobbers = _callClobbers,
                                          .stub = stub };
-            auto const& convention = pseudoRows::Host;
             auto types = std::pmr::vector<Type>(Pointers + words.size(), Type::I64, &_memory);
             std::ranges::fill(std::span { types }.first(Pointers), Type::Pointer);
-            auto const assignment = machine::assignCall(convention, types, Results, _memory);
+            auto const assignment = machine::assignCall(pseudoRows::Host, types, Results, _memory);
             // Every stub's words pass in registers (MaxStubWords): the CallStub row stores none to the stack.
             Require(assignment.arguments.memoryBytes == 0 && !assignment.resultPointer);
             auto const passed = std::span { assignment.arguments.locations }.subspan(
@@ -1654,12 +1653,12 @@ namespace
             for (auto const& [word, location]: std::views::zip(words, passed))
                 spreads.arguments.push_back(
                     elementAt(word, Type::I64, location, 0, [&](PhysicalRegister reg) {
-                        return argumentIndexOf(convention, reg) - Pointers;
+                        return argumentIndexOf(pseudoRows::Host, reg) - Pointers;
                     }));
             for (auto const& [type, location]: std::views::zip(Results, assignment.results.locations))
                 spreads.results.push_back(
                     elementAt(std::nullopt, type, location, 0, [&](PhysicalRegister reg) {
-                        auto const position = resultIndexOf(convention, reg);
+                        auto const position = resultIndexOf(pseudoRows::Host, reg);
                         Require(position.has_value()); // a result register is one of the row's
                         return *position;
                     }));
