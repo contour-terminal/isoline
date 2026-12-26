@@ -547,7 +547,8 @@ compiler/x86_64/Target.cpp | recordLandingPads | 2 | allocates (std::bad_alloc r
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 6 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Trampoline.cpp | X64Target::emitHostAdapter | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | setWordTarget | 2 | calls a function that may throw
+compiler/x86_64/Trampoline.cpp | X64Target::emitHostAdapter | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | HostStubCall::operator() | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | RoutineTrait::stubCall | 1 | calls a function that may throw
 debug/BreakpointTable.cpp | BreakpointTable::addInstance | 1 | allocates (std::bad_alloc reaches the P17 boundary)

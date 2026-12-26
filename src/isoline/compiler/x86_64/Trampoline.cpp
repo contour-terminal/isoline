@@ -380,9 +380,13 @@ namespace
         [[nodiscard]] machine::CodeLabel functionLabel(machine::FunctionLabel label,
                                                        uint8_t /*index*/) const noexcept
         {
-            auto const named = label == machine::FunctionLabel::TrapExit           ? _labels.trapExit
-                               : label == machine::FunctionLabel::TrampolineReturn ? _labels.trampolineReturn
-                                                                                   : std::nullopt;
+            auto const named = [&]() -> std::optional<machine::CodeLabel> {
+                if (label == machine::FunctionLabel::TrapExit)
+                    return _labels.trapExit;
+                if (label == machine::FunctionLabel::TrampolineReturn)
+                    return _labels.trampolineReturn;
+                return std::nullopt;
+            }();
             ISOLINE_PRECONDITION(named.has_value()); // a label its routine was given
             return *named;
         }
@@ -711,6 +715,233 @@ namespace
         return true;
     }
 
+    /// A host adapter's call of its thunk: where the internal convention has the arguments and results and
+    /// the host's takes them, and the stack it allocates.
+    struct HostAdapterCall
+    {
+        machine::CallAssignment internal; ///< The internal convention's placement of the signature.
+        machine::CallAssignment host;     ///< The thunk's: the callable, the frame, then its words.
+        bool isNative = false;            ///< Whether the host passes a v128 as a native vector (System V's).
+        bool isVector = false;            ///< Whether its one result is a v128.
+        std::size_t lead = 0; ///< Microsoft x64's hidden result pointer's argument, 1 where it has one.
+        /// Its one allocation, the thunk's outgoing area (and Microsoft x64's result area), made first and
+        /// released last.
+        int64_t bytes = 0;
+
+        /// @return The register the thunk takes its argument @p position in.
+        [[nodiscard]] PhysicalRegister registerOf(std::size_t position) const
+        {
+            return std::get<PhysicalRegister>(host.arguments.locations[position]);
+        }
+    };
+
+    /// The call of the host adapter of @p parameters to @p results under @p conventions.
+    [[nodiscard]] HostAdapterCall hostAdapterCallOf(std::span<Type const> parameters,
+                                                    std::span<Type const> results,
+                                                    machine::ConventionRow const& internal,
+                                                    machine::ConventionRow const& hostRow,
+                                                    std::pmr::memory_resource& memory)
+    {
+        // The thunk's words: each number a 64-bit word; each V128 a native vector under System V (its thunk
+        // takes it so, ISOLINE_TYPED_HOST_NATIVE_VECTORS) and two words under Microsoft x64, which passes a
+        // vector by reference. A V128 result comes back in xmm0 under System V, in both words else.
+        auto const native = hostRow.convention == machine::Convention::SystemV;
+        auto const vector = results.size() == 1 && results[0] == Type::V128;
+        auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
+        for (auto const type: parameters)
+        {
+            thunkTypes.push_back(type == Type::V128 && native ? Type::V128 : Type::I64);
+            if (type == Type::V128 && !native)
+                thunkTypes.push_back(Type::I64);
+        }
+        auto const thunkResults = vector && native
+                                      ? std::pmr::vector<Type>({ Type::V128 }, &memory)
+                                      : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
+        auto host = machine::assignCall(hostRow, thunkTypes, thunkResults, memory);
+        auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
+        auto const bytes = roundUp(static_cast<int64_t>(host.arguments.memoryBytes) + (lead != 0 ? 16 : 0));
+        return HostAdapterCall { .internal = machine::assignCall(internal, parameters, results, memory),
+                                 .host = std::move(host),
+                                 .isNative = native,
+                                 .isVector = vector,
+                                 .lead = lead,
+                                 .bytes = bytes };
+    }
+
+    /// What holds of a host adapter that makes @p call.
+    [[nodiscard]] machine::ExpansionFacts hostAdapterFactsOf(HostAdapterCall const& call) noexcept
+    {
+        auto facts = machine::ExpansionFacts {};
+        if (call.bytes != 0)
+            facts = facts.with(machine::ExpansionFact::AllocatesStack);
+        if (call.lead != 0)
+            facts = facts.with(machine::ExpansionFact::HiddenResult);
+        if (call.isVector)
+            facts = facts.with(machine::ExpansionFact::VectorResult);
+        if (call.isNative)
+            facts = facts.with(machine::ExpansionFact::NativeVectors);
+        return facts;
+    }
+
+    /// The values a host adapter that makes @p call of @p cost stack values reads.
+    [[nodiscard]] RoutineValues hostAdapterValuesOf(HostAdapterCall const& call, int64_t cost)
+    {
+        auto const resultArea = static_cast<int64_t>(call.host.arguments.memoryBytes);
+        auto values = RoutineValues {};
+        values.set(RoutineValue::FrameBytes, immediate(call.bytes));
+        values.set(RoutineValue::FrameBytesUnwind,
+                   immediate(std::to_underlying(x86AllocationOf(static_cast<uint64_t>(call.bytes)))));
+        // The call's cost against the host frame's stack values left: its parameters, results and frame.
+        values.set(RoutineValue::Cost, immediate(cost));
+        values.set(RoutineValue::RaxTop, at(Gpr::Rax));
+        values.set(RoutineValue::R11Top, at(HostAdapterRecord));
+        values.set(RoutineValue::StackTop, at(Gpr::Rsp));
+        values.set(RoutineValue::VectorScratch, xmm(Xmm::Xmm15));
+        values.set(RoutineValue::VectorReturn, xmm(Xmm::Xmm0));
+        if (call.lead != 0)
+        {
+            values.set(RoutineValue::ResultPointer, operandOf(call.registerOf(0)));
+            values.set(RoutineValue::ResultArea, at(Gpr::Rsp, resultArea));
+            values.set(RoutineValue::ResultAreaHigh, at(Gpr::Rsp, resultArea + WordBytes));
+        }
+        values.set(RoutineValue::Callable, operandOf(call.registerOf(call.lead)));
+        values.set(RoutineValue::FrameArgument, operandOf(call.registerOf(call.lead + 1)));
+        values.set(RoutineValue::CallableAt,
+                   at(HostAdapterRecord, static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable))));
+        values.set(RoutineValue::ThunkAt,
+                   at(HostAdapterRecord, static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk))));
+        auto const typedHostFrame =
+            static_cast<int64_t>(layoutOf(ExecutionStateField::TypedHostFrame).offset);
+        values.set(
+            RoutineValue::TypedHostCaller,
+            at(Gpr::R15, typedHostFrame + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))));
+        values.set(
+            RoutineValue::VectorStatus,
+            at(Gpr::R15,
+               typedHostFrame + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus))));
+        // A V128 result's status apart in the frame, read into r10; every other's in rax.
+        values.set(RoutineValue::Status, gpr(call.isVector ? Gpr::R10 : Gpr::Rax));
+        // The outcome kept around PollSlow: rax and rdx, and a native V128 result's xmm0 16 bytes more.
+        values.set(RoutineValue::KeptBytes, immediate(call.isVector && call.isNative ? 32 : 16));
+        return values;
+    }
+
+    /// Whether @p location is a General register.
+    [[nodiscard]] bool isGeneral(machine::ValueLocation const& location) noexcept
+    {
+        auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
+        return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
+    }
+
+    /// Sets where @p row, a thunk's word, comes from: the register @p source is, or its stack slot, @p shift
+    /// above rsp.
+    void setWordSource(ElementRow& row, machine::ValueLocation const& source, int64_t shift)
+    {
+        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&source))
+        {
+            row.set(RoutineElement::Source, operandOf(*inRegister));
+            row.add(machine::ExpansionFact::ElementInRegister);
+            if (isGeneral(source))
+                row.add(machine::ExpansionFact::ElementGeneral);
+            return;
+        }
+        row.set(RoutineElement::Source,
+                at(Gpr::Rsp, shift + static_cast<int64_t>(std::get<machine::StackOffset>(source).bytes)));
+    }
+
+    /// Sets where @p row, a thunk's word from @p source, goes: the register @p destination is, or its stack
+    /// slot; a native vector's own rules where @p isNativeVector.
+    void setWordTarget(ElementRow& row,
+                       machine::ValueLocation const& source,
+                       machine::ValueLocation const& destination,
+                       bool isNativeVector)
+    {
+        auto const* const vector = isNativeVector ? std::get_if<PhysicalRegister>(&source) : nullptr;
+        if (auto const* const target = std::get_if<PhysicalRegister>(&destination))
+        {
+            row.set(RoutineElement::Target, operandOf(*target));
+            row.add(machine::ExpansionFact::ElementTargetInRegister);
+            if (vector == nullptr)
+                return;
+            // A V128's register is at or below its parameter's, which every float before it pushes up in the
+            // internal convention and not in the thunk's, so none is overwritten before it is read.
+            Require(target->number <= vector->number);
+            if (*vector != *target)
+                row.add(machine::ExpansionFact::ElementMoves);
+            return;
+        }
+        row.set(RoutineElement::Slot,
+                at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(destination).bytes)));
+        Require(vector == nullptr || *vector != physical(Xmm::Xmm15)); // copied through xmm15
+    }
+
+    /// Adds to @p lists the words @p call passes its thunk for @p parameters: after Microsoft x64's hidden
+    /// result pointer, the callable and the frame; each from its parameter's place, the internal stack
+    /// arguments above the frame, the saved rbp and the return address; and those from General register to
+    /// General register as one parallel move, rax its scratch.
+    void addHostAdapterWords(RoutineLists& lists,
+                             HostAdapterCall const& call,
+                             std::span<Type const> parameters,
+                             std::pmr::memory_resource& memory)
+    {
+        // Entered by call: the return address, then the saved rbp.
+        auto const sourceShift = call.bytes + (2 * WordBytes);
+        auto const hidden = call.internal.resultPointer.has_value() ? std::size_t { 1 } : 0;
+        auto moves = std::pmr::vector<machine::Move> { &memory };
+        auto word = std::size_t { 0 };
+        for (auto const [index, type]: core::views::enumerate(parameters))
+        {
+            auto const& source = call.internal.arguments.locations[hidden + static_cast<std::size_t>(index)];
+            auto const isNativeVector = type == Type::V128 && call.isNative;
+            // A native V128 is read whole; else each half a word, at its offset.
+            for (auto const part:
+                 std::views::iota(uint32_t { 0 }, type == Type::V128 && !call.isNative ? 2U : 1U))
+            {
+                auto const& destination = call.host.arguments.locations[call.lead + 2 + word++];
+                auto row = ElementRow {};
+                if (isNativeVector)
+                    row.add(machine::ExpansionFact::ElementVector);
+                if (part != 0)
+                    row.add(machine::ExpansionFact::ElementHighHalf);
+                setWordSource(row, source, sourceShift + (static_cast<int64_t>(part) * WordBytes));
+                setWordTarget(row, source, destination, isNativeVector);
+                if (isGeneral(source) && isGeneral(destination))
+                    moves.push_back(machine::Move {
+                        .from = machine::Location::of(std::get<PhysicalRegister>(source)),
+                        .to = machine::Location::of(std::get<PhysicalRegister>(destination)) });
+                lists.parameters.push_back(row);
+            }
+        }
+        for (auto const& move: registerallocation::sequentializeParallelMoves(
+                 moves, machine::Location::of(physical(Gpr::Rax)), memory))
+        {
+            auto row = ElementRow {};
+            row.set(RoutineElement::Target, gpr(static_cast<Gpr>(move.to.index)));
+            row.set(RoutineElement::Source, gpr(static_cast<Gpr>(move.from.index)));
+            lists.moves.push_back(row);
+        }
+    }
+
+    /// The single result of @p call where the internal convention returns it: a number from rdx (the thunk's
+    /// value word), a V128 from xmm0 when passed natively, else from rax and rdx.
+    [[nodiscard]] ElementRow hostAdapterResultOf(HostAdapterCall const& call)
+    {
+        auto const target = std::get<PhysicalRegister>(call.internal.results.locations[0]);
+        auto row = ElementRow {};
+        row.set(RoutineElement::Register, operandOf(target));
+        row.set(RoutineForm::Move,
+                target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR : Mnemonic::MovqXR);
+        if (!call.isVector)
+            return row;
+        row.add(machine::ExpansionFact::ElementVector);
+        if (!call.isNative)
+            return row;
+        auto const returned = std::get<PhysicalRegister>(call.host.results.locations[0]);
+        row.set(RoutineElement::Source, operandOf(returned));
+        if (target != returned)
+            row.add(machine::ExpansionFact::ElementMoves);
+        return row;
+    }
 } // namespace
 
 bool X64Target::hasTypedEntry(binary::FuncType const& type) const
@@ -726,184 +957,23 @@ void X64Target::emitHostAdapter(std::span<intermediate::Type const> parameters,
 {
     // Entered by call from a host-call path, the row's record in r11 and the row in r10, the arguments where
     // the internal convention put them; its status back in r11.
-    constexpr auto ReturnAddressBytes = int64_t { 8 };
-    constexpr auto SavedFramePointerBytes = int64_t { 8 };
     auto memory = std::pmr::unsynchronized_pool_resource {};
     auto assembler = Assembler { buffer, {}, nullptr };
     auto const conventions = this->conventions();
-    auto const assignment = machine::assignCall(conventions.internal, parameters, results, memory);
-    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
-    // The thunk's words: each number a 64-bit word; each V128 a native vector under System V (its thunk takes
-    // it so, ISOLINE_TYPED_HOST_NATIVE_VECTORS) and two words under Microsoft x64, which passes a vector by
-    // reference. A V128 result comes back in xmm0 under System V, in both words else.
-    auto const native = conventions.host.convention == machine::Convention::SystemV;
-    auto const vector = results.size() == 1 && results[0] == Type::V128;
-    auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
-    for (auto const type: parameters)
-    {
-        thunkTypes.push_back(type == Type::V128 && native ? Type::V128 : Type::I64);
-        if (type == Type::V128 && !native)
-            thunkTypes.push_back(Type::I64);
-    }
-    auto const thunkResults = vector && native ? std::pmr::vector<Type>({ Type::V128 }, &memory)
-                                               : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
-    auto const host = machine::assignCall(conventions.host, thunkTypes, thunkResults, memory);
-    auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
-    auto const resultArea = static_cast<int64_t>(host.arguments.memoryBytes);
-    // One allocation, the thunk's outgoing area (and Microsoft x64's result area), made first and released
-    // last.
-    auto const bytes = roundUp(static_cast<int64_t>(host.arguments.memoryBytes) + (lead != 0 ? 16 : 0));
-    auto const registerOf = [&](std::size_t position) {
-        return std::get<PhysicalRegister>(host.arguments.locations[position]);
-    };
-    auto facts = machine::ExpansionFacts {};
-    if (bytes != 0)
-        facts = facts.with(machine::ExpansionFact::AllocatesStack);
-    if (lead != 0)
-        facts = facts.with(machine::ExpansionFact::HiddenResult);
-    if (vector)
-        facts = facts.with(machine::ExpansionFact::VectorResult);
-    if (native)
-        facts = facts.with(machine::ExpansionFact::NativeVectors);
-    auto values = RoutineValues {};
-    values.set(RoutineValue::FrameBytes, immediate(bytes));
-    values.set(RoutineValue::FrameBytesUnwind,
-               immediate(std::to_underlying(x86AllocationOf(static_cast<uint64_t>(bytes)))));
-    // The call's cost against the host frame's stack values left: its parameters, results and frame.
-    values.set(RoutineValue::Cost,
-               immediate(static_cast<int64_t>(parameters.size()) + static_cast<int64_t>(results.size()) + 1));
-    values.set(RoutineValue::RaxTop, at(Gpr::Rax));
-    values.set(RoutineValue::R11Top, at(HostAdapterRecord));
-    values.set(RoutineValue::StackTop, at(Gpr::Rsp));
-    values.set(RoutineValue::VectorScratch, xmm(Xmm::Xmm15));
-    values.set(RoutineValue::VectorReturn, xmm(Xmm::Xmm0));
-    if (lead != 0)
-    {
-        values.set(RoutineValue::ResultPointer, operandOf(registerOf(0)));
-        values.set(RoutineValue::ResultArea, at(Gpr::Rsp, resultArea));
-        values.set(RoutineValue::ResultAreaHigh, at(Gpr::Rsp, resultArea + WordBytes));
-    }
-    values.set(RoutineValue::Callable, operandOf(registerOf(lead)));
-    values.set(RoutineValue::FrameArgument, operandOf(registerOf(lead + 1)));
-    values.set(RoutineValue::CallableAt,
-               at(HostAdapterRecord, static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable))));
-    values.set(RoutineValue::ThunkAt,
-               at(HostAdapterRecord, static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk))));
-    auto const typedHostFrame = static_cast<int64_t>(layoutOf(ExecutionStateField::TypedHostFrame).offset);
-    values.set(
-        RoutineValue::TypedHostCaller,
-        at(Gpr::R15, typedHostFrame + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))));
-    values.set(
-        RoutineValue::VectorStatus,
-        at(Gpr::R15, typedHostFrame + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus))));
-    // A V128 result's status apart in the frame, read into r10; every other's in rax.
-    values.set(RoutineValue::Status, gpr(vector ? Gpr::R10 : Gpr::Rax));
-    // The outcome kept around PollSlow: rax and rdx, and a native V128 result's xmm0 16 bytes more.
-    values.set(RoutineValue::KeptBytes, immediate(vector && native ? 32 : 16));
+    auto const call = hostAdapterCallOf(parameters, results, conventions.internal, conventions.host, memory);
+    auto const cost = static_cast<int64_t>(parameters.size()) + static_cast<int64_t>(results.size()) + 1;
+    auto const values = hostAdapterValuesOf(call, cost);
     auto lists = RoutineLists { memory };
-    // The thunk's words: after Microsoft x64's hidden result pointer, the callable and the frame; each from
-    // its parameter's place, the internal stack arguments above the frame, the saved rbp and the return
-    // address.
-    auto const sourceShift = bytes + SavedFramePointerBytes + ReturnAddressBytes;
-    auto const isGeneral = [](machine::ValueLocation const& location) {
-        auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
-        return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
-    };
-    auto moves = std::pmr::vector<machine::Move> { &memory };
-    auto word = std::size_t { 0 };
-    for (auto const [index, type]: core::views::enumerate(parameters))
-    {
-        auto const& source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-        auto const nativeVector = type == Type::V128 && native;
-        for (auto const part: std::views::iota(uint32_t { 0 }, type == Type::V128 && !native ? 2U : 1U))
-        {
-            auto const& destination = host.arguments.locations[lead + 2 + word++];
-            auto row = ElementRow {};
-            if (nativeVector)
-                row.add(machine::ExpansionFact::ElementVector);
-            if (part != 0)
-                row.add(machine::ExpansionFact::ElementHighHalf);
-            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&source))
-            {
-                row.set(RoutineElement::Source, operandOf(*inRegister));
-                row.add(machine::ExpansionFact::ElementInRegister);
-                if (isGeneral(source))
-                    row.add(machine::ExpansionFact::ElementGeneral);
-            }
-            else
-            {
-                // A native V128 is read whole; a word at its half's offset.
-                auto const offset = sourceShift
-                                    + static_cast<int64_t>(std::get<machine::StackOffset>(source).bytes)
-                                    + (nativeVector ? 0 : static_cast<int64_t>(part) * WordBytes);
-                row.set(RoutineElement::Source, at(Gpr::Rsp, offset));
-            }
-            if (auto const* const target = std::get_if<PhysicalRegister>(&destination))
-            {
-                row.set(RoutineElement::Target, operandOf(*target));
-                row.add(machine::ExpansionFact::ElementTargetInRegister);
-                if (auto const* const inRegister = std::get_if<PhysicalRegister>(&source);
-                    nativeVector && inRegister)
-                {
-                    // A V128's register is at or below its parameter's, which every float before it pushes up
-                    // in the internal convention and not in the thunk's, so none is overwritten before it is
-                    // read.
-                    Require(target->number <= inRegister->number);
-                    if (*inRegister != *target)
-                        row.add(machine::ExpansionFact::ElementMoves);
-                }
-                if (isGeneral(source) && isGeneral(destination))
-                    moves.push_back(
-                        machine::Move { .from = machine::Location::of(std::get<PhysicalRegister>(source)),
-                                        .to = machine::Location::of(*target) });
-            }
-            else
-            {
-                row.set(
-                    RoutineElement::Slot,
-                    at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(destination).bytes)));
-                if (auto const* const inRegister = std::get_if<PhysicalRegister>(&source);
-                    nativeVector && inRegister)
-                    Require(*inRegister != physical(Xmm::Xmm15)); // copied through xmm15
-            }
-            lists.parameters.push_back(row);
-        }
-    }
-    // General registers to General registers, as one parallel move, rax its scratch.
-    for (auto const& move: registerallocation::sequentializeParallelMoves(
-             moves, machine::Location::of(physical(Gpr::Rax)), memory))
-    {
-        auto row = ElementRow {};
-        row.set(RoutineElement::Target, gpr(static_cast<Gpr>(move.to.index)));
-        row.set(RoutineElement::Source, gpr(static_cast<Gpr>(move.from.index)));
-        lists.moves.push_back(row);
-    }
-    // A single result where the internal convention returns it: a number from rdx (the thunk's value word), a
-    // V128 from xmm0 when passed natively, else from rax and rdx. None or several are cells already.
+    addHostAdapterWords(lists, call, parameters, memory);
+    // None or several are cells already.
     if (results.size() == 1)
-    {
-        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        auto row = ElementRow {};
-        row.set(RoutineElement::Register, operandOf(target));
-        row.set(RoutineForm::Move,
-                target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR : Mnemonic::MovqXR);
-        if (vector)
-        {
-            row.add(machine::ExpansionFact::ElementVector);
-            if (native)
-            {
-                auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
-                row.set(RoutineElement::Source, operandOf(returned));
-                if (target != returned)
-                    row.add(machine::ExpansionFact::ElementMoves);
-            }
-        }
-        lists.results.push_back(row);
-    }
+        lists.results.push_back(hostAdapterResultOf(call));
     assembler.bind(label);
-    emitRoutine(assembler,
-                RoutineKind::HostAdapter,
-                RoutineTrait { values, facts, lists, {}, HostStubCall { assembler, conventions.host } });
+    emitRoutine(
+        assembler,
+        RoutineKind::HostAdapter,
+        RoutineTrait {
+            values, hostAdapterFactsOf(call), lists, {}, HostStubCall { assembler, conventions.host } });
     Require(!assembler.failure().has_value());
 }
 
