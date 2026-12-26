@@ -720,7 +720,8 @@ isoline_add_module(
     # beside it in isoline/runtime/OptimizationBarrier.hpp a stub's settled path kept out of line. And
     # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route. And
     # isoline/runtime/TypedValue.hpp's: whether a typed host function's thunk takes V128s as native vectors,
-    # which isoline/runtime/TypedHostFunction.hpp reads too.
+    # which isoline/runtime/TypedHostFunction.hpp reads too. And isoline/compiler/machine/Contracts.hpp's: the
+    # parenthesized lists of a PseudoContracts.def row, which each target's Instructions.hpp spreads.
     DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_TYPED_HOST_NATIVE_VECTORS
                    ISOLINE_HAS_STD_ATOMIC_REF ISOLINE_HAS_GNU_ATOMIC_BUILTINS ISOLINE_HAS_INTERLOCKED_INTRINSICS
@@ -728,7 +729,7 @@ isoline_add_module(
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
                    ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD
-                   ISOLINE_RUNTIME_COLD)
+                   ISOLINE_RUNTIME_COLD ISOLINE_CONTRACT_LIST)
 
 if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,

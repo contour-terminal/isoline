@@ -1454,6 +1454,7 @@ ISOLINE_ARM64_STEP_ROW(RefFunc,
     ISOLINE_ARM64_CONTEXT_ENTRY(Functions, TimesFunctionAddress, LdrW, LdrWRegister),
     pseudo(Pseudo::MoveConstant, { def(General3), imm(RefFuncBits), imm(X64) }),
     instruction(OrrShiftedX, { def(Result), use(General3), use(General1), imm(0), imm(RefAddressShift) }))
+#undef ISOLINE_ARM64_CONTEXT_ENTRY
 
 // ref.is_null: the kind byte tested (a null's is 0), cset eq: a comparison a branch or a trap folds
 // (Comparison::RefIsNull), which no select does.
