@@ -120,6 +120,8 @@ class HostContext
     [[nodiscard]] std::shared_ptr<SharedLinearMemory> callerSharedLinearMemory(uint32_t index) const noexcept;
 
   private:
+    friend class CallsInScope;
+
     /// Pins the exception @p exception for the host frame it is borrowed by (D9), so that a collection under
     /// the host does not reclaim it before the host throws or escapes it. Only under an embedder's host
     /// function: the component runtime's own hold no exception past what they hand on
@@ -132,6 +134,34 @@ class HostContext
     ICodeExecutor* _executor;
     std::optional<uint32_t> _callerInstance;
     BorrowedRoots* _borrowed; ///< Where pinBorrowed() pins; null for the innermost root scope. Non-owning.
+};
+
+/// Sets whether a host call's store takes calls into it (Store::callsIn()) for as long as it lives, and
+/// restores what it found: closed around the generic call of a typed host function whose call settles nothing
+/// (TypedHostFunction::call()), and opened again for a call back such a re-entry callable makes through its
+/// context (execution::ReentryContext). Scopes nest on their stack in order. A fiber suspends only in a host
+/// call whose store is open, and is resumed from one, so that what each scope restores is what it found.
+class CallsInScope
+{
+  public:
+    /// @param context The host call's context; its store must outlive the scope.
+    /// @param callsIn Whether the store takes calls into it while the scope lives.
+    CallsInScope(HostContext& context, CallsIn callsIn) noexcept:
+        _store { context._store }, _found { context._store->_callsIn }
+    {
+        _store->_callsIn = callsIn;
+    }
+
+    ~CallsInScope() { _store->_callsIn = _found; }
+
+    CallsInScope(CallsInScope const&) = delete;
+    CallsInScope(CallsInScope&&) = delete;
+    CallsInScope& operator=(CallsInScope const&) = delete;
+    CallsInScope& operator=(CallsInScope&&) = delete;
+
+  private:
+    Store* _store;  ///< The store. Non-owning.
+    CallsIn _found; ///< What the scope found, restored at its end.
 };
 
 /// Whether an invocation entered the guest.
@@ -155,7 +185,10 @@ struct InvocationResult
 /// an InvocationScope and a RefusalScope of its own: an outermost call starts a fresh step budget, a
 /// nested one shares its caller's. A call that fails a check is HostFailure{ArgumentMismatch}, never a
 /// failed precondition: no guest code runs. A call past StoreLimits::maxNestedInvocations enters and
-/// traps with CallStackExhausted.
+/// traps with CallStackExhausted. A call made from a typed host function that settles nothing (a leaf, or a
+/// re-entry callable outside its ReentryContext) is refused first, HostFailure{LeafReentry}, nothing run or
+/// charged, on every engine: the compiled one has lent the budget to its generated code, and the generic host
+/// path has closed the store to calls (Store::callsIn()).
 /// @param store The store holding the function.
 /// @param executor What executes it.
 /// @param function Its address.

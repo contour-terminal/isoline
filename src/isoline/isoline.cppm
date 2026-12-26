@@ -32,6 +32,7 @@ module;
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 
 export module isoline;
 
@@ -266,6 +267,7 @@ using isoline::api::precompiledRefusalRow;
 using isoline::api::PrecompiledRefusalTable;
 using isoline::api::PrecompiledRefused;
 using isoline::api::PrepareError;
+using isoline::api::ReentryContext;
 using isoline::api::Ref;
 using isoline::api::referencesEqual;
 using isoline::api::RefError;

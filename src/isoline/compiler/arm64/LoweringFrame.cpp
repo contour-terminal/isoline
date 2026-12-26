@@ -1827,9 +1827,9 @@ void emitHostAdapter(IAssembler& assembler,
         emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(Scratch), reg(SecondValue) });
     }
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
-    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn
-    // poll's too; with fewer, the generic path polls step by step. The HostReturn poll is then the flag's
-    // alone, its slow path giving the step back before PollSlow takes it.
+    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which a leaf takes, the
+    // HostReturn poll's too; with fewer, the generic path polls step by step. A leaf's HostReturn poll is
+    // then the flag's alone, its slow path giving the step back before PollSlow takes it.
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
     branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, generic);
@@ -1838,7 +1838,13 @@ void emitHostAdapter(IAssembler& assembler,
          Mnemonic::SubsImmediateX,
          { reg(SecondValue), reg(SecondValue), immediate(2), immediate(0) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
+    // A context callable's record is tagged (runtime::TypedHostContextTag): out of line (contextEntry below),
+    // which takes the FunctionEntry poll's step alone, the thunk's frame taking the HostReturn poll's.
+    auto const contextEntry = assembler.label();
+    auto const entered = assembler.label();
+    branch(assembler, Mnemonic::Tbnz, { reg(HostAdapterRecord), immediate(0), label() }, contextEntry);
     emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    assembler.bind(entered);
     // 3. The thunk's arguments under the host convention: thunk(callable, frame, arguments...), each number a
     // 64-bit word, each V128 a native vector (runtime::typed::NativeVector), in the convention's vector
     // registers; a V128 result comes back in v0 (ISOLINE_TYPED_HOST_NATIVE_VECTORS).
@@ -1868,23 +1874,6 @@ void emitHostAdapter(IAssembler& assembler,
                    StackDirection::Up);
     constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
     constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
-    // A context callable's record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this
-    // instance's context, written where the executor's frame around its call reads it.
-    auto const untagged = assembler.label();
-    branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, untagged);
-    emit(assembler,
-         Mnemonic::SubImmediateX,
-         { reg(HostAdapterRecord), reg(HostAdapterRecord), immediate(1), immediate(0) });
-    // Its HostReturn poll is the executor's frame's, through the store: the step taken for it given back.
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
-    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
-    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
-    emit(assembler,
-         Mnemonic::StrX,
-         { reg(InstanceContextRegister),
-           stateAt(ExecutionStateField::TypedHostFrame,
-                   static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))) });
-    assembler.bind(untagged);
     emit(assembler, Mnemonic::LdrX, { reg(GeneralRegister::X0), at(HostAdapterRecord, CallableAt) });
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(HostAdapterRecord, ThunkAt) });
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
@@ -2009,6 +1998,23 @@ void emitHostAdapter(IAssembler& assembler,
     leave(HostAdapterStatus::Resumed);
     assembler.bind(generic);
     leave(HostAdapterStatus::Generic);
+    // A context callable's entry, out of line: its record untagged; one step taken, the FunctionEntry poll's,
+    // its HostReturn poll being the thunk's frame's (the executor's, or a re-entry callable's bracket),
+    // through the store; and its caller, this instance's context, written where that frame reads it.
+    assembler.bind(contextEntry);
+    emit(assembler,
+         Mnemonic::SubImmediateX,
+         { reg(HostAdapterRecord), reg(HostAdapterRecord), immediate(1), immediate(0) });
+    emit(assembler,
+         Mnemonic::AddImmediateX,
+         { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler,
+         Mnemonic::StrX,
+         { reg(InstanceContextRegister),
+           stateAt(ExecutionStateField::TypedHostFrame,
+                   static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))) });
+    branch(assembler, Mnemonic::B, { label() }, entered);
 }
 
 void FunctionLowering::moveTailArguments(IAssembler& assembler, uint64_t outgoing)
