@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -380,17 +381,30 @@ class RecentZeroExtensions
     void clear() noexcept;
 
   private:
-    /// A zero-extending copy: the register copied, and the copy.
+    /// The register an empty slot of the rings holds, which no virtual register is: a slot is a plain
+    /// register, not a std::optional, so that a search compares words alone (every write searches both
+    /// rings).
+    static constexpr auto Empty = machine::VirtualRegister { std::numeric_limits<uint32_t>::max() };
+
+    /// A zero-extending copy: the register copied, and the copy; both Empty for none.
     struct Copy
     {
-        machine::VirtualRegister source; ///< The register copied.
-        machine::VirtualRegister copy;   ///< Its copy, the high half zero.
+        machine::VirtualRegister source = Empty; ///< The register copied.
+        machine::VirtualRegister copy = Empty;   ///< Its copy, the high half zero.
     };
 
-    std::array<std::optional<machine::VirtualRegister>, Capacity> _zero {}; ///< A ring of the Zero ones.
-    std::size_t _next = 0;                                                  ///< The ring's next slot.
-    std::array<std::optional<Copy>, Capacity> _copies {};                   ///< A ring of the copies.
-    std::size_t _nextCopy = 0;                                              ///< That ring's next slot.
+    /// @return A ring of Empty slots.
+    [[nodiscard]] static constexpr std::array<machine::VirtualRegister, Capacity> emptyRing() noexcept
+    {
+        auto ring = std::array<machine::VirtualRegister, Capacity> {};
+        ring.fill(Empty);
+        return ring;
+    }
+
+    std::array<machine::VirtualRegister, Capacity> _zero = emptyRing(); ///< A ring of the Zero ones.
+    std::size_t _next = 0;                                              ///< The ring's next slot.
+    std::array<Copy, Capacity> _copies {};                              ///< A ring of the copies.
+    std::size_t _nextCopy = 0;                                          ///< That ring's next slot.
 };
 
 /// A zero-extending register copy, and the whole-register copy it is where its source's high half is known

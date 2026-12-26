@@ -207,9 +207,9 @@ MachineOperand Writer::scaled(VirtualRegister index, uint8_t scale) const
 void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
 {
     for (auto& entry: _copies)
-        if (entry && (entry->source == reg || entry->copy == reg))
-            entry.reset();
-    auto const known = std::ranges::find(_zero, std::optional { reg });
+        if (entry.source == reg || entry.copy == reg)
+            entry = Copy {};
+    auto const known = std::ranges::find(_zero, reg);
     if (high == HighHalf::Zero)
     {
         if (known != _zero.end())
@@ -218,7 +218,7 @@ void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
         _next = (_next + 1) % Capacity;
     }
     else if (known != _zero.end())
-        known->reset();
+        *known = Empty;
 }
 
 void RecentZeroExtensions::copied(VirtualRegister source, VirtualRegister copy) noexcept
@@ -229,22 +229,23 @@ void RecentZeroExtensions::copied(VirtualRegister source, VirtualRegister copy) 
 
 std::optional<VirtualRegister> RecentZeroExtensions::copyOf(VirtualRegister source) const noexcept
 {
+    // An Empty slot's source is no register a block reads.
     for (auto const& entry: _copies)
-        if (entry && entry->source == source)
-            return entry->copy;
+        if (entry.source == source)
+            return entry.copy;
     return std::nullopt;
 }
 
 HighHalf RecentZeroExtensions::highHalfOf(VirtualRegister reg) const noexcept
 {
-    return std::ranges::contains(_zero, std::optional { reg }) ? HighHalf::Zero : HighHalf::Unknown;
+    return std::ranges::contains(_zero, reg) ? HighHalf::Zero : HighHalf::Unknown;
 }
 
 void RecentZeroExtensions::clear() noexcept
 {
-    _zero.fill(std::nullopt);
+    _zero = emptyRing();
     _next = 0;
-    _copies.fill(std::nullopt);
+    _copies.fill(Copy {});
     _nextCopy = 0;
 }
 
