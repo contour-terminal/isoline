@@ -408,7 +408,7 @@ TEST_CASE("X86_64Frames.hardeningRowsStandWhereTheirFactsHold")
         CHECK(row.when == machine::ExpansionFacts { machine::ExpansionFact::IntelCet });
         CHECK(machine::isInLine(row.steps));
     }
-    auto const& prologue = x64::frameRowOf(machine::OperatingSystemAbi::SystemV).prologue;
+    auto const prologue = x64::frameRowOf(machine::OperatingSystemAbi::SystemV).prologue;
     REQUIRE(prologue.size() >= 2);
     CHECK(prologue[0].kind == machine::ExpansionStepKind::Record);
     CHECK(prologue[1].form == std::to_underlying(x64::Mnemonic::Endbr64));

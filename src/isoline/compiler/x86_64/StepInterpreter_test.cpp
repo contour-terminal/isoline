@@ -3462,11 +3462,16 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(VectorC
 
 /// What the old emitters selected for every vector case, captured from the tree before its row was converted
 /// (X86_64Steps.captureOldVectorEmissions).
-constexpr auto OldVectorEmissions = std::to_array<OldEmission>({
+[[nodiscard]] std::span<OldEmission const> oldVectorEmissions()
+{
+    // Not constexpr: its text takes more steps than a constant may.
+    static auto const emissions = std::to_array<OldEmission>({
 #include "testing/OldVectorEmissions.inc"
 // The float cases (#538), captured before their rows were converted.
 #include "testing/OldFloatEmissions.inc"
-});
+    });
+    return emissions;
+}
 
 /// Checks every vector case of @p family against the old emitters' function.
 void checkVectorFamily(std::string_view family)
@@ -3480,8 +3485,9 @@ void checkVectorFamily(std::string_view family)
         INFO(name);
         auto const selected = selectedOf(vector);
         CHECK(selected->statistics.hitsOf(vector.row) == 1);
-        auto const row = std::ranges::find(OldVectorEmissions, std::string_view { name }, &OldEmission::name);
-        REQUIRE(row != OldVectorEmissions.end());
+        auto const old = oldVectorEmissions();
+        auto const row = std::ranges::find(old, std::string_view { name }, &OldEmission::name);
+        REQUIRE(row != old.end());
         CHECK(textOf(*selected->function) == row->text);
         ++checked;
     }
@@ -4152,7 +4158,7 @@ TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
 
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldVectorEmissions for every vector case it
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of oldVectorEmissions() for every vector case it
     // lacks: run on the tree before a vector row is converted, and appended to
     // testing/OldVectorEmissions.inc.
     auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
@@ -4162,7 +4168,7 @@ TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
     for (auto const& vector: vectorCases())
     {
         auto const name = nameOf(vector);
-        if (std::ranges::contains(OldVectorEmissions, std::string_view { name }, &OldEmission::name))
+        if (std::ranges::contains(oldVectorEmissions(), std::string_view { name }, &OldEmission::name))
             continue;
         INFO(name);
         auto const selected = selectedOf(vector);
