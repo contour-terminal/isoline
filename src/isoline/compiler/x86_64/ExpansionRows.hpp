@@ -9,6 +9,8 @@
 // row's table forms come of its pseudo's operands (AtomicLoopForm: the operation and the width), so that no
 // row names a width; expandSteps() (Lowering.hpp) interprets them.
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -229,16 +231,28 @@ inline constexpr auto TrapSiteBody = [] {
 static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::ExpansionWellFormedness::Ok,
               "the shared trap site's body must be well formed");
 
+/// The index in ExpansionRowTable of each Pseudo's row, at its enumerator's index; NoExpansionRow for a
+/// pseudo whose body is still C++. A lookup per expanded instruction, not a search of the table's rows.
+inline constexpr auto NoExpansionRow = uint8_t { 0xFF };
+inline constexpr auto ExpansionRowIndex = [] {
+    static_assert(ExpansionRowTable.size() < NoExpansionRow, "an expansion row's index must fit its byte");
+    auto index = std::array<uint8_t, PseudoCount> {};
+    std::ranges::fill(index, NoExpansionRow);
+    for (auto const [position, row]: core::views::enumerate(ExpansionRowTable))
+        index[std::to_underlying(row.pseudo)] = static_cast<uint8_t>(position);
+    return index;
+}();
+
 /// @return Whether @p pseudo's body is a row of ExpansionRowTable.
 [[nodiscard]] constexpr bool hasExpansionRow(Pseudo pseudo) noexcept
 {
-    return std::ranges::contains(ExpansionRowTable, pseudo, &ExpansionRow::pseudo);
+    return ExpansionRowIndex[std::to_underlying(pseudo)] != NoExpansionRow;
 }
 
 /// The row of @p pseudo (Require: hasExpansionRow()).
 [[nodiscard]] constexpr ExpansionRow const& expansionRowOf(Pseudo pseudo) noexcept
 {
-    return *std::ranges::find(ExpansionRowTable, pseudo, &ExpansionRow::pseudo);
+    return ExpansionRowTable[ExpansionRowIndex[std::to_underlying(pseudo)]];
 }
 
 static_assert(std::ranges::all_of(ExpansionRowTable,

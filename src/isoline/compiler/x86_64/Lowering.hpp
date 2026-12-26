@@ -1228,6 +1228,20 @@ class FunctionEmitter
     /// What the temporaries allocate from.
     [[nodiscard]] std::pmr::memory_resource& memory() const noexcept { return *_memory; }
 
+    /// What a poll's slow path keeps around PollSlow (#541's L2): the registers, Float and General, the
+    /// bytes their slots and the host's outgoing area take, and that area's.
+    struct PollKeeping
+    {
+        std::pmr::vector<machine::PhysicalRegister> floats;   ///< The Float registers kept, in order.
+        std::pmr::vector<machine::PhysicalRegister> generals; ///< The General registers kept, in order.
+        uint64_t keptBytes = 0; ///< pollPathBytes(): the slots and the outgoing area, stack-aligned.
+        uint64_t outgoing = 0;  ///< The host's outgoing area for one stub word, stack-aligned.
+    };
+
+    /// What a poll's slow path keeps, the same for every poll of the function: made the first time a poll's
+    /// expansion asks, so that its fast path and its two sections share it.
+    [[nodiscard]] PollKeeping const& pollKeeping();
+
   private:
     /// One shared trap site: its phase, its trap, the countdown it stores and its label.
     struct TrapSite
@@ -1273,6 +1287,7 @@ class FunctionEmitter
     std::array<machine::CodeLabel, FramePhaseCount> _pendingExits; ///< Per FramePhase.
     std::optional<machine::CodeLabel> _unwoundExit {};             ///< unwoundExit(), once named.
     std::pmr::vector<BlockEntry> _landingPads;                     ///< Per block, how it is entered.
+    std::optional<PollKeeping> _pollKeeping {};                    ///< pollKeeping(), once asked.
 };
 
 /// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it

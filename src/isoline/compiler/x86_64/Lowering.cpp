@@ -3525,13 +3525,8 @@ namespace
             _operands { emitter.function().operands(instruction) },
             _site { static_cast<runtime::PollSite>(
                 immediateOf(_operands[sitePositionOf(emitter, instruction)])) },
-            _floats { &emitter.memory() },
-            _generals { &emitter.memory() },
-            _keptBytes { pollPathBytes(emitter.conventions(), emitter.memory()) },
-            _outgoing { alignedToStack(stubOutgoingBytes(emitter.conventions().host, 1, emitter.memory())) }
+            _kept { &emitter.pollKeeping() }
         {
-            for (auto const reg: pollKeptRegisters(emitter.conventions(), emitter.memory()))
-                (reg.registerClass == RegisterClass::Float ? _floats : _generals).push_back(reg);
         }
 
         [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
@@ -3571,7 +3566,7 @@ namespace
         [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
         {
             ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::KeptBytes);
-            return static_cast<int64_t>(_keptBytes);
+            return static_cast<int64_t>(_kept->keptBytes);
         }
 
         /// @return How many Float, or General, registers its slow path keeps.
@@ -3579,8 +3574,8 @@ namespace
         {
             ISOLINE_PRECONDITION(iteration == machine::ExpansionIteration::KeptFloatRegisters
                                  || iteration == machine::ExpansionIteration::KeptGeneralRegisters);
-            return iteration == machine::ExpansionIteration::KeptFloatRegisters ? _floats.size()
-                                                                                : _generals.size();
+            return iteration == machine::ExpansionIteration::KeptFloatRegisters ? _kept->floats.size()
+                                                                                : _kept->generals.size();
         }
 
         /// @return The kept register @p element names.
@@ -3593,9 +3588,9 @@ namespace
         /// General ones' 8 each.
         [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const noexcept
         {
-            auto offset = _outgoing;
+            auto offset = _kept->outgoing;
             if (element.iteration == machine::ExpansionIteration::KeptGeneralRegisters)
-                offset += _floats.size() * 16;
+                offset += _kept->floats.size() * 16;
             offset += element.index
                       * (element.iteration == machine::ExpansionIteration::KeptFloatRegisters ? 16 : 8);
             return at(Gpr::Rsp, static_cast<int64_t>(offset));
@@ -3666,8 +3661,9 @@ namespace
 
         [[nodiscard]] PhysicalRegister keptOf(machine::ExpansionElement element) const noexcept
         {
-            auto const& kept =
-                element.iteration == machine::ExpansionIteration::KeptFloatRegisters ? _floats : _generals;
+            auto const& kept = element.iteration == machine::ExpansionIteration::KeptFloatRegisters
+                                   ? _kept->floats
+                                   : _kept->generals;
             ISOLINE_PRECONDITION(element.index < kept.size());
             return kept[element.index];
         }
@@ -3676,12 +3672,25 @@ namespace
         uint32_t _instruction;
         std::span<MachineOperand const> _operands;
         runtime::PollSite _site;
-        std::pmr::vector<PhysicalRegister> _floats;
-        std::pmr::vector<PhysicalRegister> _generals;
-        uint64_t _keptBytes;
-        uint64_t _outgoing;
+        FunctionEmitter::PollKeeping const* _kept;
     };
 } // namespace
+
+FunctionEmitter::PollKeeping const& FunctionEmitter::pollKeeping()
+{
+    if (!_pollKeeping)
+    {
+        auto keeping =
+            PollKeeping { .floats = std::pmr::vector<PhysicalRegister> { _memory },
+                          .generals = std::pmr::vector<PhysicalRegister> { _memory },
+                          .keptBytes = pollPathBytes(_conventions, *_memory),
+                          .outgoing = alignedToStack(stubOutgoingBytes(_conventions.host, 1, *_memory)) };
+        for (auto const reg: pollKeptRegisters(_conventions, *_memory))
+            (reg.registerClass == RegisterClass::Float ? keeping.floats : keeping.generals).push_back(reg);
+        _pollKeeping = std::move(keeping);
+    }
+    return *_pollKeeping;
+}
 
 void FunctionEmitter::emitSection(OutOfLinePath const& path)
 {
