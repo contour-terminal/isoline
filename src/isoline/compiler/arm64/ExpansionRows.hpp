@@ -21,9 +21,13 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
+#include <isoline/compiler/machine/Routines.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -185,6 +189,48 @@ enum class ConstantOperand : uint8_t
     FirstShift, ///< Its third: the halfword's shift, or the logical immediate.
 };
 
+/// A form of a call's table (#541's L4), an element's (its trait's elementForm()).
+enum class CallForm : uint8_t
+{
+    LoadSlot,  ///< The load of an element's type's slot: ldr x, d or q.
+    StoreSlot, ///< Its store: str x, d or q.
+    LoadCell,  ///< The load of an element from its cell, at its type's own width.
+    StoreCell, ///< Its store, at its type's own width.
+    ExitFirst, ///< The first instruction that makes the exit's distance in x16.
+};
+
+/// An operand of a call's table: a memory operand of its fixed registers.
+enum class CallOperand : uint8_t
+{
+    RowCode,     ///< [x9, #code]: the dispatch row's compiled code, null for a host function's.
+    RowContext,  ///< [x9, #context]: its instance's context, or a typed leaf host's record.
+    RowAddress,  ///< [x9, #address]: its function's address.
+    StubEntry,   ///< [x16, #8 * stub]: the stub's entry in the execution state's table.
+    ContextSlot, ///< [x29, #slot]: the frame's context slot.
+};
+
+/// A part of an element of a host path's lists (machine::ExpansionIteration::Parameters, ResultCells).
+enum class CallElement : uint8_t
+{
+    Value,    ///< The register it is passed in, or for one on the stack the one it goes through: x12, or v16.
+    Slot,     ///< Its stack slot, on the stack: from sp, or from x16 past an access's reach.
+    SlotHigh, ///< Its slot's offset's bits from 12 on, or, where its address is made whole, its high
+              ///< halfword.
+    SlotLow,  ///< Its slot's offset's low halfword.
+    Cell,     ///< Its cell's first word.
+    CellHigh, ///< Its cell's second word.
+};
+
+/// A part of the exit a host path records (machine::ExpansionIteration::ExitAddress).
+enum class ExitPart : uint8_t
+{
+    Displacement, ///< Its distance from here, or 0 past adr's reach.
+    FirstValue,   ///< The distance's first instruction's second operand, past it.
+    FirstShift,   ///< Its third.
+    SecondValue,  ///< Its second instruction's halfword.
+    SecondShift,  ///< Its shift.
+};
+
 /// Which of a pseudo's bodies its operands choose (ExpansionRows.def's Variant): an exclusive loop's
 /// ExclusiveLoop, or Only for a pseudo of one body.
 namespace expansionVariants
@@ -333,6 +379,7 @@ namespace expansionRows
     inline constexpr auto FrameRegister = role(machine::ExpansionRole::FramePointer);       ///< x29.
     inline constexpr auto LinkRegister = role(machine::ExpansionRole::Link);                ///< x30.
     inline constexpr auto ContextRegister = role(machine::ExpansionRole::InstanceContext);  ///< x27.
+    inline constexpr auto StateRegister = role(machine::ExpansionRole::ExecutionState);     ///< x28.
     inline constexpr auto EntryCountdownRegister = role(machine::ExpansionRole::Countdown); ///< x15.
     inline constexpr auto AddressScratch = slot(ExpansionSlot::Scratch0); ///< x16: an address, a count.
     inline constexpr auto CountScratch = slot(ExpansionSlot::Scratch1);   ///< x17: a count, a constant.
@@ -440,6 +487,44 @@ namespace expansionRows
     inline constexpr auto PopsWide = factsOf(LargeCleanup);
     inline constexpr auto FarSlot = factsOf(SlotPastReach);
     inline constexpr auto WholeSlot = factsOf(SlotAddressWhole);
+    // A call's (#541's L4): its facts, its table's operands, its host path's registers and its elements'
+    // parts.
+    inline constexpr auto ExitsRecorded = factsOf(RecordsExits);
+    inline constexpr auto LoadsContext = factsOf(ContextAlwaysLoaded);
+    inline constexpr auto ExitLeft = factsOf(LeavesExitFrame);
+    inline constexpr auto ExitLeftAndRecorded = factsOf(LeavesExitFrame, RecordsExits);
+    inline constexpr auto RowCode = tableOperand(std::to_underlying(CallOperand::RowCode));
+    inline constexpr auto RowContext = tableOperand(std::to_underlying(CallOperand::RowContext));
+    inline constexpr auto RowAddress = tableOperand(std::to_underlying(CallOperand::RowAddress));
+    inline constexpr auto StubEntry = tableOperand(std::to_underlying(CallOperand::StubEntry));
+    inline constexpr auto CallContextSlot = tableOperand(std::to_underlying(CallOperand::ContextSlot));
+    /// The bytes a host path's cells' base moves on by: a window of cells (CellCursor's, Lowering.hpp).
+    inline constexpr auto CellWindowBytes = int32_t { 512 };
+
+    /// The General register @p reg itself.
+    constexpr machine::ExpansionOperand general(GeneralRegister reg) noexcept
+    {
+        return machine::expansion::physical(std::to_underlying(reg));
+    }
+
+    /// The part @p part of a host path's element.
+    constexpr machine::ExpansionOperand part(CallElement part) noexcept
+    {
+        return element(std::to_underlying(part));
+    }
+
+    /// The part @p part of a host path's exit.
+    constexpr machine::ExpansionOperand part(ExitPart part) noexcept
+    {
+        return element(std::to_underlying(part));
+    }
+
+    /// The call's table form @p form.
+    constexpr uint16_t table(CallForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
     // A run of saves: two registers or one, of either file.
     inline constexpr auto Paired = factsOf(PairedElement);
     inline constexpr auto OfFloats = factsOf(FloatElement);
@@ -453,6 +538,15 @@ namespace expansionRows
     inline constexpr auto Exit = uint8_t { 2 };  ///< Past a compare-exchange's loop, where it did not.
     inline constexpr auto Slow = uint8_t { 0 };  ///< A poll's slow path: its section's entry.
     inline constexpr auto Probe = uint8_t { 1 }; ///< A stack allocation's probe loop.
+    inline constexpr auto SameContext =
+        uint8_t { 0 }; ///< Past a dispatched call's move of the row's context.
+    // HostCallBody's.
+    inline constexpr auto HostEntry = uint8_t { 0 }; ///< The path: its section's entry.
+    inline constexpr auto LeafCall = uint8_t { 1 };  ///< The typed leaf adapter's call.
+    inline constexpr auto NotTaken =
+        uint8_t { 2 }; ///< Where the adapter did not make the call, or it failed.
+    inline constexpr auto GenericCall = uint8_t { 3 }; ///< The generic path: the call through CallHost.
+    inline constexpr auto CellResults = uint8_t { 4 }; ///< The results in the host scratch's cells.
 
     /// The row @p variant of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo,
@@ -523,6 +617,200 @@ inline constexpr auto TrapSiteBody = [] {
 
 static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::ExpansionWellFormedness::Ok,
               "the shared trap site's body must be well formed");
+
+/// The most instructions a dispatched call's exit's distance takes past its first: a module's code spans 128
+/// MiB.
+inline constexpr auto MostExitParts = std::size_t { 1 };
+
+/// A dispatched call's path for a host function's row (#541's L4), an out-of-line section of its own that
+/// CallDispatched branches to (FunctionLabel::HostPath) and goes back from (Resume). Every register but the
+/// pinned ones and those the internal convention preserves is free here: the call declared them clobbered.
+/// x11 the host scratch's cells, x12 a value read from the stack (v16 a float's), x13 and x14 a Ref's
+/// temporaries, x10 the function address, from the row in x9.
+///
+/// First, where the signature is one a typed leaf host function may have
+/// (docs/design/typed-host-functions.md) and the module holds adapters: x13 the row's record, if it has one,
+/// and bl to the signature's adapter, its status in x17 (HostAdapterStatus). A context callable may throw
+/// (the record's bit 0): where the function records exits, this one's first, as CallHost's; a leaf records
+/// none, so that no pair outlives its call. Its one result is in its register, several in the cells.
+/// Otherwise the generic path makes the call, nothing being done yet; or it failed: the pending exit, or the
+/// resume sequence, as after CallHost (StubResumed in w0).
+///
+/// Then the arguments to their cells, as machine::HostCellTable's row of each type says: a Ref's word split;
+/// a v128's 16 bytes at once; any other's bits in word 0, zero-extended, and 0 in word 1. CallHost of the
+/// address, its exit the dispatched call's site (P5b Decision D15), a failed status to the unwound exit, or,
+/// where the function records none, the pending exit. The results from their cells to their registers, or
+/// through one to the result area.
+inline constexpr auto HostCallBody = [] {
+    using namespace expansionRows;
+    using machine::ExpansionIteration;
+    constexpr auto Address = general(GeneralRegister::X10);
+    constexpr auto Cells = general(GeneralRegister::X11);
+    constexpr auto First = general(GeneralRegister::X13);
+    constexpr auto Second = general(GeneralRegister::X14);
+    constexpr auto Typed = factsOf(TypedLeaf);
+    constexpr auto TypedAndRecorded = factsOf(TypedLeaf, RecordsExits);
+    constexpr auto Several = factsOf(ResultsInCells);
+    constexpr auto TypedAndSeveral = factsOf(TypedLeaf, ResultsInCells);
+    constexpr auto Reference = factsOf(ElementReference);
+    constexpr auto ReferenceOrVector = factsOf(ElementReference, ElementVector);
+    constexpr auto Passed = factsOf(ElementInRegister);
+    constexpr auto Advances = factsOf(ElementAdvances);
+    constexpr auto Far = factsOf(SlotPastReach);
+    constexpr auto Whole = factsOf(SlotAddressWhole);
+    constexpr auto SecondPart = factsOf(SlotPastReach, SwitchCountWide);
+    constexpr auto StatusOf = [](machine::HostAdapterStatus is) {
+        return imm(std::to_underlying(is));
+    };
+    return machine::measured(std::to_array<machine::ExpansionStep>({
+        defer(DeferredOrder::Body, HostEntry),
+#define ISOLINE_ARM64_EXIT_ADDRESS(Facts)                                                                    \
+    forEach(ExpansionIteration::ExitAddress),                                                                \
+        when(Facts, instruction(form(Mnemonic::Adr), { CountScratch, part(ExitPart::Displacement) })),       \
+        when(Facts,                                                                                          \
+             when(Far,                                                                                       \
+                  instruction(table(CallForm::ExitFirst),                                                    \
+                              { AddressScratch, part(ExitPart::FirstValue), part(ExitPart::FirstShift) }))), \
+        when(Facts,                                                                                          \
+             when(SecondPart,                                                                                \
+                  instruction(                                                                               \
+                      form(Mnemonic::MovkX),                                                                 \
+                      { AddressScratch, part(ExitPart::SecondValue), part(ExitPart::SecondShift) }))),       \
+        when(Facts,                                                                                          \
+             when(Far, instruction(form(Mnemonic::SubX), { CountScratch, CountScratch, AddressScratch }))),  \
+        endForEach(),                                                                                        \
+        when(Facts,                                                                                          \
+             instruction(form(Mnemonic::StpX),                                                               \
+                         { FrameRegister, CountScratch, stateAddress(StateField::ExitFramePointer) },        \
+                         ExpansionAccess::Memory))
+#define ISOLINE_ARM64_SLOT_ADDRESS                                                                         \
+    when(Far,                                                                                              \
+         instruction(form(Mnemonic::AddImmediateX),                                                        \
+                     { AddressScratch, StackRegister, part(CallElement::SlotHigh), imm(1) })),             \
+        when(Whole,                                                                                        \
+             instruction(form(Mnemonic::MovzW), { AddressScratch, part(CallElement::SlotLow), imm(0) })),  \
+        when(Whole,                                                                                        \
+             instruction(form(Mnemonic::MovkW), { AddressScratch, part(CallElement::SlotHigh), imm(1) })), \
+        when(Whole,                                                                                        \
+             instruction(form(Mnemonic::AddExtendedX),                                                     \
+                         { AddressScratch, StackRegister, AddressScratch, imm(UnsignedExtendWordOption) }))
+        when(Typed, instruction(form(Mnemonic::LdrX), { First, RowContext }, ExpansionAccess::Memory)),
+        when(Typed, branchTo(form(Mnemonic::CbzX), { First, label() }, GenericCall)),
+        when(TypedAndRecorded, branchTo(form(Mnemonic::Tbz), { First, imm(0), label() }, LeafCall)),
+        ISOLINE_ARM64_EXIT_ADDRESS(TypedAndRecorded),
+        when(TypedAndRecorded, bind(LeafCall)),
+        when(Typed, branchToFunction(form(Mnemonic::Bl), { functionLabel(FunctionLabel::HostAdapter) })),
+        when(Typed, branchTo(form(Mnemonic::CbnzX), { CountScratch, label() }, NotTaken)),
+        when(TypedAndSeveral, branchTo(form(Mnemonic::B), { label() }, CellResults)),
+        when(Typed,
+             unless(Several, branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Resume) }))),
+        when(Typed, bind(NotTaken)),
+        when(Typed,
+             instruction(form(Mnemonic::SubsImmediateX),
+                         { Zero, CountScratch, StatusOf(machine::HostAdapterStatus::Generic), imm(0) })),
+        when(Typed,
+             branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
+        when(TypedAndRecorded,
+             instruction(form(Mnemonic::SubsImmediateX),
+                         { Zero, CountScratch, StatusOf(machine::HostAdapterStatus::Resumed), imm(0) })),
+        when(TypedAndRecorded,
+             branchToFunction(
+                 form(Mnemonic::BCond),
+                 { conditionOf(ConditionCode::NotEqual), functionLabel(FunctionLabel::PendingExit) })),
+        when(TypedAndRecorded,
+             instruction(form(Mnemonic::MovzX),
+                         { general(GeneralRegister::X0), imm(static_cast<int32_t>(StubResumed)), imm(0) })),
+        when(TypedAndRecorded,
+             branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::UnwoundExit) })),
+        when(Typed,
+             unless(ExitsRecorded,
+                    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::PendingExit) }))),
+        when(Typed, bind(GenericCall)),
+        instruction(form(Mnemonic::LdrW), { Address, RowAddress }, ExpansionAccess::Memory),
+        instruction(
+            form(Mnemonic::LdrX), { Cells, stateAddress(StateField::HostScratch) }, ExpansionAccess::Memory),
+        forEach(ExpansionIteration::Parameters),
+        when(Advances,
+             instruction(form(Mnemonic::AddImmediateX), { Cells, Cells, imm(CellWindowBytes), imm(0) })),
+        ISOLINE_ARM64_SLOT_ADDRESS,
+        unless(Passed,
+               instruction(table(CallForm::LoadSlot),
+                           { part(CallElement::Value), part(CallElement::Slot) },
+                           ExpansionAccess::Memory)),
+        when(Reference,
+             instruction(form(Mnemonic::UbfmX), { First, part(CallElement::Value), imm(0), imm(15) })),
+        when(Reference,
+             instruction(form(Mnemonic::StrX), { First, part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        when(Reference,
+             instruction(
+                 form(Mnemonic::UbfmX),
+                 { Second, part(CallElement::Value), imm(intermediate::RefWordAddressShift), imm(63) })),
+        when(Reference,
+             instruction(
+                 form(Mnemonic::StrX), { Second, part(CallElement::CellHigh) }, ExpansionAccess::Memory)),
+        unless(ReferenceOrVector,
+               instruction(
+                   form(Mnemonic::StpX), { Zero, Zero, part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        unless(Reference,
+               instruction(table(CallForm::StoreCell),
+                           { part(CallElement::Value), part(CallElement::Cell) },
+                           ExpansionAccess::Memory)),
+        endForEach(),
+        instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X2), Zero, Address }),
+        instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X0), Zero, StateRegister }),
+        instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X1), Zero, ContextRegister }),
+        ISOLINE_ARM64_EXIT_ADDRESS(ExitsRecorded),
+        instruction(form(Mnemonic::LdrX),
+                    { AddressScratch, stateAddress(StateField::Stubs) },
+                    ExpansionAccess::Memory),
+        instruction(form(Mnemonic::LdrX), { AddressScratch, StubEntry }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::Blr), { AddressScratch }),
+        when(ExitsRecorded,
+             branchToFunction(form(Mnemonic::CbnzW),
+                              { general(GeneralRegister::X0), functionLabel(FunctionLabel::UnwoundExit) })),
+        unless(ExitsRecorded,
+               branchToFunction(form(Mnemonic::CbnzW),
+                                { general(GeneralRegister::X0), functionLabel(FunctionLabel::PendingExit) })),
+        when(TypedAndSeveral, bind(CellResults)),
+        instruction(
+            form(Mnemonic::LdrX), { Cells, stateAddress(StateField::HostScratch) }, ExpansionAccess::Memory),
+        forEach(ExpansionIteration::ResultCells),
+        when(Advances,
+             instruction(form(Mnemonic::AddImmediateX), { Cells, Cells, imm(CellWindowBytes), imm(0) })),
+        when(Reference,
+             instruction(form(Mnemonic::LdrH),
+                         { part(CallElement::Value), part(CallElement::Cell) },
+                         ExpansionAccess::Memory)),
+        when(Reference,
+             instruction(
+                 form(Mnemonic::LdrW), { First, part(CallElement::CellHigh) }, ExpansionAccess::Memory)),
+        when(Reference,
+             instruction(form(Mnemonic::OrrShiftedX),
+                         { part(CallElement::Value),
+                           part(CallElement::Value),
+                           First,
+                           imm(0),
+                           imm(intermediate::RefWordAddressShift) })),
+        unless(Reference,
+               instruction(table(CallForm::LoadCell),
+                           { part(CallElement::Value), part(CallElement::Cell) },
+                           ExpansionAccess::Memory)),
+        ISOLINE_ARM64_SLOT_ADDRESS,
+        unless(Passed,
+               instruction(table(CallForm::StoreSlot),
+                           { part(CallElement::Value), part(CallElement::Slot) },
+                           ExpansionAccess::Memory)),
+        endForEach(),
+        branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Resume) }),
+#undef ISOLINE_ARM64_SLOT_ADDRESS
+#undef ISOLINE_ARM64_EXIT_ADDRESS
+        endDefer(),
+    }));
+}();
+
+static_assert(machine::isWellFormedExpansion(HostCallBody, machine::MaxRoutineSteps)
+                  == machine::ExpansionWellFormedness::Ok,
+              "a dispatched call's host path must be well formed");
 
 /// Each pseudo's row of ExpansionRowTable by its enumerator, a pseudo of one body's; NoExpansionRow where it
 /// has none, so that an expansion looks its row up rather than searches for it (x86-64's ExpansionRowIndex).

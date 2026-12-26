@@ -709,10 +709,41 @@ constexpr auto CatchCallModule = std::string_view { R"((module
     return texts;
 }
 
+/// The size and an FNV-1a hash of the code of a function that calls through a table inside a try_table, then
+/// runs
+/// @p operations xors: its host path, placed after them, records the call's return address, which lies past
+/// adr's 1 MiB behind it from 70'000 on (#541's L4).
+[[nodiscard]] std::string farExitTextOf(uint32_t operations)
+{
+    namespace testing = isoline::execution::testing;
+    auto wat = std::string { R"((module (type $one (func (param i32) (result i32))) (table $t 1 funcref)
+        (elem (table $t) (i32.const 0) func $leaf) (tag $e (param i32))
+        (func $leaf (type $one) (throw $e (local.get 0)))
+        (func (param i32 i32) (result i32)
+          (local.set 0 (block $h (result i32) (try_table (result i32) (catch $e $h)
+            (call_indirect $t (type $one) (local.get 0) (local.get 1))))) )" };
+    for (auto const operation: std::views::iota(uint32_t { 0 }, operations))
+        wat += std::format("(local.set {0} (i32.xor (local.get 0) (local.get 1)))", operation % 2);
+    wat += "(local.get 0)))";
+    auto const module = testing::moduleOf(wat);
+    auto config =
+        testing::configFor(machine::Architecture::Arm64, isoline::runtime::ExecutionMode::Production, {});
+    config.target.abi = machine::OperatingSystemAbi::SystemV;
+    auto const code = testing::compileModule(*module, config);
+    REQUIRE(code.has_value());
+    auto const& compiled = (*code)->compiled();
+    auto hash = uint64_t { 0xCBF2'9CE4'8422'2325 };
+    for (auto const byte: std::as_bytes(std::span { compiled.code }))
+        hash = (hash ^ std::to_integer<uint64_t>(byte)) * 0x100'0000'01B3U;
+    return std::format("{} {:016x}", compiled.code.size(), hash);
+}
+
 } // namespace
 
 TEST_CASE("Arm64Expansion.captureOldCallBytes", "[.capture]")
 {
+    for (auto const operations: { uint32_t { 1000 }, uint32_t { 280'000 } })
+        std::cout << std::format("far exit {}: {}\n", operations, farExitTextOf(operations));
     for (auto const& [name, text]: callTexts())
         std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, text);
 }
@@ -856,4 +887,40 @@ TEST_CASE("Arm64Expansion.absentPendingWordsAreOneHalfword")
         CHECK(steps[0].halfword == word);
         CHECK(steps[0].shift == 0);
     }
+}
+
+TEST_CASE("Arm64Expansion.callsEmitTheOldBytes")
+{
+    // The calls are rows of post-allocation steps (#541's L4): a direct call, its callee's pop of the stack
+    // arguments taken back and its context reloaded; a dispatched one, whose host path is a shared body of
+    // steps (HostCallBody: the typed leaf branch, the arguments to their cells, CallHost, the results back);
+    // a stub's, its exit recorded where it may unwind. They emit what the C++ they replace emitted, in every
+    // function of the call modules under each OS ABI and execution mode.
+    for (auto const pseudo:
+         { arm64::Pseudo::CallDirect, arm64::Pseudo::CallDispatched, arm64::Pseudo::CallStub })
+    {
+        INFO(arm64::opcodeName(arm64::opcodeOf(pseudo)));
+        CHECK(arm64::hasExpansionRow(pseudo));
+    }
+    constexpr auto Old = std::to_array<OldBytes>({
+#include "testing/OldCallBytes.inc"
+    });
+    auto const texts = callTexts();
+    REQUIRE(texts.size() == Old.size());
+    for (auto const& [old, text]: std::views::zip(Old, texts))
+    {
+        INFO(old.name);
+        CHECK(text.first == old.name);
+        CHECK(text.second == old.hex);
+    }
+}
+
+TEST_CASE("Arm64Expansion.farExitsEmitTheOldCode")
+{
+    // A host path records its dispatched call's return address as its exit: within adr's 1 MiB by one adr,
+    // past it by an adr of its own address less the distance, made in x16. Both as the C++ before the rows
+    // emitted them, by size and hash (Arm64Expansion.captureOldCallBytes, run on the tree before
+    // HostCallBody).
+    CHECK(farExitTextOf(1000) == "6588 17861fdd36a2bf6c");
+    CHECK(farExitTextOf(280'000) == "1122652 325239cd12ffece2");
 }
