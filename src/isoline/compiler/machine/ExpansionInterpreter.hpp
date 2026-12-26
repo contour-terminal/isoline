@@ -722,26 +722,26 @@ namespace detail
                                             ExpansionFacts facts,
                                             std::optional<ExpansionElement> element)
     {
-        constexpr auto const& step = Source::steps()[Position];
-        if constexpr (step.when.empty() && step.unless.empty())
-            walk.visit(step, element, Position);
-        else if (step.holdsUnder(facts))
-            walk.visit(step, element, Position);
+        constexpr auto const& Current = Source::steps()[Position];
+        if constexpr (Current.when.empty() && Current.unless.empty())
+            walk.visit(Current, element, Position);
+        else if (Current.holdsUnder(facts))
+            walk.visit(Current, element, Position);
     }
 
     /// Walks the step at @p Position, a ForEach's whole loop, of @p Source's steps under @p facts.
     template <ExpansionStepSource Source, std::size_t Position, typename Walk>
     ISOLINE_ALWAYS_INLINE void compiledAt(Walk& walk, ExpansionFacts facts)
     {
-        constexpr auto const& step = Source::steps()[Position];
-        if constexpr (step.kind != ExpansionStepKind::ForEach)
+        constexpr auto const& Current = Source::steps()[Position];
+        if constexpr (Current.kind != ExpansionStepKind::ForEach)
             compiledStep<Source, Position>(walk, facts, std::nullopt);
         else
         {
             constexpr auto Extent = bodyAt(Source::steps(), Position).size();
-            for (auto const index: std::views::iota(std::size_t { 0 }, walk.countOf(step.iteration)))
+            for (auto const index: std::views::iota(std::size_t { 0 }, walk.countOf(Current.iteration)))
             {
-                auto const element = ExpansionElement { .iteration = step.iteration, .index = index };
+                auto const element = ExpansionElement { .iteration = Current.iteration, .index = index };
                 auto const held = facts.unitedWith(walk.elementFactsOf(element));
                 [&]<std::size_t... Inner>(std::index_sequence<Inner...>) {
                     (compiledStep<Source, Position + 1 + Inner>(walk, held, std::optional { element }), ...);

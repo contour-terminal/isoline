@@ -5374,8 +5374,6 @@ struct RowEmission
     return emission;
 }
 
-} // namespace
-
 /// @return Whether the steps of @p row read only what emissionOf() gives them: register slots, immediates,
 ///         conditions, edges, clobbers but the host's, memory at a register or the state's fixed fields, the
 ///         instruction's immediates as they are, and the selection's memory view and poll call site; no loop.
@@ -5430,6 +5428,8 @@ struct RowEmission
         return std::ranges::all_of(std::span(step.operands).first(step.count), operandIsGiven);
     });
 }
+
+} // namespace
 
 TEST_CASE("X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes")
 {

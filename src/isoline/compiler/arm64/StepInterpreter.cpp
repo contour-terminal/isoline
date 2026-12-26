@@ -156,13 +156,13 @@ namespace
         template <machine::StepSource Source, std::size_t Position>
         ISOLINE_ALWAYS_INLINE void emitCompiled()
         {
-            constexpr auto const& step = Source::steps()[Position];
-            auto const operands =
-                compiledOperands<Source, Position>(std::make_index_sequence<std::size_t { step.count }> {});
-            if constexpr (step.kind == StepKind::Pseudo)
-                _writer.emit(static_cast<Pseudo>(step.form), std::span<MachineOperand const> { operands });
+            constexpr auto const& Current = Source::steps()[Position];
+            auto const operands = compiledOperands<Source, Position>(
+                std::make_index_sequence<std::size_t { Current.count }> {});
+            if constexpr (Current.kind == StepKind::Pseudo)
+                _writer.emit(static_cast<Pseudo>(Current.form), std::span<MachineOperand const> { operands });
             else
-                _writer.emit(machine::resolveRowForm(step.form, _inputs.form, _inputs.alternate),
+                _writer.emit(machine::resolveRowForm(Current.form, _inputs.form, _inputs.alternate),
                              std::span<MachineOperand const> { operands });
         }
 
@@ -858,23 +858,24 @@ namespace
     template <machine::StepSource Source, std::size_t Position>
     ISOLINE_ALWAYS_INLINE void emitCompiledStep(StepEmission& emission, machine::Facts facts)
     {
-        constexpr auto const& step = Source::steps()[Position];
-        if constexpr (step.kind == StepKind::ForEach)
-            emission.loop(step, machine::forEachBodyOf(Source::steps(), Position), facts);
+        constexpr auto const& Current = Source::steps()[Position];
+        if constexpr (Current.kind == StepKind::ForEach)
+            emission.loop(Current, machine::forEachBodyOf(Source::steps(), Position), facts);
         else
         {
-            if constexpr (!step.when.empty() || !step.unless.empty())
+            if constexpr (!Current.when.empty() || !Current.unless.empty())
             {
-                if (!machine::appliesUnder(step, facts))
+                if (!machine::appliesUnder(Current, facts))
                     return;
             }
             constexpr auto Emits =
-                (step.kind == StepKind::Instruction || step.kind == StepKind::Pseudo)
-                && std::ranges::none_of(std::span { step.operands }.first(step.count), machine::isSpread);
+                (Current.kind == StepKind::Instruction || Current.kind == StepKind::Pseudo)
+                && std::ranges::none_of(std::span { Current.operands }.first(Current.count),
+                                        machine::isSpread);
             if constexpr (Emits)
                 emission.template emitCompiled<Source, Position>();
             else
-                emission.emit(step);
+                emission.emit(Current);
         }
     }
 

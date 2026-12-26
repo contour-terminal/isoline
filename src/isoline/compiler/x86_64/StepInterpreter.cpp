@@ -727,16 +727,17 @@ namespace
         template <auto const& Steps, std::size_t Position>
         ISOLINE_ALWAYS_INLINE void emitCompiled()
         {
-            constexpr auto const& step = Steps[Position];
-            constexpr auto Capacity = machineOperandCountOf(step);
+            constexpr auto const& Current = Steps[Position];
+            constexpr auto Capacity = machineOperandCountOf(Current);
             auto machineOperands = std::array<MachineOperand, Capacity> {};
             auto count = std::size_t { 0 };
-            appendCompiled<Steps, Position>(machineOperands, count, std::make_index_sequence<step.count> {});
+            appendCompiled<Steps, Position>(
+                machineOperands, count, std::make_index_sequence<Current.count> {});
             auto const operands = std::span<MachineOperand const>(machineOperands).first(count);
-            if constexpr (step.kind == StepKind::Pseudo)
-                _writer.emit(static_cast<Pseudo>(step.form), operands);
+            if constexpr (Current.kind == StepKind::Pseudo)
+                _writer.emit(static_cast<Pseudo>(Current.form), operands);
             else
-                _writer.emit(formOf(step.form), operands);
+                _writer.emit(formOf(Current.form), operands);
         }
 
       private:
@@ -1198,23 +1199,23 @@ namespace
     template <auto const& Steps, std::size_t Position>
     ISOLINE_ALWAYS_INLINE void runCompiled(StepRun& run, machine::Facts facts)
     {
-        constexpr auto const& step = Steps[Position];
+        constexpr auto const& Current = Steps[Position];
         constexpr auto Emits =
-            (step.kind == StepKind::Instruction || step.kind == StepKind::Pseudo)
-            && std::ranges::none_of(std::span(step.operands).first(step.count), machine::isSpread);
-        if constexpr (step.kind == StepKind::ForEach)
-            run.loop(step, forEachBodyOf(std::span<Step const> { Steps }, Position));
-        else if constexpr (!step.when.empty() || !step.unless.empty())
+            (Current.kind == StepKind::Instruction || Current.kind == StepKind::Pseudo)
+            && std::ranges::none_of(std::span(Current.operands).first(Current.count), machine::isSpread);
+        if constexpr (Current.kind == StepKind::ForEach)
+            run.loop(Current, forEachBodyOf(std::span<Step const> { Steps }, Position));
+        else if constexpr (!Current.when.empty() || !Current.unless.empty())
         {
-            if (!machine::appliesUnder(step, facts))
+            if (!machine::appliesUnder(Current, facts))
                 return;
         }
-        if constexpr (step.kind == StepKind::ForEach)
+        if constexpr (Current.kind == StepKind::ForEach)
             return;
         else if constexpr (Emits)
             run.template emitCompiled<Steps, Position>();
         else
-            run.run(step);
+            run.run(Current);
     }
 
     /// The positions of @p Steps a run reaches itself (walkedSteps()).
