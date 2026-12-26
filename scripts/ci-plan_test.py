@@ -1377,16 +1377,35 @@ class WorkflowsTest(unittest.TestCase):
         # Whether it writes a store at all stays the plan's choice: master's runs alone (test_onlyMasterSavesACache).
         self.assertIn("\n          save: ${{ needs.plan.outputs.store_save != '' }}\n", save)
 
-    def test_theHeaviestHostedBuildsHaveSwap(self):
-        # A hosted runner whose memory runs out is shut down (exit 143), and its job saves nothing. Swap comes before
-        # the build, and on hosted runners alone.
-        for name in ("linux-clang-asan-build", "linux-gcc-build"):
-            with self.subTest(job=name):
-                job = workflowJobs("build.yml")[name]["text"]
-                before = job[:job.index("\n      - name: Build\n")]
-                step = before[before.rindex("\n      - name: Swap for "):]
-                self.assertIn("\n        if: ${{ runner.environment == 'github-hosted' }}\n", step)
-                self.assertIn("sudo swapon /mnt/isoline.swap", step)
+    def test_everyWholeTreeLinuxBuildHasRoomOnAHostedRunner(self):
+        # docs/ci.md, "Room for a hosted build": a hosted runner out of memory or disk is shut down (exit 143) and its
+        # job says nothing, so every job that builds a whole tree does it through scripts/hosted-build.sh.
+        light = {"emscripten-binary"}  # The module model alone.
+        wrapped = set()
+        for name, job in workflowJobs("build.yml").items():
+            # The jobs' ids say their system: a matrix's runner does not.
+            if not name.startswith("linux-"):
+                continue
+            for line in job["text"].splitlines():
+                build = re.search(r"cmake --build --preset (\S+)(.*)$", line)
+                if build is None or "--target" in build[2] or build[1] in light:
+                    continue
+                with self.subTest(job=name, line=line.strip()):
+                    self.assertIn("scripts/hosted-build.sh cmake --build", line)
+                    wrapped.add(name)
+        self.assertLessEqual({"linux-clang-asan-build", "linux-gcc-build", "linux-clang-tsan", "linux-clang-modules",
+                              "linux-gcc-modules", "linux-gcc-cxx26", "linux-clang-coverage-build"}, wrapped)
+
+    def test_aContainerBuildMountsWhatItsRunnerCanSpare(self):
+        # A container reaches the host's disk through a mount alone: the trees hosted-build.sh deletes under /host.
+        script = (SCRIPTS / "hosted-build.sh").read_text(encoding="utf-8")
+        spared = re.findall(r"^(?:unused=')?(/host/\w+)'?$", script, re.M)
+        self.assertEqual(len(spared), 4)
+        for name, job in workflowJobs("build.yml").items():
+            if "\n    container:" in job["text"] and "scripts/hosted-build.sh" in job["text"]:
+                for directory in spared:
+                    with self.subTest(job=name, directory=directory):
+                        self.assertRegex(job["text"], rf"\n        - /\S+:{directory}\n")
 
     def test_aDocsOnlyChangeRunsNoBuildOrTestJob(self):
         # Every job that compiles or tests asks after docs_only; the required verdicts are skipped (a skipped check

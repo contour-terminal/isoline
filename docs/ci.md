@@ -296,6 +296,23 @@ its interpreter by a path that holds the whole version (`…/Python/3.15.3/x64/p
 a runner image, two jobs of one run can get images with different ones: every test run by Python then ends as
 *Not Run* in the shard.
 
+**Room for a hosted build.** A GitHub-hosted Linux runner has 4 processors, 16 GB of memory and about 84 GB of free
+disk. One that runs out of memory or disk is shut down in the middle of a step: the job ends with exit 143 and "The runner
+has received a shutdown signal", or with "lost communication", and none of its later steps runs. Until 2026-12-26 this
+ended most of the full lane's builds. The test executables come up for linking together, at the build's end; the largest
+links take 7 to 8.4 GB each under ASan and in a GCC debug build, and Ninja ran four at once. Two things keep a build
+inside its runner:
+- **Two links at a time.** `cmake/IsolineLinkPool.cmake` puts every link of a Linux build into a Ninja pool, sized by the
+  machine's memory (`ISOLINE_LINK_MEMORY_MIB` a link), so a job needs no setting of its own. The compiles keep every
+  processor.
+- **`scripts/hosted-build.sh`** runs the build command of every Linux job that builds a whole tree. On a hosted runner it
+  adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
+  container job mounts those under `/host`. A debug tree takes 51 GB, and a shard's tests write more. Elsewhere it only
+  runs the command.
+
+The script logs the memory, swap and disk left every 30 seconds, and `free` and `df` after the build, failed or not. It
+does so in the build's own step, because a runner that is shut down runs no other: read the last `[room]` lines first.
+
 **A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
 finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under
 the check name the ruleset requires. A shard needs its job's whole build matrix, so in the full lane the x86-64 shards
@@ -416,12 +433,12 @@ for example `clang-asan-x64` or `gcc-debug`.
   (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
 - **An ASan build that does not finish** on master saves its store too, under the same two-hour rule, so that the
   next build starts from what it compiled:
-  - The Build step has a limit of its own, 100 of the job's 120 minutes. A build that reaches it fails, and the job
+  - The Build step has a limit of its own, 130 of the job's 150 minutes. A build that reaches it fails, and the job
     goes on to the save.
   - The save runs in a cancelled job as well (`if: always()`), as when a newer push replaces the run. GitHub gives
     such steps five minutes.
-  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing. So the ASan build, like
-    the GCC one, adds 8 GB of swap on a hosted runner.
+  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing: see "Room for a hosted
+    build" above.
 
   Before this, no ASan build of master saved its store from 2026-12-23 to 26: each was cancelled, ran into the job's
   limit or lost its runner, and the next one started from the same old store.

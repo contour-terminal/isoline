@@ -938,6 +938,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME drop-unused-apt-sources-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/drop-unused-apt-sources_test.py")
     set_tests_properties(drop-unused-apt-sources-selftest PROPERTIES LABELS lint)
+    # The hosted runners' builds (docs/ci.md, "Room for a hosted build"): what the script frees, logs and returns.
+    add_test(NAME hosted-build-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/hosted-build_test.py")
+    set_tests_properties(hosted-build-selftest PROPERTIES LABELS lint)
     add_test(NAME nightly-run-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/nightly-run_test.py")
     set_tests_properties(nightly-run-selftest PROPERTIES LABELS lint)
