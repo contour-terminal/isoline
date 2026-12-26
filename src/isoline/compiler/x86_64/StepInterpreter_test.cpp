@@ -5468,3 +5468,303 @@ TEST_CASE("X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes")
     INFO(rows);
     CHECK(rows >= 6);
 }
+
+namespace
+{
+
+/// A selection that gives whatever a row asks of it: each register one of its own, each call logged, so
+/// that a row's compiled function and the interpreter are held to the same requests (#541's stage 7).
+class LoggingSelection final: public isoline::compiler::x86_64::IStepSelection
+{
+  public:
+    LoggingSelection(isoline::compiler::x86_64::Writer const& writer, std::vector<std::string>& log):
+        _writer { writer }, _log { log }
+    {
+    }
+
+    [[nodiscard]] isoline::compiler::machine::MachineOperand foldedLoadAt(std::size_t position) override
+    {
+        _log.push_back(std::format("folded load {}", position));
+        return _writer.at(fresh(), 8);
+    }
+    [[nodiscard]] isoline::compiler::x86_64::FoldedComparisonRegisters foldedComparisonAt(
+        std::size_t position) override
+    {
+        _log.push_back(std::format("folded comparison {}", position));
+        return { .left = fresh(),
+                 .right = fresh(),
+                 .condition = isoline::compiler::x86_64::ConditionCode::Below };
+    }
+    [[nodiscard]] isoline::compiler::x86_64::CheckedArrayRegisters checkedArrayOf(
+        std::size_t position) override
+    {
+        _log.push_back(std::format("checked array {}", position));
+        return { .offset = fresh(), .relative = fresh(), .length = fresh() };
+    }
+    void keepCheckedArray(std::size_t position,
+                          isoline::compiler::x86_64::CheckedArrayRegisters const& array) override
+    {
+        _log.push_back(std::format("keep array {} {} {}",
+                                   position,
+                                   std::to_underlying(array.offset),
+                                   std::to_underlying(array.relative)));
+    }
+    [[nodiscard]] isoline::compiler::machine::VirtualRegister operandRegisterOf(std::size_t position) override
+    {
+        _log.push_back(std::format("operand {}", position));
+        return fresh();
+    }
+    [[nodiscard]] isoline::compiler::machine::VirtualRegister callStub(
+        isoline::compiler::RuntimeStub stub,
+        std::span<isoline::compiler::machine::VirtualRegister const> words) override
+    {
+        _log.push_back(std::format("stub {} of {}", std::to_underlying(stub), words.size()));
+        return fresh();
+    }
+    void setEntryOperand(std::size_t position,
+                         isoline::compiler::machine::MachineOperand const& operand) override
+    {
+        _log.push_back(std::format("entry {} {}", position, operand.index()));
+    }
+    [[nodiscard]] isoline::compiler::machine::VirtualRegister memoryView() override
+    {
+        _log.emplace_back("memory view");
+        return fresh();
+    }
+    void trapsStore(isoline::compiler::machine::VirtualRegister countdown) override
+    {
+        _log.push_back(std::format("traps store {}", std::to_underlying(countdown)));
+    }
+    void addPollCallSite() override { _log.emplace_back("poll call site"); }
+    [[nodiscard]] isoline::compiler::machine::VirtualRegister narrowedRegisterOf(
+        std::size_t position) override
+    {
+        _log.push_back(std::format("narrowed {}", position));
+        return fresh();
+    }
+    [[nodiscard]] int64_t operandConstantOf(std::size_t position) override
+    {
+        return static_cast<int64_t>(position) + 3;
+    }
+    [[nodiscard]] isoline::compiler::machine::Convention hostConvention() override
+    {
+        return isoline::compiler::machine::Convention::SystemV;
+    }
+    void addCallSite(uint32_t outgoingBytes) override
+    {
+        _log.push_back(std::format("call site {}", outgoingBytes));
+    }
+    void addDiscardedSite() override { _log.emplace_back("discarded site"); }
+    void setExceptionEdges() override { _log.emplace_back("exception edges"); }
+    [[nodiscard]] std::size_t spreadSizeOf(isoline::compiler::machine::SpreadRule /*rule*/) override
+    {
+        return 2;
+    }
+    [[nodiscard]] isoline::compiler::x86_64::SpreadElement spreadElementOf(
+        isoline::compiler::machine::SpreadRule rule, std::size_t element) override
+    {
+        _log.push_back(std::format("element {} {}", std::to_underlying(rule), element));
+        return { .reg = fresh(),
+                 .location = static_cast<int64_t>(element) * 8,
+                 .facts =
+                     element == 0
+                         ? isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::InRegister }
+                         : isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::OnStack } };
+    }
+    [[nodiscard]] isoline::compiler::machine::MachineOperand resultRegisterOperand(
+        std::size_t position) override
+    {
+        _log.push_back(std::format("result register {}", position));
+        return _writer.def(fresh());
+    }
+    [[nodiscard]] uint32_t poppedBytes() override { return 16; }
+    [[nodiscard]] isoline::compiler::machine::VirtualRegister resultArea() override
+    {
+        _log.emplace_back("result area");
+        return fresh();
+    }
+    [[nodiscard]] isoline::compiler::machine::MachineOperand floatConstantAt(std::size_t position) override
+    {
+        _log.push_back(std::format("float constant {}", position));
+        return isoline::compiler::machine::Immediate { .value = static_cast<int64_t>(position) };
+    }
+    [[nodiscard]] isoline::compiler::x86_64::HeapRegisters heapOf() override
+    {
+        _log.emplace_back("heap");
+        return { .view = fresh(), .base = fresh(), .start = fresh(), .bound = fresh() };
+    }
+    [[nodiscard]] isoline::compiler::x86_64::CheckedObject checkedObjectOf() override
+    {
+        _log.emplace_back("checked object");
+        return { .offset = fresh(), .relative = fresh(), .reach = 8, .length = fresh() };
+    }
+    [[nodiscard]] isoline::compiler::machine::MachineOperand accessAt(std::size_t position) override
+    {
+        _log.push_back(std::format("access {}", position));
+        return _writer.at(fresh(), 16);
+    }
+
+  private:
+    [[nodiscard]] isoline::compiler::machine::VirtualRegister fresh() const { return _writer.general(); }
+
+    isoline::compiler::x86_64::Writer const& _writer;
+    std::vector<std::string>& _log;
+};
+
+/// @return Whether a step of @p steps takes a form from @p first, below @p last: its selection row's
+///         (machine::RowFormFirstValue on), or one the selector chooses (ChosenFormFirst on).
+[[nodiscard]] bool takesFormsIn(std::span<isoline::compiler::machine::Step const> steps,
+                                uint32_t first,
+                                uint32_t last)
+{
+    return std::ranges::any_of(steps, [&](isoline::compiler::machine::Step const& step) {
+        return step.kind == isoline::compiler::machine::StepKind::Instruction && step.form >= first
+               && step.form < last;
+    });
+}
+
+/// @return What @p row emits under @p facts through its compiled function (emitStepRow()) where
+///         @p compiled, else through the interpreter (emitSteps()), of inputs that give whatever a row reads:
+///         four operands and their guarded addresses, six immediates, a constant, a type value, two edges, a
+///         call of two arguments and a result, and LoggingSelection; its instructions, its bindings and the
+///         selection's log.
+[[nodiscard]] std::pair<RowEmission, std::vector<std::string>> wideEmissionOf(
+    isoline::compiler::x86_64::StepRowId row, isoline::compiler::machine::Facts facts, bool compiled)
+{
+    namespace x64 = isoline::compiler::x86_64;
+    using isoline::compiler::intermediate::Type;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const edges = std::array { function.createBlock(isoline::compiler::intermediate::Hotness::Normal),
+                                    function.createBlock(isoline::compiler::intermediate::Hotness::Normal) };
+    auto const writer = x64::Writer { function, block };
+    auto const operands =
+        std::array { writer.general(), writer.general(), writer.general(), writer.general() };
+    // The block knows a zero extension of each operand (Fact::ZeroExtensionKnown).
+    for (auto const operand: operands)
+        writer.zeroExtendedInto(operand, writer.general());
+    auto const immediates = std::array<uint64_t, 16> { 1, 2, 4, 8, 2, 4, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2 };
+    auto const addresses = std::array<std::optional<x64::GuardedAddress>, 4> {
+        x64::GuardedAddress { .base = writer.general(), .index = writer.general(), .displacement = 8 },
+        x64::GuardedAddress { .base = writer.general(), .index = std::nullopt, .displacement = 16 },
+        x64::GuardedAddress { .base = writer.general(), .index = writer.general(), .displacement = 24 },
+        x64::GuardedAddress { .base = writer.general(), .index = std::nullopt, .displacement = 32 },
+    };
+    auto call = x64::CallSpreads { .arguments = std::pmr::vector<x64::SpreadElement> { &memory },
+                                   .results = std::pmr::vector<x64::SpreadElement> { &memory } };
+    auto const derives = [&](x64::StepProvider provider) {
+        return std::ranges::any_of(x64::stepsOf(row), [&](isoline::compiler::machine::Step const& step) {
+            return step.kind == isoline::compiler::machine::StepKind::Derive
+                   && static_cast<x64::StepProvider>(step.derive) == provider;
+        });
+    };
+    // A stub's one word where the row stores it (StepProvider::StubWord), else two arguments.
+    call.arguments.push_back({ .reg = writer.general(), .location = 0, .type = Type::I64, .position = 0 });
+    if (!derives(x64::StepProvider::StubWord))
+        call.arguments.push_back(
+            { .reg = writer.general(), .location = 8, .type = Type::I32, .position = std::nullopt });
+    call.results.push_back({ .reg = std::nullopt, .location = 0, .type = Type::I64, .position = 0 });
+    // A stub's status and value where the row reads both (StepProvider::StubResult).
+    if (derives(x64::StepProvider::StubResult))
+        call.results.push_back({ .reg = std::nullopt, .location = 0, .type = Type::I64, .position = 1 });
+    call.pointers = { x64::SpreadElement { .reg = writer.general(), .type = Type::I64, .position = 1 },
+                      x64::SpreadElement { .reg = writer.general(), .type = Type::I64, .position = 2 } };
+    call.argumentPositions = 3;
+    call.resultPositions = call.results.size();
+    call.stackArguments = 1;
+    call.pointerPosition = 2;
+    call.resultAreaOffset = 48;
+    call.resultArea = writer.general();
+    call.row = writer.general();
+    call.context = writer.general();
+    call.outgoingBytes = 32;
+    call.codeIndex = 5;
+    call.poppedBytes = 16;
+    auto log = std::vector<std::string> {};
+    auto selection = LoggingSelection { writer, log };
+    auto const& named = x64::StepRowTable[std::to_underlying(row)];
+    auto const inputs =
+        x64::StepInputs { .facts = facts,
+                          .operands = operands,
+                          .immediates = immediates,
+                          .addresses = named.readsAddresses
+                                           ? std::span<std::optional<x64::GuardedAddress> const> { addresses }
+                                           : std::span<std::optional<x64::GuardedAddress> const> {},
+                          .sharedLimit = writer.general(),
+                          .form = x64::Mnemonic::Add64RR,
+                          .alternate = x64::Mnemonic::Sub64RR,
+                          .condition = x64::ConditionCode::Below,
+                          .chosen = { x64::Mnemonic::Add64RR, x64::Mnemonic::Sub64RR },
+                          .constant = 3,
+                          .typeValue = 4,
+                          .edges = edges,
+                          .width = x64::IntegerWidth::Bits64,
+                          .scale = 1,
+                          .result = x64::ResultClass::General,
+                          .selection = &selection,
+                          .call = &call };
+    auto const bindings =
+        compiled ? x64::emitStepRow(writer, row, inputs) : x64::emitSteps(writer, x64::stepsOf(row), inputs);
+    auto emission = RowEmission {};
+    for (auto const index: function.instructions(block))
+    {
+        auto const& instruction = function.instruction(index);
+        auto const instructionOperands = function.operands(index);
+        emission.instructions.push_back(
+            EmittedInstruction { .opcode = instruction.opcode,
+                                 .options = instruction.options,
+                                 .operands = { instructionOperands.begin(), instructionOperands.end() } });
+    }
+    for (auto const slot: std::views::iota(std::size_t { 0 }, isoline::compiler::machine::SlotCount))
+        emission.bound.push_back(bindings.registers[slot]);
+    emission.edges = function.edges(block).size();
+    for (auto const& element: call.results)
+        log.push_back(std::format("call result {}", element.reg ? std::to_underlying(*element.reg) : 0U));
+    return { std::move(emission), std::move(log) };
+}
+
+} // namespace
+
+TEST_CASE("X86_64Steps.everyCompiledRowEmitsWhatTheInterpreterDoes")
+{
+    // Every row's compiled function (#541's stage 7) emits what the interpreter emits of its steps, binds
+    // what it binds and asks the selection what it asks, under every combination of the facts it names that
+    // can hold (a spread past 2^10 of them; the iteration's facts are each element's), of inputs that give
+    // whatever a row reads (LoggingSelection).
+    namespace x64 = isoline::compiler::x86_64;
+    namespace machine = isoline::compiler::machine;
+    using machine::Fact;
+    auto rows = std::size_t { 0 };
+    for (auto const& stepRow: x64::StepRowTable)
+    {
+        INFO(stepRow.name);
+        // A row of its selection row's forms (machine::RowFormFirstValue on) or of forms the selector chooses
+        // (ChosenFormFirst on, chooseForms()) emits forms whose operands only its selection gives: the
+        // selector's tests and the goldens hold those.
+        if (takesFormsIn(stepRow.steps, x64::ChosenFormFirst, uint32_t { 0x10000 }))
+            continue;
+        ++rows;
+        auto named = std::vector<Fact> {};
+        for (auto const value:
+             std::views::iota(std::size_t { 0 }, std::size_t { std::to_underlying(machine::LastFact) } + 1))
+            if (stepRow.named.contains(static_cast<Fact>(value))
+                && !machine::IterationFacts.contains(static_cast<Fact>(value)))
+                named.push_back(static_cast<Fact>(value));
+        auto const combinations =
+            std::min<std::size_t>(std::size_t { 1 } << std::min<std::size_t>(named.size(), 20), 1024);
+        for (auto const sample: std::views::iota(std::size_t { 0 }, combinations))
+        {
+            auto const bits = named.size() <= 10 ? sample : (sample * 2654435761U) >> 3;
+            auto facts = machine::Facts {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, named.size()))
+                if (((bits >> position) & 1U) != 0)
+                    facts = facts.with(named[position]);
+            if (!machine::isPossible(facts, stepRow.named))
+                continue;
+            CHECK(wideEmissionOf(stepRow.row, facts, true) == wideEmissionOf(stepRow.row, facts, false));
+        }
+    }
+    INFO(rows);
+    CHECK(rows * 2 >= x64::StepRowTable.size()); // half the rows at least
+}
