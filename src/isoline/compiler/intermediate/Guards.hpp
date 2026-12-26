@@ -74,6 +74,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 #include <isoline/compiler/BoundsMode.hpp>
@@ -373,13 +374,32 @@ static_assert(
     return std::nullopt;
 }
 
+namespace detail
+{
+    /// A RowsByOperation entry of an operation that has no row.
+    inline constexpr auto NoRowOfOperation = uint8_t { 0xFF };
+
+    /// Each operation's first row in @p Table, by the operation's index, NoRowOfOperation where it has none:
+    /// what the lookups by operation read, made at build time rather than searched for each instruction.
+    template <auto const& Table>
+    inline constexpr auto RowsByOperation = [] {
+        static_assert(Table.size() < NoRowOfOperation, "a row's index fits a byte");
+        auto rows = std::array<uint8_t, OperationCount> {};
+        rows.fill(NoRowOfOperation);
+        for (auto const index: std::views::iota(std::size_t { 0 }, Table.size()))
+            if (auto& row = rows[std::to_underlying(Table[index].operation)]; row == NoRowOfOperation)
+                row = static_cast<uint8_t>(index);
+        return rows;
+    }();
+} // namespace detail
+
 /// The row of @p operation in GuardTable; none when it guards nothing.
 [[nodiscard]] constexpr std::optional<GuardRow> guardRowOf(Operation operation) noexcept
 {
-    for (auto const& row: GuardTable)
-        if (row.operation == operation)
-            return row;
-    return std::nullopt;
+    auto const row = detail::RowsByOperation<GuardTable>[std::to_underlying(operation)];
+    if (row == detail::NoRowOfOperation)
+        return std::nullopt;
+    return GuardTable[row];
 }
 
 static_assert(
@@ -568,10 +588,10 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
 /// The row of @p operation in GuardedUseTable; none when it uses no guarded pointer.
 [[nodiscard]] constexpr std::optional<GuardedUseRow> guardedUseOf(Operation operation) noexcept
 {
-    for (auto const& row: GuardedUseTable)
-        if (row.operation == operation)
-            return row;
-    return std::nullopt;
+    auto const row = detail::RowsByOperation<GuardedUseTable>[std::to_underlying(operation)];
+    if (row == detail::NoRowOfOperation)
+        return std::nullopt;
+    return GuardedUseTable[row];
 }
 
 static_assert(

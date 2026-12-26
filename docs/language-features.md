@@ -966,6 +966,8 @@ and one that deletes a registered table's row, which must fail.
 - `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
 - `compiler/arm64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
 - `compiler/x86_64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
+- `compiler/intermediate/Guards.hpp`: `rows`, RowsByOperation's build-time lambda local, indexed by Operation: each operation's first row in a guard table, which guardRowOf() and guardedUseOf() read
+- `compiler/intermediate/Verifier.hpp`: `rules`, CountdownRules' build-time lambda local, indexed by Operation: each operation's CountdownRule, which countdownRuleOf() reads
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;
