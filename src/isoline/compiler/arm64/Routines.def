@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// arm64's generated routines as post-allocation steps (#541's Task L8, machine/Routines.hpp): the entry trampoline, its
+// trap exit, the entry adapters, the typed entries and the typed leaf host adapters. Routines.hpp generates RoutineTable
+// from them; Trampoline.cpp computes what they read from the convention rows (RoutineTrait and those derived from it).
+//
+//     ISOLINE_ARM64_ROUTINE_SEQUENCE(Name, Steps...)
+//     ISOLINE_ARM64_ROUTINE(Kind, Sequences...)
+//
+// Name       a part of a routine, NameSteps in routineRows.
+// Steps      machine::ExpansionSteps over expansionRows' and routineRows' slots, labels and forms.
+// Kind       the RoutineKind enumerator.
+// Sequences  its parts in order: this file's, or a frame's (FrameRows.def): CallTargetSequence, what every call target
+//            opens with, and AllocationSteps, a frame's body with its probe and its unwind steps.
+//
+// The file has no include guard; each includer defines both macros.
+//
+// clang-format off
+
+// The frame record pushed with the frame's save area, then the saves in it, a run of two registers by stp and one alone by
+// str, each recorded; x29 at the record, set after the saves, as a function's prologue does.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(FrameRecordPush,
+    instruction(form(Mnemonic::StpXPreIndex), { FrameRegister, LinkRegister, PushRecord }, ExpansionAccess::Memory),
+    record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SaveFramePointerPair), FrameRegister, PushedBytes }))
+ISOLINE_ARM64_ROUTINE_SEQUENCE(HostSaves,
+    forEach(machine::ExpansionIteration::SavedRegisters),
+        when(Paired, unless(OfFloats, instruction(form(Mnemonic::StpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory))),
+        when(Paired, unless(OfFloats, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SaveRegisterPair), element(), SaveOffset }))),
+        unless(PairOrFloats, instruction(form(Mnemonic::StrX), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        unless(PairOrFloats, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SaveRegister), element(), SaveOffset })),
+        when(PairOfFloats, instruction(form(Mnemonic::StpD), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory)),
+        when(PairOfFloats, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SaveFloatPair), element(), SaveOffset })),
+        when(OfFloats, unless(Paired, instruction(form(Mnemonic::StrD), { element(), elementAddress() }, ExpansionAccess::Memory))),
+        when(OfFloats, unless(Paired, record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SaveFloat), element(), SaveOffset }))),
+    endForEach())
+ISOLINE_ARM64_ROUTINE_SEQUENCE(FramePointerSet,
+    instruction(form(Mnemonic::AddImmediateX), { FrameRegister, StackRegister, imm(0), imm(0) }),
+    record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) }))
+
+// Before a ret, sp the entry's: the frame record popped and x30 authenticated.
+#define ISOLINE_ARM64_ROUTINE_RETURN                                                                                  \
+    instruction(form(Mnemonic::LdpXPostIndex), { FrameRegister, LinkRegister, PushedRecord }, ExpansionAccess::Memory), \
+    when(ArmPacCode, instruction(form(Mnemonic::Autiasp), {})),                                                       \
+    instruction(form(Mnemonic::Ret), {})
+
+// ------------------------------------------------------------------------------------------------ the trampoline
+
+// isb: the context-synchronizing event after acquiring code (F5).
+ISOLINE_ARM64_ROUTINE_SEQUENCE(CodeSynchronized,
+    instruction(form(Mnemonic::Isb), {}))
+// The saved shadow-stack pointer's slot, 16 bytes so that sp stays aligned, and P7's save into it: gcspr_el0, or 0 where
+// the guarded control stack is off (machine::ShadowStackTable's arm64 row).
+ISOLINE_ARM64_ROUTINE_SEQUENCE(ShadowStackSlot,
+    instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, imm(ShadowStackSlotBytes), imm(0) }),
+    record(ExpansionRecord::UnwindStep, { unwindOperation(UnwindOperation::AllocateStack), imm(0), imm(ShadowStackSlotBytes) }),
+    emitCode(machine::ExpansionCode::ShadowStackSave))
+// sp to ExecutionState::entryStackPointer, where the trap exit finds the frame.
+#define ISOLINE_ARM64_RECORD_STACK_POINTER                                                                            \
+    instruction(form(Mnemonic::AddImmediateX), { AddressScratch, StackRegister, imm(0), imm(0) }),                    \
+    instruction(form(Mnemonic::StrX), { AddressScratch, stateAddress(StateField::EntryStackPointer) }, ExpansionAccess::Memory)
+// The call of @p Callee: first where a fault at a site resumes (ExecutionState::faultResume), the call's return site, three
+// instructions on (this adr, the store, the blr), which the shadow stack holds while generated code runs. The return site
+// is a normal return, or a fault resumed there with a trap pending (the fault handler wrote it before resuming; nothing
+// else is pending on a return, which every entry begins with none), which leaves through the trap exit. x28 is pinned, so
+// it points at the state either way.
+#define ISOLINE_ARM64_GUARDED_CALL(Callee)                                                                            \
+    instruction(form(Mnemonic::Adr), { AddressScratch, imm(12) }),                                                    \
+    instruction(form(Mnemonic::StrX), { AddressScratch, stateAddress(StateField::FaultResume) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::Blr), { Callee }),                                                                     \
+    instruction(form(Mnemonic::LdrB), { AddressScratch, stateAddress(StateField::PendingKind) }, ExpansionAccess::Memory), \
+    branchToFunction(form(Mnemonic::CbnzW), { AddressScratch, functionLabel(FunctionLabel::TrapExit) })
+// entry(state x0, context x1, adapter x2, function x3, cells x4): the pinned registers, then the adapter, which finds the
+// function and the cells where the host convention passed them.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(AdapterEntered,
+    instruction(form(Mnemonic::OrrX), { StateRegister, Zero, general(GeneralRegister::X0) }),
+    instruction(form(Mnemonic::OrrX), { ContextRegister, Zero, general(GeneralRegister::X1) }),
+    ISOLINE_ARM64_RECORD_STACK_POINTER,
+    ISOLINE_ARM64_GUARDED_CALL(general(GeneralRegister::X2)),
+    instruction(form(Mnemonic::MovzW), { general(GeneralRegister::X0), entryStatus(EntryStatus::Returned), imm(0) }),
+    bindFunction(FunctionLabel::TrampolineReturn))
+// What both ways out share: the restores and the return, from the layout the entry built.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(HostReturned,
+    instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, imm(ShadowStackSlotBytes), imm(0) }),
+    forEach(machine::ExpansionIteration::RestoredRegisters),
+        when(Paired, unless(OfFloats, instruction(form(Mnemonic::LdpX), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory))),
+        unless(PairOrFloats, instruction(form(Mnemonic::LdrX), { element(), elementAddress() }, ExpansionAccess::Memory)),
+        when(PairOfFloats, instruction(form(Mnemonic::LdpD), { element(0), element(1), elementAddress() }, ExpansionAccess::Memory)),
+        when(OfFloats, unless(Paired, instruction(form(Mnemonic::LdrD), { element(), elementAddress() }, ExpansionAccess::Memory))),
+    endForEach(),
+    ISOLINE_ARM64_ROUTINE_RETURN)
+
+ISOLINE_ARM64_ROUTINE(EntryTrampoline, CallTargetSequence, CodeSynchronizedSteps, FrameRecordPushSteps, HostSavesSteps,
+                      FramePointerSetSteps, ShadowStackSlotSteps, AdapterEnteredSteps, HostReturnedSteps)
+
+// The trap exit: only generated frames lie between it and the trampoline, so resetting sp skips no C++ frame (P5 Decision
+// "Traps never skip a C++ frame"); the shadow stack unwound to the slot's pointer (gcspopm), then the return both ways
+// share, with sp what the entry signed against once the frame record is popped.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(StackReset,
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::EntryStackPointer) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::AddImmediateX), { StackRegister, AddressScratch, imm(0), imm(0) }),
+    emitCode(machine::ExpansionCode::ShadowStackUnwind),
+    instruction(form(Mnemonic::MovzW), { general(GeneralRegister::X0), entryStatus(EntryStatus::Pending), imm(0) }),
+    branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrampolineReturn) }))
+ISOLINE_ARM64_ROUTINE(TrapExit, StackResetSteps)
+
+// ------------------------------------------------------------------------------------------------ an entry adapter
+
+// A stack slot past its access's reach, or at an offset it does not scale, addressed through x16: its offset's high part
+// added, or, past 16 MiB, the whole of it. Never the register of the value it stores.
+#define ISOLINE_ARM64_ROUTINE_SLOT                                                                                    \
+    when(FarSlot, instruction(form(Mnemonic::AddImmediateX), { AddressScratch, StackRegister, part(CallElement::SlotHigh), imm(1) })), \
+    when(WholeSlot, instruction(form(Mnemonic::MovzW), { AddressScratch, part(CallElement::SlotLow), imm(0) })),      \
+    when(WholeSlot, instruction(form(Mnemonic::MovkW), { AddressScratch, part(CallElement::SlotHigh), imm(1) })),     \
+    when(WholeSlot, instruction(form(Mnemonic::AddExtendedX), { AddressScratch, StackRegister, AddressScratch, imm(UnsignedExtendWordOption) }))
+#define ISOLINE_ARM64_LOAD_SLOT                                                                                       \
+    instruction(table(CallForm::LoadSlot), { part(CallElement::Value), part(CallElement::Slot) }, ExpansionAccess::Memory)
+#define ISOLINE_ARM64_STORE_SLOT                                                                                      \
+    instruction(table(CallForm::StoreSlot), { part(CallElement::Value), part(CallElement::Slot) }, ExpansionAccess::Memory)
+// The cells' base, x9, moved on by a window of them where the element's lies past stp's reach.
+#define ISOLINE_ARM64_NEXT_CELLS                                                                                      \
+    when(factsOf(ElementAdvances), instruction(form(Mnemonic::AddImmediateX), { CellBase, CellBase, imm(CellWindowBytes), imm(0) }))
+// The callee popped its stack arguments (StackArgumentCleanup::Callee): sp back to the frame's bottom, through w17 past 16
+// MiB.
+#define ISOLINE_ARM64_ROUTINE_RETAKE                                                                                  \
+    when(PopsWide, instruction(form(Mnemonic::MovzW), { CountScratch, PoppedLow, imm(0) })),                          \
+    when(PopsWide, instruction(form(Mnemonic::MovkW), { CountScratch, PoppedHigh, imm(1) })),                         \
+    when(PopsWide, instruction(form(Mnemonic::SubExtendedX), { StackRegister, StackRegister, CountScratch, imm(UnsignedExtendWordOption) })), \
+    forEach(machine::ExpansionIteration::PoppedParts),                                                                \
+        instruction(form(Mnemonic::SubImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift }),       \
+    endForEach()
+// The results, each into its cell as it is read: x16 (v16) carries one from the result area, x10 and x11 a Ref's
+// temporaries.
+#define ISOLINE_ARM64_STORE_RESULTS                                                                                   \
+    forEach(machine::ExpansionIteration::ResultCells),                                                                \
+        ISOLINE_ARM64_NEXT_CELLS,                                                                                     \
+        ISOLINE_ARM64_ROUTINE_SLOT,                                                                                   \
+        unless(InPlace, ISOLINE_ARM64_LOAD_SLOT),                                                                     \
+        when(OfReference, instruction(form(Mnemonic::UbfmX), { general(GeneralRegister::X10), part(CallElement::Value), imm(0), imm(15) })), \
+        when(OfReference, instruction(form(Mnemonic::StrX), { general(GeneralRegister::X10), part(CallElement::Cell) }, ExpansionAccess::Memory)), \
+        when(OfReference, instruction(form(Mnemonic::UbfmX), { general(GeneralRegister::X11), part(CallElement::Value), imm(intermediate::RefWordAddressShift), imm(63) })), \
+        when(OfReference, instruction(form(Mnemonic::StrX), { general(GeneralRegister::X11), part(CallElement::CellHigh) }, ExpansionAccess::Memory)), \
+        unless(OfReference, instruction(form(Mnemonic::StpX), { Zero, Zero, part(CallElement::Cell) }, ExpansionAccess::Memory)), \
+        unless(OfReference, instruction(table(CallForm::StoreCell), { part(CallElement::Value), part(CallElement::Cell) }, ExpansionAccess::Memory)), \
+    endForEach()
+// The result area's pointer, in x8: past the outgoing arguments, which a signature of many parameters puts beyond an add's
+// 12 bits, the high part added first; and past 16 MiB the offset's halfwords in w8, added to sp zero-extended.
+#define ISOLINE_ARM64_PASS_RESULT_AREA                                                                                \
+    forEach(machine::ExpansionIteration::ResultAreaBase),                                                             \
+        when(WholeSlot, instruction(form(Mnemonic::MovzW), { AreaPointer, part(AddressPart::LowHalf), imm(0) })),     \
+        when(WholeSlot, instruction(form(Mnemonic::MovkW), { AreaPointer, part(AddressPart::HighHalf), imm(1) })),    \
+        when(WholeSlot, instruction(form(Mnemonic::AddExtendedX), { AreaPointer, StackRegister, AreaPointer, imm(UnsignedExtendWordOption) })), \
+        when(FarSlot, instruction(form(Mnemonic::AddImmediateX), { AreaPointer, StackRegister, part(AddressPart::High), imm(1) })), \
+        unless(WholeSlot, instruction(form(Mnemonic::AddImmediateX), { AreaPointer, part(AddressPart::LowBase), part(AddressPart::Low), imm(0) })), \
+    endForEach()
+
+// adapter(function x3, cells x4), the trampoline's blr landing on it: both kept in its frame, the arguments each from its
+// cell to where the internal convention passes it (x17, or v16, carries one that goes to the stack, x16 a Ref's
+// temporary), the call, the results back into the cells.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(ArgumentsFromCells,
+    forEach(machine::ExpansionIteration::RoutineInputs),
+        ISOLINE_ARM64_ROUTINE_SLOT,
+        ISOLINE_ARM64_STORE_SLOT,
+    endForEach(),
+    instruction(form(Mnemonic::OrrX), { CellBase, Zero, general(GeneralRegister::X4) }),
+    forEach(machine::ExpansionIteration::Parameters),
+        ISOLINE_ARM64_NEXT_CELLS,
+        when(OfReference, instruction(form(Mnemonic::LdrH), { part(CallElement::Value), part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        when(OfReference, instruction(form(Mnemonic::LdrW), { AddressScratch, part(CallElement::CellHigh) }, ExpansionAccess::Memory)),
+        when(OfReference, instruction(form(Mnemonic::OrrShiftedX), { part(CallElement::Value), part(CallElement::Value), AddressScratch, imm(0), imm(intermediate::RefWordAddressShift) })),
+        unless(OfReference, instruction(table(CallForm::LoadCell), { part(CallElement::Value), part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        ISOLINE_ARM64_ROUTINE_SLOT,
+        unless(InPlace, ISOLINE_ARM64_STORE_SLOT),
+    endForEach(),
+    ISOLINE_ARM64_PASS_RESULT_AREA)
+ISOLINE_ARM64_ROUTINE_SEQUENCE(FunctionCalled,
+    forEach(machine::ExpansionIteration::RoutineFunction),
+        ISOLINE_ARM64_ROUTINE_SLOT,
+        ISOLINE_ARM64_LOAD_SLOT,
+    endForEach(),
+    instruction(form(Mnemonic::Blr), { AddressScratch }),
+    ISOLINE_ARM64_ROUTINE_RETAKE)
+ISOLINE_ARM64_ROUTINE_SEQUENCE(ResultsToCells,
+    forEach(machine::ExpansionIteration::RoutineCells),
+        ISOLINE_ARM64_ROUTINE_SLOT,
+        ISOLINE_ARM64_LOAD_SLOT,
+    endForEach(),
+    ISOLINE_ARM64_STORE_RESULTS,
+    instruction(form(Mnemonic::AddImmediateX), { StackRegister, FrameRegister, imm(0), imm(0) }),
+    ISOLINE_ARM64_ROUTINE_RETURN)
+
+ISOLINE_ARM64_ROUTINE(EntryAdapter, CallTargetSequence, FrameRecordPushSteps, FramePointerSetSteps, AllocationSteps,
+                      ArgumentsFromCellsSteps, FunctionCalledSteps, ResultsToCellsSteps)
+
+// ------------------------------------------------------------------------------------------------ a typed entry
+
+// entry(record x0, arguments...): the trampoline's frame, without its isb; the record out of the argument registers, the
+// pinned registers from it. The arguments straight from the host's registers to the function's (RegisterMoves), or, where
+// their moves have no order that overwrites none, where one is a v128 or on the stack, or where a result goes through
+// memory, through an area below the saves (Allocates): each argument's word kept first, the record's before them, then
+// each read from there to the function's place for it (a v128 through its address in x16).
+ISOLINE_ARM64_ROUTINE_SEQUENCE(RecordRead,
+    instruction(form(Mnemonic::OrrX), { CellBase, Zero, general(GeneralRegister::X0) }),
+    instruction(form(Mnemonic::LdrX), { StateRegister, RecordState }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrX), { ContextRegister, RecordContext }, ExpansionAccess::Memory),
+    ISOLINE_ARM64_RECORD_STACK_POINTER,
+    forEach(machine::ExpansionIteration::RegisterMoves),
+        instruction(form(Mnemonic::OrrX), { part(CallElement::Value), Zero, part(CallElement::Slot) }),
+    endForEach())
+ISOLINE_ARM64_ROUTINE_SEQUENCE(ArgumentsThroughArea,
+    forEach(machine::ExpansionIteration::HostArguments),
+        // One the host passed on its caller's stack: past this frame, its record and saves.
+        unless(InPlace, instruction(form(Mnemonic::LdrX), { part(CallElement::Value), part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        ISOLINE_ARM64_STORE_SLOT,
+    endForEach(),
+    forEach(machine::ExpansionIteration::Parameters),
+        when(OfVector, instruction(form(Mnemonic::LdrX), { AddressScratch, part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        when(OfVector, instruction(form(Mnemonic::LdrQ), { part(CallElement::Value), AtAddressScratch }, ExpansionAccess::Memory)),
+        unless(OfVector, instruction(table(CallForm::LoadCell), { part(CallElement::Value), part(CallElement::Cell) }, ExpansionAccess::Memory)),
+        ISOLINE_ARM64_ROUTINE_SLOT,
+        unless(InPlace, ISOLINE_ARM64_STORE_SLOT),
+    endForEach(),
+    ISOLINE_ARM64_PASS_RESULT_AREA)
+// The call, the results that go to cells into the record's, and the area given back.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(RecordCalled,
+    instruction(form(Mnemonic::LdrX), { general(GeneralRegister::X10), RecordFunction }, ExpansionAccess::Memory),
+    ISOLINE_ARM64_GUARDED_CALL(general(GeneralRegister::X10)),
+    ISOLINE_ARM64_ROUTINE_RETAKE,
+    when(ToCells, instruction(form(Mnemonic::LdrX), { CellBase, RecordWord }, ExpansionAccess::Memory)),
+    when(ToCells, instruction(form(Mnemonic::LdrX), { CellBase, RecordResults }, ExpansionAccess::Memory)),
+    ISOLINE_ARM64_STORE_RESULTS,
+    forEach(machine::ExpansionIteration::AllocationParts),
+        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift }),
+    endForEach())
+
+ISOLINE_ARM64_ROUTINE(TypedEntry, CallTargetSequence, FrameRecordPushSteps, HostSavesSteps, FramePointerSetSteps,
+                      ShadowStackSlotSteps, RecordReadSteps, AllocationSteps, ArgumentsThroughAreaSteps, RecordCalledSteps,
+                      HostReturnedSteps)
+
+#undef ISOLINE_ARM64_PASS_RESULT_AREA
+#undef ISOLINE_ARM64_STORE_RESULTS
+#undef ISOLINE_ARM64_NEXT_CELLS
+#undef ISOLINE_ARM64_GUARDED_CALL
+#undef ISOLINE_ARM64_RECORD_STACK_POINTER
+
+// ------------------------------------------------------------------------------------------------ a host adapter
+
+// adapter(record x13, the arguments where the internal convention puts them), entered by bl from a host-call path: x16 and
+// x17 its scratch. A frame of its own: the frame record and, where the results take a result area, its pointer (x8, a tail
+// call's area) beside it, so that one adapter serves tail calls too. It returns its status in x17.
+//
+// 1. Whether the call may be made here, changing nothing: else the generic path makes it, its FunctionEntry poll and its
+//    charge in the reference's order. The host frame's stack values are only checked: nothing can observe a leaf's charge,
+//    which runtime::callHostFunction() would release as soon as it returned.
+// 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn poll's too; with
+//    fewer, the generic path polls step by step. The HostReturn poll is then the flag's alone, its slow path giving the
+//    step back before PollSlow takes it.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(HostCallAdmitted,
+    when(KeepsArea, instruction(form(Mnemonic::StrX), { AreaPointer, KeptAreaPointer }, ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::StackValuesLeft) }, ExpansionAccess::Memory),
+    unless(CostIsWide, instruction(form(Mnemonic::SubsImmediateX), { Zero, AddressScratch, HostCost, imm(0) })),
+    when(CostIsWide, instruction(routineTable(RoutineForm::CostFirst), { CountScratch, HostCostValue, HostCostShift })),
+    forEach(machine::ExpansionIteration::ConstantParts),
+        instruction(form(Mnemonic::MovkX), { CountScratch, PartImmediate, PartShift }),
+    endForEach(),
+    when(CostIsWide, instruction(form(Mnemonic::SubsX), { Zero, AddressScratch, CountScratch })),
+    branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), label() }, Generic),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrB), { AddressScratch, AtScratch }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::CbnzW), { AddressScratch, label() }, Generic),
+    instruction(form(Mnemonic::LdrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::SubsImmediateX), { CountScratch, CountScratch, imm(2), imm(0) }),
+    branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::CarryClear), label() }, Generic),
+    instruction(form(Mnemonic::StrX), { CountScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory))
+
+// A step given back that the entry took for a poll another makes.
+#define ISOLINE_ARM64_GIVE_BACK_STEP                                                                                  \
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::AddImmediateX), { AddressScratch, AddressScratch, imm(1), imm(0) }),                   \
+    instruction(form(Mnemonic::StrX), { AddressScratch, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory)
+
+// 3. The thunk's arguments under the host convention, thunk(callable, frame, arguments...), each number a 64-bit word, each
+//    v128 a native vector (runtime::typed::NativeVector), in the order their moves overwrite no source yet to be read
+//    (RegisterMoves, HostAdapterTrait's): each element a move of one register, from a register or a stack word, or to a
+//    stack word (ElementStored), one past an access's reach addressed through x17. Then the call. A context callable's
+//    record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this instance's context, written where the
+//    executor's frame around its call reads it; its HostReturn poll is that frame's, through the store: the step taken for
+//    it given back.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(ThunkCalled,
+    ISOLINE_ARM64_ROUTINE_RETAKE,
+    forEach(machine::ExpansionIteration::RegisterMoves),
+        when(WholeSlot, instruction(form(Mnemonic::MovzW), { CountScratch, part(AddressPart::LowHalf), imm(0) })),
+        when(WholeSlot, instruction(form(Mnemonic::MovkW), { CountScratch, part(AddressPart::HighHalf), imm(1) })),
+        when(WholeSlot, instruction(form(Mnemonic::AddExtendedX), { CountScratch, StackRegister, CountScratch, imm(UnsignedExtendWordOption) })),
+        when(FarSlot, instruction(form(Mnemonic::AddImmediateX), { CountScratch, StackRegister, part(AddressPart::High), imm(1) })),
+        when(LowPart, instruction(form(Mnemonic::AddImmediateX), { CountScratch, part(AddressPart::LowBase), part(AddressPart::Low), imm(0) })),
+        when(factsOf(ElementInRegister, ElementGeneral), instruction(form(Mnemonic::OrrX), { part(CallElement::Value), Zero, part(CallElement::Cell) })),
+        when(factsOf(ElementInRegister, ElementVector), instruction(form(Mnemonic::OrrSixteenBytes), { part(CallElement::Value), part(CallElement::Cell), part(CallElement::Cell) })),
+        when(InPlace, unless(factsOf(ElementGeneral), unless(OfVector, instruction(routineTable(RoutineForm::MoveBits), { part(CallElement::Value), part(CallElement::Cell) })))),
+        unless(factsOf(ElementInRegister, ElementStored), ISOLINE_ARM64_LOAD_SLOT),
+        when(factsOf(ElementStored), ISOLINE_ARM64_STORE_SLOT),
+    endForEach(),
+    instruction(form(Mnemonic::AddImmediateX), { general(GeneralRegister::X1), StateRegister, imm(TypedHostFrameAt), imm(0) }),
+    branchTo(form(Mnemonic::Tbz), { HostRecord, imm(0), label() }, Untagged),
+    instruction(form(Mnemonic::SubImmediateX), { HostRecord, HostRecord, imm(1), imm(0) }),
+    ISOLINE_ARM64_GIVE_BACK_STEP,
+    instruction(form(Mnemonic::StrX), { ContextRegister, HostCaller }, ExpansionAccess::Memory),
+    bind(Untagged),
+    instruction(form(Mnemonic::LdrX), { general(GeneralRegister::X0), RecordCallable }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, RecordThunk }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Blr), { AddressScratch }),
+    when(PopsWide, instruction(form(Mnemonic::MovzW), { CountScratch, PoppedLow, imm(0) })),
+    when(PopsWide, instruction(form(Mnemonic::MovkW), { CountScratch, PoppedHigh, imm(1) })),
+    when(PopsWide, instruction(form(Mnemonic::AddExtendedX), { StackRegister, StackRegister, CountScratch, imm(UnsignedExtendWordOption) })),
+    forEach(machine::ExpansionIteration::PoppedParts),
+        instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, PartImmediate, PartShift }),
+    endForEach())
+
+// 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap replaces the host's. x0
+//    (the status) and x1 (the value) wait across it. A context callable's call took its polls in the executor's frame, and
+//    says how it ended. A v128 result comes back whole in x0 and x1, its status apart in the frame, read into x2.
+#define ISOLINE_ARM64_BRANCH_ON_STATUS(Target)                                                                        \
+    when(ReturnsVector, instruction(form(Mnemonic::LdrX), { general(GeneralRegister::X2), HostVectorStatus }, ExpansionAccess::Memory)), \
+    branchTo(form(Mnemonic::CbnzX), { HostStatus, label() }, Target)
+#define ISOLINE_ARM64_BRANCH_IF_STATUS(Status, Target)                                                                \
+    instruction(form(Mnemonic::SubsImmediateX), { Zero, HostStatus, imm(static_cast<int32_t>(runtime::Status)), imm(0) }), \
+    branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Equal), label() }, Target)
+#define ISOLINE_ARM64_CLEAR_STATUS                                                                                    \
+    when(ReturnsVector, instruction(form(Mnemonic::StrX), { Zero, HostVectorStatus }, ExpansionAccess::Memory))
+// A way out: its status in x17, x8 read back where it was kept, and the return.
+#define ISOLINE_ARM64_LEAVE_ADAPTER(StatusStep)                                                                       \
+    StatusStep,                                                                                                       \
+    when(KeepsArea, instruction(form(Mnemonic::LdrX), { AreaPointer, KeptAreaPointer }, ExpansionAccess::Memory)),    \
+    ISOLINE_ARM64_ROUTINE_RETURN
+#define ISOLINE_ARM64_STATUS(Status)                                                                                  \
+    instruction(form(Mnemonic::MovzX), { CountScratch, imm(static_cast<int32_t>(std::to_underlying(machine::HostAdapterStatus::Status))), imm(0) })
+// A runtime stub called with the state and the context, @p Operand a step that makes its third argument, if any; a failed
+// one to @p Failed.
+#define ISOLINE_ARM64_CALL_STUB(Entry, Failed, ...)                                                                   \
+    instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X0), Zero, StateRegister }),                         \
+    instruction(form(Mnemonic::OrrX), { general(GeneralRegister::X1), Zero, ContextRegister }),                       \
+    __VA_ARGS__                                                                                                       \
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::Stubs) }, ExpansionAccess::Memory),  \
+    instruction(form(Mnemonic::LdrX), { AddressScratch, Entry }, ExpansionAccess::Memory),                            \
+    instruction(form(Mnemonic::Blr), { AddressScratch }),                                                             \
+    branchTo(form(Mnemonic::CbnzW), { general(GeneralRegister::X0), label() }, Failed)
+ISOLINE_ARM64_ROUTINE_SEQUENCE(OutcomeDelivered,
+    ISOLINE_ARM64_BRANCH_ON_STATUS(Nonzero),
+    bind(LeafReturn),
+    instruction(form(Mnemonic::LdrX), { AddressScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::LdrB), { AddressScratch, AtScratch }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::CbnzW), { AddressScratch, label() }, SlowReturn),
+    bind(Polled),
+    ISOLINE_ARM64_BRANCH_ON_STATUS(Failed),
+    bind(Deliver),
+    // The one number a thunk returns, its bits in x1; a v128 is in v0 already, on both conventions.
+    forEach(machine::ExpansionIteration::ResultCells),
+        when(factsOf(ElementGeneral), instruction(form(Mnemonic::OrrX), { part(CallElement::Value), Zero, general(GeneralRegister::X1) })),
+        unless(factsOf(ElementGeneral), instruction(routineTable(RoutineForm::MoveBits), { part(CallElement::Value), general(GeneralRegister::X1) })),
+    endForEach(),
+    ISOLINE_ARM64_LEAVE_ADAPTER(instruction(form(Mnemonic::OrrX), { CountScratch, Zero, Zero })),
+    // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take, its status read
+    // again after it; every other is spent here), a context callable's exception that a Wasm frame catches, or an end
+    // already pending.
+    bind(Nonzero),
+    ISOLINE_ARM64_BRANCH_IF_STATUS(TypedHostAbrupt, LeafReturn),
+    ISOLINE_ARM64_CLEAR_STATUS,
+    ISOLINE_ARM64_BRANCH_IF_STATUS(TypedHostContextReturned, Deliver),
+    ISOLINE_ARM64_BRANCH_IF_STATUS(TypedHostResumed, Resumed),
+    branchTo(form(Mnemonic::B), { label() }, Pending))
+// The HostReturn poll's slow path: PollSlow, which takes the step given back, the outcome kept around it, a v128 result,
+// which waits in v0, below the pair; nothing else lives here. Then the ways out: the Abrupt the thunk left in the frame made
+// pending, which its stub never fails to; an end pending; an exception a Wasm frame catches; and the generic path's.
+ISOLINE_ARM64_ROUTINE_SEQUENCE(OutcomePending,
+    bind(SlowReturn),
+    ISOLINE_ARM64_GIVE_BACK_STEP,
+    instruction(form(Mnemonic::StpXPreIndex), { general(GeneralRegister::X0), general(GeneralRegister::X1), PushOutcome }, ExpansionAccess::Memory),
+    when(ReturnsVector, instruction(form(Mnemonic::StrQ), { VectorZero, KeptVector }, ExpansionAccess::Memory)),
+    ISOLINE_ARM64_CALL_STUB(PollSlowEntry, PollFailed,
+        instruction(form(Mnemonic::MovzX), { general(GeneralRegister::X2), imm(std::to_underlying(runtime::PollSite::HostReturn)), imm(0) }),),
+    when(ReturnsVector, instruction(form(Mnemonic::LdrQ), { VectorZero, KeptVector }, ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::LdpXPostIndex), { general(GeneralRegister::X0), general(GeneralRegister::X1), PoppedOutcome }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::B), { label() }, Polled),
+    bind(PollFailed),
+    instruction(form(Mnemonic::AddImmediateX), { StackRegister, StackRegister, OutcomeBytes, imm(0) }),
+    ISOLINE_ARM64_CLEAR_STATUS,
+    branchTo(form(Mnemonic::B), { label() }, Pending),
+    bind(Failed),
+    ISOLINE_ARM64_CLEAR_STATUS,
+    ISOLINE_ARM64_CALL_STUB(TypedHostFailedEntry, Pending, ),
+    bind(Pending),
+    ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Pending)),
+    bind(Resumed),
+    ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Resumed)),
+    bind(Generic),
+    ISOLINE_ARM64_LEAVE_ADAPTER(ISOLINE_ARM64_STATUS(Generic)))
+
+ISOLINE_ARM64_ROUTINE(HostAdapter, CallTargetSequence, FrameRecordPushSteps, HostCallAdmittedSteps, ThunkCalledSteps,
+                      OutcomeDeliveredSteps, OutcomePendingSteps)
+
+#undef ISOLINE_ARM64_CALL_STUB
+#undef ISOLINE_ARM64_STATUS
+#undef ISOLINE_ARM64_LEAVE_ADAPTER
+#undef ISOLINE_ARM64_CLEAR_STATUS
+#undef ISOLINE_ARM64_BRANCH_IF_STATUS
+#undef ISOLINE_ARM64_BRANCH_ON_STATUS
+#undef ISOLINE_ARM64_GIVE_BACK_STEP
+#undef ISOLINE_ARM64_ROUTINE_RETAKE
+#undef ISOLINE_ARM64_STORE_SLOT
+#undef ISOLINE_ARM64_LOAD_SLOT
+#undef ISOLINE_ARM64_ROUTINE_SLOT
+#undef ISOLINE_ARM64_ROUTINE_RETURN
+
+// clang-format on

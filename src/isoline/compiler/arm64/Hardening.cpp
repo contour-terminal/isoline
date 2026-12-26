@@ -77,8 +77,8 @@ namespace
         return (word & pattern.mask) == pattern.value;
     }
 
-    /// Whether @p word is part of a callee's pop of its stack arguments (adjustStackPointer() up): add sp,
-    /// sp, #imm (either shift); past 2^24 bytes movz or movk of w17, then add sp, sp, w17, uxtw.
+    /// Whether @p word is part of a callee's pop of its stack arguments (a return's, ExpansionRows.def): add
+    /// sp, sp, #imm (either shift); past 2^24 bytes movz or movk of w17, then add sp, sp, w17, uxtw.
     [[nodiscard]] constexpr bool isStackPop(uint32_t word) noexcept
     {
         auto const onStack =
@@ -91,8 +91,8 @@ namespace
                && destinationOf(word) == SecondScratchNumber;
     }
 
-    /// Whether @p word helps put the entry's sp into x16 (adjustStackPointer()'s forms, into x16): add x16,
-    /// sp or x16, #imm; add x16, sp, w17, uxtw; movz or movk of w17.
+    /// Whether @p word helps put the entry's sp into x16 (a tail call's EntryStack, ExpansionRows.def): add
+    /// x16, sp or x16, #imm; add x16, sp, w17, uxtw; movz or movk of w17.
     [[nodiscard]] constexpr bool computesTheEntryIntoX16(uint32_t word) noexcept
     {
         auto const intoScratch = destinationOf(word) == ScratchNumber;

@@ -131,51 +131,15 @@ static_assert(
     return ValueFormTable[std::to_underlying(type)];
 }
 
-/// A Ref's word written into a RawValue cell at [@p base, #@p cell]: its kind and heap kind (bits 0–15) in
-/// word 0, its address (bits 32–63) in word 1, through the temporaries @p first and @p second.
-void refWordToCell(IAssembler& assembler,
-                   GeneralRegister word,
-                   GeneralRegister base,
-                   int64_t cell,
-                   GeneralRegister first,
-                   GeneralRegister second);
-
-/// The Ref word of the RawValue cell at [@p base, #@p cell] into @p word, through @p temporary:
-/// refWordToCell()'s inverse.
-void refWordFromCell(IAssembler& assembler,
-                     GeneralRegister word,
-                     GeneralRegister base,
-                     int64_t cell,
-                     GeneralRegister temporary);
-
 /// The bytes of a RawValue cell: the host's values, one per parameter or result, two words each.
 inline constexpr auto CellBytes = static_cast<int64_t>(sizeof(runtime::RawValue));
 
-/// How many cells a CellCursor reaches from one base: the last one's first word within stp's scaled imm7
+/// How many cells a loop over them reaches from one base: the last one's first word within stp's scaled imm7
 /// (504), the narrowest form a cell takes, its second word 8 past it within every other's.
 inline constexpr auto CellWindow = std::size_t { 32 };
 
 static_assert(static_cast<int64_t>(CellWindow - 1) * CellBytes <= 504 && CellWindow * CellBytes <= 4095,
               "a cell window must stay within stp's reach, and its advance within one add immediate");
-
-/// The RawValue cells of a run, walked from a base register in ascending order: the base advances a window
-/// at a time, so that every access's displacement stays within the forms' immediates however many values
-/// the signature has. The base is a scratch register the run owns; it no longer points at the first cell
-/// once the run passed a window.
-class CellCursor
-{
-  public:
-    /// A cursor whose base register @p base points at cell 0.
-    explicit CellCursor(GeneralRegister base) noexcept: _base { base } {}
-
-    /// The displacement of cell @p index from the base, after advancing the base past whole windows behind
-    /// it (Require: no index below one already asked for).
-    [[nodiscard]] int64_t displacementOf(IAssembler& assembler, std::size_t index);
-
-  private:
-    GeneralRegister _base;  ///< The base register.
-    std::size_t _first = 0; ///< The cell the base points at.
-};
 
 /// One callee-saved register the prologue stores, and where: its offset from x29.
 struct SavedRegister
@@ -206,47 +170,6 @@ enum class SaveTransfer : uint8_t
     Restore, ///< Loads.
     Save,    ///< Stores.
 };
-
-/// Saves or restores @p saves at their offsets above @p base: adjacent registers of one file in adjacent
-/// slots as a pair (stp, ldp), any other one alone (str, ldr), so that a recorded save is one an unwind
-/// code describes.
-/// @param recording Whether each save is recorded (a prologue's: Require: @p base is sp, @p transfer Save).
-void transferSaves(IAssembler& assembler,
-                   std::span<SavedRegister const> saves,
-                   GeneralRegister base,
-                   SaveTransfer transfer,
-                   UnwindRecording recording);
-
-/// Stores @p value to, or loads it from, the slot at @p offset from sp: [sp, #offset] within the scaled
-/// immediate's reach, through x16 past it (expandMove()), so that a slot of any offset encodes. A 32-bit
-/// value moves as its word: its slot is a word, and only its low half is read. A V128 moves its 16 bytes
-/// (ldr q, str q: P5b Decision D4), never a word of them.
-/// @param assembler Where it is emitted.
-/// @param value The register.
-/// @param offset The slot's offset from sp (Require: within 32 bits).
-/// @param transfer Save stores, Restore loads.
-/// @param width The value's width: Vector for a V128 (in a Float register), Word for every other value.
-void transferSlot(IAssembler& assembler,
-                  machine::PhysicalRegister value,
-                  int64_t offset,
-                  SaveTransfer transfer,
-                  machine::ValueWidth width);
-
-/// Which way sp moves.
-enum class StackDirection : uint8_t
-{
-    Down, ///< Toward lower addresses: sub.
-    Up,   ///< Toward higher addresses: add.
-};
-
-/// Moves sp by @p bytes in @p direction (Require: below 2^32): one or two add or sub immediates, the high one
-/// shifted by 12, below 2^24; past it the bytes in w17 (movz, movk), added or subtracted zero-extended, so
-/// that x17 is the only register written and what x16 holds survives it. Nothing for no bytes. A callee's pop
-/// of its stack arguments, and its caller's subtraction of them again (StackArgumentCleanup::Callee).
-/// @param assembler Where it is emitted.
-/// @param bytes The bytes.
-/// @param direction Up (add) or Down (sub).
-void adjustStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection direction);
 
 /// The stack the entry poll's slow path takes before the frame, at most: the frame record and every
 /// argument register of the internal convention (x0–x8, v0–v7) it keeps across PollSlow, rounded to 16.
@@ -417,7 +340,7 @@ class FunctionLowering final: public IPseudoExpander
     /// its section share it.
     [[nodiscard]] PollKeeping const& pollKeeping();
 
-    /// Registers a frame's or a slow path's steps save and restore by one instruction (transferSaves()): the
+    /// Registers a frame's or a slow path's steps save and restore by one instruction: the
     /// first of two of one file in adjacent slots, or one alone.
     struct SavedRun
     {
@@ -528,6 +451,31 @@ class FunctionLowering final: public IPseudoExpander
     EntryShape _entry {};
 };
 
+enum class AddressPart : uint8_t; // ExpansionRows.hpp
+
+/// A register made of another moved up by an offset (AddressPart, #541's L5), as a move of sp is made:
+/// by two adds' immediates, or past them by the offset whole in x17; by none, a copy.
+class OffsetAddress
+{
+  public:
+    /// @p target made of @p base moved up by @p bytes (Require: a 32-bit offset).
+    OffsetAddress(GeneralRegister target, GeneralRegister base, uint64_t bytes);
+
+    /// @return SlotAddressWhole, or which of its two parts it has: SlotPastReach the high one, ElementLowPart
+    /// the low, or the 0 of a copy.
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept;
+
+    /// @return The operand @p part names.
+    [[nodiscard]] machine::MachineOperand operandOf(AddressPart part) const noexcept;
+
+  private:
+    [[nodiscard]] bool hasHigh() const noexcept { return (_bytes >> 12U) != 0; }
+
+    GeneralRegister _target;
+    GeneralRegister _base;
+    uint64_t _bytes;
+};
+
 /// Calls runtime stub @p stub under the host convention from encode time: the execution state, the instance
 /// context and @p operand (an immediate) in x0–x2, the stub's entry through x16, its status's whole W
 /// register tested, a failed one to @p failed. Every register the host convention clobbers is free: the
@@ -556,9 +504,6 @@ void emitHostAdapter(IAssembler& assembler,
                      OsHardeningRow const& hardening,
                      std::pmr::memory_resource& memory);
 
-/// Calls runtime stub @p stub as callStubNow() does, its third argument the register @p operand.
-void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed);
-
 /// The label of code label @p label, as a branch's target through IAssembler::branchTo().
 [[nodiscard]] constexpr LocalLabel localOf(machine::CodeLabel label) noexcept
 {
@@ -577,24 +522,6 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
 
 /// Emits what @p row places at @p site (placementOf()): nothing where it places nothing.
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site);
-
-/// Opens a frame description at a call target (IAssembler::recordFrame()), signed as @p row asks, and
-/// places the target's entry (HardeningSite::CallTarget): the signing instruction recorded where it signs.
-/// @param assembler Where it is emitted.
-/// @param row The OS's row.
-void enterCallTarget(IAssembler& assembler, OsHardeningRow const& row);
-
-/// Pushes the frame record with @p bytes reserved for it and the saves (`stp x29, x30, [sp, #-bytes]!`),
-/// recorded; setFramePointer() points x29 at it once the saves are stored.
-/// @param assembler Where it is emitted.
-/// @param bytes The bytes reserved (Require: a multiple of 16, at most 512: save_fplr_x's reach).
-void pushFrameRecord(IAssembler& assembler, uint64_t bytes);
-
-/// Points x29 at the frame record just pushed (`mov x29, sp`), recorded: after the prologue's saves, sp
-/// still at the record, so that an unwinder undoing the codes in reverse restores sp from x29 before it
-/// reads a save, wherever sp stands in the body.
-/// @param assembler Where it is emitted.
-void setFramePointer(IAssembler& assembler);
 
 /// Emits @p function, allocated, through @p lowering: the prologue, the body in @p order, the out-of-line
 /// paths, every branch in its form of @p layout (emitFunctionWith()). What both the encoder and
@@ -1324,7 +1251,7 @@ struct ExclusivePairFailure
 /// verifyExclusivePairs() of resolved @p code: every b's target read from its word's imm26.
 [[nodiscard]] std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code);
 
-/// The registers the Ref cell sequences name (refWordFromCellOf(), refWordToCellOf()).
+/// The registers the Ref cell sequences name (refWordToCellOf()).
 enum class RefRegister : uint8_t
 {
     Word, ///< The Ref's word.
@@ -1332,29 +1259,8 @@ enum class RefRegister : uint8_t
     High, ///< Word 1 of the cell: the address.
 };
 
-/// The Ref word of a RawValue cell whose words are at @p low and @p high into Word: ldrh of the kinds into
-/// Low, ldr w of the address into High, Word = Low | High << 32. @p reg names each register in an operand
-/// role, @p emit emits a row; Low may name Word's register where they are physical.
-template <typename Emit, typename Reg>
-void refWordFromCellOf(Emit const& emit,
-                       Reg const& reg,
-                       machine::MachineOperand const& low,
-                       machine::MachineOperand const& high)
-{
-    using machine::OperandRole;
-    emit(Mnemonic::LdrH, { reg(RefRegister::Low, OperandRole::Def), low });
-    emit(Mnemonic::LdrW, { reg(RefRegister::High, OperandRole::Def), high });
-    emit(Mnemonic::OrrShiftedX,
-         { reg(RefRegister::Word, OperandRole::Def),
-           reg(RefRegister::Low, OperandRole::Use),
-           reg(RefRegister::High, OperandRole::Use),
-           machine::Immediate { .value = 0 },
-           machine::Immediate { .value = intermediate::RefWordAddressShift } });
-}
-
 /// A Ref's word in Word written into a RawValue cell whose words are at @p low and @p high: its kinds (bits
 /// 0–15, uxth) through Low into word 0, its address (bits 32–63) through High into word 1:
-/// refWordFromCellOf()'s inverse.
 template <typename Emit, typename Reg>
 void refWordToCellOf(Emit const& emit,
                      Reg const& reg,

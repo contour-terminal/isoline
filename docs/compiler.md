@@ -1620,8 +1620,11 @@ target or instruction form is a matter of rows.
   are one, and how the frame is accounted for), each filtered at build time to the steps such a function emits, since
   every function has all four; and an exception's way (#541's L6): `ThrowExit`, and of `FrameRows.def` the unwound exit
   every stub that may unwind branches to (`ResumeSequence`, the shadow stack's pop its `ResumePop` hardening), what a
-  landing pad opens with (`LandingPadSequence`: its hardening, the context from its slot) and the pending exit; x86-64's
-  atomic loop
+  landing pad opens with (`LandingPadSequence`: its hardening, the context from its slot) and the pending exit; its generated routines (#541's L8,
+  `arm64/Routines.def`: the entry trampoline, the trap exit, an entry adapter, a typed entry and a host adapter) are
+  each a list of named sequences, a frame's (`CallTargetSequence`, `AllocationSteps`) among them, joined at build time;
+  `Trampoline.cpp` computes only what their loops ask for, an element at a time, a host adapter's arguments one ordered
+  list of moves (`RegisterMoves`); x86-64's atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a

@@ -106,7 +106,7 @@ ISOLINE_OPERATION_MEANING(RefIsNull, 8, ([](auto& build) {
 
 // load_global [global, type]: the global's RawValue cell (the entry of the instance context's Globals): a value at
 // its type's width in word 0, zero-extended, a Ref split in both words, its kind and view (16 bits) in word 0 and
-// its address (32 bits) in word 1 (refWordFromCell()).
+// its address (32 bits) in word 1 (machine::HostCellForm::ReferenceWords).
 ISOLINE_OPERATION_MEANING(LoadGlobal, 96, ([](auto& build) {
     auto const cell = contextRecordOf(build, InstanceContextField::Globals, indexImmediate(build, ImmediateField::Global));
     auto const type = build.variable(operationVariableOf(ImmediateField::Type), 8);
@@ -123,7 +123,7 @@ ISOLINE_OPERATION_MEANING(LoadGlobal, 96, ([](auto& build) {
 
 // store_global(value) [global]: the value into the global's cell as load_global reads it, by its operand's type: a
 // value's bytes in word 0, a Ref's kind and view zero-extended in word 0 and its address in word 1
-// (refWordToCell()).
+// (machine::HostCellForm::ReferenceWords).
 ISOLINE_OPERATION_MEANING(StoreGlobal, 96, ([](auto& build) {
     auto const cell = contextRecordOf(build, InstanceContextField::Globals, indexImmediate(build, ImmediateField::Global));
     auto const type = build.variable(operationTypeVariableOf(0), 8);

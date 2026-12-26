@@ -26,8 +26,7 @@ namespace isoline::compiler::arm64
 {
 
 /// The routines the arm64 target generates outside a function body (#541's E23), each emitted once per module
-/// or per signature by an ITarget member: scripts/lowering-data-lists.txt's [routine] lists those its
-/// Routines.def has no rows for yet, which stage 7 makes steps (machine/Routines.hpp's RoutineRow, Task L8).
+/// or per signature by an ITarget member: each a row of Routines.def (machine/Routines.hpp's RoutineRow).
 enum class RoutineKind : uint8_t
 {
     EntryTrampoline, ///< The module's entry trampoline, up to its return (emitEntryTrampoline()).
@@ -146,12 +145,12 @@ class Arm64Target final: public machine::ITarget
     /// @return The bytes.
     [[nodiscard]] static uint64_t entryAdapterFrameBytes(binary::FuncType const& type);
 
-    /// The module's entry trampoline and its trap exit (Trampoline.cpp), by TrampolineEntryRows and
-    /// TrapExitRows: the OS row's call-target placement (hardeningFor()), isb, the frame record, x19–x28 and
-    /// d8–d15 saved in pairs, x28 and x27 from x0 and x1, sp recorded as ExecutionState::entryStackPointer,
-    /// the adapter called through x2; the trap exit resets sp from entryStackPointer, so that both ways out
-    /// restore from the same layout and return through the row's placement before a return, with sp what the
-    /// entry signed against.
+    /// The module's entry trampoline and its trap exit (Trampoline.cpp), by their rows of Routines.def: the
+    /// OS row's call-target placement (hardeningFor()), isb, the frame record, x19–x28 and d8–d15 saved in
+    /// pairs, x28 and x27 from x0 and x1, sp recorded as ExecutionState::entryStackPointer, the adapter
+    /// called through x2; the trap exit resets sp from entryStackPointer, so that both ways out restore from
+    /// the same layout and return through the row's placement before a return, with sp what the entry signed
+    /// against.
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
 
     void emitTypedEntry(binary::FuncType const& type,
