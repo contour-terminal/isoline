@@ -1253,9 +1253,9 @@ void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::Code
     auto const saves = hostSavesOf(memory);
     auto const labels = EntryLabels { .trapExit = localOf(trapExit), .trampolineReturn = assembler.label() };
     auto const trait = TrampolineTrait { hardeningFor(_description.abi), saves, labels, memory };
-    expandSteps(assembler, routineOf(RoutineKind::EntryTrampoline), trait);
+    expandCompiled<machine::ExpansionArraySteps<routineRows::EntryTrampolineRoutine>>(assembler, trait);
     assembler.bind(labels.trapExit);
-    expandSteps(assembler, routineOf(RoutineKind::TrapExit), trait);
+    expandCompiled<machine::ExpansionArraySteps<routineRows::TrapExitRoutine>>(assembler, trait);
     buffer.closeFrame();
     verifyFixedHardening(
         buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);
@@ -1272,9 +1272,8 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
     auto const layout = adapterLayoutOf(type, memory);
     auto const start = buffer.offset();
     auto assembler = BufferAssembler { buffer, {}, memory };
-    expandSteps(assembler,
-                routineOf(RoutineKind::EntryAdapter),
-                EntryAdapterTrait { hardeningFor(_description.abi), layout, memory });
+    expandCompiled<machine::ExpansionArraySteps<routineRows::EntryAdapterRoutine>>(
+        assembler, EntryAdapterTrait { hardeningFor(_description.abi), layout, memory });
     buffer.closeFrame();
     verifyFixedHardening(
         buffer, start, IndirectTarget::EntryAdapter, assembler.boundOffsets(), _hardening, memory);
@@ -1312,9 +1311,8 @@ void emitHostAdapter(IAssembler& assembler,
     auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
     // The frame starts at the entry, before its signing.
     assembler.bind(entry);
-    expandSteps(
+    expandCompiled<machine::ExpansionArraySteps<routineRows::HostAdapterRoutine>>(
         assembler,
-        routineOf(RoutineKind::HostAdapter),
         HostAdapterTrait { hardening, parameters, results, assignment, host, assembler.label(), memory });
 }
 
@@ -1352,9 +1350,8 @@ void Arm64Target::emitTypedEntry(binary::FuncType const& type,
     auto const start = buffer.offset();
     auto assembler = BufferAssembler { buffer, {}, memory };
     auto const saves = hostSavesOf(memory);
-    expandSteps(
+    expandCompiled<machine::ExpansionArraySteps<routineRows::TypedEntryRoutine>>(
         assembler,
-        routineOf(RoutineKind::TypedEntry),
         TypedEntryTrait { hardeningFor(_description.abi), saves, localOf(trapExit), *layout, memory });
     buffer.closeFrame();
     verifyFixedHardening(

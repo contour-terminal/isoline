@@ -462,10 +462,15 @@ namespace
         }
     }
 
-    /// Emits @p kind's row of Routines.def through @p trait.
+    /// Emits @p kind's row of Routines.def through @p trait, compiled at build time (expandCompiled()): an
+    /// entry adapter is emitted per signature, a typed entry and a host adapter per function that needs one.
     void emitRoutine(Assembler& assembler, RoutineKind kind, RoutineTrait const& trait)
     {
-        expandSteps(assembler, routineOf(kind), trait);
+        auto const row = std::ranges::find(RoutineTable, kind, &machine::RoutineRow<RoutineKind>::kind);
+        machine::visitIndexed<RoutineTable.size()>(
+            static_cast<std::size_t>(row - RoutineTable.begin()), [&]<std::size_t Row>() {
+                expandCompiled<machine::TableRowSteps<RoutineTable, Row>>(assembler, trait);
+            });
     }
 } // namespace
 
