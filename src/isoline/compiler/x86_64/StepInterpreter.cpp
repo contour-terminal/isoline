@@ -19,6 +19,7 @@
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::compiler::x86_64
@@ -252,6 +253,14 @@ namespace
             return static_cast<uint64_t>(*_inputs.constant);
         }
 
+        /// The instruction's immediate after @p which: the second of the pair PlusNext, SaturatedEnd and
+        /// LowBits read (an offset and its size or span).
+        [[nodiscard]] uint64_t pairedImmediateOf(uint8_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(std::size_t { which } + 1U < _inputs.immediates.size());
+            return _inputs.immediates[which + 1U];
+        }
+
         /// The instruction's immediate @p which through @p transform.
         [[nodiscard]] uint64_t immediateValueOf(uint8_t which, ImmediateTransform transform) const
         {
@@ -260,11 +269,11 @@ namespace
             switch (transform)
             {
                 case ImmediateTransform::Itself: return value;
-                case ImmediateTransform::PlusNext: return value + _inputs.immediates[which + 1U];
+                case ImmediateTransform::PlusNext: return value + pairedImmediateOf(which);
                 case ImmediateTransform::SaturatedEnd:
-                    return intermediate::staticEndOverflows(value, _inputs.immediates[which + 1U])
+                    return intermediate::staticEndOverflows(value, pairedImmediateOf(which))
                                ? ~uint64_t { 0 }
-                               : value + _inputs.immediates[which + 1U];
+                               : value + pairedImmediateOf(which);
                 case ImmediateTransform::ShiftCount: return value & countMask;
                 case ImmediateTransform::DivisorLessOne:
                 case ImmediateTransform::DivisionShift:
@@ -276,7 +285,7 @@ namespace
                 case ImmediateTransform::LowBits:
                 case ImmediateTransform::LessOne: {
                     auto const span =
-                        transform == ImmediateTransform::LowBits ? _inputs.immediates[which + 1U] : value;
+                        transform == ImmediateTransform::LowBits ? pairedImmediateOf(which) : value;
                     Require(std::has_single_bit(span) && span <= 8);
                     return transform == ImmediateTransform::LowBits ? value & (span - 1) : span - 1;
                 }
@@ -464,7 +473,7 @@ namespace
                     {
                         Require(displacement == 0);
                         return _writer.scaled(registerOf(static_cast<Slot>(operand.b)),
-                                              rowSteps::scaleOf(operand.value));
+                                              scaleOf(operand.value));
                     }
                     auto const base = registerOf(static_cast<Slot>(operand.a));
                     if (static_cast<Slot>(operand.b) == Slot::None)
