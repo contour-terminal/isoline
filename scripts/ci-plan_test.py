@@ -1379,6 +1379,17 @@ class WorkflowsTest(unittest.TestCase):
         # Whether it writes a store at all stays the plan's choice: master's runs alone (test_onlyMasterSavesACache).
         self.assertIn("\n          save: ${{ needs.plan.outputs.store_save != '' }}\n", save)
 
+    def test_theHeaviestHostedBuildsHaveSwap(self):
+        # A hosted runner whose memory runs out is shut down (exit 143), and its job saves nothing. Swap comes before
+        # the build, and on hosted runners alone.
+        for name in ("linux-clang-asan-build", "linux-gcc-build"):
+            with self.subTest(job=name):
+                job = workflowJobs("build.yml")[name]["text"]
+                before = job[:job.index("\n      - name: Build\n")]
+                step = before[before.rindex("\n      - name: Swap for "):]
+                self.assertIn("\n        if: ${{ runner.environment == 'github-hosted' }}\n", step)
+                self.assertIn("sudo swapon /mnt/isoline.swap", step)
+
     def test_aDocsOnlyChangeRunsNoBuildOrTestJob(self):
         # Every job that compiles or tests asks after docs_only; the required verdicts are skipped (a skipped check
         # passes the ruleset, as a draft's do); the documentation checks run then alone.

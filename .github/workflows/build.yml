@@ -218,6 +218,16 @@ jobs:
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
+      - name: Swap for the heaviest units
+        # As the GCC build's (linux-gcc-build): on a hosted runner this build too was ended by the runner's shutdown
+        # signal (exit 143), some 35 minutes in (runs 51827086327 and 51854246430 of master). Our runners need none.
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          sudo fallocate -l 8G /mnt/isoline.swap
+          sudo chmod 600 /mnt/isoline.swap
+          sudo mkswap /mnt/isoline.swap
+          sudo swapon /mnt/isoline.swap
+          free -h
       - name: Build
         # Its own limit, below the job's: a build that reaches it fails, and the job still has the time to save the
         # compile cache, so the next build starts from what this one compiled. At the job's limit the job is cancelled

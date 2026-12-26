@@ -419,7 +419,8 @@ for example `clang-asan-x64` or `gcc-debug`.
     goes on to the save.
   - The save runs in a cancelled job as well (`if: always()`), as when a newer push replaces the run. GitHub gives
     such steps five minutes.
-  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing.
+  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing. So the ASan build, like
+    the GCC one, adds 8 GB of swap on a hosted runner.
 
   Before this, no ASan build of master saved its store from 2026-12-23 to 26: each was cancelled, ran into the job's
   limit or lost its runner, and the next one started from the same old store.
