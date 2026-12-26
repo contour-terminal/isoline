@@ -862,6 +862,12 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
+- `compiler/x86_64/Selector.cpp`: `FormChoiceTable`, keyed by StepRowId, the step rows whose forms the instruction chooses: each one's FormChoice, which only the selector's formChoiceOf() reads
+- `compiler/x86_64/Selector.cpp`: `StubChoiceTable`, keyed by StubRowId, the first stub row of each run an instruction chooses from (StubRows.def's GC rows): its StubChoice, which only the selector reads
+- `compiler/x86_64/Selector.cpp`: `MemoryCheckOperations`, a set of Operation, searched by it, no row struct: the memory checks whose immediates the step selection's offset facts read
+- `compiler/x86_64/Selector.cpp`: `OffsetOperations`, keyed by Operation, the operations one of whose immediates is an access's static offset, which only the step selection's offset facts read
+- `compiler/x86_64/Selector.cpp`: `AddressOperations`, a set of Operation, searched by it, no row struct: the operations whose operand 0 may be a folded guarded address, which only the step selection's AddressFolded reads
+- `compiler/x86_64/Selector.cpp`: `TypeValues`, keyed by Operation, the operations whose type immediates give their rows' steps a value of the module's types; read by the step selection's typeValueOf() alone
 - `compiler/x86_64/Selector.cpp`: `created`, not a table: emitVectorSequence()'s registers of one sequence, per SequenceSlot, created as its steps first name them
 - `compiler/x86_64/Selector.cpp`: `constants`, not a table: emitVectorSequence()'s and operandConstantsOf()'s V128 constants of one sequence, per SequenceSlot, the module pool's memory operands of its steps
 - `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
@@ -894,14 +900,16 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/EncodingSamples.cpp`: `BareImmediateFields`, a set of Field, searched by it, no row struct: the lane fields llvm-mc spells without a #, which only the file's intended texts render
 - `compiler/arm64/EncodingSamples.cpp`: `VectorImmediateSpellingTable`, indexed by VectorImmediateForm; how llvm-mc spells each form, which only the file's intended texts render
 - `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
-- `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
 - `compiler/arm64/LoweringAtomics.cpp`: `ExclusiveRoleTable`, keyed by Mnemonic, a subset: the rows an exclusive pair admits, which only the file's pair check (verifyExclusivePairs()) reads
 - `compiler/arm64/LoweringFrame.cpp`: `SaveFormTable`, keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits
 - `compiler/arm64/LoweringMemory.cpp`: `SubjectTrapCodes`, a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index
 - `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value
 - `compiler/arm64/Selector.cpp`: `CountFormTable`, indexed by OperandWidth; its rows name the bit-count forms only the selector emits
 - `compiler/arm64/Selector.cpp`: `ZeroTestFormTable`, indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits
-- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel, fcsel or bsl only the selector emits
+- `compiler/arm64/Selector.cpp`: `StubChoiceTable`, keyed by StubRowId, the first stub row of each run an instruction chooses from (StubRows.def's GC rows): its StubChoice, which only the selector reads
+- `compiler/arm64/Selector.cpp`: `StepChoiceTable`, keyed by StepRowId, the first step row of each run an instruction chooses from: its StepChoice, which only the selector reads
+- `compiler/arm64/Selector.cpp`: `TypeFactsTable`, indexed by the IR Type of an instruction's result; its rows hold the facts a select of it gives its step row, which only the selector reads
+- `compiler/arm64/Selector.cpp`: `selected`, not a table: the step selection's values of one instruction's address, per SelectedValue, local to its walk
 - `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
 - `compiler/arm64/Selector.cpp`: `SplatOperandTable`, keyed by Operation, the products a splat folds into as fmul by lane 0; read by the selector's SplatOperand match alone
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
