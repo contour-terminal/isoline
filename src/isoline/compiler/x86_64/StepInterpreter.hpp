@@ -1113,7 +1113,7 @@ namespace rowSteps
 ///         (StepInputs::addresses, #541).
 [[nodiscard]] constexpr bool readsGuardedAddresses(std::span<machine::Step const> steps) noexcept
 {
-    // Loops, not std::ranges::any_of(): StepRowTable makes every row in one constant evaluation, within the
+    // Loops, not std::ranges::any_of(): each row (stepRows) is made in a constant evaluation within the
     // build's constexpr budget, where each call through a standard algorithm costs steps (libstdc++'s more).
     for (auto const& step: steps)
     {
@@ -1237,19 +1237,38 @@ struct StepRow
     FactSource factSource = FactSource::None; ///< factSourceOf() its named facts.
 };
 
+/// @return The row @p row, named @p name, of @p steps.
+[[nodiscard]] constexpr StepRow stepRowOf(StepRowId row,
+                                          std::string_view name,
+                                          std::span<machine::Step const> steps) noexcept
+{
+    auto const named = machine::namedFactsOf(steps);
+    return StepRow { .row = row,
+                     .name = name,
+                     .steps = steps,
+                     .operandsRead = operandsReadBy(steps),
+                     .result = std::ranges::contains(ResultlessStepRows, row) ? machine::RowResult::None
+                                                                              : machine::RowResult::Defined,
+                     .named = named,
+                     .namesEdges = machine::namesEdges(steps),
+                     .readsAddresses = readsGuardedAddresses(steps),
+                     .factSource = factSourceOf(named) };
+}
+
+namespace stepRows
+{
+    // Each row its own constant, made in its own constant evaluation, as on arm64: one evaluation of every
+    // row would outgrow the build's constexpr budget (Clang's -fconstexpr-steps) as rows are added,
+    // libstdc++'s first.
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) \
+    inline constexpr auto Name##Row = stepRowOf(StepRowId::Name, #Name, rowSteps::Name##Steps);
+#include <isoline/compiler/x86_64/StepRows.def>
+#undef ISOLINE_X86_64_STEP_ROW
+} // namespace stepRows
+
 /// Every row that is steps, at the index of its StepRowId.
 inline constexpr auto StepRowTable = std::to_array<StepRow>({
-#define ISOLINE_X86_64_STEP_ROW(Name, ...)                                                                \
-    { .row = StepRowId::Name,                                                                             \
-      .name = #Name,                                                                                      \
-      .steps = rowSteps::Name##Steps,                                                                     \
-      .operandsRead = operandsReadBy(rowSteps::Name##Steps),                                              \
-      .result = std::ranges::contains(ResultlessStepRows, StepRowId::Name) ? machine::RowResult::None     \
-                                                                           : machine::RowResult::Defined, \
-      .named = machine::namedFactsOf(rowSteps::Name##Steps),                                              \
-      .namesEdges = machine::namesEdges(rowSteps::Name##Steps),                                           \
-      .readsAddresses = readsGuardedAddresses(rowSteps::Name##Steps),                                     \
-      .factSource = factSourceOf(machine::namedFactsOf(rowSteps::Name##Steps)) },
+#define ISOLINE_X86_64_STEP_ROW(Name, ...) stepRows::Name##Row,
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });

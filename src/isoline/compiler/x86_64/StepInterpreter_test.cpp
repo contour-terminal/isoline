@@ -2344,9 +2344,14 @@ constexpr auto OldGuardEmissions = std::to_array<OldEmission>({
 /// What the old emitters of the accesses, the atomics and the references selected for their text cases
 /// (accessTextCases()), captured from the tree before any of their rows was converted
 /// (X86_64Steps.captureOldAccessEmissions).
-constexpr auto OldAccessEmissions = std::to_array<OldEmission>({
+[[nodiscard]] std::span<OldEmission const> oldAccessEmissions()
+{
+    // Not constexpr: its text takes more steps than a constant may.
+    static auto const emissions = std::to_array<OldEmission>({
 #include "testing/OldAccessEmissions.inc"
-});
+    });
+    return emissions;
+}
 
 /// What the old emitters of a jump, a switch and the FunctionEntry poll selected for their text cases
 /// (controlTextCases()), captured from the tree before their rows were converted
@@ -2475,12 +2480,12 @@ void checkStageSevenCases(std::span<TextCase const> cases,
     }
 }
 
-/// The old emission of the case @p name, if OldEmissions, OldGuardEmissions or OldAccessEmissions has it.
+/// The old emission of the case @p name, if OldEmissions, OldGuardEmissions or oldAccessEmissions() has it.
 std::optional<std::string_view> findOldEmission(std::string_view name)
 {
     for (auto const& table: { std::span<OldEmission const>(OldEmissions),
                               std::span<OldEmission const>(OldGuardEmissions),
-                              std::span<OldEmission const>(OldAccessEmissions) })
+                              oldAccessEmissions() })
         if (auto const row = std::ranges::find(table, name, &OldEmission::name); row != table.end())
             return row->text;
     return std::nullopt;
@@ -4338,8 +4343,8 @@ TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
 
 TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
 {
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldAccessEmissions for every access text case
-    // the tables lack: run on the tree before an access row is converted, and appended to
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of oldAccessEmissions() for every access text
+    // case the tables lack: run on the tree before an access row is converted, and appended to
     // testing/OldAccessEmissions.inc.
     auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
     if (!path)
