@@ -999,6 +999,21 @@ namespace rowSteps
     return read;
 }
 
+/// @return Whether @p steps read an operand's guarded address (Slot::OperandAddress,
+///         StepProvider::AddressIndex): the selector looks up the operands' guarded addresses only for those
+///         (StepInputs::addresses, #541).
+[[nodiscard]] constexpr bool readsGuardedAddresses(std::span<machine::Step const> steps) noexcept
+{
+    return std::ranges::any_of(steps, [](machine::Step const& step) {
+        return (step.kind == machine::StepKind::Derive
+                && step.derive == std::to_underlying(StepProvider::AddressIndex))
+               || std::ranges::any_of(std::span(step.operands).first(step.count),
+                                      [](machine::StepOperand const& operand) {
+                                          return operand.slot == machine::Slot::OperandAddress;
+                                      });
+    });
+}
+
 /// The rows whose instruction has no result (machine::RowResult::None): checks that only trap.
 inline constexpr auto ResultlessStepRows =
     std::to_array<StepRowId>({ StepRowId::CheckAlignment,
@@ -1038,6 +1053,8 @@ struct StepRow
     machine::Facts
         named {}; ///< Every fact its steps name: the selector computes facts only for a row naming one.
     bool namesEdges = false; ///< namesEdges() of its steps: the selector makes its instruction's edges.
+    /// readsGuardedAddresses() of its steps: the selector looks up its operands' guarded addresses.
+    bool readsAddresses = false;
 };
 
 /// Every row that is steps, at the index of its StepRowId.
@@ -1050,7 +1067,8 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
       .result = std::ranges::contains(ResultlessStepRows, StepRowId::Name) ? machine::RowResult::None     \
                                                                            : machine::RowResult::Defined, \
       .named = machine::namedFactsOf(rowSteps::Name##Steps),                                              \
-      .namesEdges = machine::namesEdges(rowSteps::Name##Steps) },
+      .namesEdges = machine::namesEdges(rowSteps::Name##Steps),                                           \
+      .readsAddresses = readsGuardedAddresses(rowSteps::Name##Steps) },
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });

@@ -2743,30 +2743,36 @@ namespace
                    && guardedAddressOf(operandsOf(index)[0]).has_value();
         }
 
-        /// What holds of the instruction at @p index, its operands in @p registers of which its row reads
-        /// @p read (bit k for operand k; an operand it does not read has no register), as its row's steps
-        /// test it: read once, before the first step, so that a step's write does not change what a later
-        /// one tests.
+        /// What holds of the instruction at @p index of @p named, its row's facts, its operands in
+        /// @p registers of which its row reads @p read (bit k for operand k; an operand it does not read has
+        /// no register), as its row's steps test it: read once, before the first step, so that a step's write
+        /// does not change what a later one tests. Each fact is computed only where the row names it (or one
+        /// computed with it): a row's steps test no other, and most rows name few (#541).
         [[nodiscard]] machine::Facts factsOf(uint32_t index,
+                                             machine::Facts named,
                                              uint8_t read,
                                              std::span<VirtualRegister const> registers) const
         {
             using machine::Fact;
+            using machine::Facts;
             auto const& instruction = _function.instruction(index);
-            auto facts = machine::Facts {};
+            auto facts = Facts {};
             // A guard that needs no select (checkMemoryContained's) emits none, as on arm64; x86-64's stores
             // never tear, so translation emits none for it today.
             auto const guard = intermediate::guardRowOf(instruction.operation);
-            if (_context.config.spectre == SpectreGuard::Enabled
+            if (named.contains(Fact::SpectreGuard) && _context.config.spectre == SpectreGuard::Enabled
                 && !(guard && intermediate::needsNoSelect(*guard)))
                 facts = facts.with(Fact::SpectreGuard);
             auto const operands = operandsOf(index);
-            if (isAddressFolded(index))
-                facts = facts.with(Fact::AddressFolded);
-            else if (!registers.empty()
-                     && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
-                     && operandHighHalfIsZero(_writer, read, registers))
-                facts = facts.with(Fact::HighHalfZero);
+            if (named.intersects(Facts { Fact::AddressFolded, Fact::HighHalfZero }))
+            {
+                if (isAddressFolded(index))
+                    facts = facts.with(Fact::AddressFolded);
+                else if (!registers.empty()
+                         && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
+                         && operandHighHalfIsZero(_writer, read, registers))
+                    facts = facts.with(Fact::HighHalfZero);
+            }
             if (instruction.type == Type::F32 || instruction.type == Type::F64)
                 facts = facts.with(Fact::ResultIsFloat);
             if (instruction.type == Type::V128)
@@ -2774,7 +2780,7 @@ namespace
             if (instruction.type == Type::I64 || instruction.type == Type::F64
                 || instruction.type == Type::Ref || instruction.type == Type::Pointer)
                 facts = facts.with(Fact::ResultIsWide);
-            if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
+            if (named.contains(Fact::VexEncoding) && vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
             // A context load's field, and the block's memo of memory 0's view (#541's L2).
             if (instruction.operation == Operation::LoadContext)
@@ -2789,19 +2795,21 @@ namespace
                     facts = facts.with(Fact::MemoryViewKnown);
             }
             // A guard's index, by its GuardTable row: an i64 of a 64-bit memory or table.
-            if (guard && guard->indexOperand != intermediate::NoIndexOperand
+            if (named.contains(Fact::Index64) && guard && guard->indexOperand != intermediate::NoIndexOperand
                 && _function.typeOf(operands[guard->indexOperand]) == Type::I64)
                 facts = facts.with(Fact::Index64);
             for (auto const& row: ImmediateFacts)
-                if (row.operation == instruction.operation && row.holds(immediatesOf(index)))
+                if (named.contains(row.fact) && row.operation == instruction.operation
+                    && row.holds(immediatesOf(index)))
                     facts = facts.with(row.fact);
             for (auto const& row: TypeFacts)
-                if (row.operation == instruction.operation
+                if (named.contains(row.fact) && row.operation == instruction.operation
                     && row.holds(_context.module.module(), immediatesOf(index)))
                     facts = facts.with(row.fact);
             // A field access's checks of its object so far in the block (the CheckedObject memo).
-            if (instruction.operation == Operation::LoadField
-                || instruction.operation == Operation::StoreField)
+            if ((instruction.operation == Operation::LoadField
+                 || instruction.operation == Operation::StoreField)
+                && named.intersects(Facts { Fact::ElementAccess, Fact::ObjectChecked, Fact::ReachGrows }))
             {
                 auto const access = fieldAccessOf(index);
                 if (access.kind == FieldKind::ArrayElement)
@@ -2814,12 +2822,18 @@ namespace
                     facts = facts.with(Fact::ReachGrows);
             }
             // A switch's index its own computation keeps within its targets (SwitchGuard::Bounded).
-            if (instruction.operation == Operation::Switch
+            if (instruction.operation == Operation::Switch && named.contains(Fact::SwitchIndexBounded)
                 && upperBoundOf(operands[0]) <= _function.targets(instruction).size() - 1)
                 facts = facts.with(Fact::SwitchIndexBounded);
             // A global.set's value is its operand, whose type no immediate names.
             if (instruction.operation == Operation::StoreGlobal && _function.typeOf(operands[0]) == Type::Ref)
                 facts = facts.with(Fact::ReferenceValue);
+            // The offset's facts, of an access or a memory check.
+            if (!named.intersects(Facts { Fact::OffsetIsZero,
+                                          Fact::OffsetFitsDisplacement,
+                                          Fact::EndFitsDisplacement,
+                                          Fact::IndexClamp }))
+                return facts;
             auto const offsetOperation =
                 std::ranges::find(OffsetOperations, instruction.operation, &OffsetOperation::operation);
             if (offsetOperation == OffsetOperations.end())
@@ -3307,15 +3321,18 @@ namespace
             // A register of each operand the steps read, in operand order; none of an operand read as an
             // immediate, which is then not materialized.
             // An operand folded as a guarded address (AddressFolded) is read as its address, not a register.
-            auto const read =
-                StepRowTable[std::to_underlying(row)].operandsRead & (isAddressFolded(index) ? ~1U : ~0U);
+            auto const& stepRow = StepRowTable[std::to_underlying(row)];
+            auto const read = (stepRow.operandsRead & 1U) != 0 && isAddressFolded(index)
+                                  ? stepRow.operandsRead & ~1U
+                                  : stepRow.operandsRead;
             auto registers = std::array<VirtualRegister, StepOperandSlots> {};
             auto addresses = std::array<std::optional<GuardedAddress>, StepOperandSlots> {};
             for (auto const position: std::views::iota(std::size_t { 0 }, slotted))
             {
                 if ((read & (1U << position)) != 0)
                     registers[position] = registerOf(operands[position]);
-                addresses[position] = guardedAddressOf(operands[position]);
+                if (stepRow.readsAddresses)
+                    addresses[position] = guardedAddressOf(operands[position]);
             }
             auto const used = std::span<VirtualRegister const>(registers).first(slotted);
             auto const immediates = immediatesOf(index);
@@ -3325,7 +3342,10 @@ namespace
             // The facts a row's steps test, computed only for a row that names one (most name none).
             auto facts = StepRowTable[std::to_underlying(row)].named.empty()
                              ? machine::Facts {}
-                             : factsOf(index, static_cast<uint8_t>(read), used);
+                             : factsOf(index,
+                                       StepRowTable[std::to_underlying(row)].named,
+                                       static_cast<uint8_t>(read),
+                                       used);
             if (constant && fitsByte(*constant))
                 facts = facts.with(machine::Fact::ImmediateEncodes);
             if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))
@@ -3344,8 +3364,8 @@ namespace
                 StepInputs { .facts = facts,
                              .operands = used,
                              .immediates = immediates,
-                             .addresses =
-                                 std::span<std::optional<GuardedAddress> const>(addresses).first(slotted),
+                             .addresses = std::span<std::optional<GuardedAddress> const>(addresses).first(
+                                 stepRow.readsAddresses ? slotted : 0),
                              .sharedLimit = sharedLimit,
                              .form = emitter.form,
                              .alternate = emitter.alternate,
