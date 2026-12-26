@@ -1946,6 +1946,39 @@ TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
     CHECK(perLabel <= weight.bytesPerUnit[Column]);
 }
 
+TEST_CASE("X86_64Hostile.bulkMemorySectionsStayWithinTheReservation")
+{
+    // wasm3's memory_copy.4217.wasm function 0, sized: a run of memory.fill and memory.copy of constants,
+    // each of which defers three out-of-line sections (#541's L7), so that the encoder's list of deferred
+    // paths grows to tens of KiB. Its x86-64 compile allocates from the function's arena alone, as arm64's
+    // does (Arm64Hostile.brTableLabelsStayWithinTheirWeight): over a std::pmr pool, libc++ took 1.5 times the
+    // reservation (16 blocks a chunk: 1 MiB for a 64 KiB list).
+    using isoline::compiler::CompileWeightClass;
+    constexpr auto Counts = std::to_array<std::size_t>({ 100, 200, 400 });
+    for (auto const count: Counts)
+    {
+        auto const module =
+            moduleOf(WeightProbe { .weightClass = CompileWeightClass::StubCall,
+                                   .name = "memory.fill and memory.copy of constants",
+                                   .piece = "i32.const 0 i32.const 255 i32.const 64 memory.fill "
+                                            "i32.const 64 i32.const 0 i32.const 64 memory.copy",
+                                   .repetitions = count });
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled =
+            compileOn(*module,
+                      uncapped(hostileConfigFor(Architecture::X64, ExecutionMode::Production, {})),
+                      arena,
+                      CompileCancellation {});
+        REQUIRE(compiled.has_value());
+        auto const& window = arena.windows().front();
+        auto const allocated = window.peak - window.baseline;
+        auto const reservation =
+            compileReservationOf(module->module(), module->module().code.front(), Architecture::X64, {});
+        INFO(count << " pairs: " << allocated << " bytes allocated, " << reservation << " reserved");
+        CHECK(allocated <= reservation);
+    }
+}
+
 TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
 {
     // Task 18's acceptance under the default LoadLimits::maxCompileBytes and CompileLimits: a function of
