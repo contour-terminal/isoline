@@ -264,10 +264,12 @@ namespace
         GlobalStore,           ///< The store of its value's type.
         FieldLoad,             ///< A field's: a Ref's mov r64, a V128's movdqu, else its LoadFormTable row.
         FieldStore, ///< The StoreFormTable row of its value's type (a Ref's word an I64's) and size.
-        /// A select's folded comparison's (#541's L9): its cmp, test or ucomis the chosen form 0, its
-        /// immediate the constant operand (Fact::FoldedImmediate), or its word in memory
-        /// (Fact::FoldedMemory).
+        /// A select's folded comparison's, of its operand 2 (#541's L9): its cmp, test or ucomis the chosen
+        /// form 0, its immediate the constant operand (Fact::FoldedImmediate), or its word in memory
+        /// (Fact::FoldedMemory); Fact::FoldedFloat where it is a float ordering.
         FoldedComparison,
+        /// A branch's or a trap's folded comparison, of its operand 0 (#541's L1): as FoldedComparison's.
+        FoldedComparisonFirst,
     };
 
     /// One step row whose forms a FormChoice makes.
@@ -294,6 +296,8 @@ namespace
         { StepRowId::LoadField, FormChoice::FieldLoad },
         { StepRowId::StoreField, FormChoice::FieldStore },
         { StepRowId::CompareSelect, FormChoice::FoldedComparison },
+        { StepRowId::BranchCompare, FormChoice::FoldedComparisonFirst },
+        { StepRowId::TrapIfCompare, FormChoice::FoldedComparisonFirst },
     });
 
     /// The FormChoice of @p row, if the instruction chooses its forms.
@@ -2094,15 +2098,6 @@ namespace
             return folded;
         }
 
-        /// Emits the comparison at @p compare for its user, a select's cmov.
-        /// @return The condition its result is.
-        [[nodiscard]] ConditionCode compareFolded(uint32_t compare)
-        {
-            auto const folded = foldedComparisonOf(compare);
-            _writer.emit(folded.form, { folded.left, folded.right });
-            return folded.condition;
-        }
-
         /// The I32 @p value is, or an I64 zero-extends (translation widens every stub operand to a word), or
         /// an I64 constant below 2^32 (the widening folded): what holds it below 2^32; none for a value that
         /// may reach past.
@@ -2915,13 +2910,16 @@ namespace
                          machine::Facts& facts)
         {
             auto const operands = operandsOf(index);
-            if (choice == FormChoice::FoldedComparison)
+            if (choice == FormChoice::FoldedComparison || choice == FormChoice::FoldedComparisonFirst)
             {
-                // The comparison folded into operand 2: its form, and its immediate or word in memory.
-                auto const compare = definitionOf(operands[2]);
+                // The comparison folded into operand 2 (a select's) or 0: its form, and its immediate or word
+                // in memory.
+                auto const compare = definitionOf(operands[choice == FormChoice::FoldedComparison ? 2 : 0]);
                 Require(compare.has_value()); // the row's pattern folded it
                 auto const folded = foldedComparisonOf(*compare);
                 chosen[0] = folded.form;
+                if (folded.operands == RegisterClass::Float)
+                    facts = facts.with(machine::Fact::FoldedFloat);
                 if (auto const* const value = std::get_if<machine::Immediate>(&folded.right))
                 {
                     constant = value->value;
@@ -3048,7 +3046,8 @@ namespace
                     emitter.form = valueFormOf(_function.typeOf(operands[0])).store;
                     return;
                 // A select's, which has no immediates: chosen before the switch.
-                case FormChoice::FoldedComparison: break; // uncovered(exhaustive-switch)
+                case FormChoice::FoldedComparison:
+                case FormChoice::FoldedComparisonFirst: break; // uncovered(exhaustive-switch)
             }
             Require(false); // uncovered(exhaustive-switch)
         }
@@ -3949,30 +3948,6 @@ namespace
                     callStub(_writer, _conventions, static_cast<RuntimeStub>(immediates[0]), stubOperands);
                 if (instruction.results.count != 0)
                     define(index, value);
-            }
-                return;
-            case EmitterKind::CompareTrapIf: {
-                // A folded comparison sets the flags its condition is.
-                auto const compare = definitionOf(operands[0]);
-                Require(compare.has_value());
-                _writer.emitTrap(Pseudo::TrapIf,
-                                 { conditionOperand(compareFolded(*compare)),
-                                   immediate(static_cast<int64_t>(immediates[0])) });
-            }
-                return;
-            case EmitterKind::CompareBranch: {
-                auto const compare = definitionOf(operands[0]);
-                Require(compare.has_value());
-                auto const folded = foldedComparisonOf(*compare);
-                auto const labels = edgesOf(index);
-                _writer.emit(folded.operands == RegisterClass::Float ? Pseudo::FloatCompareBranch
-                                                                     : Pseudo::CompareBranch,
-                             { immediate(std::to_underlying(folded.form)),
-                               conditionOperand(folded.condition),
-                               folded.left,
-                               folded.right,
-                               machine::LabelOperand { .block = labels[0] },
-                               machine::LabelOperand { .block = labels[1] } });
             }
                 return;
             case EmitterKind::Return: emitReturn(index); return;

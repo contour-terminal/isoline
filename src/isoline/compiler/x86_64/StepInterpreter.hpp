@@ -126,11 +126,11 @@ enum class FixedOffset : uint8_t
     ArrayHeaderEnd,  ///< garbagecollection::ArrayHeaderBytes: where an array's elements start (#541).
     LessOne,         ///< -1: the element before a count's (#541: array.copy's one-granule test).
     // The loads the code-emitting providers made, now steps (#541's L9).
-    ContextTable0, ///< InstanceContext::table0: table 0's view.
-    ContextTables, ///< InstanceContext::tables: the tables' views.
-    DispatchRows,  ///< ExecutionState::dispatchRows: the store's dispatch rows.
-    ArrayLength,   ///< garbagecollection::ArrayLengthOffset: an array's length in its header.
-    ContextMemory0,  ///< InstanceContext::memory0: memory 0's view (#541's L2).
+    ContextTable0,  ///< InstanceContext::table0: table 0's view.
+    ContextTables,  ///< InstanceContext::tables: the tables' views.
+    DispatchRows,   ///< ExecutionState::dispatchRows: the store's dispatch rows.
+    ArrayLength,    ///< garbagecollection::ArrayLengthOffset: an array's length in its header.
+    ContextMemory0, ///< InstanceContext::memory0: memory 0's view (#541's L2).
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -369,6 +369,10 @@ inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
 /// The `a` of an Immediate operand whose `value` is a WideConstant.
 inline constexpr auto WideImmediate = uint8_t { 1 };
 
+/// The `a` of an Immediate operand whose value is the Mnemonic of the instruction's chosen form `value`
+/// (StepInputs::chosen): a compare branch's form operand (#541's L1).
+inline constexpr auto ChosenFormImmediate = uint8_t { 2 };
+
 /// The `b` of a Pool operand that names the pool entry of an instruction's immediate (immediatePool()), not
 /// of a float constant operand's bits (floatConstantOperand()).
 inline constexpr auto ImmediatePoolEntry = uint8_t { 1 };
@@ -600,6 +604,12 @@ namespace rowSteps
         return { .slot = Slot::Condition, .role = Role::Value, .value = FoldedConditionValue };
     }
 
+    /// The Mnemonic of the instruction's chosen form @p which (StepInputs::chosen), as an immediate.
+    [[nodiscard]] constexpr StepOperand chosenFormValue(uint8_t which) noexcept
+    {
+        return { .slot = Slot::Immediate, .role = Role::Value, .a = ChosenFormImmediate, .value = which };
+    }
+
     /// The memory operand of the load folded into the instruction's operand @p position.
     [[nodiscard]] constexpr StepOperand foldedLoad(uint8_t position) noexcept
     {
@@ -728,6 +738,13 @@ namespace rowSteps
                                             Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Trap, 0, { condition(cc), immediateOf(which) }, when, unless);
+    }
+
+    /// A branch to a trap site on the condition of the comparison the row's FoldedComparison step emitted
+    /// (Pseudo::TrapIf), its code the instruction's immediate @p which (#541's L1).
+    [[nodiscard]] constexpr Step trapIfFoldedCode(uint8_t which) noexcept
+    {
+        return stepOf(StepKind::Trap, 0, { foldedCondition(), immediateOf(which) }, {}, {});
     }
 
     /// An unconditional trap site of the code the instruction's immediate @p which names (Pseudo::Trap): a
@@ -1004,6 +1021,8 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::Branch,
                                StepRowId::Trap,
                                StepRowId::TrapIf,
+                               StepRowId::BranchCompare,
+                               StepRowId::TrapIfCompare,
                                StepRowId::StoreContext,
                                StepRowId::TrapCountdown,
                                StepRowId::PollStored });

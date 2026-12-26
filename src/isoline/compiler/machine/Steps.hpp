@@ -221,10 +221,13 @@ enum class Fact : uint8_t
     ContextCountdown,   ///< The field is the step countdown (ContextValue::StepCountdown).
     ContextMemoryBound, ///< The field is memory 0's bound (ContextValue::Memory0Bound), not its base.
     MemoryViewKnown, ///< The block loaded memory 0's view already, which a load of its base or bound reuses.
+    /// The comparison folded into the instruction is a float ordering, ucomiss or ucomisd of Float registers
+    /// (x86-64's FoldedComparison): a branch on it is Pseudo::FloatCompareBranch (#541's L1).
+    FoldedFloat,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::MemoryViewKnown;
+inline constexpr auto LastFact = Fact::FoldedFloat;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).

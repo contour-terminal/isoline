@@ -336,7 +336,7 @@ ISOLINE_SELECTION(SharedCopyMemory,  CallStub,          NarrowSharedMemoryCopy, 
 ISOLINE_SELECTION(FillMemory,        CallStub,          NarrowMemoryFill,  Baseline, 24, special(FillMemory))
 ISOLINE_SELECTION(SharedFillMemory,  CallStub,          NarrowSharedMemoryFill, Baseline, 24, special(SharedFillMemory))
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  special(CallStub))
-ISOLINE_SELECTION(TrapIfCompare,     TrapIf,            CompareIntoTrap,   Baseline, 2,  special(CompareTrapIf))
+ISOLINE_SELECTION(TrapIfCompare,     TrapIf,            CompareIntoTrap,   Baseline, 2,  steps(StepRowId::TrapIfCompare))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  steps(StepRowId::TrapIf))
 ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(EmitterKind::CaughtValue))
 // Garbage collection (P20b Task 23; LoweringAggregates.cpp): the heap's accesses checked against its bound
@@ -360,7 +360,7 @@ ISOLINE_SELECTION(RefI31,            RefI31,            Any,               Basel
 ISOLINE_SELECTION(I31Get,            I31Get,            Any,               Baseline, 3,  steps(StepRowId::I31Get))
 ISOLINE_SELECTION(ConvertView,       ConvertView,       Any,               Baseline, 6,  steps(StepRowId::ConvertView))
 ISOLINE_SELECTION(Jump,              Jump,              Any,               Baseline, 2,  steps(StepRowId::Jump))
-ISOLINE_SELECTION(BranchCompare,     Branch,            CompareIntoBranch, Baseline, 2,  special(CompareBranch))
+ISOLINE_SELECTION(BranchCompare,     Branch,            CompareIntoBranch, Baseline, 2,  steps(StepRowId::BranchCompare))
 ISOLINE_SELECTION(Branch,            Branch,            Any,               Baseline, 3,  steps(StepRowId::Branch))
 ISOLINE_SELECTION(Switch,            Switch,            Any,               Baseline, 8,  steps(StepRowId::Switch))
 ISOLINE_SELECTION(Return,            Return,            Any,               Baseline, 6,  special(Return))

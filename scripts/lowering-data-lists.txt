@@ -28,7 +28,6 @@ arm64:StoreContext
 arm64:Throw
 arm64:ThrowReference
 arm64:TrapCountdown
-x86_64:BranchCompare
 x86_64:Call
 x86_64:CallImport
 x86_64:CallIndirect
@@ -48,7 +47,6 @@ x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:Throw
 x86_64:ThrowReference
-x86_64:TrapIfCompare
 
 [meaning]
 arm64:Call

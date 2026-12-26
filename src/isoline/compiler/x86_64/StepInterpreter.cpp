@@ -412,7 +412,14 @@ namespace
                 case Slot::FoldedLoad:
                     Require(_inputs.selection != nullptr);
                     return _inputs.selection->foldedLoadAt(operand.a);
-                case Slot::Immediate: return immediate(rowImmediateOf(operand));
+                case Slot::Immediate:
+                    if (operand.a == ChosenFormImmediate)
+                    {
+                        Require(std::cmp_less(operand.value, ChosenFormCount));
+                        return immediate(
+                            std::to_underlying(_inputs.chosen[static_cast<std::size_t>(operand.value)]));
+                    }
+                    return immediate(rowImmediateOf(operand));
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
                 case Slot::Iteration: return immediate(static_cast<int64_t>(_iteration));

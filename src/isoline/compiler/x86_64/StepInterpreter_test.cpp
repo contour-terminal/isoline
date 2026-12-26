@@ -2136,8 +2136,8 @@ bool conditionHolds(int32_t condition, MeaningState const& state)
 
 /// Runs the steps of @p rowId that apply under @p facts, each instruction's meaning in order, on the
 /// instruction operands @p operands and immediates @p immediates (Itself, PlusNext, SaturatedEnd and Negated
-/// transforms; a BoundLess derive is bound - its immediate, a ZeroExtended one the low 32 bits, of a Def or of
-/// the Use it keeps alike).
+/// transforms; a BoundLess derive is bound - its immediate, a ZeroExtended one the low 32 bits, of a Def or
+/// of the Use it keeps alike).
 RowOutcome evaluateRow(isoline::compiler::x86_64::StepRowId rowId,
                        isoline::compiler::machine::Facts facts,
                        std::span<uint64_t const> operands,
@@ -4393,16 +4393,17 @@ TEST_CASE("X86_64Steps.dispatchRowsEmitsTheOldCode")
 TEST_CASE("X86_64Steps.controlFamiliesEmitTheOldCode")
 {
     // A branch on a register (Pseudo::Branch of it and its two edges), an unconditional trap (no successors,
-    // Pseudo::Trap of its code) and a trap on a condition in a register (test, a trap site on not-equal) are
-    // steps (#541's L1). A branch or trap of a folded comparison (BranchCompare, TrapIfCompare) waits for the
-    // folded comparison's operands (#541's L9): its record pins it until then.
+    // Pseudo::Trap of its code), a trap on a condition in a register (test, a trap site on not-equal), and a
+    // branch or trap of a folded comparison (Pseudo::CompareBranch or FloatCompareBranch of its form,
+    // condition, operands and edges; its cmp, test or ucomis and a trap site on its condition) are steps
+    // (#541's L1).
     using enum SelectionRowId;
     auto const cases = branchTrapTextCases();
     for (auto const& [row, conversion]: { std::pair { Branch, RowConversion::Steps },
                                           std::pair { Trap, RowConversion::Steps },
                                           std::pair { TrapIf, RowConversion::Steps },
-                                          std::pair { BranchCompare, RowConversion::Pending },
-                                          std::pair { TrapIfCompare, RowConversion::Pending } })
+                                          std::pair { BranchCompare, RowConversion::Steps },
+                                          std::pair { TrapIfCompare, RowConversion::Steps } })
     {
         auto const ofRow = std::views::filter(cases, [row](TextCase const& text) { return text.row == row; })
                            | std::ranges::to<std::vector>();

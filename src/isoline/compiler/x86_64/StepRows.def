@@ -1703,6 +1703,37 @@ ISOLINE_X86_64_STEP_ROW(TrapIf,
     instruction(Mnemonic::Test32RR, { use(Operand0), use(Operand0) }),
     trapIfCode(NotEqual, 0))
 
+// A branch on a comparison folded into it (CompareIntoBranch): Pseudo::CompareBranch of the comparison's form
+// (FormChoice::FoldedComparison of operand 0), its condition, its register and its immediate, its dispatch row's
+// TypeId or its other register, and the two edges' labels; Pseudo::FloatCompareBranch of a float ordering's.
+ISOLINE_X86_64_STEP_ROW(BranchCompare,
+    foldedComparison(0, General0, None, Facts { FoldedImmediate }),
+    foldedComparison(0, General0, General1, {}, Facts { FoldedImmediate }),
+    pseudo(Pseudo::CompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0), constantOperand(), edge(0), edge(1) },
+           Facts { FoldedImmediate }),
+    pseudo(Pseudo::CompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0),
+             memory(General1, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)), edge(0), edge(1) },
+           Facts { FoldedMemory }, Facts { FoldedImmediate }),
+    pseudo(Pseudo::CompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0), use(General1), edge(0), edge(1) },
+           {}, Facts { FoldedImmediate, FoldedMemory, FoldedFloat }),
+    pseudo(Pseudo::FloatCompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0), use(General1), edge(0), edge(1) },
+           Facts { FoldedFloat }, Facts { FoldedImmediate, FoldedMemory }))
+
+// trap_if of a comparison folded into it (CompareIntoTrap): the comparison's cmp, test or ucomis, as
+// CompareSelect's, then a trap site of its code on its condition.
+ISOLINE_X86_64_STEP_ROW(TrapIfCompare,
+    foldedComparison(0, General0, None, Facts { FoldedImmediate }),
+    foldedComparison(0, General0, General1, {}, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General0), constantOperand() }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General0), memory(General1, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) },
+               Facts { FoldedMemory }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General0), use(General1) }, {}, Facts { FoldedImmediate, FoldedMemory }),
+    trapIfFoldedCode(0))
+
 // load_context [field] (#541's L2): the step countdown from the execution state; memory 0's base or bound through
 // its view, the block's (MemoryView) or loaded from the instance context the first time, which keeps it
 // (keepBindings()). The view's address is the instance's for good: the runtime rewrites what the view holds when
