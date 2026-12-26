@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's generated routines as their C++ (Trampoline.cpp's emitEntryTrampoline(), emitEntryAdapter(),
-// emitTypedEntry(), Lowering.cpp's emitHostAdapter()) emitted them before they became rows of Routines.def
-// (#541's Task L8), printed by X86_64Routines.captureOldRoutineBytes at 2b3cd5944, since removed: under each OS ABI, the entry trampoline
-// with its trap exit, then each signature of the corpus's entry adapter and typed entry (where it has one), then
-// each typed leaf signature's host adapter. Its name, then its bytes as hex and each frame's records
-// (F<offset>+<bytes>/<prologue bytes>s<signing>, then u<offset>:<operation>:<register>:<size> per unwind record).
-// The host adapters' rows were recorded again when master's ef690f50f, which moved a context callable's entry out
-// of line, merged into the rows: as the rows emit it, which the cross-host goldens hold equal to master's C++.
+// emitTypedEntry(), Lowering.cpp's emitHostAdapter()) emitted them before they became rows of Routines.def (#541's Task
+// L8), printed by X86_64Routines.captureOldRoutineBytes on the tree of 2c85a3791 (the capture case committed with the
+// conversion, 2b3cd5944; since removed): under each OS ABI, the entry trampoline with its trap exit, then each
+// signature of the corpus's entry adapter and typed entry (where it has one), then each typed leaf signature's host
+// adapter. Its name, then its bytes as hex and each frame's records (F<offset>+<bytes>/<prologue bytes>s<signing>, then
+// u<offset>:<operation>:<register>:<size> per unwind record). The host adapters' rows were recorded again when master's
+// ef690f50f, which moved a context callable's entry out of line, merged into the rows: as the rows emit it, which the
+// cross-host goldens hold equal to master's C++.
 // clang-format off
     { "sysv trampoline", "f30f1efa555341544155415641574881ec08000000488d6c243031c0f3480f1ec8488904244989ff4989f64889d04989cb4d89c2488d0d0d00000049898fa000000049896728ffd041807f40000f851400000031c04881c408000000415f415e415d415c5b5dc3f30f1efa4d8b5f28498d6b304c89dc488b04244885c00f843d00000031c9f3480f1ec94885c90f842d0000004829c848c1e8030f8420000000b9ff0000004839c80f860d000000f3480faee94829c8e9eafffffff3480faee8b801000000e98bffffff F0+202/26s0 u5:0:5:0 u6:0:3:0 u8:0:12:0 u10:0:13:0 u12:0:14:0 u14:0:15:0 u21:2:0:8 u26:1:5:48" },
     { "sysv adapter i_i", "f30f1efa554889e54881ec100000004c8914244c895c2408418b3aff5424084c8b142449c7020000000049c74208000000004189024881c4100000005dc3 F0+62/15s0 u5:0:5:0 u8:1:5:0 u15:2:0:16" },

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// x86-64's tail calls' code (#541's L5) as their C++ emitted it before it became expansion rows, printed by
+// X86_64Expansion.captureOldTailCallBytes at a870476d6, since removed.
     { "tails SystemV module", "code 18718 7abfdfbd4f04a39b frames 81 records 269 cfd3c470f0c8a18d" },
     { "tails Windows module", "code 23268 7b09b64bf9630c08 frames 81 records 368 a7853ab12040181a" },
     { "tails Apple module", "code 18718 7abfdfbd4f04a39b frames 81 records 269 cfd3c470f0c8a18d" },

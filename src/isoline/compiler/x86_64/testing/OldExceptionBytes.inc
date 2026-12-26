@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// x86-64's throws, landing pads and stub calls (#541's L6) as their C++ emitted them before they became expansion
+// rows, printed by X86_64Expansion.captureOldExceptionBytes at 5809031f3, since removed.
     { "exceptions SystemV module", "code 8062 3ca086b2fe691d3d frames 47 records 173 46c80b953ac2596d sites 14 pads 7 0df39e275aae0900" },
     { "exceptions Windows module", "code 11180 9f3f2f919a616f3d frames 47 records 261 efa340b067b147e8 sites 14 pads 7 d7b34bc81beba0f9" },
     { "exceptions Apple module", "code 8062 3ca086b2fe691d3d frames 47 records 173 46c80b953ac2596d sites 14 pads 7 0df39e275aae0900" },

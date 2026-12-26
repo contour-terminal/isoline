@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// x86-64's tail calls' selections (#541's L5) as their C++ selected them before they became steps, printed by
+// X86_64Steps.captureOldTailCallEmissions at a870476d6, since removed.
     { "tail none",
       R"text(B0:
   entry #1 #1 #1

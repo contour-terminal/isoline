@@ -2440,14 +2440,14 @@ constexpr auto OldCallEmissions = std::to_array<OldEmission>({
 
 /// What the old emitters of the tail calls' selection rows selected for their text cases
 /// (tailCallTextCases()), captured from the tree before their rows were converted
-/// (X86_64Steps.captureOldTailCallEmissions).
+/// (X86_64Steps.captureOldTailCallEmissions at a870476d6, since removed).
 constexpr auto OldTailCallEmissions = std::to_array<OldEmission>({
 #include "testing/OldTailCallEmissions.inc"
 });
 
 /// What the old emitters of the exceptions' selection rows and the stub calls selected for their text cases
 /// (exceptionTextCases(), stubCallTextCases()), captured from the tree before their rows were converted
-/// (X86_64Steps.captureOldExceptionEmissions).
+/// (X86_64Steps.captureOldExceptionEmissions at 5809031f3, since removed).
 constexpr auto OldExceptionEmissions = std::to_array<OldEmission>({
 #include "testing/OldExceptionEmissions.inc"
 });
@@ -4283,7 +4283,8 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
 TEST_CASE("X86_64Steps.captureOldEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of OldIntegerEmissions for every integer case it
-    // lacks: run on the tree before a family is converted, and appended to testing/OldIntegerEmissions.inc.
+    // lacks, appended to testing/OldIntegerEmissions.inc. It never rewrites a committed entry; every family
+    // is steps now, so a case it adds records the rows' output: check it against another reference first.
     auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
     if (!path)
         SKIP("ISOLINE_CAPTURE names no file");
@@ -4303,8 +4304,9 @@ TEST_CASE("X86_64Steps.captureOldEmissions", "[.capture]")
 TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of OldGuardEmissions for every access case
-    // OldEmissions and OldGuardEmissions lack: run on the tree before a guard is converted, and appended to
-    // testing/OldGuardEmissions.inc.
+    // OldEmissions and OldGuardEmissions lack, appended to testing/OldGuardEmissions.inc. It never rewrites a
+    // committed entry; every guard is steps now, so a case it adds records the rows' output: check it against
+    // another reference first.
     auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
     if (!path)
         SKIP("ISOLINE_CAPTURE names no file");
@@ -4344,8 +4346,9 @@ TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
 TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of oldAccessEmissions() for every access text
-    // case the tables lack: run on the tree before an access row is converted, and appended to
-    // testing/OldAccessEmissions.inc.
+    // case the tables lack, appended to testing/OldAccessEmissions.inc. It never rewrites a committed entry;
+    // every access row is steps now, so a case it adds records the rows' output: check it against another
+    // reference first.
     auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
     if (!path)
         SKIP("ISOLINE_CAPTURE names no file");
@@ -4362,51 +4365,11 @@ TEST_CASE("X86_64Steps.captureOldAccessEmissions", "[.capture]")
     }
 }
 
-TEST_CASE("X86_64Steps.captureOldTailCallEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldTailCallEmissions: run on the tree before
-    // the tail calls' selection rows are converted (#541's L5), and committed as
-    // testing/OldTailCallEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    for (auto const& text: tailCallTextCases())
-    {
-        INFO(text.name);
-        auto const selected = selectedOf(text);
-        CHECK(selected->statistics.hitsOf(text.row) >= 1);
-        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
-TEST_CASE("X86_64Steps.captureOldExceptionEmissions", "[.capture]")
-{
-    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldExceptionEmissions: run on the tree before
-    // the exceptions' selection rows and the stub calls are converted (#541's L6), and committed as
-    // testing/OldExceptionEmissions.inc.
-    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
-    if (!path)
-        SKIP("ISOLINE_CAPTURE names no file");
-    auto out = std::ofstream { *path };
-    auto cases = exceptionTextCases();
-    std::ranges::copy(stubCallTextCases(), std::back_inserter(cases));
-    for (auto const& text: cases)
-    {
-        INFO(text.name);
-        auto const selected = selectedOf(text);
-        CHECK(selected->statistics.hitsOf(text.row) >= 1);
-        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
-            << ")text\" },\n";
-    }
-}
-
 TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
 {
     // Writes, to the file ISOLINE_CAPTURE names, the entries of oldVectorEmissions() for every vector case it
-    // lacks: run on the tree before a vector row is converted, and appended to
-    // testing/OldVectorEmissions.inc.
+    // lacks, appended to testing/OldVectorEmissions.inc. It never rewrites a committed entry; every vector
+    // row is steps now, so a case it adds records the rows' output: check it against another reference first.
     auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
     if (!path)
         SKIP("ISOLINE_CAPTURE names no file");

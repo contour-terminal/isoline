@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Each arm64 tail call of tailCallTexts() lowered alone (#541's L5), its out-of-line paths after it, as its C++ emitted
 // it before it became post-allocation steps, printed by Arm64Frames.captureOldTailCallBytes at 3f94437ae, since removed: its bytes in hex, then its
-// frame records. #541's L5 dropped two of the 406 with the rows: every branch forced into its relaxed form, that over a
-// kept context's move among them, which spans one instruction and which no layout relaxes.
+// frame records. #541's L5 dropped two of the 406 with the rows, deliberately (the 406 to 404 ruling, 060d40dae): the
+// dispatched "bti+pac area 0->16 far" ones of -1 and 5 entries, whose shape exists only under this record's artificial
+// layout, every branch forced into its relaxed form, that over a kept context's move among them, which spans one
+// instruction and which no real layout relaxes. The rows keep that branch local, as CallDispatched's is.
 // clang-format off
     { "tail direct plain empty 0->0 short -1/5 entries", "fd7bc1a8020000140000000000000000000000000000000000000000 [4 4 0 0:][8 0 0 0: 0/5/29/16 0/1/29/0]" },
     { "tail dispatched plain empty 0->0 short -1 entries", "2b0140f90b0100b4310540f93f021beb40000054fb0311aafd7bc1a8f0030baa00021fd62a1540b98b2b40f97f7d00a9600100b9e833bfa9e2030aaae0031caae1031baa901b40f9103640f900023fd6a0000035e833c1a88b2b40f9fd7bc1a8c0035fd6010000140000000000000000000000000000000000000000 [28 8 0 0:][36 0 0 0: 0/5/29/16 0/1/29/0]" },

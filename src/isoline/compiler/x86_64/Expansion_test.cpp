@@ -876,12 +876,6 @@ TEST_CASE("X86_64Expansion.callsEmitTheOldBytes")
     }
 }
 
-TEST_CASE("X86_64Expansion.captureOldTailCallBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: tailCallTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
-}
-
 TEST_CASE("X86_64Expansion.tailCallsEmitTheOldBytes")
 {
     // The tail calls' expansions (#541's L5) emit what tailCall(), tailShufflePath(), leaveByJump() and
@@ -907,12 +901,6 @@ TEST_CASE("X86_64Expansion.tailCallsEmitTheOldBytes")
         CHECK(text.first == old.name);
         CHECK(text.second == old.hex);
     }
-}
-
-TEST_CASE("X86_64Expansion.captureOldExceptionBytes", "[.capture]")
-{
-    for (auto const& [name, hex]: exceptionTexts())
-        std::cout << std::format("    {{ \"{}\", \"{}\" }},\n", name, hex);
 }
 
 TEST_CASE("X86_64Expansion.landingPadsEmitTheOldBytes")
