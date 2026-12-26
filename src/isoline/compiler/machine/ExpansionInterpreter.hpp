@@ -180,6 +180,43 @@ enum class ExpansionReach : uint8_t
     Function,
 };
 
+// The optional members of a trait that interpretExpansion() asks for within a lambda. Each is a concept,
+// since MSVC 19.52 took such a requires-expression, written as the condition of an `if constexpr` in a
+// lambda, for false though the trait has the member: the steps then lost it without a diagnostic. Outside a
+// lambda the condition is written in place.
+
+/// Whether a trait gives the pseudo-instruction's own operands.
+template <typename Trait>
+concept GivesOperands = requires(Trait const& trait) { trait.operands(); };
+
+/// Whether a trait gives the registers of roles.
+template <typename Trait>
+concept GivesRoles =
+    requires(Trait const& trait, ExpansionRole role, uint8_t index) { trait.role(role, index); };
+
+/// Whether a trait gives an element's facts.
+template <typename Trait>
+concept GivesElementFacts =
+    requires(Trait const& trait, ExpansionElement const& element) { trait.elementFacts(element); };
+
+/// Whether a trait gives an element's form of a table form.
+template <typename Trait>
+concept GivesElementForms = requires(Trait const& trait, uint16_t form, ExpansionElement element) {
+    trait.elementForm(form, element);
+};
+
+/// Whether a trait places the sections a body defers.
+template <typename Trait, typename Label>
+concept PlacesSections =
+    requires(Trait const& trait, DeferredSection<Label>& section) { trait.defer(section); };
+
+/// Whether a trait makes a body's stub calls.
+template <typename Trait>
+concept MakesStubCalls =
+    requires(Trait const& trait, uint16_t form, std::span<MachineOperand const> operands) {
+        trait.stubCall(form, operands);
+    };
+
 /// @return The facts @p trait gives its bodies' steps: its facts(), none where it has no such member.
 template <typename Trait>
 [[nodiscard]] ExpansionFacts expansionFactsOf(Trait const& trait)
@@ -213,21 +250,28 @@ template <typename Trait>
                                                 [[maybe_unused]] std::optional<ExpansionElement> element)
 {
     // What the trait gives for the slot, or a refusal where it has no member that gives it.
-    auto const operandAt = [&](std::size_t position) -> MachineOperand {
-        if constexpr (requires { trait.operands(); })
+    auto const operandAt = [&]([[maybe_unused]] std::size_t position) -> MachineOperand {
+        if constexpr (GivesOperands<Trait>)
         {
             auto const operands = trait.operands();
             Require(position < operands.size());
             return operands[position];
         }
-        Require(false);
-        return {};
+        else
+        {
+            Require(false);
+            return {};
+        }
     };
-    auto const roleOf = [&](ExpansionRole role, uint8_t index) -> MachineOperand {
-        if constexpr (requires { trait.role(role, index); })
+    auto const roleOf = [&]([[maybe_unused]] ExpansionRole role,
+                            [[maybe_unused]] uint8_t index) -> MachineOperand {
+        if constexpr (GivesRoles<Trait>)
             return trait.role(role, index);
-        Require(false);
-        return {};
+        else
+        {
+            Require(false);
+            return {};
+        }
     };
     // The memory operand at the register of a role and a displacement.
     auto const addressOf = [&](ExpansionRole base, int64_t displacement) -> MachineOperand {
@@ -388,8 +432,11 @@ template <typename Label, typename Trait>
     }
     if constexpr (requires { trait.functionLabel(label, named.index); })
         return trait.functionLabel(label, named.index);
-    Require(false); // a trait of a body naming a function label provides it
-    return {};
+    else
+    {
+        Require(false); // a trait of a body naming a function label provides it
+        return {};
+    }
 }
 
 /// Emits @p steps through @p sink, as @p trait says their slots are: a body, or one of its out-of-line
@@ -446,8 +493,8 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
     auto resumeCount = std::size_t { 0 };
     auto operandArray = std::array<MachineOperand, MaxExpansionOperands> {};
     // An element's facts, where the trait gives them.
-    auto const elementFactsOf = [&](ExpansionElement const& element) {
-        if constexpr (requires { trait.elementFacts(element); })
+    auto const elementFactsOf = [&]([[maybe_unused]] ExpansionElement const& element) {
+        if constexpr (GivesElementFacts<Trait>)
             return trait.elementFacts(element);
         else
             return ExpansionFacts {};
@@ -466,7 +513,7 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
             {
                 case ExpansionStepKind::Instruction:
                     // A table form inside a ForEach is the element's, where the trait gives it.
-                    if constexpr (requires { trait.elementForm(step.form, ExpansionElement {}); })
+                    if constexpr (GivesElementForms<Trait>)
                         if (element.has_value() && isExpansionTableForm(step.form))
                         {
                             sink.instruction(trait.elementForm(step.form, *element), operandsOfStep);
@@ -508,7 +555,7 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                         deferred.resume = sink.label();
                         resumes[resumeCount++] = *deferred.resume;
                     }
-                    if constexpr (requires { trait.defer(deferred); })
+                    if constexpr (PlacesSections<Trait, Label>)
                         trait.defer(deferred);
                     else
                         Require(false); // a trait of a body with a section places it
@@ -519,7 +566,7 @@ void interpretExpansion(std::span<ExpansionStep const> steps,
                         expansionRecordOf(step, operandsOfStep, trait, sink);
                     return;
                 case ExpansionStepKind::StubCall:
-                    if constexpr (requires { trait.stubCall(step.form, operandsOfStep); })
+                    if constexpr (MakesStubCalls<Trait>)
                         trait.stubCall(step.form, operandsOfStep);
                     else
                         Require(false); // a trait of a body with a stub call makes it
