@@ -181,7 +181,7 @@ BADGES = (
                              buildStep(r"\$\{\{ matrix\.preset \}\}")),
                     *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),
-                    *lane("GCC 16", "linux-gcc-cxx26", r"^    container: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
+                    *lane("GCC 16", "linux-gcc-cxx26", r"^      image: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),
                     Evidence("Clang 19", "scripts/tools.lock", r"^llvm\.version = 19\.\d+\.\d+$"),
                     *lane("Clang 19", "linux-clang-modules", r"^            llvm: archive$", MATRIX_BUILD),

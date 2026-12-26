@@ -725,7 +725,16 @@ jobs:
     timeout-minutes: 180
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
     # Updating a pin: docs/language-features.md, "Updating an image pin".
-    container: gcc:16.2.0@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a
+    container:
+      image: gcc:16.2.0@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a
+      # The hosted runner's preinstalled SDKs, which the job never uses, mounted so that its first step can
+      # delete them: a container job's steps reach the host's disk through a mount alone. Without that the
+      # C++26 debug build tree and the tests' outputs fill the runner's free space (#551, both shard 1 jobs).
+      volumes:
+        - /usr/share/dotnet:/host/dotnet
+        - /usr/local/lib/android:/host/android
+        - /opt/ghc:/host/ghc
+        - /opt/hostedtoolcache/CodeQL:/host/codeql
     strategy:
       fail-fast: false
       matrix:
@@ -759,6 +768,11 @@ jobs:
       # LINT_CLANG or PATH entry would resolve against whatever directory runs it, a try_compile's included.
       TOOLS_CACHE: .cache/isoline-tools
     steps:
+      - name: Free the runner's disk
+        run: |
+          df -h /__w
+          rm -rf /host/dotnet/* /host/android/* /host/ghc/* /host/codeql/*
+          df -h /__w
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key. The export lint's
       # LLVM is 1.9 GB, which a cache hit saves downloading; extracting it again takes a minute.
