@@ -287,12 +287,12 @@ class FrameHarness
         lowering.expand(assembler, instruction, pseudo, _function.operands(instruction));
         lowering.finish(assembler);
         _buffer.bind(labels.trapExit);
-        entries.insert(entries.begin(), _functions.front());
-        for (auto const label: entries)
-        {
+        auto const bindNext = [this](machine::CodeLabel label) {
             _buffer.emitLittleEndian(0, 4);
             _buffer.bind(label);
-        }
+        };
+        bindNext(_functions.front());
+        std::ranges::for_each(entries, bindNext);
         REQUIRE(_buffer.resolve().has_value());
         return isoline::compiler::testing::hexOfBytes(std::as_bytes(_buffer.bytes())) + " "
                + framesTextOf(_buffer.frames(), _buffer.unwindRecords());
