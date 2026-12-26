@@ -413,6 +413,17 @@ for example `clang-asan-x64` or `gcc-debug`.
   test, under a new key. The same step then deletes the store's earlier entries. The nightly run and a dispatch on
   master always save. A master push saves only when the store's newest entry is two hours old or more
   (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
+- **An ASan build that does not finish** on master saves its store too, under the same two-hour rule, so that the
+  next build starts from what it compiled:
+  - The Build step has a limit of its own, 100 of the job's 120 minutes. A build that reaches it fails, and the job
+    goes on to the save.
+  - The save runs in a cancelled job as well (`if: always()`), as when a newer push replaces the run. GitHub gives
+    such steps five minutes.
+  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing. So the ASan build, like
+    the GCC one, adds 8 GB of swap on a hosted runner.
+
+  Before this, no ASan build of master saved its store from 2026-12-23 to 26: each was cancelled, ran into the job's
+  limit or lost its runner, and the next one started from the same old store.
 - **A pull request's run** reads the store master saved last. It never writes one.
 
 So a pull request's compiles hit on every translation unit it shares with master as of that save. Before master
