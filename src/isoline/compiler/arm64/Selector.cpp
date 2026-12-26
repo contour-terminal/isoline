@@ -143,12 +143,19 @@ namespace
                || row == StepRowId::TailCallThroughRow;
     }
 
+    /// Whether step row @p row throws an exception or reads a caught one's value (#541's L6).
+    [[nodiscard]] constexpr bool isOfException(StepRowId row) noexcept
+    {
+        return row == StepRowId::Throw || row == StepRowId::ThrowReference || row == StepRowId::CaughtValue;
+    }
+
     /// Whether step row @p row reads the lists of a call or a return (CallSpreads, #541's L4), which the
     /// selector makes for its instruction.
     [[nodiscard]] constexpr bool readsCallSpreads(StepRowId row) noexcept
     {
         return row == StepRowId::Call || row == StepRowId::CallImport || row == StepRowId::CallThroughRow
-               || row == StepRowId::CallStub || row == StepRowId::Return || isTailCall(row);
+               || row == StepRowId::CallStub || row == StepRowId::Return || isTailCall(row)
+               || isOfException(row);
     }
 
     /// The rows the selector emits before @p row (StepRowPreludes); none for most.
@@ -1663,6 +1670,8 @@ namespace
                 facts = facts.with(machine::Fact::HasResult);
             if (_call && _call->pendingRelease != NoPendingRelease && !_call->countdown)
                 facts = facts.with(machine::Fact::CountdownStored);
+            if (_call && !_call->payload.empty())
+                facts = facts.with(machine::Fact::HasPayload);
             if (!_call || !_call->resultAreaOffset)
                 return facts;
             facts = facts.with(machine::Fact::PassesResultArea);
@@ -1688,6 +1697,100 @@ namespace
             else
                 element.stackOffset = stackBase + std::get<machine::StackOffset>(location).bytes;
             return element;
+        }
+
+        /// ExecutionState::hostScratch's address, in a register of its own.
+        [[nodiscard]] VirtualRegister hostScratchCells()
+        {
+            auto const cells = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(cells), stateAt(ExecutionStateField::HostScratch) });
+            return cells;
+        }
+
+        /// The address of cell @p cell of ExecutionState::hostScratch, whose address @p cells holds, as a
+        /// base and the displacement of the cell's word 0 from it: within every access form's reach of the
+        /// cell's two words (ldrh's 8 KiB the shortest), or from a base of its own past it.
+        [[nodiscard]] std::pair<VirtualRegister, int64_t> scratchCellOf(VirtualRegister cells, uint64_t cell)
+        {
+            // Lowering.hpp's CellBytes, unsigned: the offset is compared against an unsigned reach.
+            constexpr auto CellSize = static_cast<uint64_t>(CellBytes);
+            constexpr auto Reach = uint64_t { 4096 };
+            auto const offset = cell * CellSize;
+            if (offset + CellSize <= Reach)
+                return { cells, static_cast<int64_t>(offset) };
+            auto const constant = _writer.create(RegisterClass::General);
+            _writer.emit(Pseudo::MoveConstant,
+                         { _writer.def(constant),
+                           immediate(static_cast<int64_t>(offset)),
+                           immediate(std::to_underlying(OperandWidth::X64)) });
+            auto const base = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::AddX, { _writer.def(base), _writer.use(cells), _writer.use(constant) });
+            return { base, 0 };
+        }
+
+        /// The value @p value of @p type stored to the host-scratch cell at @p base + @p displacement, for a
+        /// stub call that roots it there (StubRows.def): as the stubs encode values (runtime::encodeValue()),
+        /// its bits zero-extended in word 0 and 0 in word 1; a Ref in both words (refWordToCellOf()).
+        void storeToCell(VirtualRegister value, Type type, VirtualRegister base, int64_t displacement)
+        {
+            if (type == Type::Ref)
+            {
+                auto const low = _writer.create(RegisterClass::General);
+                auto const high = _writer.create(RegisterClass::General);
+                auto const reg = [&](RefRegister which, machine::OperandRole role) -> MachineOperand {
+                    auto const name = std::array { value, low, high }[std::to_underlying(which)];
+                    return machine::RegisterOperand { .name = _machine.name(name), .role = role };
+                };
+                auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+                    _writer.emit(mnemonic, operands);
+                };
+                refWordToCellOf(
+                    emit, reg, _writer.at(base, displacement), _writer.at(base, displacement + 8));
+                return;
+            }
+            auto const& forms = valueFormOf(type);
+            for (auto const word: { int64_t { 0 }, int64_t { 8 } })
+                _writer.emit(
+                    Mnemonic::StrX,
+                    { zeroRegister(machine::OperandRole::Use), _writer.at(base, displacement + word) });
+            _writer.emit(forms.store, { _writer.use(value), _writer.at(base, displacement) });
+        }
+
+        /// The lists of the throw or caught value at @p index, of row @p row (#541's L6): the values it
+        /// passes through the host scratch's cells, and of a throw the stub call it makes, its one word a
+        /// step's.
+        [[nodiscard]] CallSpreads exceptionSpreadsOf(StepRowId row, uint32_t index)
+        {
+            auto spreads = CallSpreads { .arguments = std::pmr::vector<SpreadElement> { &_memory },
+                                         .results = std::pmr::vector<SpreadElement> { &_memory },
+                                         .payload = std::pmr::vector<SpreadElement> { &_memory },
+                                         .clobbers = _callClobbers };
+            constexpr auto CellSize = static_cast<uint32_t>(CellBytes);
+            if (row == StepRowId::CaughtValue)
+            {
+                auto const immediates = immediatesOf(index); // its cell and type
+                spreads.payload.push_back(
+                    SpreadElement { .type = static_cast<Type>(immediates[1]),
+                                    .stackOffset = static_cast<uint32_t>(immediates[0]) * CellSize });
+                return spreads;
+            }
+            if (row == StepRowId::Throw)
+                for (auto const [cell, value]: core::views::enumerate(ownOperandsOf(index)))
+                    spreads.payload.push_back(
+                        SpreadElement { .reg = registerOf(value),
+                                        .type = _function.typeOf(value),
+                                        .stackOffset = static_cast<uint32_t>(cell) * CellSize });
+            constexpr auto Pointers = std::size_t { 2 };
+            constexpr auto Words = std::array { Type::Pointer, Type::Pointer, Type::I64 };
+            constexpr auto Results = std::array { Type::I64, Type::I64 };
+            auto const assignment = machine::assignCall(pseudoRows::Host, Words, Results, _memory);
+            spreads.arguments.push_back(SpreadElement { .type = Type::I64, .position = 0 });
+            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+                spreads.results.push_back(SpreadElement { .type = Type::I64, .position = position });
+            spreads.argumentPositions = pseudoRows::StubLayout.arguments - Pointers;
+            spreads.resultPositions = pseudoRows::StubLayout.results;
+            spreads.outgoingBytes = assignment.arguments.memoryBytes;
+            return spreads;
         }
 
         /// The lists of the call or return at @p index, whose sequence's row is @p row (#541's L4): each
@@ -2185,9 +2288,6 @@ namespace
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::Shuffle:
-                case EmitterKind::CaughtValue:
-                case EmitterKind::Throw:
-                case EmitterKind::ThrowReference:
                 case EmitterKind::Unlowered:
                 case EmitterKind::StubCall:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
@@ -2216,15 +2316,6 @@ namespace
 
         // --- Frames, calls and traps (P6 Task 9)
         // ---------------------------------------------------------------------------------------------
-
-        /// The operands of a call's results and arguments, from @p first on.
-        [[nodiscard]] std::pmr::vector<CallValue> callArguments(uint32_t index, std::size_t first)
-        {
-            auto values = std::pmr::vector<CallValue> { &_memory };
-            for (auto const value: ownOperandsOf(index).subspan(first))
-                values.push_back(CallValue { .reg = registerOf(value), .type = _function.typeOf(value) });
-            return values;
-        }
 
         /// The types of the instruction at @p index's results.
         [[nodiscard]] std::pmr::vector<Type> resultTypesOf(uint32_t index) const
@@ -3084,7 +3175,8 @@ namespace
                                             machine::Fact::PassesResultArea,
                                             machine::Fact::ResultAreaPastReach,
                                             machine::Fact::ResultAreaPastAddress,
-                                            machine::Fact::CountdownStored },
+                                            machine::Fact::CountdownStored,
+                                            machine::Fact::HasPayload },
                   .holds = &FunctionSelection::callFactsOf },
                 { .facts = machine::Facts { machine::Fact::FrameCharged },
                   .holds = &FunctionSelection::frameFactsOf },
@@ -3152,6 +3244,17 @@ namespace
             {
                 auto& machine = _selection._machine;
                 machine.addCallSite(machine.instructionCount() - 1, outgoingBytes);
+            }
+
+            void setExceptionEdges() override
+            {
+                auto& memory = _selection._memory;
+                auto const& function = _selection._function;
+                auto edges = std::pmr::vector<machine::EdgeTo> { &memory };
+                auto passed = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &memory };
+                passed.reserve(function.targets(function.instruction(_index)).size());
+                _selection.appendExceptionEdges(_index, edges, passed);
+                _selection._machine.setEdges(_selection._writer.block(), edges);
             }
 
             void addDiscardedSite() override
@@ -3532,7 +3635,8 @@ namespace
             auto const isCall = readsCallSpreads(row);
             auto const makeSpreads = [&](StepRowId next) {
                 if (isCall && (next != StepRowId::ImportRow || isTailCall(row)) && !_call)
-                    _call.emplace(callSpreadsOf(row, index));
+                    _call.emplace(isOfException(row) ? exceptionSpreadsOf(row, index)
+                                                     : callSpreadsOf(row, index));
             };
             for (auto const prelude: preludesOf(row))
             {
@@ -3554,7 +3658,10 @@ namespace
             if (isCall)
             {
                 auto const call = std::exchange(_call, std::nullopt);
-                if (row != StepRowId::CallStub && row != StepRowId::Return && !isTailCall(row))
+                if (row == StepRowId::CaughtValue)
+                    define(index, *call->payload[0].reg); // the row loaded it
+                else if (row != StepRowId::CallStub && row != StepRowId::Return && !isTailCall(row)
+                         && !isOfException(row))
                     for (auto const [value, result]: std::views::zip(
                              _function.operands(_function.instruction(index).results), call->results))
                         bind(value, *result.reg); // LoadResults or the call defined it
@@ -3572,146 +3679,6 @@ namespace
             if (auto const& result = bindings.registers[std::to_underlying(machine::Slot::Result)];
                 result.has_value())
                 define(index, *result);
-        }
-
-        /// The address of cell @p cell of ExecutionState::hostScratch, whose address @p cells holds, as a
-        /// base and the displacement of the cell's word 0 from it: within every access form's reach of the
-        /// cell's two words (ldrh's 8 KiB the shortest), or from a base of its own past it.
-        [[nodiscard]] std::pair<VirtualRegister, int64_t> scratchCellOf(VirtualRegister cells, uint64_t cell)
-        {
-            // Lowering.hpp's CellBytes, unsigned: the offset is compared against an unsigned reach.
-            constexpr auto CellSize = static_cast<uint64_t>(CellBytes);
-            constexpr auto Reach = uint64_t { 4096 };
-            auto const offset = cell * CellSize;
-            if (offset + CellSize <= Reach)
-                return { cells, static_cast<int64_t>(offset) };
-            auto const constant = _writer.create(RegisterClass::General);
-            _writer.emit(Pseudo::MoveConstant,
-                         { _writer.def(constant),
-                           immediate(static_cast<int64_t>(offset)),
-                           immediate(std::to_underlying(OperandWidth::X64)) });
-            auto const base = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::AddX, { _writer.def(base), _writer.use(cells), _writer.use(constant) });
-            return { base, 0 };
-        }
-
-        /// ExecutionState::hostScratch's address, in a register of its own.
-        [[nodiscard]] VirtualRegister hostScratchCells()
-        {
-            auto const cells = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(cells), stateAt(ExecutionStateField::HostScratch) });
-            return cells;
-        }
-
-        /// The value @p value of @p type moved between a host-scratch cell, at @p base + @p displacement,
-        /// and its register: as the stubs encode values (runtime::encodeValue()), its bits zero-extended in
-        /// word 0 and 0 in word 1; a Ref in both words (refWordFromCellOf(), refWordToCellOf()).
-        void transferCell(VirtualRegister value,
-                          Type type,
-                          VirtualRegister base,
-                          int64_t displacement,
-                          SaveTransfer transfer)
-        {
-            if (type == Type::Ref)
-            {
-                auto const low = _writer.create(RegisterClass::General);
-                auto const high = _writer.create(RegisterClass::General);
-                auto const reg = [&](RefRegister which, machine::OperandRole role) -> MachineOperand {
-                    auto const name = std::array { value, low, high }[std::to_underlying(which)];
-                    return machine::RegisterOperand { .name = _machine.name(name), .role = role };
-                };
-                auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-                    _writer.emit(mnemonic, operands);
-                };
-                if (transfer == SaveTransfer::Restore)
-                    refWordFromCellOf(
-                        emit, reg, _writer.at(base, displacement), _writer.at(base, displacement + 8));
-                else
-                    refWordToCellOf(
-                        emit, reg, _writer.at(base, displacement), _writer.at(base, displacement + 8));
-                return;
-            }
-            auto const& forms = valueFormOf(type);
-            if (transfer == SaveTransfer::Restore)
-            {
-                _writer.emit(forms.load, { _writer.def(value), _writer.at(base, displacement) });
-                return;
-            }
-            for (auto const word: { int64_t { 0 }, int64_t { 8 } })
-                _writer.emit(
-                    Mnemonic::StrX,
-                    { zeroRegister(machine::OperandRole::Use), _writer.at(base, displacement + word) });
-            _writer.emit(forms.store, { _writer.use(value), _writer.at(base, displacement) });
-        }
-
-        /// caughtValue (P5b Decision D15): a landing pad's caught value, from the host-scratch cell its
-        /// immediate names, where the unwinder wrote it.
-        void emitCaughtValue(uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const cells = hostScratchCells();
-            auto const [base, displacement] = scratchCellOf(cells, immediates[0]);
-            transferCell(
-                resultOf(index), static_cast<Type>(immediates[1]), base, displacement, SaveTransfer::Restore);
-        }
-
-        /// throw or throw_ref (P5b Decision D15), a terminator: a throw's payload to the host scratch, one
-        /// value a cell, where the Throw stub reads it; then the stub (Throw of the tag, or ThrowReference of
-        /// the exnref), its call the safepoint, and Pseudo::ThrowExit on its status. Its exception edges, to
-        /// landing pads of this frame, are its block's only edges.
-        void emitThrow(EmitterKind kind, uint32_t index)
-        {
-            auto const operands = ownOperandsOf(index);
-            auto arguments = std::pmr::vector<CallValue> { &_memory };
-            for (auto const pinned: { ExecutionStateRegister, InstanceContextRegister })
-            {
-                auto const copy = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::OrrX,
-                             { _writer.def(copy),
-                               zeroRegister(machine::OperandRole::Use),
-                               physicalOperand(physical(pinned), machine::OperandRole::Use) });
-                arguments.push_back(CallValue { .reg = copy, .type = Type::Pointer });
-            }
-            auto stub = RuntimeStub::ThrowReference;
-            if (kind == EmitterKind::Throw)
-            {
-                stub = RuntimeStub::Throw;
-                if (!operands.empty())
-                {
-                    auto const cells = hostScratchCells();
-                    for (auto const [cell, value]: core::views::enumerate(operands))
-                    {
-                        auto const [base, displacement] = scratchCellOf(cells, static_cast<uint64_t>(cell));
-                        transferCell(registerOf(value),
-                                     _function.typeOf(value),
-                                     base,
-                                     displacement,
-                                     SaveTransfer::Save);
-                    }
-                }
-                auto const tag = _writer.create(RegisterClass::General);
-                _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(tag),
-                               immediate(static_cast<int64_t>(immediatesOf(index)[0])),
-                               immediate(std::to_underlying(OperandWidth::X64)) });
-                arguments.push_back(CallValue { .reg = tag, .type = Type::I64 });
-            }
-            else
-                arguments.push_back(CallValue { .reg = registerOf(operands[0]), .type = Type::I64 });
-            auto const lead = std::array { immediate(static_cast<int64_t>(std::to_underlying(stub))) };
-            auto const resultTypes = std::array { Type::I64, Type::I64 };
-            auto const results = emitCall(CallShape { .pseudo = Pseudo::CallStub,
-                                                      .layout = pseudoRows::StubLayout,
-                                                      .convention = pseudoRows::Host,
-                                                      .lead = lead,
-                                                      .arguments = arguments,
-                                                      .results = resultTypes });
-            auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
-            auto passed = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
-            passed.reserve(_function.targets(_function.instruction(index)).size());
-            appendExceptionEdges(index, edges, passed);
-            _machine.setEdges(_writer.block(), edges);
-            _writer.emit(Pseudo::ThrowExit, { _writer.use(results[0]) });
         }
 
         void emitRow(SelectionRow const& row, uint32_t index);
@@ -4065,9 +4032,6 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::CaughtValue: emitCaughtValue(index); return;
-            case EmitterKind::Throw:
-            case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
             case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:
                 emitStubCall(chosenStubRow(static_cast<StubRowId>(emitter.parameter), index), index);
@@ -4136,8 +4100,7 @@ namespace
             for (auto const [cell, value]: core::views::enumerate(own))
             {
                 auto const [base, displacement] = scratchCellOf(cells, static_cast<uint64_t>(cell));
-                transferCell(
-                    registerOf(value), _function.typeOf(value), base, displacement, SaveTransfer::Save);
+                storeToCell(registerOf(value), _function.typeOf(value), base, displacement);
             }
         }
         auto const words = machine::stubWordRegisters<VirtualRegister>(

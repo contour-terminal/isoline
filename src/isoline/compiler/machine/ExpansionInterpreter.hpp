@@ -63,6 +63,7 @@ struct StateFieldRow
     StateField field;                             ///< The field; equal to the row's index.
     ExecutionStateField state;                    ///< The ExecutionState field it lies in.
     std::optional<PendingAbruptField> pending {}; ///< Within PendingAbrupt (state Pending): its field.
+    std::optional<ResumeTargetField> resume {};   ///< Within ResumeTarget (state Resume): its field.
 };
 
 /// Every StateField, at its index.
@@ -86,6 +87,18 @@ inline constexpr auto StateFieldTable = std::to_array<StateFieldRow>({
     { .field = StateField::CallDepthLeft, .state = ExecutionStateField::CallDepthLeft },
     { .field = StateField::ExitFramePointer, .state = ExecutionStateField::ExitFramePointer },
     { .field = StateField::HostScratch, .state = ExecutionStateField::HostScratch },
+    { .field = StateField::ResumePhysicalFrames,
+      .state = ExecutionStateField::Resume,
+      .resume = ResumeTargetField::PhysicalFrames },
+    { .field = StateField::ResumeStackPointer,
+      .state = ExecutionStateField::Resume,
+      .resume = ResumeTargetField::StackPointer },
+    { .field = StateField::ResumeFramePointer,
+      .state = ExecutionStateField::Resume,
+      .resume = ResumeTargetField::FramePointer },
+    { .field = StateField::ResumeLandingPad,
+      .state = ExecutionStateField::Resume,
+      .resume = ResumeTargetField::LandingPad },
 });
 
 static_assert(
@@ -94,7 +107,7 @@ static_assert(
         for (auto const& row: StateFieldTable)
             if (std::to_underlying(row.field) != index++)
                 return false;
-        return index == std::size_t { std::to_underlying(StateField::HostScratch) } + 1;
+        return index == std::size_t { std::to_underlying(StateField::ResumeLandingPad) } + 1;
     }(),
     "StateFieldTable holds one row per StateField, at its index");
 
@@ -105,6 +118,8 @@ static_assert(
     auto displacement = static_cast<int64_t>(layoutOf(row.state).offset);
     if (row.pending)
         displacement += static_cast<int64_t>(layoutOf(*row.pending).offset);
+    if (row.resume)
+        displacement += static_cast<int64_t>(layoutOf(*row.resume).offset);
     return displacement;
 }
 

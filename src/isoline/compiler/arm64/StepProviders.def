@@ -86,6 +86,12 @@ ISOLINE_ARM64_STEP_PROVIDER(CallSite, EmitsNothing,
 ISOLINE_ARM64_STEP_PROVIDER(DiscardedSite, EmitsNothing,
     "Records the dispatched tail call just emitted as a safepoint of a native frame only (SiteKind::Discarded, "
     "#541's L5), its host path's call of CallHost, where the module's calls are sites: it defines no register.")
+ISOLINE_ARM64_STEP_PROVIDER(StubWord, EmitsNothing,
+    "Passes its Use operand as the one word of the stub call the row makes (CallSpreads::arguments, #541's L6), a "
+    "throw's tag or exception, past the two pointers: it defines no register.")
+ISOLINE_ARM64_STEP_PROVIDER(ExceptionEdges, EmitsNothing,
+    "Makes the block's successors the landing pads of the throw it ends in (StepProviders::setExceptionEdges(), "
+    "#541's L6): it defines no register.")
 ISOLINE_ARM64_STEP_PROVIDER(TrapsStore, EmitsNothing,
     "Names its Use operand, the step countdown, to the block's trap sites after it, which store it on their trap "
     "paths (StepProviders::trapsStore(), #541's L2): it defines no register.")

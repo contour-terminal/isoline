@@ -13122,6 +13122,8 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
 
         void addDiscardedSite() override {}
 
+        void setExceptionEdges() override {}
+
       private:
         machine::VirtualRegister _reg;
     };
@@ -13161,6 +13163,7 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                 case arm64::Derivation::SameAs:
                     return derive(provider.derivation, { def(General0), use(Operand0) }).step;
                 case arm64::Derivation::OperandRegister: return operandRegister(General0, 4).step;
+                case arm64::Derivation::StubWord:
                 case arm64::Derivation::TrapsStore:
                     return derive(provider.derivation, { use(Operand0) }).step;
                 case arm64::Derivation::StubResult:
@@ -13168,12 +13171,16 @@ TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
                 case arm64::Derivation::ElementReserved:
                 case arm64::Derivation::CallSite:
                 case arm64::Derivation::DiscardedSite:
+                case arm64::Derivation::ExceptionEdges:
                 case arm64::Derivation::PollCallSite: return derive(provider.derivation, {}).step;
                 default: return derive(provider.derivation, { def(General0) }).step;
             }
         }();
-        // A call's lists: two results, as a stub's, which a loop's element is one of (#541's L4).
-        auto call = arm64::CallSpreads { .arguments = std::pmr::vector<arm64::SpreadElement> { &memory },
+        // A call's lists: one argument, a stub's word, and two results, as a stub's, which a loop's element
+        // is one of
+        // (#541's L4).
+        auto call = arm64::CallSpreads { .arguments = std::pmr::vector<arm64::SpreadElement>(
+                                             1, arm64::SpreadElement { .reg = operand }, &memory),
                                          .results = std::pmr::vector<arm64::SpreadElement>(
                                              2, arm64::SpreadElement { .reg = operand }, &memory),
                                          .row = operand,
@@ -21137,5 +21144,7 @@ TEST_CASE("Arm64Steps.exceptionFamiliesEmitTheOldCode")
         auto const selected = selectedOf(thrown);
         CHECK(selected->statistics.hitsOf(thrown.row) >= 1);
         CHECK(labelledTextOf(*selected->function) == record.second);
+        CHECK(isoline::compiler::arm64::SelectionTable[std::to_underlying(thrown.row)].emitter.kind
+              == isoline::compiler::arm64::EmitterKind::Steps);
     }
 }

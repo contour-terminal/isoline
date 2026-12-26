@@ -276,19 +276,10 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 enum class EmitterKind : uint8_t
 {
     Nothing, ///< Emits nothing: a removed instruction.
-    /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
-    /// cell.
-    CaughtValue,
     /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
     /// (StepInterpreter.hpp).
     Steps,
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
-    // The control group, which starts here, branches; every kind before it computes a value.
-    /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then
-    /// Pseudo::ThrowExit.
-    Throw,
-    /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
-    ThrowReference,
     /// An operation arm64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row has it since P20b Task 24 lowered garbage
     /// collection; checkModule() refuses a module of an operation no target lowers first, so only a

@@ -780,25 +780,6 @@ void setFramePointer(IAssembler& assembler)
         UnwindOperation::SetFramePointer, std::to_underlying(GeneralRegister::FramePointer), 0);
 }
 
-void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
-{
-    switch (_blockEntries[std::to_underlying(block)])
-    {
-        case BlockEntry::Direct: return;
-        case BlockEntry::JumpTableTarget:
-            placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
-            return;
-        case BlockEntry::LandingPad:
-            // The resume sequence's br x17 lands here (P5b Decision D15): its pad, then this frame's own
-            // InstanceContext from its context slot, before the edge's moves and anything that reads it. The
-            // frame and stack pointers are this frame's; no other register is.
-            placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
-            Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
-            reloadContext(assembler);
-            return;
-    }
-}
-
 bool FunctionLowering::entersWithCode(machine::BlockId block) const
 {
     switch (_blockEntries[std::to_underlying(block)])
@@ -843,55 +824,6 @@ LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
     if (!_unwoundExit)
         _unwoundExit = assembler.label();
     return *_unwoundExit;
-}
-
-void FunctionLowering::resumeSequence(IAssembler& assembler)
-{
-    // A stub's status in w0 other than StubSucceeded: Resume to the landing pad the unwinder chose (P5b
-    // Decision D15), anything else to the pending exit. The shadow stack pops exactly the native frames left
-    // (physicalFrames into w17, P7's GCS row; nothing without GCS), then sp and x29 are the catching frame's
-    // and br x17 enters its pad (BTYPE 01, which bti j accepts). x28 is the store's in every frame; the pad
-    // reloads x27 itself.
-    assembler.bind(*_unwoundExit);
-    emit(assembler,
-         Mnemonic::SubsImmediateW,
-         { reg(GeneralRegister::Zero),
-           reg(GeneralRegister::X0),
-           immediate(static_cast<int64_t>(StubResumed)),
-           immediate(0) });
-    branch(
-        assembler, Mnemonic::BCond, { condition(ConditionCode::NotEqual), label() }, pendingExit(assembler));
-    auto const resume = [](ResumeTargetField field) {
-        return static_cast<int64_t>(layoutOf(ExecutionStateField::Resume).offset)
-               + static_cast<int64_t>(layoutOf(field).offset);
-    };
-    emit(assembler,
-         Mnemonic::LdrW,
-         { reg(SecondValue), at(ExecutionStateRegister, resume(ResumeTargetField::PhysicalFrames)) });
-    placeHardening(assembler, _hardening, HardeningSite::ResumePop);
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(Scratch), at(ExecutionStateRegister, resume(ResumeTargetField::StackPointer)) });
-    moveStack(assembler, GeneralRegister::StackPointer, Scratch);
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(GeneralRegister::FramePointer),
-           at(ExecutionStateRegister, resume(ResumeTargetField::FramePointer)) });
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(SecondValue), at(ExecutionStateRegister, resume(ResumeTargetField::LandingPad)) });
-    emit(assembler, Mnemonic::Br, { reg(SecondValue) });
-}
-
-void FunctionLowering::reloadContext(IAssembler& assembler)
-{
-    // After a call whose callee may have tail-called another instance's function, which returned here with
-    // its context in x27 (P5b Decision D7).
-    if (_frame->contextSlotBytes != 0)
-        emit(assembler,
-             Mnemonic::LdrX,
-             { reg(InstanceContextRegister),
-               at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
 }
 
 FunctionLowering::FrameValues const& FunctionLowering::frameValues()
@@ -1018,6 +950,12 @@ class FunctionLowering::FrameTrait
 
     [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
 
+    /// @return The General register numbered @p number: x0, a stub's status.
+    [[nodiscard]] static MachineOperand physical(int32_t number) noexcept
+    {
+        return reg(static_cast<GeneralRegister>(number));
+    }
+
     /// @return The save area's bytes, the body's, or what the entry poll's slow path keeps its registers in.
     [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
     {
@@ -1125,6 +1063,10 @@ class FunctionLowering::FrameTrait
             return _lowering->_entry.pastSigning;
         if (label == machine::FunctionLabel::NativeCheck)
             return _lowering->_entry.nativeCheck;
+        if (label == machine::FunctionLabel::PendingExit)
+            return _lowering->pendingExit(*_assembler);
+        if (label == machine::FunctionLabel::TrapExit)
+            return localOf(_lowering->_labels->trapExit);
         Require(label == machine::FunctionLabel::TrapSite);
         return _lowering->trapSiteOf(*_assembler, TrapCode::CallStackExhausted, std::nullopt);
     }
@@ -1203,6 +1145,22 @@ void FunctionLowering::prologue(IAssembler& assembler)
     expandSteps(assembler, row.bodyEntry, trait);
     _prologueTrapSites = _trapSites.size();
     _prologueDeferred = _deferred.size();
+}
+
+void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
+{
+    switch (_blockEntries[std::to_underlying(block)])
+    {
+        case BlockEntry::Direct: return;
+        case BlockEntry::JumpTableTarget:
+            placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
+            return;
+        case BlockEntry::LandingPad:
+            // The resume sequence's br x17 lands here (P5b Decision D15).
+            Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
+            expandSteps(assembler, frameRows::LandingPadSequence, FrameTrait { *this, assembler });
+            return;
+    }
 }
 
 void FunctionLowering::leaveFrame(IAssembler& assembler)
@@ -1490,6 +1448,8 @@ class FunctionLowering::TrapTrait
     {
         if (label == machine::FunctionLabel::PendingExit)
             return _lowering->pendingExit(*_assembler);
+        if (label == machine::FunctionLabel::UnwoundExit)
+            return _lowering->unwoundExit(*_assembler);
         ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapSite);
         return _lowering->trapSiteOf(*_assembler,
                                      static_cast<TrapCode>(immediateOf(_operands[index])),
@@ -3327,6 +3287,7 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::TrapIf:
         case Pseudo::TrapIfZero:
         case Pseudo::TrapIfPending:
+        case Pseudo::ThrowExit:
             expandSteps(
                 assembler, expansionRowOf(pseudo).used(), TrapTrait { *this, assembler, pseudo, operands });
             return;
@@ -3366,10 +3327,6 @@ void FunctionLowering::expand(IAssembler& assembler,
             // What follows is the function's again, entered with its frame built.
             describeBuiltFrame(assembler);
             return;
-        case Pseudo::ThrowExit:
-            // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.
-            branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
-            return;
         case Pseudo::RestoreInstanceContext:
             expandSteps(assembler, expansionRowOf(pseudo).used(), OperandTrait { operands });
             return;
@@ -3401,14 +3358,18 @@ void FunctionLowering::finish(IAssembler& assembler)
         expandSteps(assembler, TrapSiteBody, TrapSiteTrait { *this, site.code, site.countdown });
     }
     if (_unwoundExit)
-        resumeSequence(assembler); // which names the pending exit, emitted after it
+    {
+        // It names the pending exit, emitted after it.
+        assembler.bind(*_unwoundExit);
+        expandSteps(assembler, frameRows::ResumeSequence, FrameTrait { *this, assembler });
+    }
     if (std::ranges::contains(_deferred, OutOfLinePath::Kind::FrameSection, &OutOfLinePath::kind))
         std::ignore =
             pendingExit(assembler); // the entry poll's slow path leaves through it, emitted before it
     if (_pendingExit)
     {
         assembler.bind(*_pendingExit);
-        branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
+        expandSteps(assembler, frameRows::PendingExitSteps, FrameTrait { *this, assembler });
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
         if (_deferred[index].kind == OutOfLinePath::Kind::Section

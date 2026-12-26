@@ -246,10 +246,13 @@ enum class Fact : uint8_t
     /// The live step countdown a tail call hands its callee's tail entry, with the release it leaves to it,
     /// is in the execution state alone: it is loaded first (#541's L5).
     CountdownStored,
+    // An exception's payload (#541's L6).
+    HasPayload, ///< The instruction throws values: they go through the host scratch's cells.
+    IsNarrow,   ///< The element of a ForEach's iteration is 32 bits wide, an i32 or an f32 (IterationFacts).
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::CountdownStored;
+inline constexpr auto LastFact = Fact::IsNarrow;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).
@@ -385,12 +388,20 @@ inline constexpr auto FactImplications = std::to_array<FactImplication>({
 /// The facts that hold of one iteration of a ForEach, not of the instruction: its target computes them anew
 /// for each iteration, from what the iteration's source gives it, and only a step of a ForEach's body may
 /// test them.
-inline constexpr auto IterationFacts =
-    Facts { Fact::WordInPlace,        Fact::WordWhole,     Fact::WordLowOdd,
-            Fact::WordHighOdd,        Fact::WordLowSecond, Fact::WordHighSecond,
-            Fact::InRegister,         Fact::OnStack,       Fact::IsFloat,
-            Fact::IsVector,           Fact::IsReference,   Fact::LocationPastReach,
-            Fact::LocationPastAddress };
+inline constexpr auto IterationFacts = Facts { Fact::WordInPlace,
+                                               Fact::WordWhole,
+                                               Fact::WordLowOdd,
+                                               Fact::WordHighOdd,
+                                               Fact::WordLowSecond,
+                                               Fact::WordHighSecond,
+                                               Fact::InRegister,
+                                               Fact::OnStack,
+                                               Fact::IsFloat,
+                                               Fact::IsVector,
+                                               Fact::IsReference,
+                                               Fact::LocationPastReach,
+                                               Fact::LocationPastAddress,
+                                               Fact::IsNarrow };
 
 /// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
 ///         holds without what it implies, where the row tests that too (@p implications). A fact the row
@@ -722,10 +733,13 @@ enum class SpreadRule : uint8_t
     /// or that it leaves none, the callee's cost where the call names its callee, and the live step
     /// countdown, 0 where it leaves none.
     TailRelease,
+    /// The values an exception carries, each at its cell of the host scratch (#541's L6): what a throw stores
+    /// there, or the one a handler reads.
+    Payload,
 };
 
 /// The last SpreadRule.
-inline constexpr auto LastSpreadRule = SpreadRule::TailRelease;
+inline constexpr auto LastSpreadRule = SpreadRule::Payload;
 
 /// The most Slots a SlotSet holds: one bit of its 128 each (#541's E13, widened from 64).
 inline constexpr auto SlotSetCapacity = std::size_t { 128 };

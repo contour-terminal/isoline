@@ -914,5 +914,6 @@ TEST_CASE("Arm64Frames.exceptionsEmitTheOldBytes")
     constexpr auto OldExceptions = std::to_array<OldBytes>({
 #include "testing/OldExceptionUnitBytes.inc"
     });
+    CHECK(arm64::hasExpansionRow(arm64::Pseudo::ThrowExit));
     checkAgainst(OldExceptions, "exception ", exceptionTexts());
 }

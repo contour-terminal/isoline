@@ -473,7 +473,6 @@ class FunctionLowering final: public IPseudoExpander
     /// Whether the function records exception sites, so that its stub calls that may unwind record the exit
     /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
     [[nodiscard]] bool recordsExits() const noexcept { return !_function->safepoints().empty(); }
-    void resumeSequence(IAssembler& assembler);
     /// Emits the epilogue (its OS ABI's frame row's): a return's.
     void leaveFrame(IAssembler& assembler);
     /// Emits the prologue's out-of-line section @p path (OutOfLinePath::Kind::FrameSection).
@@ -494,7 +493,6 @@ class FunctionLowering final: public IPseudoExpander
     [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
                                                  std::span<intermediate::Type const> results);
     void describeBuiltFrame(IAssembler& assembler);
-    void reloadContext(IAssembler& assembler);
     /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the
     /// function has safepoints (P5b Decision D16).
     void recordReturnAddress(IAssembler& assembler, uint32_t instruction) const;

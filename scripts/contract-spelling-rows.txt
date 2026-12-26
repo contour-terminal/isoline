@@ -367,7 +367,7 @@ compiler/arm64/StepInterpreter.cpp | StepEmission::operandOf | 7 | calls a funct
 compiler/arm64/StepInterpreter.cpp | StepEmission::memoryOf | 2 | calls a function that may throw
 compiler/arm64/StepInterpreter.cpp | StepEmission::displacementOf | 1 | calls a function that may throw
 compiler/arm64/StepInterpreter.cpp | StepEmission::conditionOf | 2 | calls a function that may throw
-compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 16 | calls a function that may throw
+compiler/arm64/StepInterpreter.cpp | StepEmission::derive | 18 | calls a function that may throw
 compiler/arm64/StepInterpreter.cpp | StepEmission::passedRegisterOf | 9 | calls a function that may throw
 compiler/arm64/StepInterpreter.cpp | StepEmission::bind | 3 | calls a function that may throw
 compiler/arm64/Target.cpp | Arm64Target::constraints | 1 | a throwing interface

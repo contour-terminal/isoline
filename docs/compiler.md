@@ -1549,6 +1549,9 @@ target or instruction form is a matter of rows.
   `ForEach` over `Results` loads those in memory. A tail call (#541's L5) is one too, of the same argument list, with
   its frame's release as a spread of its own (`TailRelease`): the frame's cost, the callee's, and the live step
   countdown, which `LoadTailCountdown` loads first where only the execution state holds it.
+  A throw (`Throw`, #541's L6) loops over its `Payload`, each value stored to its 16-byte cell of the host scratch, and
+  ends in the stub's call, its landing pads as the block's successors (the `ExceptionEdges` provider) and `ThrowExit`; a
+  `CaughtValue` is the same loop over the one cell it reads.
 - **Contracts** (#541's E18). Every pseudo-instruction has a row of its target's `PseudoContracts.def`
   (`machine/Contracts.hpp`): its operands by position (single operands, or runs a convention spells: its argument
   registers, its result area's pointer, its result registers; and a call's clobber position), the registers it
@@ -1615,7 +1618,10 @@ target or instruction form is a matter of rows.
   function's own epilogue after it, and `UntailedRowBody`; the tail entries they go to are `TailEntryTable`'s
   (`FrameRows.def`), one per `machine::TailEntryKind` and `TailEntryShape` (whether the release and the function's charge
   are one, and how the frame is accounted for), each filtered at build time to the steps such a function emits, since
-  every function has all four; x86-64's atomic loop
+  every function has all four; and an exception's way (#541's L6): `ThrowExit`, and of `FrameRows.def` the unwound exit
+  every stub that may unwind branches to (`ResumeSequence`, the shadow stack's pop its `ResumePop` hardening), what a
+  landing pad opens with (`LandingPadSequence`: its hardening, the context from its slot) and the pending exit; x86-64's
+  atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a
