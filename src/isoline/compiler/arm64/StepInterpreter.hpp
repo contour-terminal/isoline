@@ -10,8 +10,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory_resource>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
@@ -55,6 +57,47 @@ class StepProviders
     /// Records the instruction just emitted, a poll, as a call site of one stub word under the host
     /// convention: what its slow path's call needs below the stack pointer (Derivation::PollCallSite).
     virtual void addPollCallSite() = 0;
+
+    /// Records the instruction just emitted, a call, as a call site of @p outgoingBytes
+    /// (Derivation::CallSite, #541's L4).
+    virtual void addCallSite(uint32_t outgoingBytes) = 0;
+};
+
+/// One argument or result of a call or a return (#541's L4): its register and where its convention passes it.
+struct SpreadElement
+{
+    /// Its register: an argument's or a returned value's; a call's result's once a step defines it.
+    std::optional<machine::VirtualRegister> reg {};
+    intermediate::Type type = intermediate::Type::I64; ///< Its type.
+    /// The position of the register that passes it among its layout's argument or result positions; none on
+    /// the stack.
+    std::optional<std::size_t> position {};
+    uint32_t stackOffset =
+        0; ///< Its offset from the stack pointer (a return's: from its caller's area), on the stack.
+};
+
+/// The lists of a call or a return a row's spreads and ForEach loops read (machine::SpreadRule, #541's L4),
+/// which the selector makes once for the instruction's sequence of rows, and what one of them keeps for a
+/// later one.
+struct CallSpreads
+{
+    std::pmr::vector<SpreadElement> arguments; ///< Its arguments, in order.
+    std::pmr::vector<SpreadElement> results;   ///< Its results, in order.
+    std::size_t argumentPositions = 0;         ///< How many argument registers its layout has positions of.
+    /// Whether the result area's pointer has a position after them: `resultArea`, or an immediate 0 without
+    /// one.
+    bool hasPointerPosition = false;
+    std::size_t resultPositions = 0; ///< How many result registers its layout has positions of.
+    uint32_t stackBytes = 0;         ///< The bytes of its stack arguments.
+    uint32_t outgoingBytes = 0;      ///< The outgoing bytes it needs: its call site's.
+    /// The area its results in memory lie in, from the stack pointer; none where it passes no pointer to one.
+    std::optional<uint32_t> resultAreaOffset {};
+    /// What it clobbers of its convention's: everything for a call with exception edges (P5b Decision D15).
+    machine::ClobberScope clobbers = machine::ClobberScope::Unpreserved;
+    std::optional<machine::VirtualRegister> row {};     ///< An import's dispatch row (Derivation::CallRow).
+    std::optional<machine::VirtualRegister> context {}; ///< The caller's instance context (CallContext).
+    std::optional<machine::VirtualRegister> resultArea {}; ///< The address of the result area it passes.
+    std::optional<machine::VirtualRegister> returnArea {}; ///< The area a return's caller reads (ReturnArea).
 };
 
 /// What the interpreter reads of the IR instruction whose row it emits.
@@ -114,6 +157,9 @@ struct StepInputs
     /// The register a branch on a single bit tests, which Derivation::BitTested reads (bitTestOf(), #541's
     /// L1): none for another row.
     std::optional<machine::VirtualRegister> tested = std::nullopt;
+    /// The lists of the call or return its row is one of (#541's L4), which its spreads and its loops read
+    /// and whose results they define; none for another row.
+    CallSpreads* call = nullptr;
     /// The labels of its successors, in order, where its row names them (StepRow::namesEdges): what an edge,
     /// a list of them and their count read (#541's E14).
     std::span<machine::BlockId const> edges = {};

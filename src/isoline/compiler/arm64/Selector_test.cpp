@@ -462,7 +462,9 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                 if (!step.when.empty() || !step.unless.empty()
                     || step.kind == isoline::compiler::machine::StepKind::Bind
                     || step.kind == isoline::compiler::machine::StepKind::Derive
-                    || step.kind == isoline::compiler::machine::StepKind::SetEdges)
+                    || step.kind == isoline::compiler::machine::StepKind::SetEdges
+                    || step.kind == isoline::compiler::machine::StepKind::ForEach
+                    || step.kind == isoline::compiler::machine::StepKind::EndForEach)
                     continue;
                 // An entry operand is the Entry pseudo-instruction's, a stub call CallStub's (#541).
                 if (step.kind == isoline::compiler::machine::StepKind::EntryOperand)
@@ -503,11 +505,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return names;
         }
         case EmitterKind::Shuffle: return {};
-        case EmitterKind::Call: return { { "CallDirect" } };
-        case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
-        case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::Return: return { { "Return" } };
         case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
         case EmitterKind::TailCallIndirect: return { { "TailCallDispatched" } };
         case EmitterKind::CaughtValue: return { { "LdrX" } };
@@ -524,11 +521,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::Call:
-        case EmitterKind::CallImport:
-        case EmitterKind::CallStub:
-        case EmitterKind::CallIndirect:
-        case EmitterKind::Return:
         case EmitterKind::TailCall:
         case EmitterKind::TailCallIndirect:
         case EmitterKind::CaughtValue:

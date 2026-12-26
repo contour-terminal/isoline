@@ -108,6 +108,9 @@ enum class ImmediateTransform : uint8_t
     /// The steps an inline allocation of immediate `a`'s bytes charges (runtime::stepsCharged() of
     /// StepCharge::PerAllocationUnit, D5): a reserveObject's.
     AllocationSteps,
+    // An offset from the stack pointer as its address' two add immediates (#541's L4).
+    LowTwelveBits,    ///< Its low 12 bits.
+    BitsFromTwelveOn, ///< Its bits from 12 on, which an add shifts by 12.
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -375,10 +378,13 @@ enum class SelectedValue : uint8_t
     GranuleElementsLessOne,
     /// The bit a branch on a single bit tests (bitTestOf(), #541's L1): tbz's and tbnz's immediate.
     TestedBit,
+    CodeIndex,        ///< The code index of the function a direct call names (its immediate 0, #541's L4).
+    ResultAreaOffset, ///< The offset from the stack pointer of the area a call's results in memory lie in.
 };
 
 /// How many SelectedValues there are.
-inline constexpr auto SelectedValueCount = std::size_t { std::to_underlying(SelectedValue::TestedBit) + 1U };
+inline constexpr auto SelectedValueCount =
+    std::size_t { std::to_underlying(SelectedValue::ResultAreaOffset) + 1U };
 
 static_assert(SelectedValueCount <= 16, "StepRow::selected holds one bit per SelectedValue");
 
@@ -619,6 +625,8 @@ inline constexpr auto LaneStoreForms = std::to_array(
                                  validate::HeapTable[static_cast<std::size_t>(value)].bottom) }
                              << runtime::RefWordHeapKindShift)
                        : 0;
+        case ImmediateTransform::LowTwelveBits: return static_cast<int64_t>(value & 0xFFFU);
+        case ImmediateTransform::BitsFromTwelveOn: return static_cast<int64_t>(value >> 12U);
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -696,7 +704,11 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::ContextMemoryBound,
                                                        machine::Fact::ContextValueBound,
                                                        machine::Fact::ContextViewPaired,
-                                                       machine::Fact::FrameCharged };
+                                                       machine::Fact::FrameCharged,
+                                                       machine::Fact::HasResult,
+                                                       machine::Fact::PassesResultArea,
+                                                       machine::Fact::ResultAreaPastReach,
+                                                       machine::Fact::ResultAreaPastAddress };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -1059,6 +1071,45 @@ namespace stepRows
         return { .slot = machine::Slot::Clobber,
                  .role = machine::Role::Value,
                  .value = std::to_underlying(convention) };
+    }
+
+    /// The General register @p reg itself, read: the stack pointer or a pinned register (#541's L4).
+    constexpr machine::StepOperand physicalUse(GeneralRegister reg) noexcept
+    {
+        return { .slot = machine::Slot::Physical,
+                 .role = machine::Role::Use,
+                 .value = std::to_underlying(reg) };
+    }
+
+    /// The stack offset of the iteration's element under @p transform, as an immediate (#541's L4).
+    constexpr machine::StepOperand locationOf(
+        ImmediateTransform transform = ImmediateTransform::AsIs) noexcept
+    {
+        auto operand = machine::iterationLocation();
+        operand.b = std::to_underlying(transform);
+        return operand;
+    }
+
+    /// The memory operand at the iteration's element's stack offset from @p base, or from the stack pointer
+    /// for Slot::None (#541's L4).
+    constexpr machine::StepOperand memoryAtLocation(machine::Slot base = machine::Slot::None) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(machine::Slot::IterationLocation) };
+    }
+
+    /// A ForEach over the elements of @p rule, up to the next endForEach() (machine::forEachOperand()).
+    constexpr RowStep forEachOf(machine::SpreadRule rule) noexcept
+    {
+        return RowStep { machine::forEachOperand(rule) };
+    }
+
+    /// The end of the open forEachOf().
+    constexpr RowStep endForEach() noexcept
+    {
+        return RowStep { machine::endForEach() };
     }
 
     /// The condition @p condition.
@@ -1623,8 +1674,8 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
 [[nodiscard]] constexpr bool appliesEveryStepOf(std::span<machine::Step const> steps) noexcept
 {
     return std::ranges::none_of(steps, [](machine::Step const& step) {
-        return step.kind == machine::StepKind::Copy || step.kind == machine::StepKind::ForEach
-               || step.kind == machine::StepKind::EndForEach;
+        return step.kind == machine::StepKind::Copy
+               || (step.kind == machine::StepKind::ForEach && !machine::iteratesOverSpread(step));
     });
 }
 
@@ -1636,13 +1687,14 @@ inline constexpr auto StepRowTable = std::to_array<StepRow>({
 /// @return Whether every row checked is.
 [[nodiscard]] constexpr bool stepRowsAreWellFormed(std::size_t first, std::size_t last) noexcept
 {
-    return std::ranges::all_of(std::views::iota(first, std::min(last, StepRowTable.size())),
-                               [](std::size_t index) {
-                                   auto const& row = StepRowTable[index];
-                                   return row.count <= MaxRowSteps && ComputedFacts.containsAll(row.named)
-                                          && appliesEveryStepOf(row.used())
-                                          && machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
-                               });
+    return std::ranges::all_of(
+        std::views::iota(first, std::min(last, StepRowTable.size())), [](std::size_t index) {
+            auto const& row = StepRowTable[index];
+            return row.count <= MaxRowSteps
+                   && ComputedFacts.unitedWith(machine::IterationFacts).containsAll(row.named)
+                   && appliesEveryStepOf(row.used())
+                   && machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
+        });
 }
 
 /// About the work stepRowsAreWellFormed() takes on @p row, in units of a step checked under one combination

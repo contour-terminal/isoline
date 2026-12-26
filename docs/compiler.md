@@ -1543,6 +1543,10 @@ target or instruction form is a matter of rows.
   `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
   both targets, and the inline `array.copy` (`CopyArrayInline`) one of a stub call on both. An arm64 row holds up
   to `machine::MaxSteps` (64) steps, as a cast's (`TestCast`, 60) and that copy's (51) need.
+  An arm64 call or return is a sequence of such rows over its lists (`CallSpreads`, #541's L4; `StepRowPreludes`,
+  `postludesOf()`): a `ForEach` over `WasmArguments` stores those on the stack, the call's pseudo-instruction takes
+  the same list spread to one operand per register position of its `CallLayout` (0 where nothing is passed), and a
+  `ForEach` over `Results` loads those in memory.
 - **Contracts** (#541's E18). Every pseudo-instruction has a row of its target's `PseudoContracts.def`
   (`machine/Contracts.hpp`): its operands by position (single operands, or runs a convention spells: its argument
   registers, its result area's pointer, its result registers; and a call's clobber position), the registers it
