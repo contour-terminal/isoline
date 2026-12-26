@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -144,15 +145,15 @@ inline constexpr auto PrologueSections = [] {
     {
         auto const steps =
             machine::deferredSectionOf(frameRows::PrologueSequence, static_cast<uint8_t>(entry));
-        auto needs = ~uint64_t { 0 };
+        auto needs = std::optional<machine::ExpansionFacts> {};
         for (auto const& step: steps)
             if (step.kind != machine::ExpansionStepKind::ForEach
                 && step.kind != machine::ExpansionStepKind::EndForEach)
-                needs &= step.when.bits();
+                needs = needs ? needs->intersectedWith(step.when) : step.when;
         sections[entry] = PrologueSection {
             .steps = steps,
             .resumes = machine::namesFunctionLabel(steps, machine::FunctionLabel::Resume),
-            .needs = machine::ExpansionFacts::fromBits(steps.empty() ? 0 : needs),
+            .needs = needs.value_or(machine::ExpansionFacts {}),
         };
     }
     return sections;

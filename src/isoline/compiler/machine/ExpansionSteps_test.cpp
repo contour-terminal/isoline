@@ -131,6 +131,36 @@ constexpr auto After = uint16_t { 15 };
 
 } // namespace
 
+TEST_CASE("ExpansionSteps.factsHoldOneHundredTwentyEightBits")
+{
+    // The facts are two words (#541's L5): one on each side of the boundary, and the last, are facts of their
+    // own in every operation.
+    constexpr auto Low = static_cast<ExpansionFact>(63);
+    constexpr auto High = static_cast<ExpansionFact>(64);
+    constexpr auto Last = static_cast<ExpansionFact>(127);
+    STATIC_CHECK(machine::ExpansionFactCapacity == 128);
+    constexpr auto Both = ExpansionFacts { Low, High };
+    STATIC_CHECK(Both.contains(Low));
+    STATIC_CHECK(Both.contains(High));
+    STATIC_CHECK_FALSE(Both.contains(Last));
+    STATIC_CHECK_FALSE(Both.contains(static_cast<ExpansionFact>(0)));
+    STATIC_CHECK(Both.with(Last).contains(Last));
+    STATIC_CHECK(ExpansionFacts { Low }.unitedWith(ExpansionFacts { High }) == Both);
+    STATIC_CHECK(Both.containsAll(ExpansionFacts { High }));
+    STATIC_CHECK_FALSE(ExpansionFacts { Low }.containsAll(Both));
+    STATIC_CHECK(Both.intersects(ExpansionFacts { High, Last }));
+    STATIC_CHECK_FALSE(Both.intersects(ExpansionFacts { Last }));
+    STATIC_CHECK_FALSE(ExpansionFacts { High }.empty());
+    STATIC_CHECK(Both.intersectedWith(ExpansionFacts { High, Last }) == ExpansionFacts { High });
+    STATIC_CHECK(ExpansionFacts::fromBits(Both.bits()) == Both);
+    // A step under a fact of the second word is emitted where it holds, alone.
+    constexpr auto Steps = std::to_array({ when(ExpansionFacts { High }, instruction(First, {})),
+                                           unless(ExpansionFacts { High }, instruction(Second, {})) });
+    using Visited = std::vector<std::pair<uint16_t, int>>;
+    CHECK(visitedOf(Steps, ExpansionFacts { High }, 0) == Visited { { First, -1 } });
+    CHECK(visitedOf(Steps, ExpansionFacts { Low }, 0) == Visited { { Second, -1 } });
+}
+
 TEST_CASE("ExpansionSteps.factsSelectSteps")
 {
     // A step runs where its facts hold: every fact of `when`, none of `unless`.
@@ -153,10 +183,10 @@ TEST_CASE("ExpansionSteps.factsSelectSteps")
               ExpansionFacts { ExpansionFact::HasFrame, ExpansionFact::Probes, ExpansionFact::WindowsAbi },
               0)
           == Visited { { First, -1 }, { Second, -1 } });
-    // The facts are a set of their own, 64 at most.
+    // The facts are a set of their own, 128 at most.
     STATIC_CHECK(ExpansionFacts { ExpansionFact::Leaf }.contains(ExpansionFact::Leaf));
     STATIC_CHECK_FALSE(ExpansionFacts { ExpansionFact::Leaf }.contains(ExpansionFact::HasFrame));
-    STATIC_CHECK(machine::ExpansionFactCount <= 64);
+    STATIC_CHECK(machine::ExpansionFactCount <= machine::ExpansionFactCapacity);
     // A label's bind and the branches to it are present under the same facts, so that no branch can name a
     // label that its facts left unbound.
     constexpr auto Mismatched = std::to_array({
