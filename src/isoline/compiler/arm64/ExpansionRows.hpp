@@ -21,6 +21,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/machine/ExpansionSteps.hpp>
 
@@ -104,6 +105,86 @@ enum class PollOperand : uint8_t
                  ///< loaded.
 };
 
+/// A form of a frame's table (#541's L3, FrameRows.def): the first instruction that makes a number past what
+/// an arithmetic immediate reaches in x17, as expandConstant() synthesizes it (synthesizeConstant()).
+enum class FrameForm : uint8_t
+{
+    CostFirst,  ///< The frame's cost's: movz, movn or orr.
+    FrameFirst, ///< The frame's bytes'.
+};
+
+/// A form of a stack allocation's table (Pseudo::AllocateStack's and the frame's own), past FrameForm's.
+enum class AllocationForm : uint8_t
+{
+    PagesFirst = 0x10, ///< The first instruction that makes the probe's count of pages in x17.
+};
+
+/// An immediate of a frame's table, computed of the function's frame and hardening.
+enum class FrameImmediate : uint8_t
+{
+    Signing,    ///< The frame description's ReturnAddressSigning.
+    EntrySite,  ///< runtime::PollSite::FunctionEntry: the entry poll's PollSlow word.
+    PoppedLow,  ///< The low halfword of the bytes a return pops.
+    PoppedHigh, ///< Their high halfword.
+};
+
+/// An operand of a frame's table: a memory operand of its fixed registers, or a synthesized instruction's.
+enum class FrameOperand : uint8_t
+{
+    PushRecord,      ///< [sp, #-pushed]!: the frame record's push with the save area.
+    PushedRecord,    ///< [sp], #pushed: its pop.
+    PushKept,        ///< [sp, #-kept]!: the entry poll's slow path's own frame record.
+    KeptRecord,      ///< [sp], #kept: its pop.
+    AtScratch,       ///< [x16]: the interrupt flag the entry poll loaded.
+    ContextSlot,     ///< [x29, #slot]: the frame's context slot (contextSlot()).
+    CostFirstValue,  ///< The cost's first instruction's second operand.
+    CostFirstShift,  ///< Its third.
+    FrameFirstValue, ///< The frame's bytes' first instruction's second operand.
+    FrameFirstShift, ///< Its third.
+};
+
+/// An operand of a stack allocation's table, past FrameOperand's.
+enum class AllocationOperand : uint8_t
+{
+    PagesFirstValue = 0x10, ///< The page count's first instruction's second operand.
+    PagesFirstShift,        ///< Its third.
+    AtAddress,              ///< [x16]: the page the probe touches.
+};
+
+/// A form of a stack parameter's load (Pseudo::LoadIncoming*).
+enum class IncomingForm : uint8_t
+{
+    Load, ///< Its slot class's: ldr x, ldr d or ldr q.
+};
+
+/// An immediate of a stack parameter's load, of its slot's offset from sp.
+enum class IncomingImmediate : uint8_t
+{
+    Low,  ///< Its low halfword, where its address is made whole.
+    High, ///< Its bits from 12 on where the address is made in two parts, its high halfword where it is made
+          ///< whole.
+};
+
+/// An operand of a stack parameter's load.
+enum class IncomingOperand : uint8_t
+{
+    Slot, ///< Its slot: [sp, #offset], [x16, #low] or [x16].
+};
+
+/// A form of a constant's table (Pseudo::MoveConstant): its synthesis' instructions.
+enum class ConstantForm : uint8_t
+{
+    First, ///< The first: movz, movn or orr.
+    Rest,  ///< Every other: movk, at the constant's width.
+};
+
+/// An operand of a constant's table.
+enum class ConstantOperand : uint8_t
+{
+    FirstValue, ///< The first instruction's second operand: a halfword, or the zero register.
+    FirstShift, ///< Its third: the halfword's shift, or the logical immediate.
+};
+
 /// Which of a pseudo's bodies its operands choose (ExpansionRows.def's Variant): an exclusive loop's
 /// ExclusiveLoop, or Only for a pseudo of one body.
 namespace expansionVariants
@@ -150,6 +231,7 @@ namespace expansionRows
 {
     using machine::DeferredOrder;
     using machine::ExpansionAccess;
+    using machine::ExpansionRecord;
     using machine::ExpansionSlot;
     using machine::FunctionLabel;
     using machine::StateField;
@@ -247,12 +329,130 @@ namespace expansionRows
     /// Where its function holds vectors: a Float register kept whole, a q each.
     inline constexpr auto Vectors = machine::ExpansionFacts { machine::ExpansionFact::KeepsVectors };
 
+    // A frame's (#541's L3, FrameRows.def): its registers, quantities and table entries, and its facts.
+    inline constexpr auto FrameRegister = role(machine::ExpansionRole::FramePointer);       ///< x29.
+    inline constexpr auto LinkRegister = role(machine::ExpansionRole::Link);                ///< x30.
+    inline constexpr auto ContextRegister = role(machine::ExpansionRole::InstanceContext);  ///< x27.
+    inline constexpr auto EntryCountdownRegister = role(machine::ExpansionRole::Countdown); ///< x15.
+    inline constexpr auto AddressScratch = slot(ExpansionSlot::Scratch0); ///< x16: an address, a count.
+    inline constexpr auto CountScratch = slot(ExpansionSlot::Scratch1);   ///< x17: a count, a constant.
+    inline constexpr auto FrameSigning = tableImmediate(std::to_underlying(FrameImmediate::Signing));
+    inline constexpr auto EntrySiteWord = tableImmediate(std::to_underlying(FrameImmediate::EntrySite));
+    inline constexpr auto PushedBytes = frameValue(machine::FrameQuantity::PushedBytes);
+    inline constexpr auto AllocatedBytes = frameValue(machine::FrameQuantity::AllocatedBytes);
+    inline constexpr auto PoppedLow = tableImmediate(std::to_underlying(FrameImmediate::PoppedLow));
+    inline constexpr auto PoppedHigh = tableImmediate(std::to_underlying(FrameImmediate::PoppedHigh));
+    inline constexpr auto PushRecord = tableOperand(std::to_underlying(FrameOperand::PushRecord));
+    inline constexpr auto PushedRecord = tableOperand(std::to_underlying(FrameOperand::PushedRecord));
+    inline constexpr auto PushKept = tableOperand(std::to_underlying(FrameOperand::PushKept));
+    inline constexpr auto KeptRecord = tableOperand(std::to_underlying(FrameOperand::KeptRecord));
+    inline constexpr auto AtScratch = tableOperand(std::to_underlying(FrameOperand::AtScratch));
+    inline constexpr auto ContextSlotAddress = tableOperand(std::to_underlying(FrameOperand::ContextSlot));
+    inline constexpr auto CostFirstValue = tableOperand(std::to_underlying(FrameOperand::CostFirstValue));
+    inline constexpr auto CostFirstShift = tableOperand(std::to_underlying(FrameOperand::CostFirstShift));
+    inline constexpr auto FrameFirstValue = tableOperand(std::to_underlying(FrameOperand::FrameFirstValue));
+    inline constexpr auto FrameFirstShift = tableOperand(std::to_underlying(FrameOperand::FrameFirstShift));
+    inline constexpr auto PagesFirstValue =
+        tableOperand(std::to_underlying(AllocationOperand::PagesFirstValue));
+    inline constexpr auto PagesFirstShift =
+        tableOperand(std::to_underlying(AllocationOperand::PagesFirstShift));
+    inline constexpr auto AtAddressScratch = tableOperand(std::to_underlying(AllocationOperand::AtAddress));
+    /// The trap site of CallStackExhausted, which every check of the entry branches to.
+    inline constexpr auto EntryTrap = functionLabel(FunctionLabel::TrapSite);
+    // One part of a number no immediate holds whole (ExpansionIteration::CostParts and the lists after it).
+    inline constexpr auto PartImmediate = element(0); ///< Its immediate.
+    inline constexpr auto PartShift = element(1);     ///< Its shift.
+    inline constexpr auto PartBytes = element(2);     ///< What it stands for.
+    inline constexpr auto SaveOffset = element(2);    ///< A save's offset in the save area.
+    /// An extended-register operand's option that zero-extends a W register (uxtw, UnsignedExtendWord).
+    inline constexpr auto UnsignedExtendWordOption = 0b010;
+
+    // A stack parameter's and a constant's.
+    inline constexpr auto SlotLow = tableImmediate(std::to_underlying(IncomingImmediate::Low));
+    inline constexpr auto SlotHigh = tableImmediate(std::to_underlying(IncomingImmediate::High));
+    inline constexpr auto IncomingSlot = tableOperand(std::to_underlying(IncomingOperand::Slot));
+    inline constexpr auto ConstantFirstValue = tableOperand(std::to_underlying(ConstantOperand::FirstValue));
+    inline constexpr auto ConstantFirstShift = tableOperand(std::to_underlying(ConstantOperand::FirstShift));
+
+    /// The frame's table form @p form.
+    constexpr uint16_t frameTable(FrameForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The stack allocation's table form @p form.
+    constexpr uint16_t allocationTable(AllocationForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The stack parameter's table form @p form.
+    constexpr uint16_t table(IncomingForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The constant's table form @p form.
+    constexpr uint16_t table(ConstantForm form) noexcept
+    {
+        return machine::expansionTableForm(std::to_underlying(form));
+    }
+
+    /// The condition @p code, as an immediate.
+    constexpr machine::ExpansionOperand conditionOf(ConditionCode code) noexcept
+    {
+        return imm(std::to_underlying(code));
+    }
+
+    /// The UnwindOperation @p operation, as an unwind step's immediate.
+    constexpr machine::ExpansionOperand unwindOperation(UnwindOperation operation) noexcept
+    {
+        return imm(std::to_underlying(operation));
+    }
+
+    /// The facts @p facts.
+    template <typename... Members>
+    constexpr machine::ExpansionFacts factsOf(Members... facts) noexcept
+    {
+        return machine::ExpansionFacts { facts... };
+    }
+
+    using enum machine::ExpansionFact;
+    inline constexpr auto ArmBtiCode = factsOf(ArmBti);
+    inline constexpr auto ArmPacCode = factsOf(ArmPac);
+    inline constexpr auto ArmGcsCode = factsOf(ArmGcs);
+    inline constexpr auto EntryPolls = factsOf(Charged); ///< The FunctionEntry poll.
+    inline constexpr auto FrameAccounted = factsOf(AccountsFrame);
+    inline constexpr auto FrameCharged = factsOf(ChargesFrame);
+    inline constexpr auto FrameChecked = factsOf(ChecksFrame);
+    inline constexpr auto CostIsWide = factsOf(LargeFrameCost);
+    inline constexpr auto FrameAccountedWide = factsOf(AccountsFrame, LargeFrameCost);
+    inline constexpr auto FrameChargedWide = factsOf(ChargesFrame, LargeFrameCost);
+    inline constexpr auto FrameCheckedWide = factsOf(ChecksFrame, LargeFrameCost);
+    inline constexpr auto NativeStackChecked = factsOf(ChecksNativeStack);
+    inline constexpr auto NativeStackCheckedWide = factsOf(ChecksNativeStack, LargeFrame);
+    inline constexpr auto FrameIsWide = factsOf(LargeFrame);
+    inline constexpr auto NoBody = factsOf(EmptyFrame);
+    inline constexpr auto AllocatesBody = factsOf(Allocates);
+    inline constexpr auto AllocatesWide = factsOf(LargeAllocation);
+    inline constexpr auto ProbesPages = factsOf(Probes);
+    inline constexpr auto HasContextSlot = factsOf(KeepsContext);
+    inline constexpr auto PopsWide = factsOf(LargeCleanup);
+    inline constexpr auto FarSlot = factsOf(SlotPastReach);
+    inline constexpr auto WholeSlot = factsOf(SlotAddressWhole);
+    // A run of saves: two registers or one, of either file.
+    inline constexpr auto Paired = factsOf(PairedElement);
+    inline constexpr auto OfFloats = factsOf(FloatElement);
+    inline constexpr auto PairOfFloats = factsOf(PairedElement, FloatElement);
+    inline constexpr auto PairOrFloats = PairOfFloats; ///< As an `unless`: neither.
+
     // A body's local labels.
     inline constexpr auto Site = uint8_t { 0 };  ///< A subject trap's site: its section's entry.
     inline constexpr auto Loop = uint8_t { 0 };  ///< The loop's start: its ldaxr.
     inline constexpr auto Store = uint8_t { 1 }; ///< A compare-exchange's stlxr, where it matched.
     inline constexpr auto Exit = uint8_t { 2 };  ///< Past a compare-exchange's loop, where it did not.
     inline constexpr auto Slow = uint8_t { 0 };  ///< A poll's slow path: its section's entry.
+    inline constexpr auto Probe = uint8_t { 1 }; ///< A stack allocation's probe loop.
 
     /// The row @p variant of @p pseudo, of @p steps.
     constexpr ExpansionRow rowOf(Pseudo pseudo,
@@ -263,6 +463,7 @@ namespace expansionRows
                                   .variant = variant,
                                   .count = static_cast<uint8_t>(steps.size()) };
         std::ranges::copy(steps, row.steps.begin());
+        machine::measure(std::span { row.steps }.first(row.count));
         return row;
     }
 
@@ -323,17 +524,29 @@ inline constexpr auto TrapSiteBody = [] {
 static_assert(machine::isWellFormedExpansion(TrapSiteBody) == machine::ExpansionWellFormedness::Ok,
               "the shared trap site's body must be well formed");
 
+/// Each pseudo's row of ExpansionRowTable by its enumerator, a pseudo of one body's; NoExpansionRow where it
+/// has none, so that an expansion looks its row up rather than searches for it (x86-64's ExpansionRowIndex).
+inline constexpr auto NoExpansionRow = uint8_t { 0xFF };
+inline constexpr auto ExpansionRowIndex = [] {
+    static_assert(ExpansionRowTable.size() < NoExpansionRow);
+    auto index = std::array<uint8_t, std::size_t { std::to_underlying(LastPseudo) } + 1> {};
+    index.fill(NoExpansionRow);
+    for (auto const position: std::views::iota(std::size_t { 0 }, ExpansionRowTable.size()))
+        if (!expansionRows::isExclusive(ExpansionRowTable[position].pseudo))
+            index[std::to_underlying(ExpansionRowTable[position].pseudo)] = static_cast<uint8_t>(position);
+    return index;
+}();
+
 /// @return Whether @p pseudo, of one body, has its row in ExpansionRowTable.
 [[nodiscard]] constexpr bool hasExpansionRow(Pseudo pseudo) noexcept
 {
-    return !expansionRows::isExclusive(pseudo)
-           && std::ranges::contains(ExpansionRowTable, pseudo, &ExpansionRow::pseudo);
+    return ExpansionRowIndex[std::to_underlying(pseudo)] != NoExpansionRow;
 }
 
 /// The row of @p pseudo, of one body (Require: hasExpansionRow()).
 [[nodiscard]] constexpr ExpansionRow const& expansionRowOf(Pseudo pseudo) noexcept
 {
-    return *std::ranges::find(ExpansionRowTable, pseudo, &ExpansionRow::pseudo);
+    return ExpansionRowTable[ExpansionRowIndex[std::to_underlying(pseudo)]];
 }
 
 static_assert(

@@ -268,27 +268,24 @@ compiler/arm64/Expansion.cpp | BufferAssembler::emit | 1 | allocates (std::bad_a
 compiler/arm64/Expansion.cpp | BufferAssembler::emitCode | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | BufferAssembler::tableEntryTo | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | FarBranchAssembler::farBranchTo | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | allocateStack | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | SizingAssembler::emitCode | 1 | a throwing interface
 compiler/arm64/Expansion.cpp | alwaysBranches | 1 | a throwing interface
 compiler/arm64/Expansion.cpp | emitBody | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | emitFunctionWith | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | expandAllocateStack | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | subtractFromStackPointer | 1 | calls a function that may throw
 compiler/arm64/Expansion.cpp | expandBranch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandMove | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandVectorMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | expandMoveConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandConstantMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandTrackedMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | expandPseudo | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | generalOf | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | expandPseudo | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | immediateOf | 1 | a throwing interface
 compiler/arm64/Expansion.cpp | inverseOf | 3 | a throwing interface
 compiler/arm64/Expansion.cpp | registerOf | 1 | a throwing interface
 compiler/arm64/Expansion.cpp | slotAccessOf | 1 | a throwing interface
-compiler/arm64/Expansion.cpp | slotAddress | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | subtractFromStackPointer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | slotAddress | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | NumberParts::ofImmediates | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | NumberParts::synthesized | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | StackAllocation::StackAllocation | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | targetOf | 1 | a throwing interface
 compiler/arm64/Hardening.cpp | verifyEmittedHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Hardening.cpp | verifyTailBranches | 1 | a throwing interface
@@ -301,12 +298,16 @@ compiler/arm64/LoweringFrame.cpp | FunctionLowering::enterBlock | 1 | allocates 
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::expand | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::emitSection | 2 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::pollKeeping | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::frameValues | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FrameTrait::functionLabel | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | FrameTrait::stubCall | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | IncomingTrait::IncomingTrait | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | VectorConstantTrait::VectorConstantTrait | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | PollTrait::frameValue | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | PollTrait::stubCall | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | moveThunkArguments | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::moveTailArguments | 1 | calls a function that may throw
-compiler/arm64/LoweringFrame.cpp | FunctionLowering::loadIncoming | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::tailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | callStubWith | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | frameShapeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -317,8 +318,6 @@ compiler/arm64/LoweringFrame.cpp | physicalOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | pushFrameRecord | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | saveFormsOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | transferSlot | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | transferKept | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringFrame.cpp | FunctionLowering::loadVectorConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may throw
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)

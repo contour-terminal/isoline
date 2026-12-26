@@ -82,6 +82,11 @@ class IAssembler
     /// The bytes emitted so far.
     [[nodiscard]] virtual uint64_t offset() const noexcept = 0;
 
+    /// Whether emit() and the records read their operands: not where the assembler only counts, so that an
+    /// expansion's steps need not make them for the layout's passes (machine::isSizedAlone()). Branches' are
+    /// read.
+    [[nodiscard]] virtual bool readsOperands() const noexcept { return true; }
+
     /// Emits a jump table's entry: 4 bytes of data, @p block's offset from @p anchor (the table's label,
     /// bound here or before).
     virtual void tableEntryTo(machine::BlockId block, LocalLabel anchor) = 0;
@@ -126,6 +131,7 @@ class SizingAssembler final: public IAssembler
     void bind(LocalLabel label) override;
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override { return _offset; }
+    [[nodiscard]] bool readsOperands() const noexcept override { return false; }
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
     void recordFrame(ReturnAddressSigning signing) override;
     void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
@@ -296,6 +302,90 @@ enum class UnwindRecording : uint8_t
     Recorded, ///< Every instruction that moves sp or saves a register is.
 };
 
+/// One part of a number no immediate holds whole, an element of machine::ExpansionIteration::CostParts and
+/// the lists after it: an instruction's immediate, its shift, and the bytes it stands for.
+struct NumberPart
+{
+    machine::MachineOperand immediate; ///< The 12-bit immediate, or a movk's halfword.
+    machine::MachineOperand shift;     ///< Its shift: 1 for lsl #12, or a movk's in halfwords.
+    uint32_t bytes = 0;                ///< Of an arithmetic immediate, what it stands for.
+};
+
+/// A number as the instructions of an expansion's steps take it: the arithmetic immediates that add up to it,
+/// or, past what they reach, the instructions that make it in a register (synthesizeConstant()). Holds its
+/// parts in place: a frame makes one per number, not per step.
+class NumberParts
+{
+  public:
+    /// No parts: 0.
+    NumberParts() noexcept = default;
+
+    /// @p value (Require: below ImmediateReach) as arithmetic immediates: its bits from 12 on, shifted by 12,
+    /// then its low 12, each left out where it is 0.
+    [[nodiscard]] static NumberParts ofImmediates(uint64_t value);
+
+    /// @p value as the instructions that make it in a register of @p width: the first apart, a movk each
+    /// after it.
+    [[nodiscard]] static NumberParts synthesized(uint64_t value,
+                                                 OperandWidth width,
+                                                 std::pmr::memory_resource& memory);
+
+    /// The first number two arithmetic immediates do not reach: 12 bits shifted by 12 and 12 more, 16 MiB.
+    static constexpr auto ImmediateReach = uint64_t { 1 } << 24;
+
+    /// @return How many parts there are, past the first instruction of a synthesized number.
+    [[nodiscard]] std::size_t size() const noexcept { return _count; }
+
+    /// @return Register @p element.part of part @p element.index: its immediate, its shift or its bytes.
+    [[nodiscard]] machine::MachineOperand element(machine::ExpansionElement element) const noexcept;
+
+    /// @return The first instruction that makes the number (Require: synthesized).
+    [[nodiscard]] Mnemonic firstForm() const noexcept;
+
+    /// @return That instruction's operand @p position past its destination: 1 its value, 2 its shift.
+    [[nodiscard]] machine::MachineOperand firstOperand(std::size_t position) const noexcept;
+
+  private:
+    /// The most instructions a constant takes: one per halfword.
+    static constexpr auto MostParts = std::size_t { 3 };
+
+    std::array<NumberPart, MostParts> _parts {};
+    std::size_t _count = 0;
+    std::optional<SynthesisStep> _first {};
+};
+
+/// An allocation below sp as the steps of Pseudo::AllocateStack's row and of a frame's allocation take it
+/// (ExpansionRows.def, FrameRows.def): its facts, its parts and its table entries.
+class StackAllocation
+{
+  public:
+    /// The allocation of @p bytes (Require: a multiple of 16, at most UINT32_MAX).
+    StackAllocation(uint64_t bytes, std::pmr::memory_resource& memory);
+
+    /// @return Allocates (any), Probes (past a page) and LargeAllocation (past NumberParts::ImmediateReach).
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+    /// @return Its bytes.
+    [[nodiscard]] uint64_t bytes() const noexcept { return _bytes; }
+
+    /// @return Its parts: ProbePageParts', or AllocationParts', which past ImmediateReach are what remains
+    /// past its
+    ///         pages.
+    [[nodiscard]] NumberParts const& partsOf(machine::ExpansionIteration iteration) const noexcept;
+
+    /// @return The first instruction that makes its count of pages.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept;
+
+    /// @return The operand @p which (AllocationOperand) of its table.
+    [[nodiscard]] machine::MachineOperand tableOperand(int32_t which) const noexcept;
+
+  private:
+    uint64_t _bytes;
+    machine::ExpansionFacts _facts {};
+    NumberParts _pages {}; ///< The count of the pages its probe touches.
+    NumberParts _parts {}; ///< What its subs take.
+};
+
 /// Moves sp down by @p bytes (Require: a multiple of 16): past ProbePageBytes the pages below sp are touched
 /// first, top down, x16 walking and x17 counting; then sp moves in at most two subs, each recorded as
 /// @p recording asks.
@@ -321,13 +411,16 @@ class ExpansionSink
   public:
     /// A sink emitting into @p assembler, its forms resolved by @p trait.
     ExpansionSink(IAssembler& assembler, Trait const& trait) noexcept:
-        _assembler { &assembler }, _trait { &trait }
+        _assembler { &assembler }, _trait { &trait }, _readsOperands { assembler.readsOperands() }
     {
     }
 
     [[nodiscard]] LocalLabel label() { return _assembler->label(); }
 
     void bind(LocalLabel label) { _assembler->bind(label); }
+
+    /// @return Whether its assembler reads instructions' operands and keeps records.
+    [[nodiscard]] bool readsOperands() const noexcept { return _readsOperands; }
 
     void instruction(uint16_t form, std::span<machine::MachineOperand const> operands)
     {
@@ -362,6 +455,7 @@ class ExpansionSink
   private:
     IAssembler* _assembler;
     Trait const* _trait;
+    bool _readsOperands; ///< Asked once: every step asks it.
 };
 
 /// Emits the post-allocation steps @p steps (#528's E8, #541's E20 and E21, machine/ExpansionSteps.hpp)
@@ -498,6 +592,7 @@ class FarBranchAssembler final: public IAssembler
     void bind(LocalLabel label) override;
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override;
+    [[nodiscard]] bool readsOperands() const noexcept override { return _inner->readsOperands(); }
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
     void recordFrame(ReturnAddressSigning signing) override;
     void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;

@@ -34,6 +34,8 @@ target_sources(isoline_core
             Expansion.hpp
             ExpansionRows.def
             ExpansionRows.hpp
+            FrameRows.def
+            FrameRows.hpp
             Hardening.hpp
             Immediates.hpp
             InstructionMeanings.hpp

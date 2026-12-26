@@ -88,6 +88,7 @@ enum class HardeningSite : uint8_t
     CallTarget,   ///< The first instruction of every function, entry adapter and the trampoline.
     JumpTarget,   ///< The first instruction of every br_table target block and every exception landing pad.
     BeforeReturn, ///< Immediately before every ret.
+    ResumePop,    ///< The resume sequence, before it switches to the catching frame: the shadow stack's pop.
 };
 
 /// One instruction a landing-pad policy places.
@@ -223,11 +224,12 @@ struct SitePadRow
 };
 
 /// Every site, in HardeningSite order: a call target's pad a blr, a jump target's a br; nothing lands before
-/// a return.
+/// a return, nor at the shadow stack's pop.
 inline constexpr auto SitePadTable = std::to_array<SitePadRow>({
     { .site = HardeningSite::CallTarget, .accepts = PadAccepts::Calls },
     { .site = HardeningSite::JumpTarget, .accepts = PadAccepts::Jumps },
     { .site = HardeningSite::BeforeReturn, .accepts = std::nullopt },
+    { .site = HardeningSite::ResumePop, .accepts = std::nullopt },
 });
 
 static_assert(
@@ -235,8 +237,7 @@ static_assert(
         for (auto const index: std::views::iota(std::size_t { 0 }, SitePadTable.size()))
             if (std::to_underlying(SitePadTable[index].site) != index)
                 return false;
-        return std::to_underlying(SitePadTable.back().site)
-               == std::to_underlying(HardeningSite::BeforeReturn);
+        return std::to_underlying(SitePadTable.back().site) == std::to_underlying(HardeningSite::ResumePop);
     }(),
     "SitePadTable lists every HardeningSite once, in order");
 
