@@ -314,6 +314,8 @@ ISOLINE_KEYED_TABLE(compiler::arm64::ExpansionRowTable, "one row per pseudo-inst
 ISOLINE_ENUM_TABLE(compiler::arm64::ExclusiveLoopTable, compiler::arm64::ExclusiveLoop::NarrowCompare, compiler::arm64::ExclusiveLoopRow::loop)
 ISOLINE_KEYED_TABLE(compiler::arm64::HardeningTable, "one row per hardening sequence (FrameRows.def), keyed by its HardeningSite in site order: a site repeats under other facts")
 ISOLINE_ENUM_TABLE(compiler::arm64::FrameRowTable, compiler::machine::LastOperatingSystemAbi, compiler::machine::FrameRow::abi)
+ISOLINE_ENUM_TABLE(compiler::arm64::TailEntryTable, compiler::machine::TailEntryKind::Dispatched, compiler::arm64::TailEntryRow::kind)
+ISOLINE_ENUM_TABLE(compiler::arm64::RoutineTable, compiler::arm64::RoutineKind::HostAdapter, compiler::machine::RoutineRow<compiler::arm64::RoutineKind>::kind)
 
 // isoline::compiler
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFaultSiteLocationKind, "no public table is indexed by it: a FaultSiteLocation's kind is decoded by a switch; object/Structure.cpp's source-local CountdownRows is (below)")
@@ -446,7 +448,7 @@ ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPseudo, "its table is source-local
 ISOLINE_ENUM_TABLE(compiler::x86_64::BitwiseOperationTable, compiler::x86_64::LastBitwiseOperation, compiler::x86_64::BitwiseOperationRow::bitwise)
 ISOLINE_KEYED_TABLE(compiler::x86_64::VectorRotateTable, "one row per rotate fusion pattern, a subset of Pattern")
 ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastPattern, "Pattern indexes no table: a selection row names the pattern it asks of its operands")
-ISOLINE_ENUM_TABLE(compiler::x86_64::StepProviderTable, compiler::x86_64::StepProvider::NarrowedOperand, compiler::x86_64::StepProviderRow::provider)
+ISOLINE_ENUM_TABLE(compiler::x86_64::StepProviderTable, compiler::x86_64::StepProvider::StubResult, compiler::x86_64::StepProviderRow::provider)
 ISOLINE_ENUM_TABLE(compiler::x86_64::IterationSourceTable, compiler::x86_64::IterationSource::ShuffleWords, compiler::x86_64::IterationSourceRow::source)
 ISOLINE_ENUM_TABLE(compiler::x86_64::ShuffleShapeTable, compiler::x86_64::ShuffleShape::Words, compiler::x86_64::ShuffleShapeRow::shape)
 ISOLINE_KEYED_TABLE(compiler::x86_64::ExpansionRowTable, "one row per pseudo-instruction whose body is steps (ExpansionRows.def), keyed by its Pseudo, a subset of Pseudo")
@@ -456,7 +458,7 @@ ISOLINE_ENUM_TABLE(compiler::x86_64::RoutineStepTable, compiler::x86_64::Routine
 ISOLINE_ENUM_TABLE(compiler::x86_64::RoutineTable, compiler::x86_64::RoutineKind::HostAdapter, compiler::machine::RoutineRow<compiler::x86_64::RoutineKind>::kind)
 
 // isoline::compiler::machine and intermediate: the forms of lowering as data (#528).
-ISOLINE_ENUM_TABLE(compiler::machine::StateFieldTable, compiler::machine::StateField::ExitReturnAddress, compiler::machine::StateFieldRow::field)
+ISOLINE_ENUM_TABLE(compiler::machine::StateFieldTable, compiler::machine::StateField::ResumeLandingPad, compiler::machine::StateFieldRow::field)
 ISOLINE_ENUM_TABLE(compiler::machine::SlotKinds, compiler::machine::Slot::None, compiler::machine::SlotKindRow::slot)
 ISOLINE_KEYED_TABLE(compiler::machine::FactImplications, "one row per fact that implies another, keyed by it: a fact that implies none has no row")
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFact, "Fact indexes no table: a Facts holds one bit per enumerator, within FactCapacity")
