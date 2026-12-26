@@ -124,6 +124,7 @@ target_sources(isoline_core
             machine/FloatMeaning.hpp
             machine/FoldRules.hpp
             machine/FrameRule.hpp
+            machine/Frames.hpp
             machine/HostAdapterTable.hpp
             machine/HostBoundary.hpp
             machine/Linearize.hpp

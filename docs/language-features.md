@@ -960,6 +960,7 @@ and one that deletes a registered table's row, which must fail.
 - `wit/Resolver.cpp`: `MapKeyKinds`, a set of TypeKind, not a table by enumerator: the kinds a map's key may be, read by the resolver's map check alone
 - `wit/generator/main.cpp`: `WriteFailureRows`, keyed by the tool's WriteFailure; what each failure to write the generated files is reported as, read by the tool's describe() alone
 - `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
+- `compiler/arm64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

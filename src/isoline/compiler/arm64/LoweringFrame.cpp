@@ -18,6 +18,7 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/arm64/ExpansionRows.hpp>
+#include <isoline/compiler/arm64/FrameRows.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -464,7 +465,7 @@ namespace
 } // namespace
 
 // The callee pops its stack arguments (P5b Decision D7), which five sites lower without reading the row:
-// FunctionLowering::leaveFrame() (the pop before ret), tailCall() (sp straight to the callee's entry, which
+// leaveFrame()'s epilogue (the pop before ret), tailCall() (sp straight to the callee's entry, which
 // pops what this function's caller expects popped), callDispatched() and Expand's CallDirect (the caller's
 // subtraction after the call) and the entry adapter (Trampoline.cpp). The row must say so.
 static_assert(pseudoRows::Internal.stackArgumentCleanup == machine::StackArgumentCleanup::Callee,
@@ -521,33 +522,6 @@ void transferSaves(IAssembler& assembler,
                                    static_cast<uint32_t>(first.offset));
     });
 }
-
-namespace
-{
-    /// Saves or restores what a slow path keeps (keptSlotsOf()) relative to sp, unrecorded: the words as
-    /// transferSaves() moves them, and in a function of @p wide the Float registers one q each (str q, ldr
-    /// q).
-    void transferKept(IAssembler& assembler,
-                      std::span<SavedRegister const> saves,
-                      SaveTransfer transfer,
-                      machine::WideValues wide)
-    {
-        auto const isVector = [&](SavedRegister const& save) {
-            return keptBytesOf(save.reg.registerClass, wide) == int64_t { PollFloatSaveBytes };
-        };
-        auto const words = std::ranges::find_if(saves, isVector);
-        Require(std::ranges::none_of(std::ranges::subrange(words, saves.end()), std::not_fn(isVector)));
-        transferSaves(assembler,
-                      std::span { saves.begin(), words },
-                      GeneralRegister::StackPointer,
-                      transfer,
-                      UnwindRecording::Omitted);
-        for (auto const& save: std::ranges::subrange(words, saves.end()))
-            emit(assembler,
-                 transfer == SaveTransfer::Save ? Mnemonic::StrQ : Mnemonic::LdrQ,
-                 { operandOf(save.reg), at(GeneralRegister::StackPointer, save.offset) });
-    }
-} // namespace
 
 FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_resource& memory)
 {
@@ -746,7 +720,11 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
     auto const instructions = function.instructions(machine::BlockId { 0 });
     if (instructions.empty() || function.instruction(instructions[0]).opcode != opcodeOf(Pseudo::Entry))
         return; // uncovered(entry-opens-every-function)
-    if (auto const entry = function.operands(instructions[0]); entry.size() > 3)
+    auto const entry = function.operands(instructions[0]);
+    _entry.polls = immediateOf(entry[0]) != 0;
+    _entry.frame = static_cast<EntryFrame>(immediateOf(entry[1]));
+    _entry.cost = static_cast<uint64_t>(immediateOf(entry[2]));
+    if (entry.size() > 3)
         _incomingStackBytes = static_cast<uint64_t>(immediateOf(entry[3]));
 }
 
@@ -769,18 +747,47 @@ std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction c
     return targets;
 }
 
+namespace
+{
+    /// What a hardening's slots are (FrameRows.def's hardening rows and a call target's opening, #541's L3):
+    /// the facts of its OS row and that row's signing.
+    class HardeningTrait
+    {
+      public:
+        explicit HardeningTrait(OsHardeningRow const& row) noexcept: _row { &row } {}
+
+        [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return hardeningFactsOf(*_row); }
+
+        /// @return The Mnemonic of @p form: the rows name no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return Its signing, the frame description's.
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(FrameImmediate::Signing)));
+            return std::to_underlying(_row->signing);
+        }
+
+      private:
+        OsHardeningRow const* _row;
+    };
+} // namespace
+
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site)
 {
-    if (auto const form = placementOf(row, site))
-        emit(assembler, *form, {});
+    auto const trait = HardeningTrait { row };
+    for (auto const& hardening: HardeningTable)
+        if (hardening.site == site && trait.facts().containsAll(hardening.when))
+            expandSteps(assembler, hardening.steps, trait);
 }
 
 void enterCallTarget(IAssembler& assembler, OsHardeningRow const& row)
 {
-    assembler.recordFrame(row.signing);
-    placeHardening(assembler, row, HardeningSite::CallTarget);
-    if (row.signing != ReturnAddressSigning::None)
-        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+    expandSteps(assembler, frameRows::CallTargetSequence, HardeningTrait { row });
 }
 
 void pushFrameRecord(IAssembler& assembler, uint64_t bytes)
@@ -861,43 +868,6 @@ LocalLabel FunctionLowering::pendingExit(IAssembler& assembler)
     return *_pendingExit;
 }
 
-void FunctionLowering::prologue(IAssembler& assembler)
-{
-    _trapSites.clear();
-    _deferred.clear();
-    _directTailBranches.clear();
-    _pendingExit.reset();
-    _unwoundExit.reset();
-    // The function's first instruction: the blr that reaches it lands here, and a signed frame signs its
-    // return address against the caller's sp, before anything moves it. The function's range starts here;
-    // the checks before the frame record are prologue instructions that leave the frame alone.
-    enterCallTarget(assembler, _hardening);
-    _entry = EntryShape { .afterSigning = assembler.label(), .nativeCheck = assembler.label() };
-    assembler.bind(_entry.afterSigning);
-    auto const instructions = _function->instructions(machine::BlockId { 0 });
-    if (!instructions.empty() && _function->instruction(instructions[0]).opcode == opcodeOf(Pseudo::Entry))
-    {
-        auto const operands = _function->operands(instructions[0]);
-        _entry.polls = immediateOf(operands[0]) != 0;
-        _entry.frame = static_cast<EntryFrame>(immediateOf(operands[1]));
-        _entry.cost = static_cast<uint64_t>(immediateOf(operands[2]));
-        // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack
-        // values, and only then the native stack (P5 Decision "Native stack limit"). Until the frame is
-        // allocated they run on the StubReserveBytes every caller's native check kept free below its own.
-        if (immediateOf(operands[0]) != 0)
-            entryPoll(assembler);
-        if (auto const frame = static_cast<EntryFrame>(immediateOf(operands[1])); frame != EntryFrame::None)
-            entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])), frame);
-    }
-    assembler.bind(_entry.nativeCheck);
-    // A frame only checked, and small, needs no check of its own (machine::UncheckedLeafFrameBytes).
-    if (_entry.frame != EntryFrame::Check || _frame->totalBytes > machine::UncheckedLeafFrameBytes)
-        nativeStackCheck(assembler);
-    buildFrame(assembler);
-    _prologueTrapSites = _trapSites.size();
-    _prologueDeferred = _deferred.size();
-}
-
 LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
 {
     if (!_unwoundExit)
@@ -970,7 +940,7 @@ void FunctionLowering::resumeSequence(IAssembler& assembler)
     emit(assembler,
          Mnemonic::LdrW,
          { reg(SecondValue), at(ExecutionStateRegister, resume(ResumeTargetField::PhysicalFrames)) });
-    assembler.emitCode(machine::shadowStackRow(machine::Architecture::Arm64).popCode);
+    placeHardening(assembler, _hardening, HardeningSite::ResumePop);
     emit(assembler,
          Mnemonic::LdrX,
          { reg(Scratch), at(ExecutionStateRegister, resume(ResumeTargetField::StackPointer)) });
@@ -983,130 +953,6 @@ void FunctionLowering::resumeSequence(IAssembler& assembler)
          Mnemonic::LdrX,
          { reg(SecondValue), at(ExecutionStateRegister, resume(ResumeTargetField::LandingPad)) });
     emit(assembler, Mnemonic::Br, { reg(SecondValue) });
-}
-
-void FunctionLowering::entryPoll(IAssembler& assembler)
-{
-    // Tested before it is decremented, so that the countdown never wraps: x16 the flag, x15 the countdown,
-    // which the body takes over (EntryCountdown).
-    auto const slow = assembler.label();
-    auto const resume = assembler.label();
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
-    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
-    emit(assembler, Mnemonic::LdrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
-    branch(assembler, Mnemonic::CbzX, { reg(EntryCountdown), label() }, slow);
-    emit(assembler,
-         Mnemonic::SubImmediateX,
-         { reg(EntryCountdown), reg(EntryCountdown), immediate(1), immediate(0) });
-    emit(assembler, Mnemonic::StrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
-    assembler.bind(resume);
-    _deferred.push_back(
-        OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll, .label = slow, .resume = resume });
-}
-
-void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost, EntryFrame frame)
-{
-    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
-    // The two counts are one pair of words (FrameCountPair): ldp into x16 (the stack values) and x17 (the
-    // call depth), each charged and trapping CallStackExhausted on a borrow (lo), then one stp, which stores
-    // nothing when either traps; a frame only checked (EntryFrame::Check) stores nothing either way, and
-    // tests the call depth for the 0 its charge would borrow from by one cbz. A cost within 24 bits is one or
-    // two subs immediates.
-    auto const stores = frame == EntryFrame::Charge;
-    static_assert(framePairSlotOf(ExecutionStateField::StackValuesLeft) == 0
-                  && framePairSlotOf(ExecutionStateField::CallDepthLeft) == 1);
-    // The call depth in @p depth charged by one, or only tested for 0.
-    auto const chargeDepth = [&](GeneralRegister depth) {
-        if (!stores)
-        {
-            branch(assembler, Mnemonic::CbzW, { reg(depth), label() }, exhausted);
-            return;
-        }
-        emit(assembler, Mnemonic::SubsImmediateW, { reg(depth), reg(depth), immediate(1), immediate(0) });
-        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-    };
-    if (frameCost < (uint64_t { 1 } << 24))
-    {
-        auto const pair = stateAt(FrameCountPair[0]);
-        emit(assembler, Mnemonic::LdpX, { reg(Scratch), reg(SecondValue), pair });
-        chargeDepth(SecondValue);
-        for (auto const& [shift, part]:
-             { std::pair { 1, frameCost >> 12 }, std::pair { 0, frameCost & 0xFFF } })
-        {
-            if (part == 0)
-                continue;
-            emit(assembler,
-                 Mnemonic::SubsImmediateX,
-                 { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
-            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-        }
-        if (stores)
-            emit(assembler, Mnemonic::StpX, { reg(Scratch), reg(SecondValue), pair });
-        return;
-    }
-    // Past 24 bits, one count at a time: the call depth, then the stack values, through x16 and, for the
-    // cost, x17 (no arithmetic immediate reaches 2^24, so the cost is always a constant there).
-    emit(assembler, Mnemonic::LdrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
-    chargeDepth(Scratch);
-    if (stores)
-        emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
-    expandConstant(assembler, SecondValue, frameCost, OperandWidth::X64, *_memory);
-    emit(assembler, Mnemonic::SubsX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-    if (stores)
-        emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
-}
-
-void FunctionLowering::nativeStackCheck(IAssembler& assembler)
-{
-    // sp must stay at or above limit + StubReserveBytes + totalBytes: x16 the floor, which holds the limit
-    // with the reserve folded in (ExecutionState::nativeStackFloor), plus the frame's bytes (by one or two
-    // add immediates within 24 bits, else through x17), then cmp sp, x16 directly. The sum cannot wrap: the
-    // floor is an address of the stack below sp, and the frame's bytes are a frame's.
-    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
-    auto const frameBytes = _frame->totalBytes;
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::NativeStackFloor) });
-    if (frameBytes < (uint64_t { 1 } << 24))
-    {
-        for (auto const& [shift, part]:
-             { std::pair { 1, frameBytes >> 12 }, std::pair { 0, frameBytes & 0xFFF } })
-            if (part != 0)
-                emit(assembler,
-                     Mnemonic::AddImmediateX,
-                     { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
-    }
-    else
-    {
-        expandConstant(assembler, SecondValue, frameBytes, OperandWidth::X64, *_memory);
-        emit(assembler, Mnemonic::AddX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
-    }
-    emit(assembler, Mnemonic::CmpStackX, { reg(Scratch) });
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-}
-
-void FunctionLowering::buildFrame(IAssembler& assembler)
-{
-    // The canonical prologue: the frame record pushed with the save area, every save inside the area (an
-    // odd last one alone), x29 at the record, then the body. x29 is set after the saves so that Windows,
-    // which undoes the codes in reverse, moves sp back to x29 (set_fp) before it reads a save: sp may stand
-    // anywhere below the body then (a poll's slow path keeps registers below it).
-    pushFrameRecord(assembler, _shape.saveAreaBytes);
-    transferSaves(assembler,
-                  _shape.saves,
-                  GeneralRegister::StackPointer,
-                  SaveTransfer::Save,
-                  UnwindRecording::Recorded);
-    setFramePointer(assembler);
-    allocateStack(assembler, _shape.bodyBytes, *_memory, UnwindRecording::Recorded);
-    // A module that reloads its context keeps this function's in its slot (P5b Decision D7), stored after the
-    // prologue: no unwind code describes it, and nothing restores it.
-    if (_frame->contextSlotBytes != 0)
-        emit(assembler,
-             Mnemonic::StrX,
-             { reg(InstanceContextRegister),
-               at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
 }
 
 void FunctionLowering::reloadContext(IAssembler& assembler)
@@ -1131,55 +977,487 @@ void FunctionLowering::releaseBody(IAssembler& assembler) const
         moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
 }
 
-void FunctionLowering::leaveFrame(IAssembler& assembler)
+FunctionLowering::FrameValues const& FunctionLowering::frameValues()
 {
-    releaseBody(assembler);
-    transferSaves(assembler,
-                  _shape.saves,
-                  GeneralRegister::StackPointer,
-                  SaveTransfer::Restore,
-                  UnwindRecording::Omitted);
-    emit(assembler,
-         Mnemonic::LdpXPostIndex,
-         { reg(GeneralRegister::FramePointer),
-           reg(GeneralRegister::LinkRegister),
-           at(GeneralRegister::StackPointer, static_cast<int64_t>(_shape.saveAreaBytes)) });
-    // sp is the caller's again: what the entry signed against. Then the stack arguments the caller passed are
-    // popped (StackArgumentCleanup::Callee), after the authentication and before the ret.
-    placeHardening(assembler, _hardening, HardeningSite::BeforeReturn);
-    moveStackPointer(assembler, _incomingStackBytes, StackDirection::Up);
-    emit(assembler, Mnemonic::Ret, {});
+    if (_frameValues)
+        return *_frameValues;
+    using machine::ExpansionFact;
+    auto values = FrameValues { .body = StackAllocation { _shape.bodyBytes, *_memory },
+                                .facts = hardeningFactsOf(_hardening).with(ExpansionFact::HasFrame),
+                                .saves = std::pmr::vector<SavedRun> { _memory },
+                                .keptGenerals = std::pmr::vector<SavedRun> { _memory },
+                                .keptFloats = std::pmr::vector<SavedRun> { _memory } };
+    auto const add = [&values](bool holds, ExpansionFact fact) {
+        if (holds)
+            values.facts = values.facts.with(fact);
+    };
+    // A number as its immediates within their reach, else as the instructions that make it in x17.
+    auto const partsOf = [this](uint64_t number) {
+        return number < NumberParts::ImmediateReach
+                   ? NumberParts::ofImmediates(number)
+                   : NumberParts::synthesized(number, OperandWidth::X64, *_memory);
+    };
+    auto const isPaired = [](SaveRun run) {
+        return run == SaveRun::Pair;
+    };
+    values.saves.reserve(_shape.saves.size());
+    forEachSaveRun(_shape.saves, [&](SavedRegister const& first, SaveRun run) {
+        values.saves.push_back(SavedRun { .first = first, .isPaired = isPaired(run) });
+    });
+    auto const wide = _function->wideValues();
+    if (_entry.polls)
+    {
+        values.keptBytes = entrySaveBytes(wide);
+        auto const kept = entryArgumentsOf(*_memory);
+        auto const saves = keptSlotsOf(kept, static_cast<int64_t>(FrameRecordBytes), wide, *_memory).first;
+        auto const isFloat = [](SavedRegister const& save) {
+            return save.reg.registerClass == RegisterClass::Float;
+        };
+        auto const floats = std::span { std::ranges::find_if(saves, isFloat), saves.end() };
+        forEachSaveRun(std::span { saves }.first(saves.size() - floats.size()),
+                       [&](SavedRegister const& first, SaveRun run) {
+                           values.keptGenerals.push_back(
+                               SavedRun { .first = first, .isPaired = isPaired(run) });
+                       });
+        forEachSaveRun(floats, [&](SavedRegister const& first, SaveRun run) {
+            // A vector's 16 bytes each alone; the words of a function without them all in pairs.
+            Require(isPaired(run) == (wide == machine::WideValues::No));
+            values.keptFloats.push_back(SavedRun { .first = first, .isPaired = isPaired(run) });
+        });
+    }
+    add(_entry.polls, ExpansionFact::Charged);
+    add(wide == machine::WideValues::Yes, ExpansionFact::KeepsVectors);
+    if (_entry.frame != EntryFrame::None)
+    {
+        add(true, ExpansionFact::AccountsFrame);
+        add(_entry.frame == EntryFrame::Charge, ExpansionFact::ChargesFrame);
+        add(_entry.frame == EntryFrame::Check, ExpansionFact::ChecksFrame);
+        add(_entry.cost >= NumberParts::ImmediateReach, ExpansionFact::LargeFrameCost);
+        values.cost = partsOf(_entry.cost);
+    }
+    // A frame only checked, and small, needs no check of its own (machine::UncheckedLeafFrameBytes).
+    if (_entry.frame != EntryFrame::Check || _frame->totalBytes > machine::UncheckedLeafFrameBytes)
+    {
+        add(true, ExpansionFact::ChecksNativeStack);
+        add(_frame->totalBytes >= NumberParts::ImmediateReach, ExpansionFact::LargeFrame);
+        values.bytes = partsOf(_frame->totalBytes);
+    }
+    values.facts = values.facts.unitedWith(values.body.facts());
+    add(_shape.bodyBytes == 0, ExpansionFact::EmptyFrame);
+    add(_frame->contextSlotBytes != 0, ExpansionFact::KeepsContext);
+    Require(_incomingStackBytes <= UINT32_MAX);
+    add(_incomingStackBytes != 0, ExpansionFact::CalleeCleanup);
+    add(_incomingStackBytes >= NumberParts::ImmediateReach, ExpansionFact::LargeCleanup);
+    if (_incomingStackBytes < NumberParts::ImmediateReach)
+        values.popped = NumberParts::ofImmediates(_incomingStackBytes);
+    _frameValues = std::move(values);
+    return *_frameValues;
 }
 
-void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const& path)
+/// What a frame's slots are (FrameRows.def's sequences and Pseudo::Return's row, #541's L3): the function's
+/// frame values (frameValues()), the registers its roles name, its table's entries, the entry's trap site and
+/// its two labels a tail entry goes on from, and its poll's slow path deferred past everything else.
+class FunctionLowering::FrameTrait
 {
-    // Before the frame: the arguments are still in their registers and x30 holds the return address, all of
-    // which PollSlow's call would clobber, so they are kept on the reserve around it, under a frame record of
-    // their own.
-    auto const wide = _function->wideValues();
-    auto const bytes = static_cast<int64_t>(entrySaveBytes(wide));
-    auto const kept = entryArgumentsOf(*_memory);
-    auto const saves = keptSlotsOf(kept, static_cast<int64_t>(FrameRecordBytes), wide, *_memory).first;
-    assembler.bind(path.label);
-    pushFrameRecord(assembler, static_cast<uint64_t>(bytes));
-    setFramePointer(assembler);
-    // The arguments are volatile: no unwinder restores them, so their saves are no prologue records.
-    transferKept(assembler, saves, SaveTransfer::Save, wide);
-    callStubNow(assembler,
-                RuntimeStub::PollSlow,
-                static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)),
-                pendingExit(assembler),
-                *_memory);
-    transferKept(assembler, saves, SaveTransfer::Restore, wide);
-    emit(assembler,
-         Mnemonic::LdpXPostIndex,
-         { reg(GeneralRegister::FramePointer),
-           reg(GeneralRegister::LinkRegister),
-           at(GeneralRegister::StackPointer, bytes) });
-    // PollSlow took the step and stored the countdown it left: the body reads it in EntryCountdown.
-    emit(assembler, Mnemonic::LdrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
-    branch(assembler, Mnemonic::B, { label() }, path.resume);
+  public:
+    /// The trait of @p lowering's frame, emitted into @p assembler.
+    FrameTrait(FunctionLowering& lowering, IAssembler& assembler):
+        _lowering { &lowering }, _assembler { &assembler }, _values { &lowering.frameValues() }
+    {
+    }
+
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _values->facts; }
+
+    /// @return The Mnemonic of @p form: the first instruction that makes the frame's cost, its bytes or its
+    /// page
+    ///         count, for a table form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        if (!machine::isExpansionTableForm(form))
+            return static_cast<Mnemonic>(form);
+        if (form == expansionRows::frameTable(FrameForm::CostFirst))
+            return _values->cost.firstForm();
+        if (form == expansionRows::frameTable(FrameForm::FrameFirst))
+            return _values->bytes.firstForm();
+        return _values->body.formOf(form);
+    }
+
+    /// @return The register of @p role: x28, x27, x15, sp, x29, x30, or x16 and x17 (Scratch 0 and 1).
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        switch (role)
+        {
+            case machine::ExpansionRole::ExecutionState: return reg(ExecutionStateRegister);
+            case machine::ExpansionRole::InstanceContext: return reg(InstanceContextRegister);
+            case machine::ExpansionRole::Countdown: return reg(EntryCountdown);
+            case machine::ExpansionRole::StackPointer: return reg(GeneralRegister::StackPointer);
+            case machine::ExpansionRole::FramePointer: return reg(GeneralRegister::FramePointer);
+            case machine::ExpansionRole::Link: return reg(GeneralRegister::LinkRegister);
+            default: break;
+        }
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2);
+        return reg(index == 0 ? Scratch : SecondValue);
+    }
+
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+    /// @return The save area's bytes, the body's, or what the entry poll's slow path keeps its registers in.
+    [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
+    {
+        switch (quantity)
+        {
+            case machine::FrameQuantity::PushedBytes:
+                return static_cast<int64_t>(_lowering->_shape.saveAreaBytes);
+            case machine::FrameQuantity::AllocatedBytes:
+                return static_cast<int64_t>(_lowering->_shape.bodyBytes);
+            case machine::FrameQuantity::KeptBytes: return static_cast<int64_t>(_values->keptBytes);
+            default: break;
+        }
+        ISOLINE_INVARIANT(false); // uncovered(frame-quantity-of-no-row)
+        return 0;                 // uncovered(frame-quantity-of-no-row)
+    }
+
+    /// @return The frame's signing, the entry poll's site, or a halfword of the bytes a return pops.
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        switch (static_cast<FrameImmediate>(which))
+        {
+            case FrameImmediate::Signing: return std::to_underlying(_lowering->_hardening.signing);
+            case FrameImmediate::EntrySite: return std::to_underlying(runtime::PollSite::FunctionEntry);
+            case FrameImmediate::PoppedLow:
+                return static_cast<int64_t>(_lowering->_incomingStackBytes & 0xFFFFU);
+            case FrameImmediate::PoppedHigh:
+                return static_cast<int64_t>(_lowering->_incomingStackBytes >> 16U);
+        }
+        ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+        return 0;                 // uncovered(exhaustive-switch)
+    }
+
+    /// @return A frame record's push or pop, [x16], the context slot, or an operand of a number's first
+    /// instruction.
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        auto const area = static_cast<int64_t>(_lowering->_shape.saveAreaBytes);
+        auto const kept = static_cast<int64_t>(_values->keptBytes);
+        switch (static_cast<FrameOperand>(which))
+        {
+            case FrameOperand::PushRecord: return at(GeneralRegister::StackPointer, -area);
+            case FrameOperand::PushedRecord: return at(GeneralRegister::StackPointer, area);
+            case FrameOperand::PushKept: return at(GeneralRegister::StackPointer, -kept);
+            case FrameOperand::KeptRecord: return at(GeneralRegister::StackPointer, kept);
+            case FrameOperand::AtScratch: return at(Scratch);
+            case FrameOperand::ContextSlot:
+                return at(GeneralRegister::FramePointer,
+                          contextSlot(machine::Architecture::Arm64).frameOffset);
+            case FrameOperand::CostFirstValue: return _values->cost.firstOperand(1);
+            case FrameOperand::CostFirstShift: return _values->cost.firstOperand(2);
+            case FrameOperand::FrameFirstValue: return _values->bytes.firstOperand(1);
+            case FrameOperand::FrameFirstShift: return _values->bytes.firstOperand(2);
+        }
+        return _values->body.tableOperand(which);
+    }
+
+    /// @return How many runs or parts @p iteration has.
+    [[nodiscard]] std::size_t countOf(machine::ExpansionIteration iteration) const noexcept
+    {
+        return walksRuns(iteration) ? runsOf(iteration).size() : partsOf(iteration).size();
+    }
+
+    /// @return PairedElement and FloatElement of a run of saves; none of a number's part.
+    [[nodiscard]] machine::ExpansionFacts elementFacts(machine::ExpansionElement element) const noexcept
+    {
+        auto facts = machine::ExpansionFacts {};
+        if (!walksRuns(element.iteration))
+            return facts;
+        auto const& run = runsOf(element.iteration)[element.index];
+        if (run.isPaired)
+            facts = facts.with(machine::ExpansionFact::PairedElement);
+        if (run.first.reg.registerClass == RegisterClass::Float)
+            facts = facts.with(machine::ExpansionFact::FloatElement);
+        return facts;
+    }
+
+    /// @return Of a run, its first register, its second (part 1) or its slot's offset (part 2); of a number's
+    /// part,
+    ///         its immediate, shift or bytes.
+    [[nodiscard]] MachineOperand element(machine::ExpansionElement element) const noexcept
+    {
+        if (!walksRuns(element.iteration))
+            return partsOf(element.iteration).element(element);
+        auto const& first = runsOf(element.iteration)[element.index].first;
+        if (element.part == 2)
+            return immediate(first.offset);
+        return operandOf(
+            PhysicalRegister { .registerClass = first.reg.registerClass,
+                               .number = static_cast<uint8_t>(first.reg.number + element.part) });
+    }
+
+    /// @return A run's slot, at sp: the save area's bottom, or the kept registers'.
+    [[nodiscard]] MachineOperand elementAddress(machine::ExpansionElement element) const noexcept
+    {
+        ISOLINE_PRECONDITION(walksRuns(element.iteration)); // only a run has a slot
+        return at(GeneralRegister::StackPointer, runsOf(element.iteration)[element.index].first.offset);
+    }
+
+    /// @return The trap site of CallStackExhausted, or where a tail entry goes on: past the call target's
+    /// hardening, or
+    ///         at the native stack check.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
+    {
+        if (label == machine::FunctionLabel::PastSigning)
+            return _lowering->_entry.pastSigning;
+        if (label == machine::FunctionLabel::NativeCheck)
+            return _lowering->_entry.nativeCheck;
+        Require(label == machine::FunctionLabel::TrapSite);
+        return _lowering->trapSiteOf(*_assembler, TrapCode::CallStackExhausted, std::nullopt);
+    }
+
+    /// Calls PollSlow of the entry's site as callStubNow() does, a failed status to the pending exit.
+    void stubCall(uint16_t stub, std::span<MachineOperand const> words) const
+    {
+        Require(words.size() == 1);
+        callStubNow(*_assembler,
+                    static_cast<RuntimeStub>(stub),
+                    immediateOf(words[0]),
+                    _lowering->pendingExit(*_assembler),
+                    *_lowering->_memory);
+    }
+
+    /// Defers the prologue's one section @p section, the entry poll's slow path, where the entry polls.
+    void defer(machine::DeferredSection<LocalLabel> const& section) const
+    {
+        if (!_values->facts.contains(machine::ExpansionFact::Charged))
+            return;
+        _lowering->_deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::FrameSection,
+                                                       .section = section.entry,
+                                                       .order = section.order,
+                                                       .label = section.label,
+                                                       .resume = section.resume.value_or(LocalLabel {}) });
+    }
+
+  private:
+    /// @return Whether @p iteration walks runs of registers, rather than a number's parts.
+    [[nodiscard]] static constexpr bool walksRuns(machine::ExpansionIteration iteration) noexcept
+    {
+        using enum machine::ExpansionIteration;
+        return iteration == SavedRegisters || iteration == RestoredRegisters
+               || iteration == KeptGeneralRegisters || iteration == KeptFloatRegisters;
+    }
+
+    /// @return The runs @p iteration walks (walksRuns()): the saves, but for the entry poll's kept registers.
+    [[nodiscard]] std::span<SavedRun const> runsOf(machine::ExpansionIteration iteration) const noexcept
+    {
+        switch (iteration)
+        {
+            case machine::ExpansionIteration::KeptGeneralRegisters: return _values->keptGenerals;
+            case machine::ExpansionIteration::KeptFloatRegisters: return _values->keptFloats;
+            default: return _values->saves;
+        }
+    }
+
+    [[nodiscard]] NumberParts const& partsOf(machine::ExpansionIteration iteration) const noexcept
+    {
+        switch (iteration)
+        {
+            case machine::ExpansionIteration::CostParts: return _values->cost;
+            case machine::ExpansionIteration::FrameParts: return _values->bytes;
+            case machine::ExpansionIteration::PoppedParts: return _values->popped;
+            default: return _values->body.partsOf(iteration);
+        }
+    }
+
+    FunctionLowering* _lowering;
+    IAssembler* _assembler;
+    FrameValues const* _values;
+};
+
+void FunctionLowering::prologue(IAssembler& assembler)
+{
+    _trapSites.clear();
+    _deferred.clear();
+    _directTailBranches.clear();
+    _pendingExit.reset();
+    _unwoundExit.reset();
+    _entry.pastSigning = assembler.label();
+    _entry.nativeCheck = assembler.label();
+    auto const& row = frameRowOf(_hardening.abi);
+    auto const trait = FrameTrait { *this, assembler };
+    expandSteps(assembler, row.prologue, trait);
+    expandSteps(assembler, row.bodyEntry, trait);
+    _prologueTrapSites = _trapSites.size();
+    _prologueDeferred = _deferred.size();
 }
+
+void FunctionLowering::leaveFrame(IAssembler& assembler)
+{
+    expandSteps(assembler, frameRowOf(_hardening.abi).epilogue, FrameTrait { *this, assembler });
+}
+
+void FunctionLowering::emitFrameSection(IAssembler& assembler, OutOfLinePath const& path)
+{
+    expandSection(
+        assembler,
+        frameRowOf(_hardening.abi).prologue,
+        machine::DeferredSection<LocalLabel> {
+            .order = path.order, .entry = path.section, .label = path.label, .resume = path.resume },
+        FrameTrait { *this, assembler });
+}
+
+/// What a stack parameter's slots are (LoadIncoming*'s rows, #541's L3): its operands (register, offset among
+/// the incoming arguments), its slot class's load, and its slot above the frame, [sp, #frame + offset], or in
+/// x16 past the load's reach.
+class FunctionLowering::IncomingTrait
+{
+  public:
+    /// The trait of @p pseudo of @p operands in a frame of @p frameBytes.
+    IncomingTrait(uint64_t frameBytes, Pseudo pseudo, std::span<MachineOperand const> operands):
+        _operands { operands },
+        _load { loadOf(pseudo) },
+        _offset { frameBytes + static_cast<uint64_t>(immediateOf(operands[1])) }
+    {
+        Require(_offset <= UINT32_MAX
+                && _offset % WordBytes == 0); // a frame within the frame rule, slots whole words
+        // The load scales its 12-bit offset by its slot's bytes; add's immediate has 12 bits, shifted by 12.
+        auto const scale = uint64_t { pseudo == Pseudo::LoadIncomingVector ? 16U : 8U };
+        auto const isScaled = _offset % scale == 0;
+        if (isScaled && _offset <= 4095 * scale)
+            return;
+        _facts = machine::ExpansionFacts { isScaled && _offset < NumberParts::ImmediateReach
+                                               ? machine::ExpansionFact::SlotPastReach
+                                               : machine::ExpansionFact::SlotAddressWhole };
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    /// @return SlotPastReach or SlotAddressWhole, as its slot's offset asks.
+    [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
+
+    /// @return Its slot class's load, or the Mnemonic of @p form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        return form == expansionRows::table(IncomingForm::Load) ? _load : static_cast<Mnemonic>(form);
+    }
+
+    /// @return sp, or x16 (Scratch 0).
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::StackPointer
+                             || (role == machine::ExpansionRole::Scratch && index == 0));
+        return reg(role == machine::ExpansionRole::StackPointer ? GeneralRegister::StackPointer : Scratch);
+    }
+
+    /// @return Its offset's low halfword, or what is above its load's part of it.
+    [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+    {
+        if (static_cast<IncomingImmediate>(which) == IncomingImmediate::Low)
+            return static_cast<int64_t>(_offset & 0xFFFFU);
+        return static_cast<int64_t>(isWhole() ? _offset >> 16U : _offset >> 12U);
+    }
+
+    /// @return Its slot.
+    [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
+    {
+        ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(IncomingOperand::Slot)));
+        if (_facts.empty())
+            return at(GeneralRegister::StackPointer, static_cast<int64_t>(_offset));
+        return at(Scratch, isWhole() ? 0 : static_cast<int64_t>(_offset & 0xFFFU));
+    }
+
+  private:
+    [[nodiscard]] static Mnemonic loadOf(Pseudo pseudo) noexcept
+    {
+        switch (pseudo)
+        {
+            case Pseudo::LoadIncomingVector: return Mnemonic::LdrQ;
+            case Pseudo::LoadIncomingFloat: return Mnemonic::LdrD;
+            default: return Mnemonic::LdrX;
+        }
+    }
+
+    [[nodiscard]] bool isWhole() const noexcept
+    {
+        return _facts.contains(machine::ExpansionFact::SlotAddressWhole);
+    }
+
+    std::span<MachineOperand const> _operands;
+    Mnemonic _load;
+    uint64_t _offset;
+    machine::ExpansionFacts _facts {};
+};
+
+/// What a vector constant's slots are (LoadVectorConstant's row, #541's L3): its operands (register, low and
+/// high quadwords), x16 and its entry in the module's pool.
+class FunctionLowering::VectorConstantTrait
+{
+  public:
+    /// The trait of a constant of @p operands, in the pool of @p lowering's module.
+    VectorConstantTrait(FunctionLowering const& lowering, std::span<MachineOperand const> operands):
+        _operands { operands }
+    {
+        Require(lowering._labels->vectorConstants != nullptr);
+        _entry = localOf(
+            lowering._labels->vectorConstants->labelOf(static_cast<uint64_t>(immediateOf(operands[1])),
+                                                       static_cast<uint64_t>(immediateOf(operands[2]))));
+    }
+
+    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+    /// @return The Mnemonic of @p form: the row names no table form.
+    [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+    {
+        ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+        return static_cast<Mnemonic>(form);
+    }
+
+    /// @return x16.
+    [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
+    {
+        ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index == 0);
+        return reg(Scratch);
+    }
+
+    /// @return Its entry.
+    [[nodiscard]] LocalLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const noexcept
+    {
+        ISOLINE_PRECONDITION(label == machine::FunctionLabel::VectorConstant);
+        return _entry;
+    }
+
+  private:
+    std::span<MachineOperand const> _operands;
+    LocalLabel _entry {};
+};
+
+namespace
+{
+    /// What a body over its operands, x27 and the zero register alone is given: RestoreInstanceContext's.
+    class OperandTrait
+    {
+      public:
+        explicit OperandTrait(std::span<MachineOperand const> operands) noexcept: _operands { operands } {}
+
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        /// @return The Mnemonic of @p form: the row names no table form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// @return x27, the instance context's register.
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t /*index*/) const noexcept
+        {
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::InstanceContext);
+            return reg(InstanceContextRegister);
+        }
+
+        [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
+
+      private:
+        std::span<MachineOperand const> _operands;
+    };
+} // namespace
 
 /// What a subject trap's slots are (TrapIfSubject's and TrapIfZeroSubject's rows,
 /// machine/ExpansionInterpreter.hpp's trait): its operands (condition or tested register, code, subject and,
@@ -2362,22 +2640,8 @@ void FunctionLowering::moveTailArguments(IAssembler& assembler, uint64_t outgoin
 
 void FunctionLowering::describeBuiltFrame(IAssembler& assembler)
 {
-    // What the prologue recorded, at the range's first byte: the range is entered with the frame built.
-    if (_hardening.signing != ReturnAddressSigning::None)
-        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
-    assembler.recordUnwind(UnwindOperation::SaveFramePointerPair,
-                           std::to_underlying(GeneralRegister::FramePointer),
-                           static_cast<uint32_t>(_shape.saveAreaBytes));
-    forEachSaveRun(_shape.saves, [&](SavedRegister const& first, SaveRun run) {
-        auto const paired = run == SaveRun::Pair;
-        auto const& forms = saveFormsOf(first.reg.registerClass);
-        assembler.recordUnwind(
-            paired ? forms.pairSaved : forms.saved, first.reg.number, static_cast<uint32_t>(first.offset));
-    });
-    assembler.recordUnwind(
-        UnwindOperation::SetFramePointer, std::to_underlying(GeneralRegister::FramePointer), 0);
-    if (_shape.bodyBytes != 0)
-        assembler.recordUnwind(UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(_shape.bodyBytes));
+    // The range is entered with the frame built.
+    expandSteps(assembler, frameRows::BuiltFrameSteps, FrameTrait { *this, assembler });
 }
 
 void FunctionLowering::authenticateAwayFromEntry(IAssembler& assembler)
@@ -2569,37 +2833,7 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
                localOf(toTailEntry ? _labels->tailEntries[tailEntryIndex] : _labels->functions[codeIndex]));
     }
     // What follows is the function's again, entered with its frame built.
-    assembler.recordFrame(_hardening.signing);
     describeBuiltFrame(assembler);
-}
-
-void FunctionLowering::loadVectorConstant(IAssembler& assembler, std::span<MachineOperand const> operands)
-{
-    // The constant's page in x16, then its 16 bytes at their offset in it: ±4 GiB from anywhere in the
-    // module, with no island (P5b Decision D11). The pool is the module's, emitted after its functions.
-    Require(_labels->vectorConstants != nullptr);
-    auto const target = localOf(_labels->vectorConstants->labelOf(
-        static_cast<uint64_t>(immediateOf(operands[1])), static_cast<uint64_t>(immediateOf(operands[2]))));
-    assembler.branchTo(Mnemonic::Adrp, std::to_array({ reg(FirstScratch), label() }), target);
-    assembler.branchTo(Mnemonic::LdrQPageOffset, std::to_array({ operands[0], label() }), target);
-}
-
-void FunctionLowering::loadIncoming(IAssembler& assembler,
-                                    std::span<MachineOperand const> operands,
-                                    Pseudo pseudo)
-{
-    // The caller's stack arguments lie above this frame: [sp, #totalBytes + offset], through x16 past the
-    // scaled reach.
-    auto const offset = _frame->totalBytes + static_cast<uint64_t>(immediateOf(operands[1]));
-    Require(offset <= UINT32_MAX); // a frame within the frame rule
-    auto const registerClass =
-        pseudo == Pseudo::LoadIncomingGeneral ? RegisterClass::General : RegisterClass::Float;
-    auto const width =
-        pseudo == Pseudo::LoadIncomingVector ? machine::ValueWidth::Vector : machine::ValueWidth::Word;
-    expandMove(
-        assembler,
-        machine::Move { .from = machine::Location::slot(registerClass, static_cast<uint32_t>(offset), width),
-                        .to = machine::Location::of(physicalOf(operands[0]), width) });
 }
 
 void FunctionLowering::expand(IAssembler& assembler,
@@ -2617,11 +2851,17 @@ void FunctionLowering::expand(IAssembler& assembler,
             Require(false); // emitBody() expands the frame-free ones
             return;
             // uncovered-end(frame-free-pseudo)
-        case Pseudo::Entry: return; // the prologue ran it before the frame
+        case Pseudo::Entry: return; // its row is empty: the prologue ran it before the frame
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat:
-        case Pseudo::LoadIncomingVector: loadIncoming(assembler, operands, pseudo); return;
-        case Pseudo::LoadVectorConstant: loadVectorConstant(assembler, operands); return;
+        case Pseudo::LoadIncomingVector:
+            expandSteps(assembler,
+                        expansionRowOf(pseudo).used(),
+                        IncomingTrait { _frame->totalBytes, pseudo, operands });
+            return;
+        case Pseudo::LoadVectorConstant:
+            expandSteps(assembler, expansionRowOf(pseudo).used(), VectorConstantTrait { *this, operands });
+            return;
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
         case Pseudo::PollStored:
@@ -2696,9 +2936,7 @@ void FunctionLowering::expand(IAssembler& assembler,
             branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
             return;
         case Pseudo::RestoreInstanceContext:
-            emit(assembler,
-                 Mnemonic::OrrX,
-                 { reg(InstanceContextRegister), reg(GeneralRegister::Zero), operands[0] });
+            expandSteps(assembler, expansionRowOf(pseudo).used(), OperandTrait { operands });
             return;
     }
 }
@@ -2715,7 +2953,7 @@ void FunctionLowering::finish(IAssembler& assembler)
                 if (path.order == machine::DeferredOrder::Body)
                     emitSection(assembler, path);
                 break;
-            case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
+            case OutOfLinePath::Kind::FrameSection: break; // last, in a range of its own
             case OutOfLinePath::Kind::HostCall:
             case OutOfLinePath::Kind::HostTailCall: hostCallPath(assembler, path); break;
             case OutOfLinePath::Kind::UntailedRow: untailedRowPath(assembler, path); break;
@@ -2729,9 +2967,9 @@ void FunctionLowering::finish(IAssembler& assembler)
     }
     if (_unwoundExit)
         resumeSequence(assembler); // which names the pending exit, emitted after it
-    auto const entryPoll = std::ranges::find(_deferred, OutOfLinePath::Kind::EntryPoll, &OutOfLinePath::kind);
-    if (entryPoll != _deferred.end())
-        std::ignore = pendingExit(assembler); // the slow path leaves through it, emitted before it
+    if (std::ranges::contains(_deferred, OutOfLinePath::Kind::FrameSection, &OutOfLinePath::kind))
+        std::ignore =
+            pendingExit(assembler); // the entry poll's slow path leaves through it, emitted before it
     if (_pendingExit)
     {
         assembler.bind(*_pendingExit);
@@ -2741,21 +2979,16 @@ void FunctionLowering::finish(IAssembler& assembler)
         if (_deferred[index].kind == OutOfLinePath::Kind::Section
             && _deferred[index].order == machine::DeferredOrder::AfterExits)
             emitSection(assembler, _deferred[index]);
-    if (entryPoll != _deferred.end())
-    {
-        // The FunctionEntry poll's slow path runs before the function's frame is built, under a frame record
-        // of
-        // its own, which only its own description can say (the function's would restore registers not yet
-        // saved). Last, so that the function's range ends where it starts; left open, so that whatever
-        // follows before the next frame lies in a range too. It signs nothing itself: the lr it saves is the
-        // one the function's entry signed, and no OS row that signs registers a table (OsHardeningTable).
-        assembler.recordFrame(ReturnAddressSigning::None);
-        entrySlowPath(assembler, *entryPoll);
-    }
     for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
-        if (_deferred[index].kind == OutOfLinePath::Kind::Section
-            && _deferred[index].order == machine::DeferredOrder::Last)
-            emitSection(assembler, _deferred[index]);
+    {
+        auto const path = _deferred[index];
+        if (path.order != machine::DeferredOrder::Last)
+            continue;
+        if (path.kind == OutOfLinePath::Kind::FrameSection)
+            emitFrameSection(assembler, path);
+        else if (path.kind == OutOfLinePath::Kind::Section)
+            emitSection(assembler, path);
+    }
     tailEntry(assembler);
 }
 
@@ -2857,7 +3090,7 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
     }
     assembler.bind(slow);
     releasePendingFrame(assembler, std::nullopt, kind);
-    branch(assembler, Mnemonic::B, { label() }, _entry.afterSigning);
+    branch(assembler, Mnemonic::B, { label() }, _entry.pastSigning);
 }
 
 void FunctionLowering::moveTailEnteredCounts(IAssembler& assembler,

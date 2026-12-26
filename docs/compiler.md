@@ -1587,8 +1587,18 @@ target or instruction form is a matter of rows.
   `TrapIf`, `TrapIfZero`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site
   charges a step a fact, the slow path a section keeping the registers the host call clobbers in pairs, `ForEach`
   over the kept General registers and then the Float ones, a pair's second register its `Element`'s part 1, the
-  Float ones one q each where the function holds vectors, `KeepsVectors`, around a `StubCall` of PollSlow); x86-64's
-  atomic loop
+  Float ones one q each where the function holds vectors, `KeepsVectors`, around a `StubCall` of PollSlow), and its
+  frames (#541's L3, `arm64/FrameRows.def`): one `FrameRow` per OS ABI, the prologue (the frame's record, the
+  `CallTarget` site's `paciasp` or `bti c` spliced in from its `HardeningRow`s, the entry poll, its slow path a
+  `Last` section in a range of its own, and the charge or check of the call depth and the stack values), what a
+  tail entry repeats of it (`bodyEntry`: the native stack check, the frame record, the saves, the body with its
+  probe, the context slot) and the epilogue, `Return`'s row; `Entry`'s row is empty, and `LoadIncoming*`,
+  `LoadVectorConstant`, `RestoreInstanceContext`, `MoveConstant` and `AllocateStack` are rows. A list's elements may
+  have facts of their own (a trait's `elementFacts()`: a save of two registers, `PairedElement`, of the Float file,
+  `FloatElement`); a number no immediate holds is a list of its parts (`CostParts`, `FrameParts`, `AllocationParts`,
+  `ProbePageParts`, `PoppedParts`, `ConstantParts`: its immediates, or the `movk`s past the first instruction that
+  makes it); a `Bind` of a function label says where a tail entry goes on in the prologue (`PastSigning`, `NativeCheck`). The
+  hardening rows are held to `Hardening.hpp`'s policy tables at build time; x86-64's atomic loop
   (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
   edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
   `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a
