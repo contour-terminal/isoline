@@ -47,6 +47,8 @@ target_sources(isoline_core
             Registers.hpp
             Selection.def
             RelaxedChoices.hpp
+            Routines.def
+            Routines.hpp
             Selector.hpp
             ShufflePatterns.def
             ShufflePatterns.hpp
