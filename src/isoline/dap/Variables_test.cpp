@@ -54,6 +54,7 @@ struct Made
     WalkEnd end = WalkEnd::Complete; ///< Why its last page ends.
     std::optional<Value> raw {};
     uint32_t most = 1000; ///< The most children it gives at once.
+    std::optional<ValuePlace> place {};
 };
 
 /// A page of @p all, as a source gives it.
@@ -77,6 +78,7 @@ class MadeValue final: public IValue
 
     [[nodiscard]] std::string name() const override { return _made.name; }
     [[nodiscard]] std::string typeName() const override { return _made.type; }
+    [[nodiscard]] std::optional<ValuePlace> place() override { return _made.place; }
     [[nodiscard]] std::string text() override { return _made.text; }
     [[nodiscard]] ChildCount childCount() override { return _made.count; }
     [[nodiscard]] Children children(uint64_t first, uint32_t count) override
@@ -234,8 +236,21 @@ class MadeSource final: public ISymbolSource
         return found;
     }
 
+    /// Whether it has debug information for the function of the frame.
+    enum class Knowledge : uint8_t
+    {
+        Nothing,
+        Something,
+    };
+    Knowledge knowledge = Knowledge::Something;
+    SourceLanguage language = SourceLanguage::Unknown;
+
+    [[nodiscard]] SourceLanguage languageOf(LogicalFrame const& /*frame*/) override { return language; }
+
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& /*frame*/) override
     {
+        if (knowledge == Knowledge::Nothing)
+            return {};
         return { { .name = "Arguments", .kind = ScopeKind::Arguments },
                  { .name = "Locals", .kind = ScopeKind::Locals },
                  { .name = "Statics", .kind = ScopeKind::Statics },
@@ -435,6 +450,12 @@ constexpr auto Statics = std::size_t { 2 };
 
 using Texts = std::vector<std::string>;
 
+/// Why a request was refused.
+[[nodiscard]] std::string refusalOf(Answer const& answer)
+{
+    return answer.body.has_value() ? "it was not refused" : server::describe(answer.body.error());
+}
+
 } // namespace
 
 TEST_CASE("dap.Variables: scopes say what they are, and which to open only when asked", "[dap]")
@@ -603,7 +624,7 @@ TEST_CASE("dap.Variables: a reference of an earlier stop is refused as such, and
     auto const value = referenceOf(stop.list(stop.scope(Locals)).front());
     CHECK(stop.ask(value).body.has_value());
     CHECK(stop.ask(0).body.error().code == RequestErrorCode::BadValue);
-    CHECK(server::describe(stop.ask(77).body.error()) == "there is no reference 77");
+    CHECK(refusalOf(stop.ask(77)) == "there is no reference 77");
     stop.variables.resumed();
     CHECK(stop.ask(value).body.error().code == RequestErrorCode::StaleReference);
     CHECK(stop.scope(Locals) > value);
@@ -673,7 +694,7 @@ TEST_CASE("dap.Variables: what cannot be changed says why, and nothing is told t
         std::string_view why;
     };
     // Nothing of the list was shown yet.
-    CHECK(server::describe(stop.set(list, "a", "1").body.error()) == "no variable `a` was shown there");
+    CHECK(refusalOf(stop.set(list, "a", "1")) == "no variable `a` was shown there");
     CHECK(stop.list(list).size() == 4);
     for (auto const& row: std::vector<Row> {
              { locals, "list", "the value cannot be changed: it is made of parts" },
@@ -703,10 +724,10 @@ TEST_CASE("dap.Variables: a variable that a change took away is not mistaken for
     auto const answer = stop.set(list, "a", "shrink");
     CHECK(answer.body.has_value());
     CHECK(answer.events.empty());
-    CHECK(server::describe(stop.set(list, "b (2)", "5").body.error()) == "`b` is no longer there");
+    CHECK(refusalOf(stop.set(list, "b (2)", "5")) == "`b` is no longer there");
     // Another one stands at the place of a variable the client was shown.
     stop.source.numbers->names = { "x", "b" };
-    CHECK(server::describe(stop.set(list, "a", "5").body.error()) == "`a` is no longer there");
+    CHECK(refusalOf(stop.set(list, "a", "5")) == "`a` is no longer there");
     CHECK(stop.source.numbers->values == Texts { "1", "2" });
 }
 
@@ -745,14 +766,15 @@ TEST_CASE("dap.Variables: after a change whatever was opened is read again, by t
 
     // The list became shorter: what was behind its end is gone, and what is left is there.
     CHECK(stop.set(list, "a", "shrink").body.has_value());
-    CHECK(server::describe(stop.ask(last).body.error()) == "the value is no longer there");
+    CHECK(refusalOf(stop.ask(last)) == "the value is no longer there");
     CHECK(stop.list(behind).empty());
     CHECK(summary(stop.list(list)) == Texts { "a=1>", "b=2>", "[raw]=size 2>" });
 }
 
 TEST_CASE("dap.Variables: names and types are cut, and those that are one then are told apart", "[dap]")
 {
-    auto stop = Stop { Limits { .nameBytes = 4 }, clientWith({ ClientFeature::VariableType }) };
+    auto stop =
+        Stop { Limits { .nameBytes = 4, .typeBytes = 4 }, clientWith({ ClientFeature::VariableType }) };
     stop.source.locals = { make({ .name = "abcdef", .text = "1", .type = "a long type" }),
                            make({ .name = "abcdxy", .text = "2" }),
                            make({ .name = "abcd", .text = "3" }) };
@@ -764,8 +786,7 @@ TEST_CASE("dap.Variables: names and types are cut, and those that are one then a
 
     // Another child at the place of one is not taken for it, though both are cut to the same.
     stop.source.locals[1] = make({ .name = "abcdzz", .text = "2" });
-    CHECK(server::describe(stop.set(locals, "abcd... (2)", "5").body.error())
-          == "`abcd...` is no longer there");
+    CHECK(refusalOf(stop.set(locals, "abcd... (2)", "5")) == "`abcd...` is no longer there");
 }
 
 TEST_CASE("dap.Variables: an answer has no more texts than it may, and leads to the rest", "[dap]")
@@ -828,7 +849,7 @@ TEST_CASE("dap.Variables: an expression that fails says why, where the client sh
     CHECK(stop.result("nobody", "watch").starts_with("column 1: no such name was found"));
     CHECK(stop.result("count +", "watch") == "column 8: a value is missing here: behind `+`");
     CHECK(stop.result("count = 1").starts_with("error: column 7: assignments are not supported"));
-    CHECK(server::describe(stop.evaluate("count", "hover", 1).body.error())
+    CHECK(refusalOf(stop.evaluate("count", "hover", 1))
           == "nothing is known of the variables here: the frame is of the host, or of code without debug "
              "information");
 }
@@ -903,7 +924,7 @@ TEST_CASE("dap.Variables: no more results are kept than may be", "[dap]")
 TEST_CASE("dap.Variables: the machine is shown beside the program, and known by its names", "[dap]")
 {
     auto stop = Stop {};
-    stop.source.locals = { make({ .name = "count", .text = "3" }), make({ .name = "size", .text = "4" }) };
+    stop.source.locals = { make({ .name = "count", .text = "3" }) };
     stop.machine.emplace();
     stop.machine->locals = { make({ .name = "local0", .text = "7" }),
                              make({ .name = "count", .text = "8" }) };
@@ -918,23 +939,124 @@ TEST_CASE("dap.Variables: the machine is shown beside the program, and known by 
     CHECK(stop.result("local0") == "7");
     CHECK(stop.result("count") == "3");
     CHECK(stop.result("nobody") == "error: column 1: no such name was found");
-    CHECK(stop.result("nobody + local0") == "error: column 1: no such name was found");
-    CHECK(
-        stop.result("size  + local0")
-        == "error: column 9: no such name was found: it is of the machine, and those names cannot be in one "
-           "expression with the program's");
 }
 
-TEST_CASE("dap.Variables: the machine is not asked for a name that the program may have", "[dap]")
+TEST_CASE(
+    "dap.Variables: the machine answers for a name that the program is sure not to have, or cannot have",
+    "[dap]")
 {
     auto stop = Stop {};
-    stop.source.doubt = "it may be one that was not found";
     stop.machine.emplace();
     stop.machine->locals = { make({ .name = "local0", .text = "7" }) };
+    // Its source knows the frame, and has no such name.
+    CHECK(stop.result("local0") == "7");
+    // It cannot tell.
+    stop.source.doubt = "it may be one that was not found";
     CHECK(stop.result("local0")
           == "error: column 1: no such name was found: it may be one that was not found");
     CHECK(stop.result("local0", "watch")
           == "column 1: no such name was found: it may be one that was not found");
+    // It knows nothing of the frame: then nothing there has a name in the program.
+    stop.source.knowledge = MadeSource::Knowledge::Nothing;
+    CHECK(stop.result("local0") == "7");
+    CHECK(stop.result("local1")
+          == "error: column 1: no such name was found: it may be one that was not found");
+}
+
+namespace
+{
+/// The text of a member.
+[[nodiscard]] std::string textOf(json::Value const& variable, std::string_view member)
+{
+    return std::string { variable[member].asString().value_or("?") };
+}
+
+/// The expressions a client is given for variables, `-` where there is none.
+[[nodiscard]] Texts expressionsOf(json::Array const& variables)
+{
+    auto all = Texts {};
+    for (auto const& each: variables)
+        all.emplace_back(each["evaluateName"].asString().value_or("-"));
+    return all;
+}
+} // namespace
+
+TEST_CASE("dap.Variables: an expression is given for a variable where it leads to that one", "[dap]")
+{
+    auto const at = [](uint64_t address) {
+        return ValuePlace { .at = address };
+    };
+    for (auto const language: { SourceLanguage::C, SourceLanguage::Rust })
+    {
+        CAPTURE(static_cast<int>(language));
+        auto stop = Stop { Limits { .nameBytes = 6, .namedChildren = 3, .namedElements = 4 } };
+        stop.source.language = language;
+        auto elements = std::vector<Value> {};
+        for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 6 }))
+            elements.push_back(make({ .name = std::format("[{}]", index), .place = at(100 + index) }));
+        auto const pairs = std::vector<Value> { make({ .name = "[7]", .place = at(200) }),
+                                                make({ .name = "[7]", .place = at(201) }),
+                                                make({ .name = R"(["k"])", .place = at(202) }),
+                                                make({ .name = "[9]", .place = at(203) }) };
+        auto const members = std::vector<Value> { make({ .name = "a", .place = at(300) }),
+                                                  make({ .name = "a", .place = at(301) }),
+                                                  make({ .name = "a longer one", .place = at(302) }) };
+        stop.source.locals = {
+            make({ .name = "i", .place = at(1) }),
+            make({ .name = "i", .place = at(2) }),
+            make({ .name = "v", .children = elements, .count = 6, .place = at(3) }),
+            make({ .name = "m", .children = pairs, .count = 4, .place = at(4) }),
+            make({ .name = "s", .children = members, .count = 3, .place = at(5) }),
+            make({ .name = "nowhere" }),
+            make({ .name = "sevenly", .place = at(6) }),
+        };
+        // The second `i` is shadowed, one is kept nowhere, and a name is cut.
+        auto const locals = stop.list(stop.scope(Locals));
+        CHECK(expressionsOf(locals) == Texts { "i", "-", "v", "m", "s", "-", "-" });
+        // Elements are named as far as four, others as far as three.
+        CHECK(expressionsOf(stop.list(referenceOf(locals[2])))
+              == Texts { "v[0]", "v[1]", "v[2]", "v[3]", "-", "-" });
+        CHECK(expressionsOf(stop.list(referenceOf(locals[3]))) == Texts { "m[7]", "-", R"(m["k"])", "-" });
+        CHECK(expressionsOf(stop.list(referenceOf(locals[4]))) == Texts { "s.a", "-", "-" });
+        // What an expression led to goes on from there.
+        CHECK(expressionsOf(stop.list(referenceOf(stop.evaluate("s", "watch").body.value())))
+              == Texts { "s.a", "-", "-" });
+
+        // Another variable has the name now: what is in the first one has no expression any more.
+        stop.source.locals[0] = make({ .name = "v", .place = at(9) });
+        CHECK(stop.variables.changed().empty());
+        CHECK(expressionsOf(stop.list(referenceOf(locals[2]))) == Texts { "-", "-", "-", "-", "-", "-" });
+    }
+}
+
+TEST_CASE("dap.Variables: what a formatter hides has no expression, and what it shows has", "[dap]")
+{
+    auto const at = [](uint64_t address) {
+        return ValuePlace { .at = address };
+    };
+    auto stop = Stop {};
+    stop.source.locals = { make({ .name = "list",
+                                  .children = { make({ .name = "[0]", .place = at(2) }) },
+                                  .count = 1,
+                                  .raw = make({ .name = "list",
+                                                .children = { make({ .name = "head", .place = at(3) }) },
+                                                .count = 1,
+                                                .place = at(1) }),
+                                  .place = at(1) }) };
+    auto const list = stop.list(referenceOf(stop.list(stop.scope(Locals)).front()));
+    CHECK(summary(list).size() == 2);
+    CHECK(expressionsOf(list) == Texts { "list[0]", "-" });
+    CHECK(expressionsOf(stop.list(referenceOf(list.back()))) == Texts { "-" });
+}
+
+TEST_CASE("dap.Variables: a type may be longer than a name", "[dap]")
+{
+    auto stop =
+        Stop { Limits { .nameBytes = 2, .typeBytes = 4 }, clientWith({ ClientFeature::VariableType }) };
+    stop.source.locals = { make({ .name = "abc", .type = "a long type" }) };
+    auto const all = stop.list(stop.scope(Locals));
+    CHECK(textOf(all.front(), "name") == "ab...");
+    CHECK(textOf(all.front(), "type") == "a lo...");
 }
 
 TEST_CASE("dap.Variables: a request that the client cancels ends between two pages, or two variables",
@@ -974,8 +1096,7 @@ TEST_CASE("dap.Variables: never another element is changed than the one the clie
     auto const elsewhere = referenceOf(stop.list(list).back());
     CHECK(stop.list(elsewhere).size() == 3);
     CHECK(stop.set(elsewhere, "[2]", "shift").body.has_value());
-    CHECK(server::describe(stop.set(list, "[1]", "99").body.error())
-          == "`[1]` is another element now; open the list again");
+    CHECK(refusalOf(stop.set(list, "[1]", "99")) == "`[1]` is another element now; open the list again");
     CHECK(stop.source.numbers->values == Texts { "11", "12" });
 
     CHECK(summary(stop.list(list)) == Texts { "[0]=11", "[1]=12", "[raw]=size 2>" });

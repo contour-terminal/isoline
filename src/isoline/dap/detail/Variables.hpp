@@ -15,6 +15,8 @@
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/detail/Console.hpp>
+#include <isoline/dap/detail/FrameNames.hpp>
+#include <isoline/dap/detail/Naming.hpp>
 #include <isoline/dap/detail/References.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/SessionLogic.hpp>
@@ -25,23 +27,6 @@
 
 namespace isoline::dap::detail
 {
-
-/// A frame of the stop that is shown, and what its variables are read by. All of it lives until the guest
-/// goes on.
-struct FrameView
-{
-    /// What it is a view of.
-    enum class Level : uint8_t
-    {
-        Program, ///< The program as its source has it.
-        Machine, ///< The machine under it: locals, operands and globals by their numbers.
-    };
-
-    Level level;                        ///< Which.
-    symbols::ISymbolSource* source;     ///< What shows it; never null.
-    symbols::LogicalFrame const* frame; ///< The frame, as the source gave it.
-    symbols::IGuest* guest;             ///< The guest as the frame sees it.
-};
 
 /// The frames of the stop that is shown.
 class IStoppedFrames
@@ -192,8 +177,7 @@ class Variables
     /// The scopes of a frame in the order they are shown and numbered in: those of each view behind another.
     [[nodiscard]] std::vector<ScopeView> scopesOf(std::size_t place);
 
-    /// Evaluates an expression in a frame: over the program, and where that is sure not to have one of the
-    /// names, over the machine.
+    /// Evaluates an expression in a frame, with the names of lookupIn().
     [[nodiscard]] Expected<symbols::ExpressionResult> evaluated(symbols::Expression const& expression,
                                                                 std::size_t place);
 
@@ -231,11 +215,16 @@ class Variables
                                                          uint32_t count,
                                                          Request const& request);
 
+    /// What expressions lead to the children of a container.
+    [[nodiscard]] Naming namingOf(Container const& container);
+
     /// A child as the client is shown it.
     /// @param container What it is in.
+    /// @param naming namingOf() it.
     /// @param index Its number there.
     /// @param value It.
     [[nodiscard]] Expected<json::Object> shown(Container const& container,
+                                               Naming const& naming,
                                                uint64_t index,
                                                symbols::Value const& value);
 

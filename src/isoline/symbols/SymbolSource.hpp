@@ -434,8 +434,13 @@ enum class Certainty : uint8_t
 /// source has no better way.
 inline constexpr auto MostSearchedForName = uint64_t { 10'000 };
 
-/// Where a value is. Two values of one frame whose places are equal are the same variable, though they were
-/// read apart.
+/// Where a value is, to tell whether the child that is at one number of one container now is the one that was
+/// there before.
+///
+/// Equal places are not one variable in general. Two members of a union with one type have the same, as have
+/// a bit field and an equal type laid over it, an array and its first row, a local of this number in another
+/// frame, and an address in the memory of another module. For a value in several parts it is that of the
+/// first.
 struct ValuePlace
 {
     /// What a value is kept in.

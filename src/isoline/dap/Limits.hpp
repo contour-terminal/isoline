@@ -48,7 +48,11 @@ struct Limits
     std::size_t variableBytesOfAnswer = std::size_t { 1 } << 20U;
     std::size_t variablesOfPage = 100;  ///< Those it gives a client that does not say how many it wants.
     std::size_t framesOfAnswer = 1'000; ///< The frames one answer gives; more are asked for.
-    std::size_t nameBytes = 256;        ///< The most that is shown of a name, or of a type.
+    std::size_t nameBytes = 256;        ///< The most that is shown of a name.
+    std::size_t typeBytes = 1'024;      ///< The most that is shown of a type, which has templates' arguments.
+    std::size_t evaluateNameBytes = 1'024; ///< The longest expression that is given for a variable.
+    std::size_t namedChildren = 100;       ///< The children of a value that expressions are given for, and
+    std::size_t namedElements = 1'000;     ///< those of them that are called by their numbers.
     std::size_t memoryBytesOfAnswer = std::size_t { 1 } << 20U; ///< The most bytes `readMemory` may ask for.
     std::size_t instructionsOfAnswer = 10'000; ///< The most instructions `disassemble` may ask for.
     std::size_t instructionBytes = 1'000;      ///< The longest text of one of them, such as a br_table's.

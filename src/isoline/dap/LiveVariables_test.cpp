@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <format>
 #include <map>
@@ -18,6 +20,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -307,6 +310,7 @@ struct Expected
     std::string_view value;
     std::string_view type;
     int64_t reference;
+    std::string_view expression {}; ///< Its `evaluateName`; empty for none.
 };
 
 /// The body of an answer with these variables, of which one called `[raw]` is the server's.
@@ -314,15 +318,19 @@ struct Expected
 {
     auto all = std::string {};
     for (auto const& each: variables)
-        all += std::format(R"({}{{"name":"{}","value":"{}","type":"{}","variablesReference":{}{}}})",
+    {
+        all += std::format(R"({}{{"name":"{}","value":"{}","type":"{}","variablesReference":{})",
                            all.empty() ? "" : ",",
                            each.name,
                            each.value,
                            each.type,
-                           each.reference,
-                           each.name == "[raw]"
-                               ? R"(,"presentationHint":{"kind":"virtual","attributes":["readOnly"]})"
-                               : "");
+                           each.reference);
+        if (!each.expression.empty())
+            all += std::format(R"(,"evaluateName":"{}")", each.expression);
+        if (each.name == "[raw]")
+            all += R"(,"presentationHint":{"kind":"virtual","attributes":["readOnly"]})";
+        all += "}";
+    }
     return std::format(R"({{"variables":[{}]}})", all);
 }
 
@@ -392,6 +400,7 @@ TEST_CASE("dap.LiveVariables: at every stop a client is shown what the sources s
              { .name = "library-o0-v4", .source = "library.cpp" },
              { .name = "shapes-o0-v5", .source = "shapes.cpp" },
              { .name = "scalars-o0-v4", .source = "scalars.c" },
+             { .name = "kinds-o0-v4", .source = "kinds.cpp" },
              { .name = "inlined-o2-v5", .source = "inlined.cpp", .beingDeclared = "narrow" },
          })
         DYNAMIC_SECTION(guest.name)
@@ -427,25 +436,27 @@ TEST_CASE("dap.LiveVariables: containers in containers, word for word", "[dap]")
                             "std::vector<int, std::allocator<int>>>";
     constexpr auto Found = "std::optional<std::pair<int, std::basic_string<char, std::char_traits<char>, "
                            "std::allocator<char>>>>";
-    CHECK(bodyOf(editor.ask("variables", opened(1))) == answerOf({ { "items", "size 2", Items, 7 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(1)))
+          == answerOf({ { "items", "size 2", Items, 7, "items" } }));
     CHECK(bodyOf(editor.ask("variables", opened(2)))
-          == answerOf({ { "groups", "size 2", Groups, 8 }, { "found", R"((1, \"one\"))", Found, 9 } }));
+          == answerOf({ { "groups", "size 2", Groups, 8, "groups" },
+                        { "found", R"((1, \"one\"))", Found, 9, "found" } }));
     constexpr auto Structure = "{\u2026}";
     CHECK(bodyOf(editor.ask("variables", opened(7)))
-          == answerOf({ { "[0]", Structure, "(anonymous namespace)::Item", 10 },
-                        { "[1]", Structure, "(anonymous namespace)::Item", 11 },
+          == answerOf({ { "[0]", Structure, "(anonymous namespace)::Item", 10, "items[0]" },
+                        { "[1]", Structure, "(anonymous namespace)::Item", 11, "items[1]" },
                         { "[raw]", Structure, Items, 12 } }));
     CHECK(bodyOf(editor.ask("variables", opened(8)))
-          == answerOf({ { R"([\"even\"])", "size 1", "std::vector<int>", 13 },
-                        { R"([\"odd\"])", "size 2", "std::vector<int>", 14 },
+          == answerOf({ { R"([\"even\"])", "size 1", "std::vector<int>", 13, R"(groups[\"even\"])" },
+                        { R"([\"odd\"])", "size 2", "std::vector<int>", 14, R"(groups[\"odd\"])" },
                         { "[raw]", Structure, Groups, 15 } }));
     CHECK(bodyOf(editor.ask("variables", opened(9)))
-          == answerOf({ { "first", "1", "int", 0 },
-                        { "second", R"(\"one\")", "std::basic_string<char>", 16 },
+          == answerOf({ { "first", "1", "int", 0, "found.first" },
+                        { "second", R"(\"one\")", "std::basic_string<char>", 16, "found.second" },
                         { "[raw]", Structure, Found, 17 } }));
     CHECK(bodyOf(editor.ask("variables", opened(14)))
-          == answerOf({ { "[0]", "1", "int", 0 },
-                        { "[1]", "3", "int", 0 },
+          == answerOf({ { "[0]", "1", "int", 0, R"(groups[\"odd\"][0])" },
+                        { "[1]", "3", "int", 0, R"(groups[\"odd\"][1])" },
                         { "[raw]", Structure, "std::vector<int>", 18 } }));
 }
 
@@ -909,4 +920,110 @@ TEST_CASE("dap.LiveVariables: the machine's locals are shown beside the program'
         }
     }
     CHECK(compared >= 2);
+}
+
+TEST_CASE("dap.LiveVariables: the expression given for a variable leads to it, however deep it is", "[dap]")
+{
+    struct Row
+    {
+        Guest guest;
+        std::string_view stop;
+        std::vector<std::string_view> among; ///< Some that must be there.
+    };
+    constexpr auto MostOpened = 50;
+    for (auto const& row: std::vector<Row> {
+             { Containers,
+               "locals",
+               { "localVector", "localVector[1]", "localMultiMap[4]", "localFirstVariant" } },
+             { Containers, "nested", { "items[0].name", R"(groups["odd"][1])", "found.first" } },
+             { { .name = "scalars-o0-v4", .source = "scalars.c" },
+               "changeable",
+               { "node", "*node", "node->value", "node->next", "local" } },
+         })
+    {
+        CAPTURE(row.guest.name, row.stop);
+        auto editor = Editor { { .client = { { "supportsVariableType", true },
+                                             { "supportsMemoryReferences", true } } } };
+        runTo(editor, row.guest, row.stop);
+        auto const frame = listOf(editor.ask("stackTrace", threadOne()), "stackFrames").front();
+        auto waiting = std::deque<json::Value> {};
+        for (auto const& scope: listOf(editor.ask("scopes", frameArguments(frame)), "scopes"))
+            // The statics are many, and take the place of what is deep.
+            if (!scope["expensive"].isTrue())
+                waiting.push_back(scope["variablesReference"]);
+        auto given = std::set<std::string> {};
+        for ([[maybe_unused]] auto const turn: std::views::iota(0, MostOpened))
+        {
+            if (waiting.empty())
+                break;
+            auto const reference = waiting.front();
+            waiting.pop_front();
+            for (auto const& each:
+                 listOf(editor.ask("variables", opened(reference.asInteger().value())), "variables"))
+            {
+                if (each["variablesReference"].asInteger().value_or(0) != 0)
+                    waiting.push_back(each["variablesReference"]);
+                auto const name = each["evaluateName"].asString();
+                if (!name.has_value())
+                    continue;
+                CAPTURE(*name);
+                given.emplace(*name);
+                auto const answer = editor.ask("evaluate",
+                                               json::Object { { "expression", *name },
+                                                              { "frameId", frame["id"] },
+                                                              { "context", "watch" } });
+                CHECK(textAt(answer, { "body", "result" }) == textAt(each, { "value" }));
+                CHECK(textAt(answer, { "body", "type" }) == textAt(each, { "type" }));
+                CHECK(textAt(answer, { "body", "memoryReference" }) == textAt(each, { "memoryReference" }));
+            }
+        }
+        for (auto const name: row.among)
+        {
+            CAPTURE(name);
+            CHECK(given.contains(std::string { name }));
+        }
+    }
+}
+
+TEST_CASE("dap.LiveVariables: names of the machine and of the program go together in one expression", "[dap]")
+{
+    auto editor = Editor {};
+    runTo(editor, Containers, "nested");
+    auto const resultOf = [&](std::string_view expression) {
+        auto const answer = editor.ask("evaluate", json::Object { { "expression", expression } });
+        INFO(json::write(answer));
+        CHECK(isSuccess(answer));
+        return textAt(answer, { "body", "result" });
+    };
+    auto const local = std::stoll(resultOf("local0"));
+    CHECK(resultOf("local0 + found.first") == std::format("{}", local + 1));
+    CHECK(resultOf(std::format("local0 == {}", local)) == "true");
+}
+
+TEST_CASE("dap.LiveVariables: a request is cancelled while it is answered, and the session goes on", "[dap]")
+{
+    // The statics of the guest, each a container of its own, take long to show.
+    auto editor = Editor {};
+    runTo(editor, Containers, "globals");
+    auto const statics = Opened { editor }.at({ "Statics" });
+    auto const arguments = json::Object { { "variablesReference", statics }, { "count", 1000 } };
+    auto cancelled = 0;
+    for ([[maybe_unused]] auto const turn: std::views::iota(0, 200))
+    {
+        auto const asked = editor.send("variables", arguments);
+        // By then the session has taken it: it had nothing else to do.
+        std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+        auto const cancel = editor.send("cancel", json::Object { { "requestId", asked } });
+        auto const answer = editor.response(asked);
+        CHECK(isSuccess(editor.response(cancel)));
+        if (isSuccess(answer))
+            continue;
+        CHECK(textAt(answer, { "message" }) == "cancelled");
+        ++cancelled;
+        break;
+    }
+    CHECK(cancelled == 1);
+    // Nothing of it is left behind.
+    CHECK(isSuccess(editor.ask("variables", arguments)));
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
 }

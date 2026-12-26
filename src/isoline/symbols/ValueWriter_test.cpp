@@ -421,6 +421,11 @@ TEST_CASE("ValueWriter.placesTellVariablesApart", "[symbols]")
     CHECK(fieldAt(0x40, "low") == fieldAt(0x40, "low"));
     CHECK(fieldAt(0x40, "low") != fieldAt(0x40, "high"));
     CHECK(fieldAt(0x40, "low") != fieldAt(0x50, "low"));
+    // Of what is kept in locals, the first part counts.
+    CHECK(wholeLocal(1).identity() == ValuePlace { .space = ValuePlace::Space::Local, .at = 1 });
+    CHECK(wholeLocal(1).within(4).identity()
+          == ValuePlace { .space = ValuePlace::Space::Local, .at = 1, .bit = 32 });
+    CHECK_FALSE(Place {}.identity().has_value());
 }
 
 TEST_CASE("ValueWriter.locals", "[symbols]")

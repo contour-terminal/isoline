@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Overloaded.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -475,6 +477,30 @@ TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
             auto const written = value.write(text);
             return written.has_value() ? value.text() : std::string { describe(written.error()) };
         };
+        // A value is a number, and has a place of its own.
+        auto const valueAt = [&](std::size_t scope, uint64_t index) {
+            return symbols.variables(frame, scopes[scope], guest, index, 1).values.front();
+        };
+        CHECK(valueAt(0, 0).place() == valueAt(0, 0).place());
+        CHECK(valueAt(0, 0).place() != valueAt(0, 1).place());
+        CHECK(valueAt(0, 0).place() != valueAt(2, 0).place());
+        for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 6 }))
+        {
+            auto const value = valueAt(0, index);
+            CAPTURE(value.name(), value.typeName(), value.text());
+            auto const number = value.number();
+            auto const isNumber = value.typeName().starts_with('i') || value.typeName().starts_with('f');
+            REQUIRE(number.has_value() == isNumber);
+            if (isNumber)
+                CHECK(std::visit(core::Overloaded {
+                                     [](isoline::symbols::Address address) {
+                                         return std::format("{}", address.value);
+                                     },
+                                     [](auto each) { return std::format("{}", each); },
+                                 },
+                                 *number)
+                      == value.text());
+        }
         auto const notWritable = [](std::string_view why) {
             return describe({ .code = SymbolErrorCode::NotWritable, .detail = std::string { why } });
         };
