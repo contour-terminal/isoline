@@ -710,3 +710,5 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", FormChoices, "indexed
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", choices, "the lambda's working copy that becomes FormChoices")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/intermediate/Guards.hpp", rows, "RowsByOperation's build-time lambda local, indexed by Operation: each operation's first row in a guard table, which guardRowOf() and guardedUseOf() read")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/intermediate/Verifier.hpp", rules, "CountdownRules' build-time lambda local, indexed by Operation: each operation's CountdownRule, which countdownRuleOf() reads")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringFrame.cpp", SectionPseudos, "a list of Pseudo values, not indexed by them: the cases of the file's emitSection(), which its static_assert holds to the rows that defer a section")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Lowering.cpp", SectionPseudos, "a list of Pseudo values, not indexed by them: the cases of the file's emitSection(), which its static_assert holds to the rows that defer a section")

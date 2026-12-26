@@ -3084,6 +3084,34 @@ FunctionEmitter::PollKeeping const& FunctionEmitter::pollKeeping()
     return *_pollKeeping;
 }
 
+namespace
+{
+    /// Every pseudo whose expansion row defers a section (machine::ExpansionStepKind::Defer): the cases of
+    /// FunctionEmitter::emitSection(), each of which rebuilds its trait from the instruction.
+    constexpr auto SectionPseudos = std::to_array({ Pseudo::TrapIfSubject,
+                                                    Pseudo::Poll,
+                                                    Pseudo::PollCountdown,
+                                                    Pseudo::PollStored,
+                                                    Pseudo::CopyMemory,
+                                                    Pseudo::SharedCopyMemory,
+                                                    Pseudo::FillMemory,
+                                                    Pseudo::SharedFillMemory,
+                                                    Pseudo::TailCallDirect,
+                                                    Pseudo::TailCallDispatched });
+
+    static_assert(
+        std::ranges::all_of(ExpansionRowTable,
+                            [](ExpansionRow const& row) {
+                                return std::ranges::contains(SectionPseudos, row.pseudo)
+                                       == std::ranges::any_of(
+                                           row.used(), [](machine::ExpansionStep const& step) {
+                                               return step.kind == machine::ExpansionStepKind::Defer;
+                                           });
+                            }),
+        "SectionPseudos names exactly the pseudos whose rows defer a section: give a new one its case "
+        "in emitSection()");
+} // namespace
+
 void FunctionEmitter::emitSection(OutOfLinePath const& path)
 {
     auto const pseudo = pseudoOf(_function->instruction(path.instruction).opcode);
@@ -3098,7 +3126,7 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
                                                                .label = path.label,
                                                                .resume = resume,
                                                                .rejoins = path.rejoins };
-    // Every pseudo whose row defers a section has its trait here.
+    // Every pseudo whose row defers a section has its trait here (SectionPseudos).
     switch (*pseudo)
     {
         case Pseudo::TrapIfSubject:

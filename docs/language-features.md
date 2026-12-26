@@ -972,6 +972,8 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `choices`, the lambda's working copy that becomes FormChoices
 - `compiler/intermediate/Guards.hpp`: `rows`, RowsByOperation's build-time lambda local, indexed by Operation: each operation's first row in a guard table, which guardRowOf() and guardedUseOf() read
 - `compiler/intermediate/Verifier.hpp`: `rules`, CountdownRules' build-time lambda local, indexed by Operation: each operation's CountdownRule, which countdownRuleOf() reads
+- `compiler/arm64/LoweringFrame.cpp`: `SectionPseudos`, a list of Pseudo values, not indexed by them: the cases of the file's emitSection(), which its static_assert holds to the rows that defer a section
+- `compiler/x86_64/Lowering.cpp`: `SectionPseudos`, a list of Pseudo values, not indexed by them: the cases of the file's emitSection(), which its static_assert holds to the rows that defer a section
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

@@ -1648,6 +1648,42 @@ class FunctionLowering::PollTrait
     runtime::PollSite _site;
 };
 
+namespace
+{
+    /// Every pseudo whose expansion row defers a section (machine::ExpansionStepKind::Defer): the cases of
+    /// FunctionLowering::emitSection(), each of which rebuilds its trait from the instruction.
+    constexpr auto SectionPseudos = std::to_array({ Pseudo::TrapIfSubject,
+                                                    Pseudo::TrapIfZeroSubject,
+                                                    Pseudo::Poll,
+                                                    Pseudo::PollCountdown,
+                                                    Pseudo::PollStored });
+
+    /// Whether @p step defers a section.
+    [[nodiscard]] constexpr bool defers(machine::ExpansionStep const& step) noexcept
+    {
+        return step.kind == machine::ExpansionStepKind::Defer;
+    }
+
+    static_assert(
+        std::ranges::all_of(ExpansionRowTable,
+                            [](ExpansionRow const& row) {
+                                return std::ranges::contains(SectionPseudos, row.pseudo)
+                                       == std::ranges::any_of(row.used(), defers);
+                            }),
+        "SectionPseudos names exactly the pseudos whose rows defer a section: give a new one its case "
+        "in emitSection()");
+    // A section that rejoins a label of its body (FunctionLabel::Rejoin, its Defer's operands) needs that
+    // label carried to emitSection(), which arm64's OutOfLinePath does not: none may, until it does.
+    static_assert(std::ranges::none_of(ExpansionRowTable,
+                                       [](ExpansionRow const& row) {
+                                           return std::ranges::any_of(
+                                               row.used(), [](machine::ExpansionStep const& step) {
+                                                   return defers(step) && step.count > 0;
+                                               });
+                                       }),
+                  "an arm64 section rejoins no label of its body: carry its rejoins in OutOfLinePath first");
+} // namespace
+
 void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& path)
 {
     auto const pseudo = pseudoOf(_function->instruction(path.instruction).opcode);
@@ -1660,7 +1696,7 @@ void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& p
     auto const section = machine::DeferredSection<LocalLabel> {
         .order = path.order, .entry = path.section, .label = path.label, .resume = resume
     };
-    // Every pseudo whose row defers a section has its trait here.
+    // Every pseudo whose row defers a section has its trait here (SectionPseudos).
     auto const operands = _function->operands(path.instruction);
     switch (*pseudo)
     {
