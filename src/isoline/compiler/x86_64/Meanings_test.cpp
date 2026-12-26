@@ -661,10 +661,11 @@ MemoryOperands boundMemoryOperands(isoline::compiler::x86_64::EncodingRow const&
                                    ? static_cast<int64_t>(static_cast<int8_t>(splitMix(state)))
                                    : static_cast<int64_t>(static_cast<int32_t>(splitMix(state)));
             // An unsigned slot takes the value's bits, never a negative value, which the encoder refuses.
-            auto const taken =
-                slot.kind == OperandKind::Unsigned32  ? static_cast<int64_t>(static_cast<uint32_t>(value))
-                : slot.kind == OperandKind::Unsigned8 ? static_cast<int64_t>(static_cast<uint8_t>(value))
-                                                      : value;
+            auto taken = value;
+            if (slot.kind == OperandKind::Unsigned32)
+                taken = static_cast<int64_t>(static_cast<uint32_t>(value));
+            if (slot.kind == OperandKind::Unsigned8)
+                taken = static_cast<int64_t>(static_cast<uint8_t>(value));
             variables[position] = BitVector { .low = static_cast<uint64_t>(taken), .width = 64 };
             operands.emplace_back(Immediate { .value = taken });
         }

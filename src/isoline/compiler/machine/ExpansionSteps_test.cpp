@@ -675,7 +675,7 @@ TEST_CASE("ExpansionSteps.addressesComposeStateFieldsAndFrameValues")
         machine::expansionOperandOf(stateAddress(machine::StateField::PendingSubject), trait, std::nullopt);
     auto const* stateMemory = std::get_if<machine::MemoryOperand>(&state);
     REQUIRE(stateMemory != nullptr);
-    CHECK(stateMemory->base.number == 15);
+    CHECK(stateMemory->base.number == 15U);
     CHECK(stateMemory->displacement
           == static_cast<int64_t>(
               isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
@@ -689,7 +689,7 @@ TEST_CASE("ExpansionSteps.addressesComposeStateFieldsAndFrameValues")
         std::nullopt);
     auto const* frameMemory = std::get_if<machine::MemoryOperand>(&frame);
     REQUIRE(frameMemory != nullptr);
-    CHECK(frameMemory->base.number == 4);
+    CHECK(frameMemory->base.number == 4U);
     CHECK(frameMemory->displacement == 16);
     // The pending word of a subject trap: its kind, code and presence, one byte each.
     constexpr auto Word = machine::pendingTrapWord(isoline::runtime::TrapCode::UndefinedElement,

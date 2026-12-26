@@ -810,7 +810,7 @@ TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
         records.put(ContextAt + layoutOf(InstanceContextField::TypeIds).offset, TypeIdsAt);
         for (auto const& type: types)
         {
-            auto const ancestors = AncestorsAt + (type.id * 16U);
+            auto const ancestors = AncestorsAt + (std::size_t { type.id } * 16U);
             for (auto const [depth, ancestor]: core::views::enumerate(type.ancestors))
                 records.put(ancestors + (depth * sizeof(isoline::runtime::TypeId)), ancestor, 4);
             auto const entry = DisplaysAt + (type.id * sizeof(isoline::runtime::DisplayEntry));
@@ -837,8 +837,8 @@ TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
                     4);
         struct Referent
         {
-            uint64_t word;
-            uint32_t id; ///< Its TypeId; 0 for none.
+            uint64_t word = 0;
+            uint32_t id = 0; ///< Its TypeId; 0 for none.
             bool beyondBound = false;
         };
         auto const referents = std::array {

@@ -15,7 +15,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <initializer_list>
@@ -65,7 +64,6 @@
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 namespace arm64 = isoline::compiler::arm64;
-using arm64::EmitterKind;
 using arm64::GeneralRegister;
 using arm64::Mnemonic;
 using arm64::Pseudo;
@@ -470,12 +468,6 @@ TEST_CASE("Arm64Expansion.exclusiveLoopBodyEmitsTheOldBytes")
         "89fe5fc83f0105eb600000545f3f03d5030000148bfe11c851ffff35",
     });
     auto const texts = exclusiveLoopTexts();
-    if (auto const* path = std::getenv("ISOLINE_DUMP_EXCLUSIVE_LOOPS"); path != nullptr)
-    {
-        auto file = std::ofstream { path };
-        for (auto const& text: texts)
-            file << text << '\n';
-    }
     REQUIRE(texts.size() == OldBytes.size());
     for (auto const index: std::views::iota(std::size_t { 0 }, texts.size()))
     {

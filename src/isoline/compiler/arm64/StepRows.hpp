@@ -1473,7 +1473,7 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
         {
             auto const& last = step.operands[step.count - 1U];
             auto const namesSource =
-                last.slot == machine::Slot::Immediate && last.value == SourceArrayOperand;
+                last.slot == machine::Slot::Immediate && std::cmp_equal(last.value, SourceArrayOperand);
             row.inputs =
                 std::max(row.inputs, namesSource ? SelectorInputs::HeapAndSource : SelectorInputs::Heap);
         }
@@ -1485,7 +1485,7 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
         for (auto const& operand: std::span { step.operands }.first(step.count))
         {
             if (operand.slot == machine::Slot::InstructionImmediate
-                && operand.value == std::to_underlying(ImmediateSource::Selected))
+                && std::cmp_equal(operand.value, std::to_underlying(ImmediateSource::Selected)))
                 row.selected |= static_cast<uint16_t>(1U << operand.a);
             if (operand.slot == machine::Slot::Condition
                 && operand.a != std::to_underlying(ConditionSource::AsWritten))

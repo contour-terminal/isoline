@@ -1227,7 +1227,7 @@ struct OldEmission
 };
 
 /// What the old emitters selected for every case (accessCases(), and i32.add and i64.add of two parameters).
-auto const OldEmissions = std::to_array<OldEmission>({
+constexpr auto OldEmissions = std::to_array<OldEmission>({
     { "index on unknown 0",
       R"text(B0:
   entry #1 #2 #4
@@ -1923,7 +1923,7 @@ register constants:
 /// The old emitters' function of the case @p name.
 /// What the old guard emitters selected for the access cases OldEmissions lacks, captured from the tree
 /// before each guard was converted (X86_64Steps.captureOldGuardEmissions).
-auto const OldGuardEmissions = std::to_array<OldEmission>({
+constexpr auto OldGuardEmissions = std::to_array<OldEmission>({
 #include "testing/OldGuardEmissions.inc"
 });
 
@@ -2797,7 +2797,7 @@ SelectionOptions optionsOf(IntegerCase const& integer)
 
 /// What the old emitters selected for every integer case, captured from the tree before any integer row was
 /// converted (X86_64Steps.captureOldEmissions).
-auto const OldIntegerEmissions = std::to_array<OldEmission>({
+constexpr auto OldIntegerEmissions = std::to_array<OldEmission>({
 #include "testing/OldIntegerEmissions.inc"
 });
 
@@ -3195,7 +3195,7 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(VectorC
 
 /// What the old emitters selected for every vector case, captured from the tree before its row was converted
 /// (X86_64Steps.captureOldVectorEmissions).
-auto const OldVectorEmissions = std::to_array<OldEmission>({
+constexpr auto OldVectorEmissions = std::to_array<OldEmission>({
 #include "testing/OldVectorEmissions.inc"
 // The float cases (#538), captured before their rows were converted.
 #include "testing/OldFloatEmissions.inc"

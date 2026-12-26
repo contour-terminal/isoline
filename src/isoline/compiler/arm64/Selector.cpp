@@ -3161,7 +3161,7 @@ namespace
                 auto const isStoredZero = at == 1 && facts.contains(machine::Fact::StoredValueIsZero);
                 if (((named.operandRegisters | moreRegisters) & (1U << at)) != 0 && !isFoldedValue(operand)
                     && !_indexed[std::to_underlying(operand)].has_value() && !isStoredZero
-                    && !(at == 0 && addressFoldedCheckOf(index)))
+                    && (at != 0 || !addressFoldedCheckOf(index)))
                     registers[at] = registerOf(operand);
                 constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 guarded[at] = _indexed[std::to_underlying(operand)];

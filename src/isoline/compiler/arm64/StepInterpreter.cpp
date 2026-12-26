@@ -232,6 +232,19 @@ namespace
         }
 
         /// The machine operand of @p operand.
+        /// The values an InstructionImmediate of @p source reads: the instruction's immediates, its operands'
+        /// constants or the selector's values.
+        [[nodiscard]] std::span<uint64_t const> valuesOf(ImmediateSource source) const noexcept
+        {
+            switch (source)
+            {
+                case ImmediateSource::OperandConstant: return _inputs.constants;
+                case ImmediateSource::Selected: return _inputs.selected;
+                case ImmediateSource::Immediate: break;
+            }
+            return _inputs.immediates;
+        }
+
         [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
         {
             switch (operand.slot)
@@ -241,9 +254,7 @@ namespace
                 case Slot::InstructionImmediate: {
                     auto const transform = static_cast<ImmediateTransform>(operand.b);
                     auto const source = static_cast<ImmediateSource>(operand.value);
-                    auto const values = source == ImmediateSource::OperandConstant ? _inputs.constants
-                                        : source == ImmediateSource::Selected      ? _inputs.selected
-                                                                                   : _inputs.immediates;
+                    auto const values = valuesOf(source);
                     Require(operand.a < values.size());
                     if (readsTwoImmediates(transform))
                     {
@@ -385,7 +396,7 @@ namespace
             if (auto const reg = passedRegisterOf(step, derivation))
             {
                 Require(step.count == 1 + namesSourceArray(step) && step.operands[0].role == Role::Def);
-                _bindings.registers.bind(step.operands[0].slot, *reg);
+                _bindings.registers.bind(step.operands[0].slot, reg);
                 return;
             }
             if (derivation == Derivation::SameAs)
@@ -450,7 +461,7 @@ namespace
                 if (named == 3)
                 {
                     Require(checked->pointer.has_value()); // made with the check
-                    _bindings.registers.bind(step.operands[2].slot, *checked->pointer);
+                    _bindings.registers.bind(step.operands[2].slot, checked->pointer);
                 }
                 return;
             }
@@ -469,7 +480,7 @@ namespace
         [[nodiscard]] static uint8_t namesSourceArray(Step const& step) noexcept
         {
             return step.count > 1 && step.operands[step.count - 1U].slot == Slot::Immediate
-                           && step.operands[step.count - 1U].value == SourceArrayOperand
+                           && std::cmp_equal(step.operands[step.count - 1U].value, SourceArrayOperand)
                        ? uint8_t { 1 }
                        : uint8_t { 0 };
         }
@@ -610,12 +621,14 @@ TableForms tableFormsOf(FormTable table,
     {
         // A guard-page address at offset 0 is [base, index]; one of an offset a scaled access reaches
         // [sum, #offset] scaled; any other address unscaled.
-        auto const column = table == FormTable::LoadRegisterOffset || table == FormTable::StoreRegisterOffset
-                                    || facts.containsAll(machine::Facts {
-                                        machine::Fact::OperandGuarded, machine::Fact::GuardedOffsetIsZero })
-                                ? AccessForm::RegisterOffset
-                            : facts.contains(machine::Fact::GuardedOffsetScaled) ? AccessForm::Scaled
-                                                                                 : AccessForm::Unscaled;
+        auto const column = [&] {
+            if (table == FormTable::LoadRegisterOffset || table == FormTable::StoreRegisterOffset
+                || facts.containsAll(
+                    machine::Facts { machine::Fact::OperandGuarded, machine::Fact::GuardedOffsetIsZero }))
+                return AccessForm::RegisterOffset;
+            return facts.contains(machine::Fact::GuardedOffsetScaled) ? AccessForm::Scaled
+                                                                      : AccessForm::Unscaled;
+        }();
         ISOLINE_PRECONDITION(immediates.size() > 1);
         auto const size = static_cast<uint8_t>(immediates[1]);
         if (table == FormTable::Load || table == FormTable::LoadRegisterOffset)

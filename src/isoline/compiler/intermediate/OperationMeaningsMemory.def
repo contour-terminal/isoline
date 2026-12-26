@@ -328,8 +328,8 @@ ISOLINE_OPERATION_MEANING(LoadVector, 320, ([](auto& build) {
             auto const form = static_cast<unsigned>(std::to_underlying(row.load) - std::to_underlying(VectorLoad::Extend8x8S));
             auto const from = static_cast<uint8_t>(8U << (form / 2U));
             auto const isSigned = form % 2U == 0;
-            result = meaning::perLane(128, static_cast<uint8_t>(from * 2U), [&](unsigned lane) {
-                auto const narrow = meaning::lane(loaded, lane, from);
+            result = meaning::perLane(128, static_cast<uint8_t>(from * 2U), [&](unsigned index) {
+                auto const narrow = meaning::lane(loaded, index, from);
                 return isSigned ? meaning::signExtend(narrow, static_cast<uint8_t>(from * 2U))
                                 : meaning::zeroExtend(narrow, static_cast<uint8_t>(from * 2U));
             });

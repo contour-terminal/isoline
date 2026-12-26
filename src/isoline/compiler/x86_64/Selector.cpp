@@ -2914,6 +2914,21 @@ namespace
             keepBindings(stepRow, index, bindings);
         }
 
+        /// The form an atomic read-modify-write of @p width that @p lowering lowers emits: a compare-exchange
+        /// loop's load, an exchange, or an exchange-add (a negated one's too).
+        [[nodiscard]] static Mnemonic atomicFormOf(AtomicWidthRow const& width,
+                                                   AtomicLowering lowering) noexcept
+        {
+            switch (lowering)
+            {
+                case AtomicLowering::CompareExchangeLoop: return width.load;
+                case AtomicLowering::Exchange: return width.exchange;
+                case AtomicLowering::ExchangeAdd:
+                case AtomicLowering::NegatedExchangeAdd: break;
+            }
+            return width.exchangeAdd;
+        }
+
         /// Sets @p emitter's forms, @p chosen's, and @p constant where the forms take one, as @p choice makes
         /// them of the instruction at @p index, and @p facts to what the choice found of it.
         void chooseForms(FormChoice choice,
@@ -2982,9 +2997,7 @@ namespace
                     auto const lowering =
                         atomicReadModifyWriteRowOf(static_cast<binary::AtomicOperation>(immediates[2]))
                             .lowering;
-                    emitter.form = lowering == AtomicLowering::CompareExchangeLoop ? width.load
-                                   : lowering == AtomicLowering::Exchange          ? width.exchange
-                                                                                   : width.exchangeAdd;
+                    emitter.form = atomicFormOf(width, lowering);
                     emitter.alternate = copy;
                     chosen = { size == 8 ? Mnemonic::Neg64R : Mnemonic::Neg32R, width.wrap };
                 }
@@ -3798,8 +3811,8 @@ namespace
                 return;
             case StepRowId::LoadContext:
                 // Memory 0's view, which the block's later loads of its base or bound reuse (MemoryView).
-                if (auto const view = bindings.registers[std::to_underlying(machine::Slot::General0)])
-                    _memory0View = *view;
+                if (auto const& view = bindings.registers[std::to_underlying(machine::Slot::General0)])
+                    _memory0View = view;
                 return;
             case StepRowId::LoadField:
             case StepRowId::StoreField: {

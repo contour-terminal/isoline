@@ -380,7 +380,7 @@ std::vector<ShuffleCase> const& shuffleCases()
 using OldEmission = std::pair<std::string_view, std::string_view>;
 
 /// The code each shuffle case selected before #537 (shuffleCases()), printed by the C++ emitter it replaced.
-auto const OldShuffleEmissions = std::to_array<OldEmission>({
+constexpr auto OldShuffleEmissions = std::to_array<OldEmission>({
 #include <isoline/compiler/arm64/testing/OldShuffleEmissions.inc>
 });
 
@@ -490,6 +490,135 @@ Return #0 #0 #0 #0
 )");
 }
 
+namespace
+{
+
+/// The operand role an encoding row gives a step operand of role @p role.
+machine::OperandRole roleOfStep(machine::Role role)
+{
+    switch (role)
+    {
+        case machine::Role::Def: return machine::OperandRole::Def;
+        case machine::Role::UseDef: return machine::OperandRole::UseDef;
+        case machine::Role::Early: return machine::OperandRole::Early;
+        default: return machine::OperandRole::Use;
+    }
+}
+
+/// Checks that @p step takes @p form's encoding row's operands, each register in the role the row gives it.
+void checkRoles(machine::Step const& step, Mnemonic form)
+{
+    auto const& encoding = encodingRow(form);
+    INFO(encoding.name);
+    REQUIRE(step.count == encoding.slots.size());
+    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+    {
+        auto const& operand = step.operands[position];
+        if (machine::isRegisterSlot(operand.slot) || operand.slot == isoline::compiler::arm64::ZeroSlot)
+            CHECK(roleOfStep(operand.role) == isoline::compiler::arm64::registerRoleOf(encoding, position));
+    }
+}
+
+/// Every emission a steps selection row @p selection takes, in each form its form table gives it: an atomic's
+/// every width and operation, a global's every type, a load's or a store's every form in each column, a
+/// field's every form, a branch test's every form (a VectorLoad's are checked by shape, not here).
+/// @return Its emissions.
+std::vector<isoline::compiler::arm64::Emission> emissionsOf(
+    isoline::compiler::arm64::SelectionRow const& selection)
+{
+    auto const forms = selection.emitter.forms;
+    auto emitters = std::vector { selection.emitter };
+    if (forms == isoline::compiler::arm64::FormTable::GlobalLoad
+        || forms == isoline::compiler::arm64::FormTable::GlobalStore)
+    {
+        emitters.clear();
+        for (auto const type: { isoline::compiler::intermediate::Type::I32,
+                                isoline::compiler::intermediate::Type::I64,
+                                isoline::compiler::intermediate::Type::F32,
+                                isoline::compiler::intermediate::Type::F64,
+                                isoline::compiler::intermediate::Type::V128 })
+        {
+            auto const formsOfType = isoline::compiler::arm64::tableFormsOf(forms, {}, type);
+            emitters.push_back(isoline::compiler::arm64::Emission { .form = formsOfType.form,
+                                                                    .alternate = formsOfType.alternate });
+        }
+    }
+    else if (forms == isoline::compiler::arm64::FormTable::Load
+             || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset
+             || forms == isoline::compiler::arm64::FormTable::Store
+             || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
+    {
+        // A load's or a store's every form of its table, in each column an address takes.
+        emitters.clear();
+        using isoline::compiler::arm64::AccessForm;
+        for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset })
+        {
+            for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
+                if (forms == isoline::compiler::arm64::FormTable::Load
+                    || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset)
+                    emitters.push_back(isoline::compiler::arm64::Emission {
+                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+            for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
+                if (forms == isoline::compiler::arm64::FormTable::Store
+                    || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
+                    emitters.push_back(isoline::compiler::arm64::Emission {
+                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+        }
+    }
+    else if (forms == isoline::compiler::arm64::FormTable::FieldLoad
+             || forms == isoline::compiler::arm64::FormTable::FieldStore)
+    {
+        // A field's every form, unscaled and scaled; a V128 field's ldur q and ldr q.
+        emitters.clear();
+        using isoline::compiler::arm64::AccessForm;
+        for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled })
+        {
+            if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
+                for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
+                    emitters.push_back(isoline::compiler::arm64::Emission {
+                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+            else
+                for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
+                    emitters.push_back(isoline::compiler::arm64::Emission {
+                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+        }
+        if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
+            for (auto const form: { Mnemonic::LdurQ, Mnemonic::LdrQ })
+                emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
+    }
+    else if (forms == isoline::compiler::arm64::FormTable::BitTestBranch
+             || forms == isoline::compiler::arm64::FormTable::ZeroTestBranch)
+    {
+        // A branch test's every form the selector gives it (#541's L1): tbz and tbnz; cbz and cbnz at
+        // either width.
+        emitters.clear();
+        auto const branchForms =
+            forms == isoline::compiler::arm64::FormTable::BitTestBranch
+                ? std::vector { Mnemonic::Tbz, Mnemonic::Tbnz }
+                : std::vector { Mnemonic::CbzW, Mnemonic::CbzX, Mnemonic::CbnzW, Mnemonic::CbnzX };
+        for (auto const form: branchForms)
+            emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
+    }
+    else if (forms != isoline::compiler::arm64::FormTable::None)
+    {
+        emitters.clear();
+        for (auto const bytes: { 1U, 2U, 4U, 8U })
+            for (auto const operation: std::views::iota(
+                     uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Add) },
+                     uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Exchange) } + 1))
+            {
+                auto const immediates = std::to_array<uint64_t>({ 0, bytes, operation });
+                auto const formsOfWidth = isoline::compiler::arm64::tableFormsOf(
+                    forms, immediates, isoline::compiler::intermediate::Type::I32);
+                emitters.push_back(isoline::compiler::arm64::Emission {
+                    .form = formsOfWidth.form, .alternate = formsOfWidth.alternate });
+            }
+    }
+    return emitters;
+}
+
+} // namespace
+
 TEST_CASE("Arm64Steps.rowsAreWellFormed")
 {
     // Every row is well formed under every combination of its facts (StepRows.hpp asserts it too), and every
@@ -498,28 +627,6 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
     CHECK(std::ranges::all_of(isoline::compiler::arm64::StepRowTable, [](auto const& row) {
         return machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
     }));
-    auto const roleOfStep = [](machine::Role role) {
-        switch (role)
-        {
-            case machine::Role::Def: return machine::OperandRole::Def;
-            case machine::Role::UseDef: return machine::OperandRole::UseDef;
-            case machine::Role::Early: return machine::OperandRole::Early;
-            default: return machine::OperandRole::Use;
-        }
-    };
-    // A row form's step is checked for each selection row that names its row, in that row's form (#528's E2).
-    auto const checkRoles = [&](machine::Step const& step, Mnemonic form) {
-        auto const& encoding = encodingRow(form);
-        INFO(encoding.name);
-        REQUIRE(step.count == encoding.slots.size());
-        for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-        {
-            auto const& operand = step.operands[position];
-            if (machine::isRegisterSlot(operand.slot) || operand.slot == isoline::compiler::arm64::ZeroSlot)
-                CHECK(roleOfStep(operand.role)
-                      == isoline::compiler::arm64::registerRoleOf(encoding, position));
-        }
-    };
     for (auto const& row: isoline::compiler::arm64::StepRowTable)
         for (auto const& step: row.used())
             if (step.kind == StepKind::Instruction && !machine::isRowForm(step.form))
@@ -529,69 +636,7 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
         if (selection.emitter.kind != isoline::compiler::arm64::EmitterKind::Steps)
             continue;
         INFO(selection.name);
-        // A row of a form table in each form its table gives: an atomic's every width and operation, a
-        // global's every type of a value at its own width.
-        auto emitters = std::vector { selection.emitter };
-        auto const forms = selection.emitter.forms;
-        if (forms == isoline::compiler::arm64::FormTable::GlobalLoad
-            || forms == isoline::compiler::arm64::FormTable::GlobalStore)
-        {
-            emitters.clear();
-            for (auto const type: { isoline::compiler::intermediate::Type::I32,
-                                    isoline::compiler::intermediate::Type::I64,
-                                    isoline::compiler::intermediate::Type::F32,
-                                    isoline::compiler::intermediate::Type::F64,
-                                    isoline::compiler::intermediate::Type::V128 })
-            {
-                auto const formsOfType = isoline::compiler::arm64::tableFormsOf(forms, {}, type);
-                emitters.push_back(isoline::compiler::arm64::Emission { .form = formsOfType.form,
-                                                                        .alternate = formsOfType.alternate });
-            }
-        }
-        else if (forms == isoline::compiler::arm64::FormTable::Load
-                 || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset
-                 || forms == isoline::compiler::arm64::FormTable::Store
-                 || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
-        {
-            // A load's or a store's every form of its table, in each column an address takes.
-            emitters.clear();
-            using isoline::compiler::arm64::AccessForm;
-            for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset })
-            {
-                for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
-                    if (forms == isoline::compiler::arm64::FormTable::Load
-                        || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset)
-                        emitters.push_back(isoline::compiler::arm64::Emission {
-                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-                for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
-                    if (forms == isoline::compiler::arm64::FormTable::Store
-                        || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
-                        emitters.push_back(isoline::compiler::arm64::Emission {
-                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-            }
-        }
-        else if (forms == isoline::compiler::arm64::FormTable::FieldLoad
-                 || forms == isoline::compiler::arm64::FormTable::FieldStore)
-        {
-            // A field's every form, unscaled and scaled; a V128 field's ldur q and ldr q.
-            emitters.clear();
-            using isoline::compiler::arm64::AccessForm;
-            for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled })
-            {
-                if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
-                    for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
-                        emitters.push_back(isoline::compiler::arm64::Emission {
-                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-                else
-                    for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
-                        emitters.push_back(isoline::compiler::arm64::Emission {
-                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-            }
-            if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
-                for (auto const form: { Mnemonic::LdurQ, Mnemonic::LdrQ })
-                    emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
-        }
-        else if (forms == isoline::compiler::arm64::FormTable::VectorLoad)
+        if (selection.emitter.forms == isoline::compiler::arm64::FormTable::VectorLoad)
         {
             // Each VectorLoad's forms in the row of its shape, from the selection row's on.
             for (auto const& entry: isoline::compiler::arm64::VectorLoadFormTable)
@@ -606,35 +651,7 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
             }
             continue;
         }
-        else if (forms == isoline::compiler::arm64::FormTable::BitTestBranch
-                 || forms == isoline::compiler::arm64::FormTable::ZeroTestBranch)
-        {
-            // A branch test's every form the selector gives it (#541's L1): tbz and tbnz; cbz and cbnz at
-            // either width.
-            emitters.clear();
-            auto const branchForms =
-                forms == isoline::compiler::arm64::FormTable::BitTestBranch
-                    ? std::vector { Mnemonic::Tbz, Mnemonic::Tbnz }
-                    : std::vector { Mnemonic::CbzW, Mnemonic::CbzX, Mnemonic::CbnzW, Mnemonic::CbnzX };
-            for (auto const form: branchForms)
-                emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
-        }
-        else if (forms != isoline::compiler::arm64::FormTable::None)
-        {
-            emitters.clear();
-            for (auto const bytes: { 1U, 2U, 4U, 8U })
-                for (auto const operation: std::views::iota(
-                         uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Add) },
-                         uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Exchange) } + 1))
-                {
-                    auto const immediates = std::to_array<uint64_t>({ 0, bytes, operation });
-                    auto const formsOfWidth = isoline::compiler::arm64::tableFormsOf(
-                        forms, immediates, isoline::compiler::intermediate::Type::I32);
-                    emitters.push_back(isoline::compiler::arm64::Emission {
-                        .form = formsOfWidth.form, .alternate = formsOfWidth.alternate });
-                }
-        }
-        for (auto const& emitter: emitters)
+        for (auto const& emitter: emissionsOf(selection))
             for (auto const& step:
                  isoline::compiler::arm64::stepRow(static_cast<StepRowId>(selection.emitter.parameter))
                      .used())
@@ -795,7 +812,7 @@ namespace
 {
 
 /// The constants, and the rows whose result is their operand's register.
-auto const ConstantsAndSameRegisters = std::to_array<OldCode>({
+constexpr auto ConstantsAndSameRegisters = std::to_array<OldCode>({
     { "i32.const",
       SelectionRowId::I32Const,
       R"((module (func (param i32) (result i32) (i32.mul (local.get 0) (i32.const -1)))))",
@@ -841,7 +858,7 @@ B ?3
 });
 
 /// The integer rows of one instruction of their operands' registers.
-auto const SingleInstructions = std::to_array<OldCode>({
+constexpr auto SingleInstructions = std::to_array<OldCode>({
     { "i32.sub",
       SelectionRowId::I32Sub,
       R"((module (func (param i32 i32) (result i32) (i32.sub (local.get 0) (local.get 1)))))",
@@ -1154,7 +1171,7 @@ B ?3
 });
 
 /// ctz, popcnt, rotl and the wide arithmetic: two or more instructions through temporaries.
-auto const Pairs = std::to_array<OldCode>({
+constexpr auto Pairs = std::to_array<OldCode>({
     { "i32.ctz",
       SelectionRowId::I32Ctz,
       R"((module (func (param i32) (result i32) (i32.ctz (local.get 0)))))",
@@ -1308,7 +1325,7 @@ B ?3
 });
 
 /// The divisions and remainders by a register, with their trap sites.
-auto const Divisions = std::to_array<OldCode>({
+constexpr auto Divisions = std::to_array<OldCode>({
     { "i32.div_s",
       SelectionRowId::I32DivS,
       R"((module (func (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1)))))",
@@ -1452,7 +1469,7 @@ B ?3
 });
 
 /// The logical, shift and rotate rows of a folded constant, at amounts the width masks.
-auto const Immediates = std::to_array<OldCode>({
+constexpr auto Immediates = std::to_array<OldCode>({
     { "i32.and of an immediate",
       SelectionRowId::I32AndImmediate,
       R"((module (func (param i32) (result i32) (i32.and (local.get 0) (i32.const 0xFF)))))",
@@ -1656,7 +1673,7 @@ B ?3
 });
 
 /// add and sub of a folded constant, taken as it is and negated, unshifted and shifted.
-auto const ArithmeticImmediates = std::to_array<OldCode>({
+constexpr auto ArithmeticImmediates = std::to_array<OldCode>({
     { "i32.add of an immediate",
       SelectionRowId::I32AddImmediate,
       R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.add (local.get 0) (i32.const 5)) (i32.add (local.get 0) (i32.const -5))) (i32.mul (i32.add (local.get 0) (i32.const 20480)) (i32.add (local.get 0) (i32.const -20480)))))))",
@@ -1737,7 +1754,7 @@ SelectionOptions guardPageOptions()
 }
 
 /// The guard-page guards that emit nothing, clamped and not.
-auto const GuardPageAddresses = std::to_array<OldCode>({
+constexpr auto GuardPageAddresses = std::to_array<OldCode>({
     { "clampAddress, clamped",
       SelectionRowId::ClampAddress,
       R"((module (memory 1)
@@ -1806,7 +1823,7 @@ Return #0 #0 #0 #0
 });
 
 /// div_u and rem_u by constants of each plan: 1, a power of two, an add-back, a multiply, 2^31.
-auto const DivisionsByConstants = std::to_array<OldCode>({
+constexpr auto DivisionsByConstants = std::to_array<OldCode>({
     { "i32.div_u by constants",
       SelectionRowId::I32DivUConstant,
       R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.mul (i32.div_u (local.get 0) (i32.const 1)) (i32.div_u (local.get 0) (i32.const 8))) (i32.mul (i32.div_u (local.get 0) (i32.const 7)) (i32.div_u (local.get 0) (i32.const 10)))) (i32.div_u (local.get 0) (i32.const 2147483648))))))",
@@ -1893,7 +1910,7 @@ B ?3
 
 /// The integer comparisons: each row on its own (cset), and folded into a branch and a select, whose flags
 /// they set; an immediate taken as it is and negated (cmn), unshifted and shifted.
-auto const Comparisons = std::to_array<OldCode>({
+constexpr auto Comparisons = std::to_array<OldCode>({
     { "i32.eqz",
       SelectionRowId::I32Eqz,
       R"((module (func (param i32) (result i32) (i32.eqz (local.get 0)))))",
@@ -2491,7 +2508,7 @@ B ?3
 
 /// The shifted-register and multiply-accumulate rows: each shift a root folds, at amounts the width masks,
 /// and the folded instruction as the second operand and, of a commuting root, the first.
-auto const ShiftsAndProducts = std::to_array<OldCode>({
+constexpr auto ShiftsAndProducts = std::to_array<OldCode>({
     { "i32.add of i32.shl 3, second",
       SelectionRowId::I32AddShifted,
       R"((module (func (param i32 i32) (result i32) (i32.add (local.get 0) (i32.shl (local.get 1) (i32.const 3))))))",
@@ -2897,7 +2914,7 @@ B ?3
 });
 
 /// The selects of each type, of a condition compared with 0 and of a folded comparison's flags.
-auto const Selects = std::to_array<OldCode>({
+constexpr auto Selects = std::to_array<OldCode>({
     { "select of i32",
       SelectionRowId::Select,
       R"((module (func (param i32 i32 i32) (result i32) (select (result i32) (local.get 0) (local.get 1) (local.get 2)))))",
@@ -3112,7 +3129,7 @@ constexpr auto DominatedLoads = std::string_view { R"((module (memory 1)
 
 /// The guard rows that move a checked or constant address: guardAddress and inBoundsAddress, clamped and not,
 /// their offsets an add immediate and not.
-auto const GuardAddresses = std::to_array<OldCode>({
+constexpr auto GuardAddresses = std::to_array<OldCode>({
     { "guardAddress, unclamped",
       SelectionRowId::GuardAddress,
       DominatedLoads,
@@ -3290,7 +3307,7 @@ Return vg4:u #0 #0 #0
 
 /// The alignment checks of atomic accesses: offsets whose low bits the span keeps and does not, spans of 1
 /// to 8.
-auto const AlignmentChecks = std::to_array<OldCode>({
+constexpr auto AlignmentChecks = std::to_array<OldCode>({
     { "an aligned offset",
       SelectionRowId::CheckAlignment,
       R"((module (memory 1 1 shared) (func (param i32) (result i32) (i32.atomic.load offset=8 (local.get 0)))))",
@@ -3446,7 +3463,7 @@ constexpr auto CallReference = std::string_view {
 
 /// The table guards: checkTable and loadTableRow, of an index whose high half is unknown, zero, or an i64's,
 /// of table 0 and another, a slot trap and an access trap, clamped and not.
-auto const TableGuards = std::to_array<OldCode>({
+constexpr auto TableGuards = std::to_array<OldCode>({
     { "call_indirect, clamped", SelectionRowId::LoadTableRow, CallIndirect, R"(Entry #0 #0 #0
 OrrX vg0:d pg32:u pg0:u
 B ?3
@@ -3623,7 +3640,7 @@ B ?3
 
 /// The function reference checks: of a reference that may be null and of one known not to be, clamped and
 /// not.
-auto const FunctionReferenceChecks = std::to_array<OldCode>({
+constexpr auto FunctionReferenceChecks = std::to_array<OldCode>({
     { "call_ref, clamped", SelectionRowId::CheckFunctionReference, CallReference, R"(Entry #0 #0 #0
 OrrX vg0:d pg32:u pg0:u
 B ?3
@@ -3711,7 +3728,7 @@ constexpr auto Memory64Load = std::string_view {
 /// The memory checks: of a 64-bit memory; of a 32-bit one by its forms, an end of one W add, of a widened
 /// index (its own, a W write's, or its checks' shared), of a constant span, index-clamped; the address
 /// folded; clamped and not; and the contained store check.
-auto const MemoryChecks = std::to_array<OldCode>({
+constexpr auto MemoryChecks = std::to_array<OldCode>({
     { "a 64-bit memory's, clamped", SelectionRowId::CheckMemory, Memory64Load, R"(Entry #0 #0 #0
 OrrX vg0:d pg32:u pg0:u
 B ?3
@@ -4037,7 +4054,7 @@ constexpr auto ArrayGet = std::string_view {
 
 /// The array index checks: of elements of 1, 4 and 8 bytes, a get and a set, clamped and not, with a barrier
 /// and not.
-auto const ArrayIndexChecks = std::to_array<OldCode>({
+constexpr auto ArrayIndexChecks = std::to_array<OldCode>({
     { "array.get, clamped", SelectionRowId::CheckArrayIndex, ArrayGet, R"(Entry #0 #0 #0
 OrrX vg0:d pg32:u pg0:u
 OrrX vg1:d pg32:u pg1:u
@@ -4258,7 +4275,7 @@ SelectionOptions csscOptions()
 }
 
 /// CSSC's single-instruction integer rows: ctz and cnt of a W and an X register.
-auto const CsscRows = std::to_array<OldCode>({
+constexpr auto CsscRows = std::to_array<OldCode>({
     { "i32.ctz",
       SelectionRowId::I32CtzCssc,
       R"((module (func (param i32) (result i32) (i32.ctz (local.get 0)))))",
@@ -4314,7 +4331,7 @@ SelectionOptions deterministicOptions()
 }
 
 /// The integer SIMD rows of one instruction of their operands, in order: of(Unary) and of(Binary).
-auto const VectorInstructions = std::to_array<OldCode>({
+constexpr auto VectorInstructions = std::to_array<OldCode>({
     { "i8x16.relaxed_swizzle_production",
       SelectionRowId::I8x16RelaxedSwizzleProduction,
       R"((module (func (param v128 v128) (result v128) (i8x16.relaxed_swizzle (local.get 0) (local.get 1)))))",
@@ -5412,7 +5429,7 @@ B ?3
 });
 
 /// The integer SIMD comparisons of one instruction of their operands exchanged: swapped().
-auto const SwappedVectorInstructions = std::to_array<OldCode>({
+constexpr auto SwappedVectorInstructions = std::to_array<OldCode>({
     { "i8x16.lt_s",
       SelectionRowId::I8x16LtS,
       R"((module (func (param v128 v128) (result v128) (i8x16.lt_s (local.get 0) (local.get 1)))))",
@@ -5570,7 +5587,7 @@ B ?3
 });
 
 /// The vector shifts by a constant count: 0, a count within the lane, the lane's bits (0 again) and one more.
-auto const VectorShiftImmediates = std::to_array<OldCode>({
+constexpr auto VectorShiftImmediates = std::to_array<OldCode>({
     { "i8x16.shl 0",
       SelectionRowId::I8x16ShlImmediate,
       R"((module (func (param v128) (result v128) (i8x16.shl (local.get 0) (i32.const 0)))))",
@@ -6054,7 +6071,7 @@ B ?3
 });
 
 /// Every selection row of a vector sequence (VectorSequences.def's, folded into StepRows.def).
-auto const VectorSequenceRows = std::to_array<OldCode>({
+constexpr auto VectorSequenceRows = std::to_array<OldCode>({
     { "f32x4.fused_multiply_add",
       SelectionRowId::FusedMultiplyAddF32x4,
       R"((module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2)))))",
@@ -6974,7 +6991,7 @@ B ?3
 
 /// v128.const, the lanes' extract and replace, and the vector loads and lane accesses, explicit and by guard
 /// pages.
-auto const VectorSpecials = std::to_array<OldCode>({
+constexpr auto VectorSpecials = std::to_array<OldCode>({
     { "v128.const movi",
       SelectionRowId::V128Const,
       R"((module (func (result v128) (v128.const i8x16 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1))))",
@@ -7845,7 +7862,7 @@ Return #0 #0 #0 #0
 
 /// The scalar float rows of one instruction of their operands: arithmetic, conversions, reinterpretations
 /// and the saturating truncations (of(Unary), of(Binary)).
-auto const ScalarFloatInstructions = std::to_array<OldCode>({
+constexpr auto ScalarFloatInstructions = std::to_array<OldCode>({
     { "f32.abs",
       SelectionRowId::F32Abs,
       R"((module (func (param f32) (result f32) (f32.abs (local.get 0)))))",
@@ -8341,7 +8358,7 @@ B ?3
 });
 
 /// The trapping truncations: NaN, then each bound, trapped, then the conversion (of(TruncateChecked)).
-auto const CheckedTruncations = std::to_array<OldCode>({
+constexpr auto CheckedTruncations = std::to_array<OldCode>({
     { "i32.trunc_f32_s",
       SelectionRowId::I32TruncF32S,
       R"((module (func (param f32) (result i32) (i32.trunc_f32_s (local.get 0)))))",
@@ -8617,7 +8634,7 @@ B ?3
 });
 
 /// The float comparisons: each row on its own (fcmp, cset), and folded into a branch and a select.
-auto const FloatComparisons = std::to_array<OldCode>({
+constexpr auto FloatComparisons = std::to_array<OldCode>({
     { "f32.eq",
       SelectionRowId::F32Eq,
       R"((module (func (param f32 f32) (result i32) (f32.eq (local.get 0) (local.get 1)))))",
@@ -8895,7 +8912,7 @@ B ?3
 });
 
 /// The float constants: an fmov immediate, +0 from the zero register, and the bits moved (-0, 0.1, a NaN).
-auto const FloatConstants = std::to_array<OldCode>({
+constexpr auto FloatConstants = std::to_array<OldCode>({
     { "f32.const 1.0",
       SelectionRowId::F32Const,
       R"((module (func (result f32) (f32.const 1.0))))",
@@ -9033,7 +9050,7 @@ B ?3
 });
 
 /// copysign through General registers.
-auto const CopySigns = std::to_array<OldCode>({
+constexpr auto CopySigns = std::to_array<OldCode>({
     { "f32.copysign",
       SelectionRowId::F32Copysign,
       R"((module (func (param f32 f32) (result f32) (f32.copysign (local.get 0) (local.get 1)))))",
@@ -9069,7 +9086,7 @@ B ?3
 });
 
 /// Deterministic mode's canonicalizeNan, scalar and vector, after an arithmetic and a square root.
-auto const CanonicalizeNans = std::to_array<OldCode>({
+constexpr auto CanonicalizeNans = std::to_array<OldCode>({
     { "f32.add, deterministic",
       SelectionRowId::CanonicalizeNan,
       R"((module (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))))",
@@ -9198,7 +9215,7 @@ B ?3
 
 /// The float SIMD rows of one instruction of their operands, in order or exchanged: of(Unary), of(Binary),
 /// swapped().
-auto const VectorFloatInstructions = std::to_array<OldCode>({
+constexpr auto VectorFloatInstructions = std::to_array<OldCode>({
     { "f32x4.abs",
       SelectionRowId::F32x4Abs,
       R"((module (func (param v128) (result v128) (f32x4.abs (local.get 0)))))",
@@ -9794,7 +9811,7 @@ B ?3
 });
 
 /// The float SIMD products by a folded splat's lane 0, and conversions of a folded shuffle's high half.
-auto const VectorFloatSpecials = std::to_array<OldCode>({
+constexpr auto VectorFloatSpecials = std::to_array<OldCode>({
     { "f32x4.mul by a splat",
       SelectionRowId::F32x4MulSplat,
       R"((module (func (param v128 f32) (result v128) (f32x4.mul (local.get 0) (f32x4.splat (local.get 1))))))",
