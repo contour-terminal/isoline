@@ -720,14 +720,35 @@ namespace
         return true;
     }
 
+    /// How the host convention passes a thunk a v128 (ISOLINE_TYPED_HOST_NATIVE_VECTORS).
+    enum class VectorPassing : uint8_t
+    {
+        InWords, ///< As two 64-bit words, Microsoft x64's by-reference vector taken apart.
+        Native,  ///< As a native vector in an xmm register (System V's).
+    };
+
+    /// What a host adapter's signature returns, as its thunk hands it back.
+    enum class AdapterResult : uint8_t
+    {
+        Words,  ///< Nothing, a number, or several: the thunk's two words.
+        Vector, ///< One v128.
+    };
+
+    /// What one word a host adapter passes its thunk is.
+    enum class ThunkWord : uint8_t
+    {
+        Number,       ///< A 64-bit word: a number, or half of a v128 passed in words.
+        NativeVector, ///< A v128 passed whole (VectorPassing::Native).
+    };
+
     /// A host adapter's call of its thunk: where the internal convention has the arguments and results and
     /// the host's takes them, and the stack it allocates.
     struct HostAdapterCall
     {
         machine::CallAssignment internal; ///< The internal convention's placement of the signature.
         machine::CallAssignment host;     ///< The thunk's: the callable, the frame, then its words.
-        bool isNative = false;            ///< Whether the host passes a v128 as a native vector (System V's).
-        bool isVector = false;            ///< Whether its one result is a v128.
+        VectorPassing vectors = VectorPassing::InWords; ///< How the host passes a v128.
+        AdapterResult result = AdapterResult::Words;    ///< What its signature returns.
         std::size_t lead = 0; ///< Microsoft x64's hidden result pointer's argument, 1 where it has one.
         /// Its one allocation, the thunk's outgoing area (and Microsoft x64's result area), made first and
         /// released last.
@@ -750,8 +771,12 @@ namespace
         // The thunk's words: each number a 64-bit word; each V128 a native vector under System V (its thunk
         // takes it so, ISOLINE_TYPED_HOST_NATIVE_VECTORS) and two words under Microsoft x64, which passes a
         // vector by reference. A V128 result comes back in xmm0 under System V, in both words else.
-        auto const native = hostRow.convention == machine::Convention::SystemV;
-        auto const vector = results.size() == 1 && results[0] == Type::V128;
+        auto const vectors = hostRow.convention == machine::Convention::SystemV ? VectorPassing::Native
+                                                                                : VectorPassing::InWords;
+        auto const result =
+            results.size() == 1 && results[0] == Type::V128 ? AdapterResult::Vector : AdapterResult::Words;
+        auto const native = vectors == VectorPassing::Native;
+        auto const vector = result == AdapterResult::Vector;
         auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
         for (auto const type: parameters)
         {
@@ -767,8 +792,8 @@ namespace
         auto const bytes = roundUp(static_cast<int64_t>(host.arguments.memoryBytes) + (lead != 0 ? 16 : 0));
         return HostAdapterCall { .internal = machine::assignCall(internal, parameters, results, memory),
                                  .host = std::move(host),
-                                 .isNative = native,
-                                 .isVector = vector,
+                                 .vectors = vectors,
+                                 .result = result,
                                  .lead = lead,
                                  .bytes = bytes };
     }
@@ -781,9 +806,9 @@ namespace
             facts = facts.with(machine::ExpansionFact::AllocatesStack);
         if (call.lead != 0)
             facts = facts.with(machine::ExpansionFact::HiddenResult);
-        if (call.isVector)
+        if (call.result == AdapterResult::Vector)
             facts = facts.with(machine::ExpansionFact::VectorResult);
-        if (call.isNative)
+        if (call.vectors == VectorPassing::Native)
             facts = facts.with(machine::ExpansionFact::NativeVectors);
         return facts;
     }
@@ -825,9 +850,11 @@ namespace
             at(Gpr::R15,
                typedHostFrame + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus))));
         // A V128 result's status apart in the frame, read into r10; every other's in rax.
-        values.set(RoutineValue::Status, gpr(call.isVector ? Gpr::R10 : Gpr::Rax));
+        auto const vector = call.result == AdapterResult::Vector;
+        values.set(RoutineValue::Status, gpr(vector ? Gpr::R10 : Gpr::Rax));
         // The outcome kept around PollSlow: rax and rdx, and a native V128 result's xmm0 16 bytes more.
-        values.set(RoutineValue::KeptBytes, immediate(call.isVector && call.isNative ? 32 : 16));
+        values.set(RoutineValue::KeptBytes,
+                   immediate(vector && call.vectors == VectorPassing::Native ? 32 : 16));
         return values;
     }
 
@@ -855,13 +882,14 @@ namespace
     }
 
     /// Sets where @p row, a thunk's word from @p source, goes: the register @p destination is, or its stack
-    /// slot; a native vector's own rules where @p isNativeVector.
+    /// slot; a native vector's own rules where @p word is one.
     void setWordTarget(ElementRow& row,
                        machine::ValueLocation const& source,
                        machine::ValueLocation const& destination,
-                       bool isNativeVector)
+                       ThunkWord word)
     {
-        auto const* const vector = isNativeVector ? std::get_if<PhysicalRegister>(&source) : nullptr;
+        auto const* const vector =
+            word == ThunkWord::NativeVector ? std::get_if<PhysicalRegister>(&source) : nullptr;
         if (auto const* const target = std::get_if<PhysicalRegister>(&destination))
         {
             row.set(RoutineElement::Target, operandOf(*target));
@@ -897,19 +925,19 @@ namespace
         for (auto const [index, type]: core::views::enumerate(parameters))
         {
             auto const& source = call.internal.arguments.locations[hidden + static_cast<std::size_t>(index)];
-            auto const isNativeVector = type == Type::V128 && call.isNative;
+            auto const native = call.vectors == VectorPassing::Native;
+            auto const kind = type == Type::V128 && native ? ThunkWord::NativeVector : ThunkWord::Number;
             // A native V128 is read whole; else each half a word, at its offset.
-            for (auto const part:
-                 std::views::iota(uint32_t { 0 }, type == Type::V128 && !call.isNative ? 2U : 1U))
+            for (auto const part: std::views::iota(uint32_t { 0 }, type == Type::V128 && !native ? 2U : 1U))
             {
                 auto const& destination = call.host.arguments.locations[call.lead + 2 + word++];
                 auto row = ElementRow {};
-                if (isNativeVector)
+                if (kind == ThunkWord::NativeVector)
                     row.add(machine::ExpansionFact::ElementVector);
                 if (part != 0)
                     row.add(machine::ExpansionFact::ElementHighHalf);
                 setWordSource(row, source, sourceShift + (static_cast<int64_t>(part) * WordBytes));
-                setWordTarget(row, source, destination, isNativeVector);
+                setWordTarget(row, source, destination, kind);
                 if (isGeneral(source) && isGeneral(destination))
                     moves.push_back(machine::Move {
                         .from = machine::Location::of(std::get<PhysicalRegister>(source)),
@@ -936,10 +964,10 @@ namespace
         row.set(RoutineElement::Register, operandOf(target));
         row.set(RoutineForm::Move,
                 target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR : Mnemonic::MovqXR);
-        if (!call.isVector)
+        if (call.result != AdapterResult::Vector)
             return row;
         row.add(machine::ExpansionFact::ElementVector);
-        if (!call.isNative)
+        if (call.vectors != VectorPassing::Native)
             return row;
         auto const returned = std::get<PhysicalRegister>(call.host.results.locations[0]);
         row.set(RoutineElement::Source, operandOf(returned));

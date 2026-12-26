@@ -313,30 +313,35 @@ ISOLINE_X86_64_ROUTINE(TypedEntry,
     instruction(form(Mnemonic::Ret), {}))
 
 // A host adapter's way out with its status in r11: the canonical epilogue.
-#define ISOLINE_X86_64_HOST_ADAPTER_LEAVE(Status)     instruction(form(Mnemonic::Mov32RI), { R11, imm(std::to_underlying(Status)) }),     when(facts(ExpansionFact::AllocatesStack), instruction(form(Mnemonic::Add64RI), { Rsp, value(RoutineValue::FrameBytes) })),     instruction(form(Mnemonic::Pop64R), { Rbp }),     instruction(form(Mnemonic::Ret), {})
+#define ISOLINE_X86_64_HOST_ADAPTER_LEAVE(Status)                                                                               \
+    instruction(form(Mnemonic::Mov32RI), { R11, imm(std::to_underlying(Status)) }),                                             \
+    when(facts(ExpansionFact::AllocatesStack), instruction(form(Mnemonic::Add64RI), { Rsp, value(RoutineValue::FrameBytes) })), \
+    instruction(form(Mnemonic::Pop64R), { Rbp }),                                                                               \
+    instruction(form(Mnemonic::Ret), {})
 
-// A signature's typed leaf host adapter (docs/design/typed-host-functions.md), entered by call from a host-call
-// path, the row's record in r11 and the row in r10, the arguments where the internal convention put them. Nothing
-// it does before the thunk's call touches r10, which the generic path reads its function address from; it returns
-// its status in r11; rax, rdx and r11 its scratch. Its frame: one allocation, the thunk's outgoing area (and
-// Microsoft x64's result area), made first and released last, so that every way out is the canonical epilogue.
+// A signature's typed leaf host adapter (docs/design/typed-host-functions.md), entered by call from a host-call path,
+// the row's record in r11 and the row in r10, the arguments where the internal convention put them. Nothing it does
+// before the thunk's call touches r10, which the generic path reads its function address from; it returns its status in
+// r11; rax, rdx and r11 its scratch. Its frame: one allocation, the thunk's outgoing area (and Microsoft x64's result
+// area), made first and released last, so that every way out is the canonical epilogue.
 // 1. Whether the call may be made here, changing nothing (else the generic path makes it): the cost against the
-// stack values left, the FunctionEntry poll's fast path (no interrupt, and two steps left, which it takes, the
-// HostReturn poll's too); a context callable's record is tagged (runtime::TypedHostContextTag), its entry out of
-// line, past the ways out: one step taken, the FunctionEntry poll's, its HostReturn poll being the thunk's frame's (the
-// executor's, or a re-entry callable's bracket), and its caller written where that frame reads it. Neither rax nor r11
-// is an argument register, nor is r14, which the internal convention preserves. 2. The thunk's words under the host convention: thunk(callable, frame, words...), after
-// Microsoft x64's hidden result pointer. First those the thunk takes on the stack, every source still in place
-// (through xmm15 a native v128, through rax every other word); then General registers to General registers as one
-// parallel move; then floats and stack words into the General registers left; then native v128s into their xmm
-// registers. The thunk through a register (a call through memory
-// is microcoded on Zen 5). 3. The outcome in rax (the status) and rdx (the value), a v128 result's status apart in
-// the frame, read into r10. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls; then
-// its result delivered where the internal convention returns it (a number from rdx, a v128 from xmm0 when passed
-// natively, else from rax and rdx). Any other status: a leaf's abrupt end keeps it, read again once polled; every
-// other is spent: a context callable's that returned delivers, one resumed and one pending leave so. The HostReturn
-// poll's slow path: PollSlow, the outcome kept around it (a native v128 result in xmm0 too); a failed thunk's
-// Abrupt pending through TypedHostFailed, which never succeeds.
+//    stack values left, the FunctionEntry poll's fast path (no interrupt, and two steps left, which it takes, the
+//    HostReturn poll's too); a context callable's record is tagged (runtime::TypedHostContextTag), its entry out of
+//    line, past the ways out: one step taken, the FunctionEntry poll's, its HostReturn poll being the thunk's frame's
+//    (the executor's, or a re-entry callable's bracket), and its caller written where that frame reads it. Neither rax
+//    nor r11 is an argument register, nor is r14, which the internal convention preserves.
+// 2. The thunk's words under the host convention: thunk(callable, frame, words...), after Microsoft x64's hidden
+//    result pointer. First those the thunk takes on the stack, every source still in place (through xmm15 a native
+//    v128, through rax every other word); then General registers to General registers as one parallel move; then floats
+//    and stack words into the General registers left; then native v128s into their xmm registers. The thunk through a
+//    register (a call through memory is microcoded on Zen 5).
+// 3. The outcome in rax (the status) and rdx (the value), a v128 result's status apart in the frame, read into r10.
+//    A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls; then its result delivered where
+//    the internal convention returns it (a number from rdx, a v128 from xmm0 when passed natively, else from rax and
+//    rdx). Any other status: a leaf's abrupt end keeps it, read again once polled; every other is spent: a context
+//    callable's that returned delivers, one resumed and one pending leave so. The HostReturn poll's slow path:
+//    PollSlow, the outcome kept around it (a native v128 result in xmm0 too); a failed thunk's Abrupt pending through
+//    TypedHostFailed, which never succeeds.
 ISOLINE_X86_64_ROUTINE(HostAdapter,
     record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) }),
     instruction(form(Mnemonic::Push64R), { Rbp }),

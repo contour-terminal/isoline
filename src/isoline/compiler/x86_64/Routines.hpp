@@ -197,7 +197,7 @@ namespace routineRows
         return record(ExpansionRecord::UnwindStep, { imm(std::to_underlying(operation)), number, size });
     }
 
-    /// The facts @p facts.
+    /// The facts @p members.
     template <std::same_as<ExpansionFact>... Facts>
     constexpr ExpansionFacts facts(Facts... members) noexcept
     {
