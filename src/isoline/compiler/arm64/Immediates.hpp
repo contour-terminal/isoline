@@ -193,6 +193,9 @@ struct SynthesisRow
     SynthesisRule rule;                      ///< The rule; equal to the row's index.
     bool (*applies)(uint64_t, OperandWidth); ///< Whether the rule produces the value.
     uint8_t (*cost)(uint64_t, OperandWidth); ///< Its instructions for the value, where it applies.
+    /// The fewest instructions it takes for a value no earlier row writes in one: synthesisRowFor() skips it
+    /// where a row before it costs no more, as it then cannot be cheaper.
+    uint8_t leastCost = 1;
 };
 
 namespace detail
@@ -231,13 +234,16 @@ inline constexpr auto ConstantSynthesisTable = std::to_array<SynthesisRow>({
       .cost = detail::oneInstruction },
     { .rule = SynthesisRule::MovzThenMovk,
       .applies = detail::alwaysApplies,
-      .cost = detail::movzThenMovkCost },
+      .cost = detail::movzThenMovkCost,
+      .leastCost = 2 },
     { .rule = SynthesisRule::MovnThenMovk,
       .applies = detail::alwaysApplies,
-      .cost = detail::movnThenMovkCost },
+      .cost = detail::movnThenMovkCost,
+      .leastCost = 2 },
     { .rule = SynthesisRule::LogicalThenMovk,
       .applies = detail::logicalThenMovkApplies,
-      .cost = detail::logicalThenMovkCost },
+      .cost = detail::logicalThenMovkCost,
+      .leastCost = 2 },
 });
 
 static_assert(

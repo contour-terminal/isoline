@@ -338,7 +338,7 @@ SynthesisRow const& synthesisRowFor(uint64_t value, OperandWidth width) noexcept
     auto bestCost = uint8_t { 0 };
     for (auto const& row: ConstantSynthesisTable)
     {
-        if (!row.applies(value, width))
+        if ((best != nullptr && row.leastCost >= bestCost) || !row.applies(value, width))
             continue;
         auto const cost = row.cost(value, width);
         if (best == nullptr || cost < bestCost)
