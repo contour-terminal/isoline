@@ -168,3 +168,21 @@ TEST_CASE("X86_64Contracts.entryContract")
     CHECK(x64::hasExpansionRow(x64::Pseudo::Entry));
     CHECK(x64::expansionRowOf(x64::Pseudo::Entry).used().empty());
 }
+
+TEST_CASE("X86_64Contracts.bulkMemoryNamesTheHelpersItCalls")
+{
+    // memory.copy's and memory.fill's paths call the execution state's helpers through their fields, their
+    // BulkMemoryRow's (#541's L7): the copy or fill in line, the stored one out of line, no runtime stub.
+    for (auto const& row: x64::BulkMemoryTable)
+    {
+        INFO(std::to_underlying(row.pseudo));
+        auto const& stubs = x64::PseudoContractTable[std::to_underlying(row.pseudo)].stubs;
+        CHECK(stubs.fixed == 0);
+        CHECK_FALSE(stubs.operand.has_value());
+        CHECK(stubs.callsHelper(row.helper));
+        CHECK(stubs.callsHelper(row.stored));
+        CHECK(stubs.helpers
+              == ((uint64_t { 1 } << std::to_underlying(row.helper))
+                  | (uint64_t { 1 } << std::to_underlying(row.stored))));
+    }
+}

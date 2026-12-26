@@ -151,15 +151,25 @@ struct ContractStubs
     /// The operand whose Immediate names the stub it calls (CallStub's); none.
     std::optional<uint8_t> operand {};
     uint64_t fixed = 0; ///< The stubs it calls of its own (a slow path's): bit k for RuntimeStub k.
+    /// The execution state's helpers it calls through their fields, no stub (a bulk memory operation's fast
+    /// and slow paths, #541's L7): bit k for ExecutionStateField k.
+    uint64_t helpers = 0;
 
     /// @return Whether it calls @p stub of its own.
     [[nodiscard]] constexpr bool calls(RuntimeStub stub) const noexcept
     {
         return (fixed & (uint64_t { 1 } << std::to_underlying(stub))) != 0;
     }
+
+    /// @return Whether it calls the execution state's helper @p helper.
+    [[nodiscard]] constexpr bool callsHelper(ExecutionStateField helper) const noexcept
+    {
+        return (helpers & (uint64_t { 1 } << std::to_underlying(helper))) != 0;
+    }
 };
 
 static_assert(std::to_underlying(LastRuntimeStub) < 64, "ContractStubs holds one bit per RuntimeStub");
+static_assert(ExecutionStateLayout.size() <= 64, "ContractStubs holds one bit per ExecutionStateField");
 
 /// How a pseudo-instruction traps.
 enum class ContractTraps : uint8_t
@@ -365,6 +375,16 @@ namespace contract
         auto contract = ContractStubs {};
         for (auto const stub: stubs)
             contract.fixed |= uint64_t { 1 } << std::to_underlying(stub);
+        return contract;
+    }
+
+    /// Calls the execution state's helpers @p helpers through their fields, no stub (#541's L7).
+    [[nodiscard]] constexpr ContractStubs callsHelpers(
+        std::initializer_list<ExecutionStateField> helpers) noexcept
+    {
+        auto contract = ContractStubs {};
+        for (auto const helper: helpers)
+            contract.helpers |= uint64_t { 1 } << std::to_underlying(helper);
         return contract;
     }
 } // namespace contract

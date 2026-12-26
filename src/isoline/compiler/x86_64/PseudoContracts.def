@@ -77,19 +77,19 @@ ISOLINE_X86_64_PSEUDO_CONTRACT(RestoreInstanceContext, (general(Use)),
 ISOLINE_X86_64_PSEUDO_CONTRACT(CopyMemory,
     (notRead(), notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
      fixedTo(Use, physical(Gpr::Rax)), clobber()),
-    clobbersOf(HostRow), calls({ MemoryCopy }), TrapExit, Charges, None, ())
+    clobbersOf(HostRow), callsHelpers({ ExecutionStateField::CopyBytes, ExecutionStateField::CopyStored }), TrapExit, Charges, None, ())
 ISOLINE_X86_64_PSEUDO_CONTRACT(SharedCopyMemory,
     (notRead(), notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
      fixedTo(Use, physical(Gpr::Rax)), clobber(), fixedTo(Def, physical(Gpr::Rdi)), fixedTo(Def, physical(Gpr::Rsi))),
-    clobbersOf(HostRow), calls({ SharedMemoryCopy }), TrapExit, Charges, None, ())
+    clobbersOf(HostRow), callsHelpers({ ExecutionStateField::SharedCopyBytes, ExecutionStateField::SharedCopyStored }), TrapExit, Charges, None, ())
 ISOLINE_X86_64_PSEUDO_CONTRACT(FillMemory,
     (notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
      fixedTo(Use, physical(Gpr::Rax)), clobber()),
-    clobbersOf(HostRow), calls({ MemoryFill }), TrapExit, Charges, None, ())
+    clobbersOf(HostRow), callsHelpers({ ExecutionStateField::FillBytes, ExecutionStateField::FillStored }), TrapExit, Charges, None, ())
 ISOLINE_X86_64_PSEUDO_CONTRACT(SharedFillMemory,
     (notRead(), notRead(), notRead(), fixedTo(Use, physical(Gpr::R10)), fixedTo(Use, physical(Gpr::R11)),
      fixedTo(Use, physical(Gpr::Rax)), clobber()),
-    clobbersOf(HostRow), calls({ SharedMemoryFill }), TrapExit, Charges, None, ())
+    clobbersOf(HostRow), callsHelpers({ ExecutionStateField::SharedFillBytes, ExecutionStateField::SharedFillStored }), TrapExit, Charges, None, ())
 ISOLINE_X86_64_PSEUDO_CONTRACT(AtomicLoop,
     (notRead(), notRead(), memory(), general(Use), fixedTo(UseDef, physical(Gpr::Rax)), general(Early)),
     noClobbers(), noStubs(), None, None, None, (FaultSite))
