@@ -76,6 +76,14 @@ class Program: public MadeUp
                                { .name = At::CallFile, .form = Form::Data1 },
                                { .name = At::CallLine, .form = Form::Data4 },
                                { .name = At::CallColumn, .form = Form::Data1 } });
+        builder.abbreviation(InlinedInParts,
+                             Tag::InlinedSubroutine,
+                             HasChildren::Yes,
+                             { origin,
+                               { .name = At::Ranges, .form = Form::SecOffset },
+                               { .name = At::CallFile, .form = Form::Data1 },
+                               { .name = At::CallLine, .form = Form::Data4 },
+                               { .name = At::CallColumn, .form = Form::Data1 } });
         builder.abbreviation(Block, Tag::LexicalBlock, HasChildren::Yes);
         builder.abbreviation(Root,
                              Tag::CompileUnit,
@@ -159,6 +167,22 @@ class Program: public MadeUp
             Inlined, addTo(dwarf::testing::Bytes {}.u32(origin), part).u8(call.file).u32(call.line).u8(7));
     }
 
+    /// Begins an inlined copy whose code lies in several parts.
+    /// @return Its place.
+    uint32_t inlined(uint32_t origin, std::initializer_list<Part> parts, Call const& call)
+    {
+        // A base of 0 comes first: else they would count from where the unit begins.
+        auto& lists = builder().section(dwarf::SectionId::Ranges);
+        auto const offset = lists.size();
+        lists.u32(0xffffffff).u32(0);
+        for (auto const& part: parts)
+            lists.u32(at(part.function, part.begin)).u32(at(part.function, part.end));
+        lists.u32(0).u32(0);
+        return builder().entry(
+            InlinedInParts,
+            dwarf::testing::Bytes {}.u32(origin).u32(offset).u8(call.file).u32(call.line).u8(7));
+    }
+
     /// Ends what was begun last.
     void end() { builder().endChildren(); }
 
@@ -194,6 +218,7 @@ class Program: public MadeUp
         Linked,
         Copied,
         Inlined,
+        InlinedInParts,
         Root,
     };
 

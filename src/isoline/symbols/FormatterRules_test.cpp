@@ -89,6 +89,8 @@ TEST_CASE("FormatterRules.errorsOfAFile", "[symbols]")
     CHECK(errorIn("[]") == RuleError { 1, 1, "expected an object for the file, not an array" });
     CHECK(errorIn(R"({ "rules": [] })") == RuleError { 1, 1, "the file needs the key `version`" });
     CHECK(errorIn(R"({ "version": 2, "rules": [] })") == RuleError { 1, 14, "unknown version: expected 1" });
+    CHECK(errorIn(R"({ "version": null, "rules": [] })")
+          == RuleError { 1, 14, "unknown version: expected 1" });
     CHECK(errorIn(R"({ "version": 1, "rules": 7 })")
           == RuleError { 1, 26, "expected an array of rules, not a number" });
     CHECK(errorIn("{ \"version\": 1,\n  \"rule\": [] }")

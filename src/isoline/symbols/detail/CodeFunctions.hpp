@@ -224,7 +224,7 @@ class CodeFunctions
                                                          ReadMeter const& meter);
 
     /// The name of an entry; without what it is in once the meter is spent.
-    [[nodiscard]] std::string nameOf(FunctionEntry const& entry, ReadMeter const& meter);
+    [[nodiscard]] std::string nameOf(dwarf::Entry const& entry, ReadMeter const& meter);
 
     dwarf::DebugInfo const* _info;
     debug::CodeMap const* _map;

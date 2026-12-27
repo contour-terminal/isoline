@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -66,6 +67,8 @@ class FakeGuest final: public IGuest
     [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
                                                             std::span<std::byte> into) override
     {
+        if (beforeRead)
+            beforeRead();
         bytesRead += into.size();
         if (memory.empty())
             return std::unexpected { ReadError::NoMemory };
@@ -115,6 +118,7 @@ class FakeGuest final: public IGuest
     std::vector<std::byte> memory;                           ///< From address 0 on.
     std::map<std::pair<WasmSpace, uint32_t>, WasmBits> wasm; ///< Only locals can be written.
     std::map<uint64_t, uint64_t> functions;                  ///< The addresses of the functions in the table.
+    std::function<void()> beforeRead;                        ///< What another thread does before each read.
     uint64_t bytesRead = 0;                                  ///< How many bytes of the memory were asked for.
 };
 

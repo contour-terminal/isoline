@@ -26,8 +26,11 @@ std::expected<void, SymbolError> writeScalar(Types const& types,
         return SymbolError { .code = SymbolErrorCode::NotWritable };
     };
     // That nothing is there is the better answer to a text that is wrong, too.
-    if (!isScalar(type.kind) || !place.isKept(count) || !place.read(guest, count).has_value())
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+    auto const before = place.read(guest, count);
+    if (!isScalar(type.kind) || !place.isKept(count) || !before.has_value())
+        return std::unexpected { SymbolError {
+            .code = SymbolErrorCode::NotWritable,
+            .detail = std::string { before.has_value() ? "" : explanationOf(before.error()) } } };
     auto const value = parseScalar(types, type, count, text);
     if (!value.has_value())
         return std::unexpected { value.error() };
@@ -37,8 +40,8 @@ std::expected<void, SymbolError> writeScalar(Types const& types,
     };
     if (auto const whole = place.wasmBits(guest); whole.has_value() && *whole > count)
     {
-        auto const before = place.read(guest, *whole);
-        if (before.has_value() && *before == extended(*before, *whole))
+        auto const all = place.read(guest, *whole);
+        if (all.has_value() && *all == extended(*all, *whole))
             return place.write(guest, *whole, extended(*value, *whole)).transform_error(notWritable);
     }
     return place.write(guest, count, *value).transform_error(notWritable);

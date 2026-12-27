@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/dwarf/Expression.hpp>
@@ -46,11 +48,15 @@ template <typename T>
     return result.has_value() ? std::nullopt : std::optional { result.error() };
 }
 
-/// A guest that lets a number of Wasm values be written, and no more.
-class TiringGuest final: public IGuest
+/// A guest that lets only some locals be written.
+class StubbornGuest final: public IGuest
 {
   public:
-    TiringGuest(FakeGuest& guest, uint32_t writes): _guest { &guest }, _writes { writes } {}
+    /// @param mayWrite Says for each write whether it is let, by the number of the local.
+    StubbornGuest(FakeGuest& guest, std::function<bool(uint32_t)> mayWrite):
+        _guest { &guest }, _mayWrite { std::move(mayWrite) }
+    {
+    }
 
     [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
                                                             std::span<std::byte> into) override
@@ -73,9 +79,8 @@ class TiringGuest final: public IGuest
                                                             uint32_t index,
                                                             WasmBits const& value) override
     {
-        if (_writes == 0)
+        if (!_mayWrite(index))
             return std::unexpected { WriteError::NotWritable };
-        --_writes;
         return _guest->writeWasm(space, index, value);
     }
 
@@ -86,7 +91,7 @@ class TiringGuest final: public IGuest
 
   private:
     FakeGuest* _guest;
-    uint32_t _writes;
+    std::function<bool(uint32_t)> _mayWrite;
 };
 
 } // namespace
@@ -147,28 +152,33 @@ TEST_CASE("Place.aWriteThatFailsHalfway", "[symbols]")
     auto const place = Place::of({ .pieces = { { .where = local(0), .bitSize = 32 },
                                                { .where = local(1), .bitSize = 32 },
                                                { .where = local(2), .bitSize = 32 } } });
-    struct Row
+    auto const value = Wide { .low = 11 | (uint64_t { 12 } << 32U), .high = 13 };
+    // What was changed before is changed back, whichever is the one that cannot be.
+    for (auto const constant: { 0U, 1U, 2U, 3U })
     {
-        uint32_t writes; ///< How many the guest lets.
-        uint64_t first;  ///< What is in the locals afterwards.
-        uint64_t second;
-        uint64_t third;
-    };
-    // What was changed is changed back as far as the guest lets.
-    for (auto const& row:
-         { Row { 0, 1, 2, 3 }, Row { 1, 11, 2, 3 }, Row { 2, 11, 12, 3 }, Row { 3, 11, 12, 13 } })
-    {
-        CAPTURE(row.writes);
+        CAPTURE(constant);
         auto guest = FakeGuest {};
         for (auto const index: { 0U, 1U, 2U })
             guest.setLocal(index, index + 1, 4);
-        auto tiring = TiringGuest { guest, row.writes };
-        auto const value = Wide { .low = 11 | (uint64_t { 12 } << 32U), .high = 13 };
-        CHECK(place.write(tiring, 96, value).has_value() == (row.writes == 3));
-        CHECK(guest.local(0) == row.first);
-        CHECK(guest.local(1) == row.second);
-        CHECK(guest.local(2) == row.third);
+        auto stubborn = StubbornGuest { guest, [=](uint32_t index) { return index != constant; } };
+        auto const isWritten = constant == 3;
+        CHECK(place.write(stubborn, 96, value).has_value() == isWritten);
+        for (auto const index: { 0U, 1U, 2U })
+            CHECK(guest.local(index) == index + (isWritten ? 11 : 1));
     }
+}
+
+TEST_CASE("Place.theWayBackMayFail", "[symbols]")
+{
+    // The same local twice, which the guest writes once: nothing is left but to say that it failed.
+    auto guest = FakeGuest {};
+    guest.setLocal(0, 1, 4);
+    auto writes = 0;
+    auto once = StubbornGuest { guest, [&](uint32_t) { return ++writes == 1; } };
+    auto const place = Place::of({ .pieces = { { .where = local(0), .bitSize = 16 },
+                                               { .where = local(0), .bitSize = 16, .bitOffset = 16 } } });
+    CHECK(reasonOf(place.write(once, 32, { .low = 0x20003 })) == Missing::NotAvailable);
+    CHECK(guest.local(0) == 3);
 }
 
 TEST_CASE("Place.wasmBits", "[symbols]")

@@ -79,7 +79,7 @@ namespace
                 case Relation::Around: return hasLine;
                 case Relation::Other: return false;
             }
-            return false;
+            return false; // uncovered(exhaustive-switch)
         };
 
         auto starts = std::vector<uint32_t> {};

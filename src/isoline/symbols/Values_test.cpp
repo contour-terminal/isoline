@@ -6,10 +6,13 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <format>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,8 +22,11 @@
 #include <isoline/dwarf/Expression.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Place.hpp>
+#include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
 #include <isoline/symbols/testing/Stopped.hpp>
@@ -452,6 +458,7 @@ TEST_CASE("Value.pointersOf64Bits", "[symbols]")
     auto made = Description { { .addressSize = 8 } };
     auto const integer = made.integer();
     auto const pointer = made.leading(Tag::PointerType, integer);
+    auto const text = made.leading(Tag::PointerType, made.base("char", Encoding::SignedChar, 1));
     auto const function = made.add(Tag::SubroutineType, {});
     auto const toMethod = made.add(Tag::PtrToMemberType, { ofType(function) });
     auto stopped = Stopped { made };
@@ -460,6 +467,8 @@ TEST_CASE("Value.pointersOf64Bits", "[symbols]")
     stopped.guest.put(0x80, 24, 8);
     stopped.guest.put(0x88, 1, 8);
     CHECK(stopped.at(toMethod, 0x80)->text() == "virtual function at offset 24");
+    // A text that would begin right before the last address.
+    CHECK(stopped.text(text, ~uint64_t { 0 } - 7) == "0xfffffffffffffff8");
 }
 
 TEST_CASE("Value.structures", "[symbols]")
@@ -1138,4 +1147,254 @@ TEST_CASE("Value.endlessStructuresAreWalkedOnce", "[symbols]")
     CHECK(value->member("m") != nullptr);
     CHECK(stopped.info.counters()[dwarf::SectionId::Info] - before < 1000);
     CHECK(shown(Value { value }) == "{ m = 0, ... = not available }");
+}
+
+TEST_CASE("Value.typesThatSayTooLittle", "[symbols]")
+{
+    // Each leaves out, or gets wrong, what its values need: a person sees why there is none, or a number.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const enumeration = [&](std::initializer_list<Given> attributes, Given const& lastValue) {
+        auto const entry = made.begin(Tag::EnumerationType, attributes);
+        made.add(Tag::Enumerator, { named("One"), number(At::ConstValue, 1) });
+        made.add(Tag::Enumerator, { named("Last"), lastValue });
+        made.end();
+        return entry;
+    };
+    auto const typed = { ofType(natural), number(At::ByteSize, 4) };
+    // An enumerator without a value, and one whose value is no number: no name is believed.
+    auto const withoutValue = enumeration(typed, number(At::DeclLine, 7));
+    auto const withBytes = enumeration(typed, { At::ConstValue, dwarf::Form::Block1, Bytes {}.u8(1).u8(2) });
+    auto const large = made.begin(Tag::EnumerationType, { number(At::ByteSize, 4) });
+    for (auto const value: std::views::iota(0U, detail::Types::FreeEntries + 1))
+        made.add(Tag::Enumerator, { named("E"), number(At::ConstValue, value) });
+    made.end();
+    auto const narrowPointer = made.add(Tag::PointerType, { ofType(integer), number(At::ByteSize, 2) });
+    auto const overfull = made.add(Tag::BaseType,
+                                   { number(At::Encoding, std::to_underlying(Encoding::Signed)),
+                                     number(At::ByteSize, 4),
+                                     number(At::BitSize, 40) });
+    auto const strided = made.begin(Tag::ArrayType, { ofType(integer), number(At::ByteStride, 8) });
+    made.add(Tag::SubrangeType, { number(At::Count, 2) });
+    made.end();
+    auto const backwards = made.begin(Tag::ArrayType, { ofType(integer) });
+    made.add(Tag::SubrangeType, { number(At::LowerBound, 5), number(At::UpperBound, 3) });
+    made.end();
+    auto const crowded = made.begin(Tag::ArrayType, { ofType(integer) });
+    for ([[maybe_unused]] auto const each: std::views::iota(0, 200))
+        made.add(Tag::Typedef, { ofType(integer) });
+    made.add(Tag::SubrangeType, { number(At::Count, 2) });
+    made.end();
+    auto const toNoMember = made.add(Tag::PtrToMemberType, {});
+    auto stopped = Stopped { made };
+
+    CHECK(stopped.text(withoutValue, 1) == "1");
+    CHECK(stopped.text(withBytes, 1) == "1");
+    CHECK(stopped.text(large, 1) == "not available");
+    CHECK(stopped.text(narrowPointer, 0x100) == "not available");
+    CHECK(stopped.text(overfull, 1) == "not available");
+    CHECK(stopped.text(strided, 1) == "not available");
+    CHECK(stopped.text(backwards, 1) == "not available");
+    CHECK(stopped.text(crowded, 1) == "not available");
+    CHECK(stopped.text(toNoMember, 1) == "not available");
+}
+
+TEST_CASE("Value.whatHasNoElements", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const enumeration = made.add(Tag::EnumerationType, { ofType(integer), number(At::ByteSize, 4) });
+    auto const declared = made.add(Tag::StructureType, { named("Declared"), flag(At::Declaration) });
+    auto stopped = Stopped { made };
+    CHECK(stopped.at(enumeration, 0x40)->element(0) == nullptr);
+    CHECK(stopped.at(declared, 0x40)->element(0) == nullptr);
+    // What `void*` leads to, if anybody asks.
+    auto const nothing = std::make_shared<detail::DwarfValue>(
+        stopped.context, "value", stopped.context->types.of(std::nullopt), Place::at(0x40));
+    CHECK(nothing->typeName() == "void");
+    CHECK(nothing->text() == "not available");
+    CHECK(nothing->element(0) == nullptr);
+    CHECK(nothing->objectAt("int", 0x40) == nullptr);
+}
+
+TEST_CASE("Value.attributesThatCannotBeRead", "[symbols]")
+{
+    // Behind a form that nobody knows nothing of an entry can be read.
+    auto const unknown = [](At name) {
+        return Given { .name = name, .form = static_cast<dwarf::Form>(0x99), .value = {} };
+    };
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const withoutType = made.begin(Tag::StructureType, { named("A"), number(At::ByteSize, 4) });
+    made.add(Tag::Member, { named("x"), unknown(At::DeclLine), ofType(integer) });
+    made.end();
+    auto const withoutPlace = made.begin(Tag::StructureType, { named("B"), number(At::ByteSize, 4) });
+    made.add(Tag::Member, { named("x"), ofType(integer), unknown(At::DataMemberLocation) });
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.put(0x40, 7, 4);
+    CHECK(shown(Value { stopped.at(withoutType, 0x40) }) == "{ x = not available, ... = not available }");
+    CHECK(shown(Value { stopped.at(withoutPlace, 0x40) }) == "{ x = not available, ... = not available }");
+    CHECK(stopped.at(withoutPlace, 0x40)->children(0, 1).values.at(0).typeName() == "int");
+}
+
+TEST_CASE("Value.aConstantOfNoScalar", "[symbols]")
+{
+    // A number for a structure does not tell its members.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const pair = made.begin(Tag::StructureType, { named("Pair"), number(At::ByteSize, 8) });
+    made.member("first", integer, 0);
+    made.end();
+    auto const holder = made.begin(Tag::StructureType, { named("Holder"), number(At::ByteSize, 4) });
+    made.add(Tag::Variable,
+             { named("fixed"), ofType(pair), flag(At::Declaration), number(At::ConstValue, 5) });
+    made.end();
+    auto stopped = Stopped { made };
+    CHECK(shown(Value { stopped.at(holder, 0x40) }) == "{ fixed = not available }");
+}
+
+TEST_CASE("Value.membersOfUnnamedStructuresInEachOther", "[symbols]")
+{
+    // A member is found through 100 unnamed structures, but not through more than a compiler ever writes.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const nested = [&](std::size_t levels) {
+        auto type = made.begin(Tag::StructureType, { number(At::ByteSize, 4) });
+        made.member("deep", integer, 0);
+        made.end();
+        for ([[maybe_unused]] auto const level: std::views::iota(std::size_t { 1 }, levels))
+        {
+            auto const around = made.begin(Tag::StructureType, { number(At::ByteSize, 4) });
+            made.add(Tag::Member, { ofType(type), number(At::DataMemberLocation, 0) });
+            made.end();
+            type = around;
+        }
+        return type;
+    };
+    auto const some = nested(100);
+    auto const many = nested(detail::Types::MostStructures + 1);
+    auto stopped = Stopped { made };
+    stopped.guest.put(0x40, 7, 4);
+    auto const found = stopped.at(some, 0x40)->member("deep");
+    REQUIRE(found != nullptr);
+    CHECK(found->text() == "7");
+    CHECK(stopped.at(many, 0x40)->member("deep") == nullptr);
+}
+
+TEST_CASE("Value.moreMembersThanAreListed", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const large = made.begin(Tag::StructureType, { named("Large"), number(At::ByteSize, 4) });
+    auto const member = made.member("m", integer, 0);
+    auto& section = made.builder().section(dwarf::SectionId::Info);
+    auto const code = std::vector<std::byte> { section.view().begin() + member, section.view().end() };
+    for ([[maybe_unused]] auto const each: std::views::iota(0U, detail::Types::MostMembers + 5))
+        for (auto const byte: code)
+            section.u8(std::to_integer<uint8_t>(byte));
+    made.end();
+    auto stopped = Stopped { made };
+    auto const value = stopped.at(large, 0x40);
+    // The last child says that there are more.
+    CHECK(value->childCount() == detail::Types::MostMembers + uint64_t { 1 });
+    CHECK(namesOf(value->children(detail::Types::MostMembers - 1, 5)) == Texts { "m", "..." });
+}
+
+TEST_CASE("Value.typesThatAreNotOfTheKindHaveNoParts", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto stopped = Stopped { made };
+    auto const& types = stopped.context->types;
+    auto share = detail::Types::MostEntries;
+    CHECK(types.membersOf(types.of(std::nullopt), share)->places.empty());
+    CHECK(types.enumeratorsOf(types.of(std::nullopt))->empty());
+    CHECK(types.enumeratorsOf(stopped.type(integer))->empty());
+}
+
+namespace
+{
+
+/// A guest with all of the 4 GiB that 32 bits can address, of which only the last bytes are not 0.
+class FullGuest final: public IGuest
+{
+  public:
+    static constexpr auto Size = uint64_t { 1 } << 32U;
+
+    /// @param last The last bytes of the memory.
+    explicit FullGuest(std::string last): _last { std::move(last) } {}
+
+    /// Where the last bytes begin.
+    [[nodiscard]] uint64_t begin() const noexcept { return Size - _last.size(); }
+
+    [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
+                                                            std::span<std::byte> into) override
+    {
+        if (address > Size || into.size() > Size - address)
+            return std::unexpected { ReadError::OutsideMemory };
+        for (auto& byte: into)
+        {
+            byte = address < begin()
+                       ? std::byte { 0 }
+                       : static_cast<std::byte>(_last[static_cast<std::size_t>(address - begin())]);
+            ++address;
+        }
+        return {};
+    }
+    [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace /*space*/, uint32_t /*index*/) override
+    {
+        return std::nullopt;
+    }
+    [[nodiscard]] std::expected<void, WriteError> writeMemory(uint64_t /*address*/,
+                                                              std::span<std::byte const> /*from*/) override
+    {
+        return std::unexpected { WriteError::NotWritable };
+    }
+    [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace /*space*/,
+                                                            uint32_t /*index*/,
+                                                            WasmBits const& /*value*/) override
+    {
+        return std::unexpected { WriteError::NotWritable };
+    }
+    [[nodiscard]] std::optional<uint64_t> functionAt(uint64_t /*tableIndex*/) override
+    {
+        return std::nullopt;
+    }
+
+  private:
+    std::string _last;
+};
+
+} // namespace
+
+TEST_CASE("Value.textAtTheEndOfTheMemory", "[symbols]")
+{
+    auto made = Description {};
+    auto const pointer = made.leading(Tag::PointerType, made.base("char", Encoding::SignedChar, 1));
+    auto const info = made.open();
+    auto const shownAtTheEnd = [&](std::string const& last) {
+        auto guest = FullGuest { last };
+        auto names = detail::Names {};
+        auto const context = std::make_shared<detail::ValueContext const>(detail::ValueContext {
+            .types = detail::Types { names },
+            .guest = guest,
+            .functionName = [](uint64_t /*address*/) -> std::optional<std::string> { return std::nullopt; },
+        });
+        auto bits = WasmBits { .size = 4 };
+        for (auto const byte: std::views::iota(0U, 4U))
+            bits.bytes[byte] = static_cast<std::byte>(guest.begin() >> (8 * byte));
+        auto const type = context->types.of(info.entryAt(pointer).value());
+        auto const place =
+            Place::of({ .pieces = { { .where = dwarf::Constant { .bytes = bits.bytes, .size = 4 } } } });
+        return detail::DwarfValue { context, "value", type, place }.text();
+    };
+    // Its zero is the byte at 4 GiB - 1: of a short text, and of one that takes two reads.
+    CHECK(shownAtTheEnd(std::string { "end" } + '\0') == R"("end")");
+    auto const longer = std::string(70, 'x');
+    CHECK(shownAtTheEnd(longer + '\0') == std::format(R"("{}")", longer));
+    // Without a zero it is no text: nothing is read on from address 0.
+    CHECK(shownAtTheEnd("end") == "0xfffffffd");
+    CHECK(shownAtTheEnd(longer) == "0xffffffba");
 }

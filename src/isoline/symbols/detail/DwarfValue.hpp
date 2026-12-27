@@ -103,9 +103,15 @@ class DwarfValue final: public ITypedValue
         uint32_t bits = 0; ///< Of a scalar.
     };
 
+    /// A reference that leads nowhere.
+    struct Nowhere
+    {
+        std::optional<Missing> why {}; ///< Why it cannot be read; nothing for one that is null.
+    };
+
     /// Follows references. It reads the guest.
-    /// @return The value; what to say instead for one that leads nowhere.
-    [[nodiscard]] std::expected<Subject, std::string_view> subject() const;
+    /// @return The value; why there is none for a reference that leads nowhere.
+    [[nodiscard]] std::expected<Subject, Nowhere> subject() const;
 
     /// The type that is meant, without reading the guest.
     [[nodiscard]] Type subjectType() const;
