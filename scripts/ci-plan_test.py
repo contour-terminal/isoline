@@ -1399,6 +1399,13 @@ class WorkflowsTest(unittest.TestCase):
         self.assertLessEqual({"linux-clang-asan-build", "linux-gcc-build", "linux-clang-tsan", "linux-clang-modules",
                               "linux-gcc-modules", "linux-gcc-cxx26", "linux-clang-coverage-build"}, wrapped)
 
+    def test_theHostedGccBuildLinksWithoutDebugInformation(self):
+        # docs/ci.md, "Room for a hosted build". On our runners the flags stay empty.
+        text = workflowJobs("build.yml")["linux-gcc-build"]["text"]
+        self.assertIn("LINK_FLAGS: ${{ runner.environment == 'github-hosted' && '-Wl,--strip-debug' || '' }}\n", text)
+        for kind in ("EXE", "SHARED"):
+            self.assertIn(f'-DCMAKE_{kind}_LINKER_FLAGS="$LINK_FLAGS"\n', text)
+
     def test_aContainerBuildMountsWhatItsRunnerCanSpare(self):
         # A container reaches the host's disk through a mount alone: the trees hosted-build.sh deletes under /host.
         script = (SCRIPTS / "hosted-build.sh").read_text(encoding="utf-8")

@@ -300,8 +300,8 @@ a runner image, two jobs of one run can get images with different ones: every te
 disk. One that runs out of memory or disk is shut down in the middle of a step: the job ends with exit 143 and "The runner
 has received a shutdown signal", or with "lost communication", and none of its later steps runs. Until 2026-12-26 this
 ended most of the full lane's builds. The test executables come up for linking together, at the build's end; the largest
-links take 7 to 8.4 GB each under ASan and in a GCC debug build, and Ninja ran four at once. Two things keep a build
-inside its runner:
+links take 7 to 8.4 GB each under ASan and in a GCC debug build, and Ninja ran four at once. These keep a build inside
+its runner:
 - **One link at a time.** `cmake/IsolineLinkPool.cmake` puts every link of a Linux build into a Ninja pool, sized by the
   memory the build may use (`ISOLINE_LINK_MEMORY_MIB` a link): the machine's, or the cgroup's limit where that is
   smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
@@ -312,6 +312,18 @@ inside its runner:
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
   container job mounts those under `/host`. A debug tree takes 51 GB, and a shard's tests write more. Elsewhere it only
   runs the command.
+- **The build yields to the runner.** On a hosted runner the script runs the build at `nice` 10 and as the kernel's first
+  choice to kill (`oom_score_adj` 1000). It also puts it in a cgroup of its own, whose memory limit is 2 GiB below the
+  machine's. A build that outgrows its memory and the swap then loses a compiler or a linker, not its runner: the log has
+  the failed step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 jobs
+  have the priority and the kernel's choice alone.
+- **The hosted GCC build links without debug information** (`-Wl,--strip-debug`, in `linux-gcc-build`'s Configure step).
+  GNU ld then leaves out the objects' debug sections and skips their relocations. The objects keep theirs, so the
+  compile cache's entries stay the same, but a debugger or a backtrace finds no line numbers in that tree's executables.
+
+The last two are from 2026-12-27. With the link pool and the swap in place, the `gcc-debug` build still lost its runner
+after 82 minutes ("lost communication", run 52049296094), and its log with it. That three compiles beside an 8.4 GB link
+starved the runner of memory is the likely cause, not a proven one.
 
 The script logs the memory, swap and disk left every 30 seconds, and `free` and `df` after the build, failed or not. It
 does so in the build's own step, because a runner that is shut down runs no other: read the last `[room]` lines first.

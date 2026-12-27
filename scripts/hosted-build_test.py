@@ -1,8 +1,8 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
 """Tests hosted-build.sh: that it returns its command's status, what it removes and keeps, that it logs the room left
-while the command runs and after it, and that it only runs the command on every machine but a GitHub-hosted runner. That
-the workflows' builds go through it is ci-plan_test.py's."""
+while the command runs and after it, that the build yields to the runner's own processes, and that it only runs the
+command on every machine but a GitHub-hosted runner. That the workflows' builds go through it is ci-plan_test.py's."""
 
 import os
 import pathlib
@@ -88,6 +88,50 @@ class HostedBuildTest(unittest.TestCase):
         self.assertIn("[room] after the build, which ended with exit 3:\n", after)
         self.assertRegex(after, r"\nMem: ")
         self.assertRegex(after, r"\nFilesystem ")
+
+    # What a command run by the script says of itself: its process, its priority and its place among the kernel's
+    # choices to kill.
+    ITSELF = "echo pid=$$ nice=$(nice) oom=$(cat /proc/$$/oom_score_adj)"
+
+    def test_aHostedBuildYieldsToTheRunner(self):
+        with tempfile.TemporaryDirectory() as root:
+            output = self.run_("github-hosted", self.ITSELF, root).stdout
+            pid, nice, oom = re.search(r"pid=(\d+) nice=(\d+) oom=(-?\d+)\n", output).groups()
+            self.assertEqual(int(nice), min(os.nice(0) + 10, 19))
+            self.assertEqual(oom, "1000")
+            # The command itself is in the cgroup, whose limit leaves the runner 2 GiB.
+            cgroup = pathlib.Path(root) / "sys" / "fs" / "cgroup" / "isoline-build"
+            self.assertEqual((cgroup / "cgroup.procs").read_text(encoding="utf-8"), f"{pid}\n")
+            meminfo = pathlib.Path("/proc/meminfo").read_text(encoding="utf-8")
+            total = int(re.search(r"^MemTotal:\s+(\d+) kB$", meminfo, re.M)[1])
+            self.assertEqual((cgroup / "memory.max").read_text(encoding="utf-8"), f"{total - 2 * 1024 * 1024}K\n")
+        self.assertNotIn("::", output)
+
+    def test_everyOtherBuildKeepsItsPriority(self):
+        own = pathlib.Path("/proc/self/oom_score_adj").read_text(encoding="utf-8").strip()
+        with tempfile.TemporaryDirectory() as root:
+            output = self.run_("self-hosted", self.ITSELF, root).stdout
+            self.assertRegex(output, rf"\Apid=\d+ nice={os.nice(0)} oom={own}\n\Z")
+            self.assertEqual(list(pathlib.Path(root).iterdir()), [])
+
+    def test_aBuildWithoutACgroupRunsAndSaysSo(self):
+        with tempfile.TemporaryDirectory() as root:
+            # No directory can be made below a file.
+            (pathlib.Path(root) / "sys").touch()
+            finished = self.run_("github-hosted", "echo built; exit 3", root)
+        self.assertEqual(finished.returncode, 3)
+        self.assertIn("built\n", finished.stdout)
+        self.assertIn("::warning title=Hosted build::no cgroup could be made", finished.stdout)
+
+    def test_namesTheProcessesTheKernelKilled(self):
+        error = "::error title=Hosted build::out of memory: the kernel killed 2 of the build's processes\n"
+        for kills, expected in ((0, False), (2, True)):
+            with self.subTest(kills=kills), tempfile.TemporaryDirectory() as root:
+                events = f"{root}/sys/fs/cgroup/isoline-build/memory.events"
+                command = f"printf 'max 9\\noom 1\\noom_kill {kills}\\noom_group_kill 0\\n' > '{events}'; exit 1"
+                finished = self.run_("github-hosted", command, root)
+                self.assertEqual(finished.returncode, 1)
+                self.assertEqual(error in finished.stdout, expected)
 
 
 if __name__ == "__main__":

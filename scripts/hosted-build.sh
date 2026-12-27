@@ -8,8 +8,11 @@
 # Usage: scripts/hosted-build.sh <command> [<argument>...], the workflow's build command. Its exit status is the
 # command's. On any machine but a GitHub-hosted runner, which is thrown away after its job, it only runs the command.
 # On one, a `cmake --build` command with no `--` of its own gets `-- -k 0`: Ninja then reports every error in one run.
+# There the build also yields to the runner's own processes: it runs at a lower priority, is the kernel's first choice
+# to kill, and, outside a container, has a cgroup whose memory limit leaves the runner some. A build that outgrows its
+# memory then loses a compiler or a linker, with an error in this log, rather than its runner.
 #
-# ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed, and turns the swap off.
+# ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed and for the cgroup, and turns the swap off.
 
 set -u
 
@@ -28,6 +31,7 @@ unused='/usr/share/dotnet
 /host/codeql'
 swapFile=/mnt/isoline.swap
 swapSize=8G
+reserveMib=2048 # the memory the build's cgroup leaves the runner, its agent and the system
 interval="${ISOLINE_HOSTED_INTERVAL:-30}" # seconds between two lines of the log
 root="${ISOLINE_HOSTED_ROOT:-}"
 
@@ -48,9 +52,39 @@ addSwap() {
         asRoot mkswap "$swapFile" > /dev/null && asRoot swapon "$swapFile"
 }
 
+# Makes the build's cgroup (v2), @p 1, with all the machine's memory but the reserve.
+makeCgroup() {
+    local totalKib
+    totalKib=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)
+    asRoot mkdir -p "$1" && echo "$((totalKib - reserveMib * 1024))K" | asRoot tee "$1/memory.max" > /dev/null
+}
+
+# Runs the command in the build's cgroup, if it has one, behind every other process. A subshell: it moves itself, and
+# the sampler stays outside.
+yielding() (
+    self=$BASHPID
+    if [ -n "$cgroup" ]; then
+        echo "$self" | asRoot tee "$cgroup/cgroup.procs" > /dev/null ||
+            echo "::warning title=Hosted build::the build runs outside its cgroup, without a memory limit"
+    fi
+    { echo 1000 > "/proc/$self/oom_score_adj"; } 2> /dev/null ||
+        echo "::warning title=Hosted build::the build is not the kernel's first choice to kill"
+    exec nice -n 10 "$@"
+)
+
 # A container may not add swap, and its host's cannot be reached from it.
 if [ -z "$root" ] && [ ! -e /.dockerenv ] && [ ! -e "$swapFile" ]; then
     addSwap || echo "::warning title=Hosted build::no swap could be added: the build runs without it"
+fi
+
+# Nor may a container make a cgroup: its build has the priority and the kernel's choice alone.
+cgroup=
+if [ -n "$root" ] || [ ! -e /.dockerenv ]; then
+    cgroup="$root/sys/fs/cgroup/isoline-build"
+    makeCgroup "$cgroup" 2> /dev/null || {
+        cgroup=
+        echo "::warning title=Hosted build::no cgroup could be made: the build runs without a memory limit"
+    }
 fi
 
 # Beside the build, which needs the space only near its end: the removal takes about two minutes.
@@ -73,12 +107,18 @@ room
 while sleep "$interval" > /dev/null 2>&1; do room; done &
 sampler=$!
 
-"$@"
+yielding "$@"
 status=$?
 
 kill "$sampler" 2> /dev/null
 wait "$removal"
 echo "[room] after the build, which ended with exit $status:"
+# A killed compiler says no more than "Killed", and one that Ninja's other errors follow is easily missed.
+if [ -n "$cgroup" ]; then
+    killed=$(awk '$1 == "oom_kill" { print $2 }' "$cgroup/memory.events" 2> /dev/null)
+    [ "${killed:-0}" = 0 ] ||
+        echo "::error title=Hosted build::out of memory: the kernel killed $killed of the build's processes"
+fi
 free -h
 df -h .
 exit "$status"
