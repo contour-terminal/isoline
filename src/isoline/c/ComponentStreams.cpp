@@ -351,10 +351,12 @@ isoline_error_t* ISOLINE_CALL isoline_stream_destination_write(isoline_stream_de
     *outWritten = 0;
     if (length == 0)
         return nullptr;
-    // Into the guest's bytes in place: the guest's read buffer is the only copy.
+    // Into the guest's bytes in place: the guest's read buffer is the only copy. A full one has no bytes,
+    // whose null data() memcpy() may not be given.
     *outWritten = destination->destination->writeDirect([&](std::span<std::byte> into) {
         auto const count = std::min(into.size(), length);
-        std::memcpy(into.data(), bytes, count);
+        if (count != 0)
+            std::memcpy(into.data(), bytes, count);
         return static_cast<uint32_t>(count);
     });
     return nullptr;
@@ -375,10 +377,11 @@ isoline_error_t* ISOLINE_CALL isoline_stream_source_read(isoline_stream_source_t
     *outRead = 0;
     if (capacity == 0)
         return nullptr;
-    // Out of the guest's bytes in place.
+    // Out of the guest's bytes in place, of which a write read whole has none left (as above).
     *outRead = source->source->readDirect([&](std::span<std::byte const> from) {
         auto const count = std::min(from.size(), capacity);
-        std::memcpy(bytes, from.data(), count);
+        if (count != 0)
+            std::memcpy(bytes, from.data(), count);
         return static_cast<uint32_t>(count);
     });
     return nullptr;
