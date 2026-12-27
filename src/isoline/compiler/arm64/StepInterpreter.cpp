@@ -1070,7 +1070,7 @@ StepBindings emitStepRow(
     Writer const& writer, StepRowId row, StepRowPart part, machine::Facts facts, StepInputs const& inputs)
 {
     auto const compiled = CompiledStepRows[std::to_underlying(row)][std::to_underlying(part)];
-    ISOLINE_PRECONDITION(compiled != nullptr); // ComparisonFlags of a comparison row only
+    Require(compiled != nullptr); // ComparisonFlags of a comparison row only
     auto bindings = StepBindings {};
     auto emission = StepEmission { writer, inputs, bindings };
     compiled(emission, facts);

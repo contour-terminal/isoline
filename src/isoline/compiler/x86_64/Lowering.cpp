@@ -2417,7 +2417,7 @@ namespace
         /// @return The unwound exit, where the resume sequence goes on (FunctionEmitter::unwoundExit()).
         [[nodiscard]] CodeLabel functionLabel(machine::FunctionLabel label, uint8_t /*index*/) const
         {
-            ISOLINE_PRECONDITION(label == machine::FunctionLabel::UnwoundExit);
+            Require(label == machine::FunctionLabel::UnwoundExit);
             return _emitter->unwoundExit();
         }
 
