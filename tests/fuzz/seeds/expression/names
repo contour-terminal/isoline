@@ -1,0 +1,1 @@
+this->ns::Base::x == State::Running && !null

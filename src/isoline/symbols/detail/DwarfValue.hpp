@@ -74,16 +74,24 @@ class DwarfValue final: public ITypedValue
     [[nodiscard]] Children children(uint64_t first, uint32_t count) override;
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override;
     [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
+    [[nodiscard]] std::optional<AnyNumber> number() override;
+    [[nodiscard]] NumberRole numberRole() override;
+    [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override;
+    [[nodiscard]] Lookup child(std::string_view name, NameWalk& walk) override;
+    using IValue::child;
+    [[nodiscard]] std::optional<Value> elementAt(int64_t index) override;
 
     [[nodiscard]] std::string plainTypeName() override;
     [[nodiscard]] TypedValuePtr member(std::string_view name) override;
     [[nodiscard]] std::vector<TypedValuePtr> bases() override;
     [[nodiscard]] TypedValuePtr target() override;
     [[nodiscard]] TypedValuePtr element(uint64_t index) override;
+    [[nodiscard]] TypedValuePtr signedElement(int64_t index) override;
     [[nodiscard]] TypedValuePtr objectAt(std::string_view typeName, uint64_t address) override;
     [[nodiscard]] std::vector<std::string> instancesOf(std::string_view templateName) override;
     [[nodiscard]] std::optional<uint64_t> typeKey() override;
     [[nodiscard]] std::optional<uint64_t> address() override;
+    [[nodiscard]] std::optional<ValuePlace> place() override;
     [[nodiscard]] std::optional<uint64_t> byteSize() override;
     [[nodiscard]] std::optional<uint64_t> asUnsigned() override;
     [[nodiscard]] std::optional<int64_t> asSigned() override;
@@ -107,6 +115,12 @@ class DwarfValue final: public ITypedValue
     struct Nowhere
     {
         std::optional<Missing> why {}; ///< Why it cannot be read; nothing for one that is null.
+
+        /// @return What is shown in its place.
+        [[nodiscard]] std::string_view text() const noexcept;
+
+        /// @return Why it cannot be changed: more than text() where there is more to say.
+        [[nodiscard]] std::string_view explanation() const noexcept;
     };
 
     /// Follows references. It reads the guest.
@@ -116,14 +130,20 @@ class DwarfValue final: public ITypedValue
     /// The type that is meant, without reading the guest.
     [[nodiscard]] Type subjectType() const;
 
-    /// The number a scalar is, in all bits; nothing if it is none or cannot be read.
-    [[nodiscard]] std::optional<Wide> number() const;
+    /// The whole number a scalar is, in all bits; nothing if it is none or cannot be read.
+    [[nodiscard]] std::optional<Wide> wholeNumber() const;
+
+    /// Why a pointer has no target(): it cannot be read or is null. Empty for any other reason.
+    [[nodiscard]] std::string whyNoTarget() const;
 
     /// The text of a pointer that is not null.
     [[nodiscard]] std::string pointerText(Type const& type, uint64_t address) const;
 
-    /// The first characters at an address, in quotes; nothing if they cannot be read up to their end.
-    [[nodiscard]] std::optional<std::string> textAt(uint64_t address, uint32_t characterSize) const;
+    /// The first characters at an address; nothing if they cannot be read up to their end.
+    /// @param longest How many at most.
+    [[nodiscard]] std::optional<QuotedString> stringAt(uint64_t address,
+                                                       uint32_t characterSize,
+                                                       uint32_t longest) const;
 
     /// The text of a pointer to a member.
     [[nodiscard]] std::string memberPointerText(Subject const& subject) const;

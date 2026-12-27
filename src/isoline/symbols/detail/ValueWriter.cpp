@@ -22,15 +22,24 @@ std::expected<void, SymbolError> writeScalar(Types const& types,
                                              uint32_t count,
                                              std::string_view text)
 {
-    auto const notWritable = [](Missing) {
-        return SymbolError { .code = SymbolErrorCode::NotWritable };
+    auto const refused = [](std::string_view why) {
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                               .detail = std::string { why } } };
+    };
+    auto const notWritable = [&refused](Missing) {
+        return refused("the program holds it where nothing can change it").error();
     };
     // That nothing is there is the better answer to a text that is wrong, too.
-    auto const before = place.read(guest, count);
-    if (!isScalar(type.kind) || !place.isKept(count) || !before.has_value())
-        return std::unexpected { SymbolError {
-            .code = SymbolErrorCode::NotWritable,
-            .detail = std::string { before.has_value() ? "" : explanationOf(before.error()) } } };
+    if (!isScalar(type.kind))
+        return refused("it is made of parts, which are changed one by one");
+    if (auto const there = place.read(guest, count); !there.has_value())
+    {
+        // Of what an optimiser put there the text says less than the explanation.
+        auto const why = explanationOf(there.error());
+        return refused(why.empty() ? textOf(there.error()) : why);
+    }
+    if (!place.isKept(count))
+        return refused("the program does not keep it: it is computed, or a constant");
     auto const value = parseScalar(types, type, count, text);
     if (!value.has_value())
         return std::unexpected { value.error() };

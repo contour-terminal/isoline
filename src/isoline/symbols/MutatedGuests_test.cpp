@@ -154,6 +154,8 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
                 options.memoryBudget = uint64_t { 1 } << (10U + (random() % 12));
             if (seed % 5 == 2)
                 options.readBudget = uint64_t { 1 } << (4U + (random() % 16));
+            if (seed % 3 == 1)
+                options.lookupBudget = uint64_t { 1 } << (4U + (seed % 16));
             auto const sections = damaged.sections();
             auto const isWhole = seed % 4 == 0;
             auto const answers = testing::readEverything(map,
@@ -181,6 +183,9 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
     }
     CHECK(changes >= 2000);
     CHECK(opened > 500);
+    CAPTURE(told.names, told.results);
+    CHECK(told.names > 1000);
+    CHECK(told.results > 100);
     // What there is to show a value by was at work.
     auto const byKind = countsByKind(told.variants);
     for (auto const& [kind, count]: byKind)

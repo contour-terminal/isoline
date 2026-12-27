@@ -50,6 +50,11 @@ struct SymbolOptions
     /// variables may name one long list. Behind that those with such a list are not available, until
     /// ISymbolSource::stack() begins the next stop.
     uint64_t locationBudget = uint64_t { 64 } << 20U;
+    /// How many bytes may be decoded to find what one name means, such as one in a condition or a variable of
+    /// a scope that is shown: a fraction of a second. Where it does not suffice, the answer is uncertain.
+    /// The indexes of names are made once and do not count: that of all units is held to nameBudget, that of
+    /// each unit to readBudget. A name in more units than indexes are kept of (16) counts those of the rest.
+    uint64_t lookupBudget = uint64_t { 8 } << 20U;
     /// How to show values of library types. The C++ library is covered without any.
     Formatters formatters {};
 };
@@ -91,6 +96,7 @@ class DwarfSymbols final: public ISymbolSource
     ~DwarfSymbols() override;
 
     [[nodiscard]] std::vector<std::string> files() override;
+    [[nodiscard]] std::expected<FileFit, SymbolError> fitOf(std::string_view path) override;
     [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
         std::string_view path, std::span<uint32_t const> lines) override;
     [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(
@@ -98,6 +104,8 @@ class DwarfSymbols final: public ISymbolSource
     [[nodiscard]] std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
         std::string_view path, uint32_t firstLine, uint32_t lastLine) override;
     [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) override;
+    [[nodiscard]] std::vector<std::optional<SourcePosition>> positionsOf(
+        std::span<debug::CodeLocation const> where) override;
     [[nodiscard]] std::vector<LogicalFrame> stack(IStack& physical) override;
     [[nodiscard]] std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where) override;
     [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,
@@ -112,6 +120,22 @@ class DwarfSymbols final: public ISymbolSource
                                      IGuest& guest,
                                      uint64_t first,
                                      uint32_t count) override;
+
+    /// ISymbolSource::lookup(), as C++ finds names: the locals, the arguments, the members of `this`, then
+    /// the variables and enumerators in what the function is in, outwards. Of the program it searches what
+    /// was compiled together with the function, one source file with what that includes.
+    /// @param walk It walks over no values, and takes nothing of it: SymbolOptions::lookupBudget bounds it.
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame,
+                                std::string_view name,
+                                IGuest& guest,
+                                NameWalk& walk) override;
+    using ISymbolSource::lookup;
+
+    /// ISymbolSource::languageOf(), as the unit has it in which the function was written: for an inlined
+    /// one that is not always the unit of the code around it.
+    [[nodiscard]] SourceLanguage languageOf(LogicalFrame const& frame) override;
+    /// ISymbolSource::addressBits(), as the units have it.
+    [[nodiscard]] uint32_t addressBits() const noexcept override;
 
     /// How much was read so far: what laziness is measured by.
     /// @return The counts, which go on rising.

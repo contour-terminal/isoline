@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -97,17 +98,30 @@ namespace
     /// A row of SpaceTable.
     struct SpaceRow
     {
-        WasmSpace space;        ///< The space this row describes; equal to the row's index.
-        std::string_view name;  ///< What a value there is called, before its number.
-        std::string_view scope; ///< The name of its scope.
-        ScopeKind kind;         ///< What that is.
+        WasmSpace space;         ///< The space this row describes; equal to the row's index.
+        std::string_view name;   ///< What a value there is called, before its number.
+        std::string_view scope;  ///< The name of its scope.
+        ScopeKind kind;          ///< What that is.
+        ValuePlace::Space place; ///< What a value there is kept in.
     };
 
     /// The spaces, one row per WasmSpace enumerator, in enumerator order.
     constexpr auto SpaceTable = std::to_array<SpaceRow>({
-        { .space = WasmSpace::Local, .name = "local", .scope = "Locals", .kind = ScopeKind::Locals },
-        { .space = WasmSpace::Global, .name = "global", .scope = "Globals", .kind = ScopeKind::Statics },
-        { .space = WasmSpace::Operand, .name = "operand", .scope = "Operands", .kind = ScopeKind::Other },
+        { .space = WasmSpace::Local,
+          .name = "local",
+          .scope = "Locals",
+          .kind = ScopeKind::Locals,
+          .place = ValuePlace::Space::Local },
+        { .space = WasmSpace::Global,
+          .name = "global",
+          .scope = "Globals",
+          .kind = ScopeKind::Statics,
+          .place = ValuePlace::Space::Global },
+        { .space = WasmSpace::Operand,
+          .name = "operand",
+          .scope = "Operands",
+          .kind = ScopeKind::Other,
+          .place = ValuePlace::Space::Operand },
     });
 
     static_assert(std::ranges::adjacent_find(SpaceTable, std::ranges::greater_equal {}, &SpaceRow::space)
@@ -186,6 +200,12 @@ namespace
         return std::string { row.text };
     }
 
+    [[nodiscard]] std::unexpected<SymbolError> notWritable(std::string why)
+    {
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                               .detail = std::move(why) } };
+    }
+
     /// The bits of a text for a value.
     /// @param old The value it is to be written to.
     [[nodiscard]] std::expected<Wide, SymbolError> parse(WasmValue const& old, std::string_view text)
@@ -202,7 +222,7 @@ namespace
             case Form::Vector: return detail::parseWholeNumber(text, count, Signedness::Unsigned);
             case Form::Reference: break;
         }
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+        return notWritable("a reference is made by the program alone");
     }
 
     /// Values that were read together, one behind the other.
@@ -244,21 +264,48 @@ namespace
             return read().transform(textOf).value_or("not available");
         }
 
+        /// A whole number with a sign, as text() has it.
+        [[nodiscard]] std::optional<AnyNumber> number() override
+        {
+            auto const value = read();
+            if (!value.has_value())
+                return std::nullopt;
+            auto const bits = Wide::of(value->bits.bytes).low;
+            auto const narrow = static_cast<uint32_t>(bits);
+            switch (value->kind)
+            {
+                case WasmValueKind::I32: return std::bit_cast<int32_t>(narrow);
+                case WasmValueKind::I64: return std::bit_cast<int64_t>(bits);
+                case WasmValueKind::F32: return std::bit_cast<float>(narrow);
+                case WasmValueKind::F64: return std::bit_cast<double>(bits);
+                default: return std::nullopt;
+            }
+        }
+        [[nodiscard]] std::optional<ValuePlace> place() override
+        {
+            return ValuePlace { .space = SpaceTable.at(std::to_underlying(_page->space)).place,
+                                .at = _index };
+        }
         [[nodiscard]] ChildCount childCount() override { return 0; }
         [[nodiscard]] Children children(uint64_t /*first*/, uint32_t /*count*/) override { return {}; }
         [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
 
         [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override
         {
-            auto const notWritable = std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
             auto const old = read();
             // An operand is refused whatever the text is.
-            if (!old.has_value() || _page->space == WasmSpace::Operand)
-                return notWritable;
+            if (!old.has_value())
+                return notWritable("not available");
+            if (_page->space == WasmSpace::Operand)
+                return notWritable("operands cannot be changed, but the locals that they came from");
             return parse(*old, text).and_then([&](Wide const& bits) -> std::expected<void, SymbolError> {
                 auto const changed = WasmBits { .bytes = bits.bytes(), .size = old->bits.size };
-                if (!_page->guest->writeWasm(_page->space, _index, changed).has_value())
-                    return notWritable;
+                auto const written = _page->guest->writeWasm(_page->space, _index, changed);
+                if (!written.has_value())
+                    return notWritable(_page->space == WasmSpace::Global
+                                               && written.error() == WriteError::NotWritable
+                                           ? "the global is a constant"
+                                           : "it cannot be changed here");
                 readAgain();
                 return {};
             });

@@ -7,12 +7,14 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -121,6 +123,42 @@ struct SourcePosition
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(SourcePosition const&) const = default;
+};
+
+/// Brings a path into the one form in which paths are compared.
+///
+/// Separators become `/`, whichever of the two were used, as the compiler may have run on Windows and the
+/// client not, or the reverse. `.` and empty parts go, `..` takes the part before it with it, and nothing
+/// goes above the root. A drive letter becomes upper case; other letters stay as they are. The file system is
+/// not asked, so links are not followed.
+///
+/// A byte that is part of no character becomes U+FFFD. So two files of a directory whose names differ in such
+/// bytes alone are taken for one, and a breakpoint in it is one in both.
+/// @param path The path, absolute or not.
+/// @return Its form; empty for a path that names no file.
+[[nodiscard]] std::string normalizedPath(std::string_view path);
+
+/// How the files of a source fit a path that a client names. A path is often not the one of the debug
+/// information, as the program was compiled elsewhere: then the file that shares most of its end is meant.
+struct FileFit
+{
+    /// `sharedParts` of a file that has the path itself.
+    static constexpr auto SamePath = std::numeric_limits<std::size_t>::max();
+
+    /// The most files that are listed.
+    static constexpr auto MostFiles = std::size_t { 100 };
+
+    /// How many parts of the path the best files share with it, counted from the file's name backwards; 0
+    /// where none shares even the name; nothing where the source cannot tell, as it does not know all its
+    /// files: placesOf() may find one all the same.
+    std::optional<std::size_t> sharedParts {};
+
+    /// Those files, as the source names them and sorted, MostFiles at most: more than one is what placesOf()
+    /// calls AmbiguousFile.
+    std::vector<std::string> files {};
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(FileFit const&) const = default;
 };
 
 /// Where one breakpoint goes.
@@ -316,7 +354,154 @@ static_assert(WalkEndTable.size() == static_cast<std::size_t>(std::to_underlying
 using ChildCount = std::optional<uint64_t>;
 
 struct Children;
+struct Lookup;
 class Value;
+
+/// Where a pointer leads to.
+struct Address
+{
+    uint64_t value = 0; ///< The address, 0 for a null pointer.
+
+    /// Equal when the addresses are.
+    [[nodiscard]] bool operator==(Address const&) const = default;
+};
+
+/// The number a value is, of the type that its language gives it.
+///
+/// An integer, a character or an enumerator is of 8, 16, 32 or 64 bits, with a sign or without, as its type
+/// is. A bit field of another width has 32 and a sign, as C makes an `int` of it, or 64.
+using AnyNumber = std::variant<bool,
+                               int8_t,
+                               uint8_t,
+                               int16_t,
+                               uint16_t,
+                               int32_t,
+                               uint32_t,
+                               int64_t,
+                               uint64_t,
+                               float,
+                               double,
+                               Address>;
+
+/// What the type of a number says that AnyNumber does not, for one who computes with it.
+enum class NumberRole : uint8_t
+{
+    Plain,      ///< Nothing. Of an Address: nothing tells what the pointer is to its language.
+    Wide,       ///< An integer of more than 64 bits, which AnyNumber holds as it is small enough.
+    RawPointer, ///< An address to its language: `*const T` and `*mut T` of Rust.
+    Reference,  ///< It stands for what it leads to: `&T` and `&mut T` of Rust.
+    Box,        ///< The same of what it owns: `Box<T>` of Rust.
+    Held, ///< The pointer in an object that a formatter shows as one, such as a `shared_ptr` or an `Rc`. What
+          ///< the object's own comparison compares nobody tells.
+};
+
+/// The language that code was written in, as far as its numbers behave by it.
+enum class SourceLanguage : uint8_t
+{
+    Unknown,
+    C, ///< C, C++ or Objective-C.
+    Rust,
+};
+
+/// Whether a text is all there is.
+enum class TextExtent : uint8_t
+{
+    Cut, ///< There is more, or nobody can tell whether there is.
+    Whole,
+};
+
+/// A string of the guest.
+struct QuotedString
+{
+    std::string text {}; ///< Its characters, escaped as Value::text() writes them, without quotes.
+    TextExtent extent = TextExtent::Cut; ///< Whether these are all.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(QuotedString const&) const = default;
+};
+
+/// The most characters that Value::quoted() gives.
+inline constexpr auto LongestQuoted = uint32_t { 65'536 };
+
+/// Whether an answer about a name can be another than the one given.
+enum class Certainty : uint8_t
+{
+    Uncertain, ///< It can: Lookup::detail says why.
+    Certain,
+};
+
+/// How many values a walk over them looks at for a name: Value::child() and ISymbolSource::lookup(), where a
+/// source has no better way.
+inline constexpr auto MostSearchedForName = uint64_t { 10'000 };
+
+/// How many values all walks for the names in one expression look at together. That is a tenth of a second's
+/// work, which a breakpoint's condition may cost at every hit.
+inline constexpr auto MostSearchedInExpression = uint64_t { 100'000 };
+
+/// What the walks for the names of one question may take together. One expression asks for hundreds of names,
+/// and each may be a walk over MostSearchedForName values.
+class NameWalk
+{
+  public:
+    /// Begins a question.
+    /// @param most How many values all of its walks may look at.
+    /// @param isGivenUp Whether nobody waits for the answer any more. It is asked now and then in a walk; one
+    ///                  that is null is never true.
+    explicit NameWalk(uint64_t most = MostSearchedForName, std::function<bool()> isGivenUp = {}):
+        _most { most }, _left { most }, _isGivenUp { std::move(isGivenUp) }
+    {
+    }
+
+    /// How many values may be looked at in all.
+    [[nodiscard]] uint64_t most() const noexcept { return _most; }
+
+    /// How many values may still be looked at.
+    [[nodiscard]] uint64_t left() const noexcept { return _left; }
+
+    /// Counts values that were looked at.
+    /// @param count How many.
+    void take(uint64_t count) noexcept { _left -= std::min(_left, count); }
+
+    /// Whether to end without an answer. Once it is so it stays so.
+    [[nodiscard]] bool isGivenUp()
+    {
+        _wasGivenUp = _wasGivenUp || (_isGivenUp != nullptr && _isGivenUp());
+        return _wasGivenUp;
+    }
+
+  private:
+    uint64_t _most;
+    uint64_t _left;
+    std::function<bool()> _isGivenUp;
+    bool _wasGivenUp = false;
+};
+
+/// Where a value is, to tell whether the child that is at one number of one container now is the one that was
+/// there before.
+///
+/// Equal places are not one variable in general. Two members of a union with one type have the same, as have
+/// a bit field and an equal type laid over it, an array and its first row, a local of this number in another
+/// frame, and an address in the memory of another module. For a value in several parts it is that of the
+/// first.
+struct ValuePlace
+{
+    /// What a value is kept in.
+    enum class Space : uint8_t
+    {
+        Memory,  ///< The guest's memory.
+        Local,   ///< A Wasm local of the frame.
+        Global,  ///< A Wasm global.
+        Operand, ///< An operand of the frame.
+    };
+
+    Space space = Space::Memory; ///< What it is kept in: for one in several parts, its first.
+    uint64_t at = 0;             ///< The address or the number there.
+    uint64_t bit = 0;            ///< Its first bit from there on.
+    uint64_t type = 0;           ///< Which type it has: a number that means nothing but itself.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(ValuePlace const&) const noexcept = default;
+};
 
 /// What stands behind a Value: a source's own kind of value, or a formatter's view of one.
 class IValue
@@ -345,6 +530,26 @@ class IValue
     [[nodiscard]] virtual std::optional<Value> raw() = 0;
     /// Value::explanation().
     [[nodiscard]] virtual std::string explanation() { return {}; }
+
+    // A source need not have the functions below: the defaults know no more than those above.
+
+    /// Value::number(): nothing.
+    [[nodiscard]] virtual std::optional<AnyNumber> number() { return std::nullopt; }
+    /// Value::numberRole(): Plain.
+    [[nodiscard]] virtual NumberRole numberRole() { return NumberRole::Plain; }
+    /// Value::quoted(): nothing.
+    [[nodiscard]] virtual std::optional<QuotedString> quoted(uint32_t longest);
+    /// Value::child(): a walk over the children, by their names.
+    /// @param walk What the walk may take.
+    [[nodiscard]] virtual Lookup child(std::string_view name, NameWalk& walk);
+    /// The same as a question of its own.
+    [[nodiscard]] Lookup child(std::string_view name);
+    /// Value::element(): nothing.
+    [[nodiscard]] virtual std::optional<Value> elementAt(int64_t index);
+    /// Value::place(): nothing.
+    [[nodiscard]] virtual std::optional<ValuePlace> place() { return std::nullopt; }
+    /// Value::address(): nothing.
+    [[nodiscard]] virtual std::optional<uint64_t> address() { return std::nullopt; }
 };
 
 /// A variable, or a part of one: a name, a type, a text, and children.
@@ -393,7 +598,8 @@ class Value
     /// was: compilers count some of the instructions that load a line's variables for the line before, so at
     /// a breakpoint the line itself may still go on with the old value.
     /// @param text The new value, as text() writes one: a number, `true`, `'x'`, an enumerator, `null`.
-    /// @return Nothing; NotWritable or OutOfRange, and nothing was changed.
+    /// @return Nothing; NotWritable, with the reason in SymbolError::detail, or OutOfRange, and nothing was
+    ///         changed.
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) const
     {
         return _value->write(text);
@@ -404,12 +610,71 @@ class Value
     /// @return It; the value itself where no formatter is at work.
     [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
 
+    /// Whether this and another are the same value: copies of one, as raw() gives where no formatter is at
+    /// work. Two that were read apart are not, though they show the same.
+    /// @param other The other one.
+    /// @return true if they are.
+    [[nodiscard]] bool isSameAs(Value const& other) const noexcept { return _value == other._value; }
+
     /// Why it is shown the way it is, for a person. Of a value that is not available as an optimiser may have
     /// put another one in its place it says that, which concerns everybody who looks at it. Of any other it
     /// tells who writes a formatter which rule is for its type, and what became of each of the rule's
     /// variants.
     /// @return Some lines of text; empty where the source has nothing to say.
     [[nodiscard]] std::string explanation() const { return _value->explanation(); }
+
+    /// The number it is, for one who computes with it instead of reading text().
+    ///
+    /// A character is its code, an enumerator its number, and a pointer an Address.
+    /// @return It; nothing for a structure or an array, for what cannot be read (text() says why), and for a
+    ///         number that none of these types holds.
+    [[nodiscard]] std::optional<AnyNumber> number() const { return _value->number(); }
+
+    /// What its type says of the number beyond number(). It is known where the number cannot be read, too.
+    /// @return It; Plain where there is nothing to say, as for every pointer of C.
+    [[nodiscard]] NumberRole numberRole() const { return _value->numberRole(); }
+
+    /// The string it is: one of characters up to a zero that a pointer leads to, or what a formatter shows as
+    /// a string. It is for one who compares it, as text() cuts a long one.
+    /// @param longest How many characters are wanted, LongestQuoted at most.
+    /// @return It, or its beginning; nothing for a value that is no string, or that cannot be read as one.
+    [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) const
+    {
+        return _value->quoted(std::min(longest, LongestQuoted));
+    }
+
+    /// The child of a name, however many there are before it: a member, `[3]` for an element, `[key]` with
+    /// the text() of a key for what it leads to, and `*` for what a pointer leads to.
+    ///
+    /// Beyond children() it finds the members that a structure has from its bases and unnamed members, and of
+    /// a value that a formatter shows as something else those that it hides, raw()'s.
+    /// @param name The name.
+    /// @return It, the first one if there are several; or none.
+    [[nodiscard]] Lookup child(std::string_view name) const;
+
+    /// The child of a name, as one of several that a question is about.
+    /// @param name The name.
+    /// @param walk What the walks of the question may take. Where that is spent before all children were
+    ///             looked at, a child that was not found is Uncertain.
+    /// @return As the other.
+    [[nodiscard]] Lookup child(std::string_view name, NameWalk& walk) const;
+
+    /// What lies beside what a pointer leads to, as if it led into an array: `p[index]`. For an array it is
+    /// the element.
+    /// @param index How many elements behind it, or before it for a negative one.
+    /// @return It, named `[index]`; nothing for any other value, a null pointer, one to `void` or to a
+    ///         function, and outside of an array's bounds. Whether anything is there its text() tells.
+    [[nodiscard]] std::optional<Value> element(int64_t index) const;
+
+    /// Where it is in the guest's memory.
+    /// @return Its first byte, for a reference that of what it refers to; nothing for what is not in memory,
+    ///         such as a variable in a local, and for a bit field.
+    [[nodiscard]] std::optional<uint64_t> address() const { return _value->address(); }
+
+    /// Where write() would write. A client that wrote elsewhere since it read this can tell by it whether
+    /// what it finds under the same name and number is still the same variable.
+    /// @return The place; nothing for what is kept nowhere, or where the source does not tell it.
+    [[nodiscard]] std::optional<ValuePlace> place() const { return _value->place(); }
 
   private:
     std::shared_ptr<IValue> _value; ///< Never null.
@@ -420,6 +685,14 @@ struct Children
 {
     std::vector<Value> values {};    ///< The children, in their order.
     WalkEnd end = WalkEnd::Complete; ///< Why there are no more of them.
+};
+
+/// What was found for a name.
+struct Lookup
+{
+    std::optional<Value> value {};            ///< The value; nothing if none was found.
+    Certainty certainty = Certainty::Certain; ///< Whether it is this one, or none, for sure.
+    std::string detail {}; ///< For a person: why it is Uncertain, or why a pointer has no `*`; else empty.
 };
 
 inline Children Value::children(uint64_t first, uint32_t count) const
@@ -450,6 +723,15 @@ class ISymbolSource
     /// a word: an empty list may also mean that all of it is too large or damaged, which placesOf() tells.
     /// @return Their paths, sorted, each once.
     [[nodiscard]] virtual std::vector<std::string> files() = 0;
+
+    /// Which file a path means, and how well it fits: placesOf() and linesWithCode() take that file. One who
+    /// asks the sources of several modules takes those alone whose files fit best.
+    /// @param path The path, as the client has it.
+    /// @return The files that fit best; an error that placesOf() would answer with too, but neither
+    /// NoSuchFile nor
+    ///         AmbiguousFile. Unless overridden, they are looked for among files(), and where none of those
+    ///         fits, it is not known: files() leaves out without a word what cannot be read.
+    [[nodiscard]] virtual std::expected<FileFit, SymbolError> fitOf(std::string_view path);
 
     /// Where to stop for lines of a file. All lines of a file are best asked for together, as a client sets
     /// its breakpoints: the file is looked for in the debug information once for all.
@@ -494,6 +776,14 @@ class ISymbolSource
     /// @param where The location, not only of an instruction's first byte.
     /// @return The position; nothing for code without source.
     [[nodiscard]] virtual std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) = 0;
+
+    /// The source of many code locations, such as those of a listing. A source that has to walk its lines for
+    /// each answer overrides this to walk them once.
+    /// @param where The locations, in any order.
+    /// @return For each what positionOf() gives, but where reading for all together takes too long, nothing
+    /// for some.
+    [[nodiscard]] virtual std::vector<std::optional<SourcePosition>> positionsOf(
+        std::span<debug::CodeLocation const> where);
 
     /// The call stack as the source has it, in which a client hides the frames that are only about to begin
     /// (LogicalFrame::entry). A physical frame may stand for several, one for each call inlined
@@ -575,6 +865,44 @@ class ISymbolSource
     /// @return The variables, in the order of the source, and why they end; none past the last one.
     [[nodiscard]] virtual Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count) = 0;
+
+    /// What a name means where a frame stands, as the source's language finds it: the innermost variable of
+    /// that name that is declared there, then what is outside of the function. It may be one that variables()
+    /// does not list, such as an enumerator or a member of the object whose function it is.
+    ///
+    /// The default knows no language: it looks for the name in the frame's scopes, in their order, and finds
+    /// nothing else.
+    /// @param frame The frame, as stack() gave it.
+    /// @param name The name, of a program's own way to write it: `count`, `geometry::origin`,
+    /// `State::Running`.
+    /// @param guest What to read it through, as for variables().
+    /// @return The value, or none. It is Certain only if everything nearer was looked through and has
+    /// nothing:
+    ///         it is Uncertain where another one may be meant, and where one of that name may exist that was
+    ///         not found. It cannot know of what the debug information does not tell. Of C++ clang leaves out
+    ///         what `using enum E` and `using E::Off` bring, that a friend defined within a class sees the
+    ///         class's statics, and the constants and enumerations that a source file does not use. Where a
+    ///         variable further out has such a name, that one is given as Certain.
+    /// @param walk What walks may take, as for Value::child().
+    [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame,
+                                        std::string_view name,
+                                        IGuest& guest,
+                                        NameWalk& walk);
+
+    /// The same as a question of its own.
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
+
+    /// The language of the function that a frame is in.
+    /// @param frame The frame, as stack() gave it.
+    /// @return It; Unknown for any that is not among SourceLanguage, and where the source cannot tell.
+    [[nodiscard]] virtual SourceLanguage languageOf(LogicalFrame const& /*frame*/)
+    {
+        return SourceLanguage::Unknown;
+    }
+
+    /// How many bits an address of the module has: also those of C's `long` and Rust's `usize`.
+    /// @return 32 or 64.
+    [[nodiscard]] virtual uint32_t addressBits() const noexcept { return 32; }
 };
 
 } // namespace isoline::symbols

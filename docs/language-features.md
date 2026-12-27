@@ -937,12 +937,20 @@ and one that deletes a registered table's row, which must fail.
 - `symbols/detail/UnitIndex.cpp`: `ScopeTable`, keyed by dwarf::Tag, a subset: what names below an entry belong to it, read by the file alone
 - `symbols/detail/UnitIndex.cpp`: `NamedTags`, a set of dwarf::Tag, no row struct: entries whose scope the index keeps
 - `symbols/detail/UnitIndex.cpp`: `OtherTypeTags`, a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name
+- `symbols/detail/UnitIndex.cpp`: `KnownTags`, a set of dwarf::Tag, no row struct: entries whose names need no notice of their own; any other kind is UnitIndex::others()
+- `symbols/detail/UnitIndex.cpp`: `ImportTags`, a set of dwarf::Tag, no row struct: what `using` and an alias of a namespace make
 - `symbols/detail/Names.cpp`: `Modifiers`, keyed by dwarf::Tag, a subset: what each writes into a declarator, read by the file alone
 - `symbols/detail/Names.cpp`: `Nameless`, keyed by dwarf::Tag, a subset: what a thing without a name is called, read by the file alone
 - `symbols/detail/Names.cpp`: `TypesWithArguments`, a set of dwarf::Tag, no row struct: the types that have template arguments, or are named by those of others
 - `symbols/detail/Names.cpp`: `ArgumentTags`, a set of dwarf::Tag, no row struct: the entries whose type is a template's argument, or a function type's parameter
 - `symbols/detail/Names.cpp`: `Transparent`, a set of dwarf::Tag, no row struct: what stands for another type and is looked through
 - `symbols/detail/DwarfValue.cpp`: `FixedForms`, keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone
+- `symbols/detail/ExpressionParser.cpp`: `Unclosed`, isAboutTheEnd()'s, a set of ExpressionErrorCode, no row struct: the errors found at the end of the text that tell where the opening one is
+- `symbols/detail/ExpressionTokens.cpp`: `IntegerTypes`, searched in C's order by rank, sign and size: the IntegerType a literal has, read by the file alone
+- `symbols/detail/ExpressionTokens.cpp`: `IntegerSuffixes`, keyed by its text: what a suffix says of the integer before it, read by the file alone
+- `symbols/detail/Variables.cpp`: `WithoutName`, roleOf()'s, a set of dwarf::Tag, no row struct: the entries in a block that bring it no name
+- `symbols/detail/Variables.cpp`: `WithOthers`, roleOf()'s, a set of dwarf::Tag, no row struct: the entries that may bring a block names beside their own
+- `symbols/detail/Variables.cpp`: `WithTheirOwn`, roleOf()'s, a set of dwarf::Tag, no row struct: the entries that may have a name for a block, and without one bring it none
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
 - `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met

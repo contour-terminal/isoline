@@ -355,6 +355,8 @@ TEST_CASE("Names.withoutAnIndex", "[symbols]")
     auto names = Names { { .unitBytes = 4 } };
     CHECK(names.indexOf(info.units().front()) == nullptr);
     CHECK(names.typeName(info.entryAt(point).value()) == "Point");
+    CHECK(names.typesNamed(info.units().front(), "Point").places.empty());
+    CHECK(names.typesNamed(info.units().front(), "Point").extent == SearchExtent::Partly);
     // Finding out that there is no index is not done twice.
     auto const before = info.counters();
     CHECK(names.indexOf(info.units().front()) == nullptr);
@@ -642,10 +644,15 @@ TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")
 
     // However many names are asked for, they stay within what may be kept.
     auto small = Names { { .keptBytes = 20'000 } };
+    auto most = uint64_t { 0 };
     for (auto const index: std::views::iota(0, 1000))
+    {
         CHECK_FALSE(small.typeNamed(second, std::format("Missing{}", index)).has_value());
-    CHECK(small.keptBytes() > 10'000);
-    CHECK(small.keptBytes() <= 20'000);
+        most = std::max(most, small.keptBytes());
+    }
+    // What was found is forgotten at once when there is no more room, so the last count can be any.
+    CHECK(most > 10'000);
+    CHECK(most <= 20'000);
     // Indexes, names and look-ups together keep no more than they were last trimmed to.
     small.trim(10'000);
     for (auto const index: std::views::iota(1000, 2000))

@@ -23,6 +23,8 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
+#include <isoline/symbols/detail/QualifiedName.hpp>
+#include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
 namespace isoline::symbols::detail
@@ -661,9 +663,29 @@ std::string Names::variableName(dwarf::Entry const& variable)
     return name.starts_with(Anonymous) ? name.substr(Anonymous.size()) : name;
 }
 
+namespace
+{
+
+    /// Whether a search that may have a meter must end.
+    [[nodiscard]] bool isSpent(ReadMeter const* meter) noexcept
+    {
+        return meter != nullptr && meter->left() == 0;
+    }
+
+    /// Leaves out what is beyond the first @p most places. A resize() could also add some, which GCC 14 takes
+    /// for a write behind the end.
+    void cutTo(std::vector<uint32_t>& places, std::size_t most)
+    {
+        if (places.size() > most)
+            places.erase(places.begin() + static_cast<std::ptrdiff_t>(most), places.end());
+    }
+
+} // namespace
+
 std::vector<uint32_t> Names::foundBy(dwarf::Unit const& unit,
                                      std::string const& key,
-                                     std::function<std::vector<uint32_t>(UnitIndex const&)> const& search)
+                                     std::function<std::vector<uint32_t>(UnitIndex const&)> const& search,
+                                     ReadMeter const* meter)
 {
     auto const place = static_cast<uint32_t>(unit.offset());
     if (auto const known = _found.find(place); known != _found.end())
@@ -673,6 +695,8 @@ std::vector<uint32_t> Names::foundBy(dwarf::Unit const& unit,
     if (index == nullptr)
         return {};
     auto places = search(*index);
+    if (isSpent(meter))
+        return places;
     // A row of the map, its string and its links.
     constexpr auto RowBytes = uint64_t { 128 };
     auto const bytes = RowBytes + key.size() + (places.size() * sizeof(uint32_t));
@@ -723,6 +747,84 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
         result = *type;
     }
     return result;
+}
+
+NamedPlaces Names::valuesNamed(dwarf::Unit const& unit, std::string_view name, ReadMeter const* meter)
+{
+    // One pair more than is given tells that there are more.
+    constexpr auto Enough = 2 * (MostOfAName + 1);
+    if (indexOf(unit) == nullptr)
+        return {};
+    // No name of a type begins like this key.
+    auto found = foundBy(
+        unit,
+        std::format("={}", name),
+        [&](UnitIndex const& index) {
+            auto result = std::vector<uint32_t> {};
+            auto const isNamed = [name](dwarf::Entry const& entry) {
+                return nameOf(declarationOf(entry)) == name;
+            };
+            for (auto const place: index.statics() | std::views::take_while([&](uint32_t /*place*/) {
+                                       return result.size() < Enough && !isSpent(meter);
+                                   }))
+                if (unit.entryAt(place).transform(isNamed).value_or(false))
+                    result.insert(result.end(), { place, 0 });
+            for (auto const place: index.enumerations())
+            {
+                auto child = unit.entryAt(place).and_then(
+                    [](dwarf::Entry const& enumeration) { return enumeration.firstChild(); });
+                auto left = Types::MostMembers;
+                while (child.has_value() && child->has_value() && left > 0 && result.size() < Enough
+                       && !isSpent(meter))
+                {
+                    auto const& entry = **child;
+                    if (entry.tag() == Tag::Enumerator && nameOf(entry) == name)
+                        result.insert(result.end(), { static_cast<uint32_t>(entry.offset()), place });
+                    child = entry.nextSibling();
+                    --left;
+                }
+                // Of an enumeration that cannot be read, or not to its end, nobody knows whether it has the
+                // name.
+                if (!child.has_value() || left == 0)
+                    result.resize(Enough);
+                if (result.size() >= Enough || isSpent(meter))
+                    break;
+            }
+            return result;
+        },
+        meter);
+    auto const extent = found.size() < Enough && !isSpent(meter) ? SearchExtent::Whole : SearchExtent::Partly;
+    cutTo(found, Enough - 2);
+    return { .places = std::move(found), .extent = extent };
+}
+
+NamedPlaces Names::typesNamed(dwarf::Unit const& unit, std::string_view name, ReadMeter const* meter)
+{
+    if (indexOf(unit) == nullptr)
+        return {};
+    // No name of a value begins like this key.
+    auto found = foundBy(
+        unit,
+        std::format("=:{}", name),
+        [&](UnitIndex const& index) {
+            auto result = std::vector<uint32_t> {};
+            for (auto const types: { index.types(), index.declaredTypes() })
+                for (auto const place: types)
+                {
+                    if (result.size() > MostOfAName || isSpent(meter))
+                        break;
+                    auto const type = unit.entryAt(place);
+                    auto const own = type.has_value() ? nameOf(*type) : std::string_view {};
+                    if (own.starts_with(name) && (own == name || withoutArguments(own) == name))
+                        result.push_back(place);
+                }
+            return result;
+        },
+        meter);
+    auto const extent =
+        found.size() <= MostOfAName && !isSpent(meter) ? SearchExtent::Whole : SearchExtent::Partly;
+    cutTo(found, MostOfAName);
+    return { .places = std::move(found), .extent = extent };
 }
 
 std::vector<std::string> Names::instancesOf(dwarf::Unit const& unit, std::string_view templateName)

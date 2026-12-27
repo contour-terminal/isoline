@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/testing/ReadEverything.hpp>
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -16,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -25,6 +30,7 @@
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unavailable.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/testing/MadeUpGuest.hpp>
@@ -110,6 +116,14 @@ namespace
         return read.ec == std::errc {} ? std::optional { line } : std::nullopt;
     }
 
+    /// How many reads of the memory a name may take that is no element's. To find out how a value is shown
+    /// can take a thousand, as that a string is one by its characters, and a walk over its elements many
+    /// thousands.
+    constexpr auto MostReadsOfName = uint64_t { 4000 };
+
+    /// How many an expression may, or the look for an element: some for each value that a walk may go over.
+    constexpr auto MostReadsOfExpression = 20 * MostSearchedInExpression;
+
     /// Asks one source everything.
     class Asking
     {
@@ -136,6 +150,7 @@ namespace
                     check(found.error());
             }
             auto const places = instructions();
+            positions(places);
             for (auto const index: std::views::iota(std::size_t { 0 }, places.size()))
                 at(places[index], places[((index * 7) + _effort.seed) % places.size()]);
         }
@@ -195,6 +210,11 @@ namespace
             for (auto const& file: _symbols->files() | std::views::take(_effort.files))
             {
                 checkText("a file's path", file);
+                if (auto const fit = _symbols->fitOf(file); fit.has_value())
+                    for (auto const& each: fit->files)
+                        checkText("a file that fits", each);
+                else
+                    check(fit.error());
                 auto const lines = _symbols->linesWithCode(file, 1, 400);
                 auto wanted = std::vector<uint32_t> { 1, 7, 0, 0xffff'ffffU };
                 if (lines.has_value())
@@ -211,6 +231,21 @@ namespace
                         check(answer.error());
                 }
             }
+        }
+
+        /// Checks that places asked for together have the positions that each has alone.
+        void positions(std::span<debug::CodeLocation const> places)
+        {
+            auto const all = _symbols->positionsOf(places);
+            if (all.size() != places.size())
+            {
+                fail(std::format("{} places have {} positions", places.size(), all.size()));
+                return;
+            }
+            for (auto const& [where, position]: std::views::zip(places, all))
+                // Where it takes too long to read for all, some have none.
+                if (position.has_value() && position != _symbols->positionOf(where))
+                    fail(std::format("the place {:#x} has two positions", where.offset));
         }
 
         /// Checks that breakpoints can be set at the places.
@@ -241,6 +276,7 @@ namespace
             for (auto const memory: std::views::iota(0U, _effort.memories))
             {
                 _guest.emplace((_effort.seed * 8) + memory, _effort.memory);
+                _memory = memory;
                 for (auto const& frame: frames)
                     check(frame);
             }
@@ -263,6 +299,8 @@ namespace
         {
             ++told.answers;
             checkText("a function's name", frame.function);
+            if (auto const bits = _symbols->addressBits(); bits != 32 && bits != 64)
+                fail(std::format("an address has {} bits", bits));
             if (frame.position.has_value())
                 checkText("the path of a frame", frame.position->path);
             for (auto const& scope: _symbols->scopes(frame))
@@ -272,24 +310,164 @@ namespace
                 seen(page);
                 if (page.values.size() > 10)
                     fail("a page of variables is too long");
-                for (auto const& value: page.values)
-                    check(value, 2);
+                for (auto const& [index, value]: core::views::enumerate(page.values))
+                    check(value, 2, static_cast<uint32_t>(index));
                 told.answers += _symbols->variables(frame, scope, *_guest, 1000, 5).values.size();
+                for (auto const& [index, value]: core::views::enumerate(page.values | std::views::take(4)))
+                    if (isTurnOf(static_cast<uint32_t>(index)))
+                        named(frame, value, static_cast<uint32_t>(index));
             }
+            if (!isTurnOf(frame.physicalFrame))
+                return;
+            for (auto const* const name: { "x", "a::x", "::x", "this", "Color::Red" })
+                lookUp(frame, name, frame.physicalFrame);
+            evaluate(frame, "x + 1 > 2 || a::x != 3 && *this == 0");
         }
 
-        void check(Value const& value, int depth)
+        /// Whether what is asked beside a value's text and children is asked with this memory. With each it
+        /// would be most of the work, so each value is asked with one of them.
+        /// @param value The value's number: that among its siblings and those of what it is in, added up.
+        [[nodiscard]] bool isTurnOf(uint32_t value) const
+        {
+            return (value + _memory) % std::max(_effort.memories, 1U) == 0;
+        }
+
+        /// Asks something, which must not take more reads of the memory than it may.
+        /// @param what What it is, for a person.
+        /// @param most How many reads.
+        /// @param question Asks it.
+        /// @return What @p question returns.
+        template <typename Question>
+        [[nodiscard]] auto within(std::string_view what, uint64_t most, Question const& question)
+        {
+            auto const before = _guest->reads();
+            auto result = question();
+            if (auto const reads = _guest->reads() - before; reads > most)
+                fail(std::format("{} takes {} reads of the memory", what, reads));
+            return result;
+        }
+
+        /// Asks by the name of a variable that is shown, and of the enumerator it is, if it is one.
+        /// @param turn The value's number for isTurnOf().
+        void named(LogicalFrame const& frame, Value const& value, uint32_t turn)
+        {
+            auto const name = value.name();
+            lookUp(frame, name, turn);
+            evaluate(frame, std::format("{0} == 1 || {0}[1] < 2 || *{0} != 3", name));
+            auto const text = value.text();
+            if (value.number().has_value() && std::isalpha(static_cast<unsigned char>(text.front())) != 0)
+                lookUp(frame, text, turn);
+        }
+
+        void lookUp(LogicalFrame const& frame, std::string_view name, uint32_t turn)
+        {
+            ++told.answers;
+            auto const found = within(std::format("to look up `{}`", name), MostReadsOfName, [&] {
+                return _symbols->lookup(frame, name, *_guest);
+            });
+            checkAnswer(found);
+            if (!found.value.has_value())
+                return;
+            ++told.names;
+            check(*found.value, 0, turn);
+        }
+
+        /// Checks what is said beside a value that was asked for by its name.
+        void checkAnswer(Lookup const& found)
+        {
+            checkText("what is said of a name", found.detail);
+            if (found.certainty == Certainty::Uncertain && found.detail.empty())
+                fail("a name is uncertain without a word");
+        }
+
+        void evaluate(LogicalFrame const& frame, std::string_view text)
+        {
+            // Not every name of a variable is one in an expression.
+            auto const expression = Expression::parse(text);
+            if (!expression.has_value())
+            {
+                checkText("why an expression cannot be read", describe(expression.error(), text));
+                return;
+            }
+            ++told.answers;
+            auto const result = within(std::format("`{}`", text), MostReadsOfExpression, [&] {
+                return expression->evaluate(*_symbols, frame, *_guest);
+            });
+            if (!result.has_value())
+            {
+                auto const& error = result.error();
+                if (error.offset > text.size() || error.length > text.size() - error.offset)
+                    fail("an expression is wrong outside of its text");
+                checkText("why an expression has no result", describe(error, text));
+                return;
+            }
+            ++told.results;
+            checkText("a result", result->text());
+            checkText("the doubt about a result", result->doubt());
+            if (auto const holds = result->holds(); !holds.has_value())
+                checkText("why a condition is not known", holds.error());
+        }
+
+        /// Asks a value what a client computes with.
+        void compute(Value const& value)
+        {
+            auto const number = value.number();
+            if (value.numberRole() == NumberRole::RawPointer && number.has_value()
+                && !std::holds_alternative<Address>(*number))
+                fail("a pointer whose number is no address");
+            checkString(value, 20);
+            told.answers += value.address().has_value() ? 1U : 0U;
+            told.answers += value.place().has_value() ? 1U : 0U;
+        }
+
+        void checkString(Value const& value, uint32_t longest)
+        {
+            if (auto const string = value.quoted(longest))
+                checkText("a string", string->text);
+        }
+
+        /// Asks a value for what takes a walk: a long string, and single children.
+        void parts(Value const& value)
+        {
+            checkString(value, 0);
+            checkString(value, LongestQuoted);
+            for (auto const index: { int64_t { 0 }, int64_t { -1 }, std::numeric_limits<int64_t>::max() })
+                if (auto const element = value.element(index))
+                    checkText("the text of an element", element->text());
+            for (auto const* const name: { "*", "[0]", "x", "" })
+                childOf(value, name);
+        }
+
+        void childOf(Value const& value, std::string_view name)
+        {
+            // Only an element may have to be looked for among the others.
+            auto const most = name.starts_with('[') ? MostReadsOfExpression : MostReadsOfName;
+            auto const child = within(std::format("the child `{}` of a `{}`", name, value.typeName()),
+                                      most,
+                                      [&] { return value.child(name); });
+            checkAnswer(child);
+            if (child.value.has_value())
+                checkText("the text of a child", child.value->text());
+        }
+
+        /// @param turn The value's number for isTurnOf().
+        void check(Value const& value, int depth, uint32_t turn)
         {
             ++told.answers;
             auto const text = value.text();
-            for (auto const& each:
-                 { value.name(), value.typeName(), text, value.raw().text(), value.explanation() })
+            auto const explanation = value.explanation();
+            for (auto const& each: { value.name(), value.typeName(), text, value.raw().text(), explanation })
                 checkText("a text of a value", each);
             if (text.empty())
                 fail("a value without a text");
+            auto const isComputedWith = isTurnOf(turn);
+            if (isComputedWith)
+                compute(value);
             if (depth == 0)
                 return;
-            if (auto const line = shownBy(value.explanation()))
+            if (isComputedWith)
+                parts(value);
+            if (auto const line = shownBy(explanation))
                 ++told.variants[*line];
             auto const count = value.childCount();
             auto const page = value.children(0, 5);
@@ -298,14 +476,16 @@ namespace
             if (page.values.size() > 5 || (count.has_value() && page.values.size() > *count))
                 fail(std::format("a page has {} children", page.values.size()));
             checkSecondPage(value, page);
-            for (auto const& child: page.values)
-                check(child, depth - 1);
+            if (isComputedWith && !page.values.empty())
+                childOf(value, page.values.back().name());
+            for (auto const& [index, child]: core::views::enumerate(page.values))
+                check(child, depth - 1, turn + static_cast<uint32_t>(index));
             if (count.has_value() && *count > 1000)
             {
                 auto const last = value.children(*count - 3, 5);
                 seen(last);
-                for (auto const& child: last.values)
-                    check(child, 0);
+                for (auto const& [index, child]: core::views::enumerate(last.values))
+                    check(child, 0, turn + static_cast<uint32_t>(index));
             }
             write(value);
         }
@@ -370,6 +550,7 @@ namespace
         debug::CodeMap const* _map;
         DwarfSymbols* _symbols;
         Effort _effort;
+        uint32_t _memory = 0;              ///< Which of Effort::memories the guest has.
         std::optional<MadeUpGuest> _guest; ///< Never empty: a guest is not assigned to.
     };
 } // namespace
@@ -377,6 +558,8 @@ namespace
 WhatWasTold& WhatWasTold::operator+=(WhatWasTold const& other)
 {
     answers += other.answers;
+    names += other.names;
+    results += other.results;
     containers += other.containers;
     std::ranges::transform(ends, other.ends, ends.begin(), std::plus {});
     for (auto const& [line, count]: other.variants)

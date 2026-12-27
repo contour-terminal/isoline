@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -15,6 +16,7 @@
 
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
@@ -41,6 +43,20 @@ struct TemplateName
 /// @param inlineNamespaces What to leave out: UnitIndex::inlineNamespaces().
 /// @return The name.
 [[nodiscard]] std::string plainName(std::string_view name, std::span<std::string const> inlineNamespaces);
+
+/// Whether something was searched to its end. What does not say so was not.
+enum class SearchExtent : uint8_t
+{
+    Partly,
+    Whole,
+};
+
+/// The places of entries of one name.
+struct NamedPlaces
+{
+    std::vector<uint32_t> places {};            ///< Theirs.
+    SearchExtent extent = SearchExtent::Partly; ///< Whether these are all.
+};
 
 /// Whether template arguments that equal the default ones are in a name.
 enum class DefaultArguments : uint8_t
@@ -74,6 +90,9 @@ class Names
   public:
     /// @param limits What it may read and keep.
     explicit Names(NameLimits const& limits = {}) noexcept: _limits { limits }, _room { limits.keptBytes } {}
+
+    /// The most units whose indexes are kept together, if they fit into the memory.
+    static constexpr auto MostIndexes = std::size_t { 16 };
 
     /// The index of a unit, made by the first call.
     /// @param unit The unit, which must outlive this object.
@@ -136,6 +155,28 @@ class Names
     [[nodiscard]] std::vector<std::string> instancesOf(dwarf::Unit const& unit,
                                                        std::string_view templateName);
 
+    /// The most entries of one name that are looked at.
+    static constexpr auto MostOfAName = std::size_t { 128 };
+
+    /// The variables outside of functions, and the enumerators, that have a name.
+    /// @param unit The unit they are in.
+    /// @param name The name, without what they are in.
+    /// @param meter What the search may read, null for all: one that ends early has some places of the unit.
+    /// @return For each two places: its own, and for an enumerator that of its enumeration, else 0. No more
+    ///         than MostOfAName pairs.
+    [[nodiscard]] NamedPlaces valuesNamed(dwarf::Unit const& unit,
+                                          std::string_view name,
+                                          ReadMeter const* meter = nullptr);
+
+    /// The types of a name, also those that are just declared.
+    /// @param unit The unit they are in.
+    /// @param name The name, without what they are in, with or without template arguments.
+    /// @param meter As for valuesNamed().
+    /// @return Their places, no more than MostOfAName.
+    [[nodiscard]] NamedPlaces typesNamed(dwarf::Unit const& unit,
+                                         std::string_view name,
+                                         ReadMeter const* meter = nullptr);
+
     /// How much memory the indexes and names take that are kept.
     /// @return The bytes, about.
     [[nodiscard]] uint64_t keptBytes() const noexcept
@@ -169,11 +210,12 @@ class Names
     /// @return The types; nothing if there are too many.
     [[nodiscard]] std::optional<ArgumentTypes> argumentTypesOf(dwarf::Entry const& type, Beginning beginning);
 
-    /// Finds places by a key, or looks for them and keeps them.
+    /// Finds places by a key, or looks for them and keeps them, unless @p meter, if any, ended the search.
     [[nodiscard]] std::vector<uint32_t> foundBy(
         dwarf::Unit const& unit,
         std::string const& key,
-        std::function<std::vector<uint32_t>(UnitIndex const&)> const& search);
+        std::function<std::vector<uint32_t>(UnitIndex const&)> const& search,
+        ReadMeter const* meter = nullptr);
 
     /// Goes through the types of a unit for typeNamed().
     [[nodiscard]] std::vector<uint32_t> search(dwarf::Unit const& unit,
@@ -203,8 +245,8 @@ class Names
     };
 
     NameLimits _limits;
-    uint64_t _room;                   ///< What all that is kept may take now.
-    RecentlyUsed<Slot> _indexes;      ///< By the place of the unit.
+    uint64_t _room;                           ///< What all that is kept may take now.
+    RecentlyUsed<Slot, MostIndexes> _indexes; ///< By the place of the unit.
     RecentlyUsed<std::string> _names; ///< Those of types without default arguments, by the place of the type.
 
     /// What foundBy() keeps, by the place of the unit and the key: the places of types.

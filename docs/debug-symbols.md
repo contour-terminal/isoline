@@ -485,6 +485,18 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   functions.
 - A `std::vector<bool>` is shown by its members. The target of a `std::weak_ptr` may be gone, and its text says so.
 
+**Names in a condition or an expression**
+
+- A name means what it means in the source where the frame stands. Where the debug information leaves a doubt, the answer
+  says so and why, such as for an enumerator of a function: clang does not tell in which block its enumeration is.
+- **What clang does not write down cannot be missed**, and a global of the same name is found in its place, without a word:
+  what `using enum E;` and `using E::Off;` bring; the statics of a class in a friend that is defined within the class; and
+  constants and enumerations that the source file does not use. Write the whole name there, `E::Off` or `Class::count`.
+- **A class that is described in another file.** Clang describes a class with virtual functions only in the file that has its
+  first one that is not inline, and a class with constructors only where one is defined or used. In the methods of such a class,
+  and of those derived from it, names from outside of the class are uncertain in every other file. `-fstandalone-debug` describes
+  all classes everywhere.
+
 **What is not read**
 
 - Debug information in another file. `DwarfSymbols::create()` answers `ExternalDebugInformation` with the name that the
@@ -512,6 +524,7 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 |---|---|---|
 | `memoryBudget` | 64 MiB | what a source keeps beside the sections |
 | `readBudget` | 256 MiB | what one question may read |
+| `lookupBudget` | 8 MiB | what may be decoded to find one name, as one in a condition; behind that the answer is uncertain, and says so; the indexes of names, which are made once, do not count |
 | `nameBudget` | 1 GiB | what is read, once, to find functions by name |
 | `locationBudget` | 64 MiB | the location lists that the variables of one stop may read |
 | `limits` | see `isoline/dwarf/Limits.hpp` | units, nesting, files, ranges and steps in the debug information |

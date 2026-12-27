@@ -3,8 +3,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <isoline/dwarf/DebugInfo.hpp>
@@ -12,6 +14,8 @@
 #include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/LocalWrites.hpp>
+#include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
 
@@ -37,6 +41,23 @@ struct FramePlace
 /// @return What tokenOf() made it of; nothing for an empty one.
 [[nodiscard]] std::optional<FramePlace> placeOf(FrameToken const& token) noexcept;
 
+/// What its token does not say of a frame.
+struct FrameStanding
+{
+    std::vector<uint64_t> files {};       ///< The numbers its position's file has in its unit's line table.
+    FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
+    std::vector<uint64_t> sourceFiles {}; ///< The numbers of the unit's own source file there.
+    std::function<std::shared_ptr<LocalWrites const>()> writes {}; ///< FrameView::writes.
+    std::function<LocalState(uint32_t local)> frameBaseLocal {};   ///< FrameView::frameBaseLocal.
+};
+
+/// How many bytes the questions for variables may decode.
+struct VariableBudgets
+{
+    uint64_t locations = 0; ///< Of location lists, for the variables of one stop.
+    uint64_t lookup = 0;    ///< To find what one name means.
+};
+
 /// The variables of frames, for DwarfSymbols: finds the entries a frame's token names, and keeps what reading
 /// them takes from one question to the next.
 class VariableSource
@@ -44,46 +65,51 @@ class VariableSource
   public:
     /// @param info The debug information, which must outlive this object.
     /// @param limits What to read of a unit for its index, and to keep of names.
-    /// @param locationBudget How many bytes of location lists the variables of one stop may read.
+    /// @param budgets How much to read.
     /// @param functionName Names the function at an address, as DWARF counts, for pointers to functions.
     /// @param formatters The rules to show values by.
+    /// @param allUnits Finds names in all units. Without it those of other units than the frame's are not
+    ///                 found, and lookup() says so.
     VariableSource(dwarf::DebugInfo const& info,
                    NameLimits const& limits,
-                   uint64_t locationBudget,
+                   VariableBudgets const& budgets,
                    std::function<std::optional<std::string>(uint64_t)> functionName,
-                   Formatters formatters = {});
+                   Formatters formatters = {},
+                   AskAllUnits allUnits = nullptr);
 
     /// The groups of variables a frame has, without empty ones.
     /// @param frame The frame.
     /// @return Its arguments, its locals and the statics of its unit.
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
 
-    /// What DwarfSymbols knows of where a frame stands, and its entries do not say.
-    struct Surroundings
-    {
-        std::vector<uint64_t> files {}; ///< The numbers its position's file has in its unit's line table.
-        FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
-        std::function<std::shared_ptr<LocalWrites const>()> writes {}; ///< FrameView::writes.
-        std::function<LocalState(uint32_t local)> frameBaseLocal {};   ///< FrameView::frameBaseLocal.
-    };
-
     /// Some of the variables of a scope.
     /// @param frame The frame.
-    /// @param surroundings Where it stands.
+    /// @param standing What else is known of it.
     /// @param scope One of its scopes().
     /// @param guest What to read them through; the values keep it.
     /// @param first The first one, from 0.
     /// @param count How many at most.
     /// @return The values, which are good as long as this object, too.
     [[nodiscard]] Children variables(LogicalFrame const& frame,
-                                     Surroundings surroundings,
+                                     FrameStanding standing,
                                      Scope const& scope,
                                      IGuest& guest,
                                      uint64_t first,
                                      uint32_t count);
 
+    /// ISymbolSource::lookup(): what findName() finds.
+    /// @param frame The frame.
+    /// @param standing What else is known of it.
+    /// @param name The name.
+    /// @param guest What to read the value through, which keeps it.
+    /// @return The value, which is good as long as this object, too; or none.
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame,
+                                FrameStanding standing,
+                                std::string_view name,
+                                IGuest& guest);
+
     /// Starts to count anew what is read for location lists: the guest has stopped again.
-    void beginStop() noexcept { _lists = LocationLists { _info->counters(), _locationBudget }; }
+    void beginStop() noexcept { _lists = LocationLists { _info->counters(), _budgets.locations }; }
 
     /// How much memory this object keeps on the heap.
     /// @return The bytes, about.
@@ -101,12 +127,19 @@ class VariableSource
     /// Where a frame stands; nothing for one without source.
     [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame) const;
 
+    /// The same, with what its token does not say.
+    [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame, FrameStanding standing) const;
+
+    /// What the values of a guest read.
+    [[nodiscard]] std::shared_ptr<ValueContext const> contextOf(IGuest& guest);
+
     dwarf::DebugInfo const* _info; ///< Never null.
     Formatters _formatters;
     Names _names;
-    uint64_t _locationBudget;
+    VariableBudgets _budgets;
     LocationLists _lists;
     std::function<std::optional<std::string>(uint64_t)> _functionName;
+    AskAllUnits _allUnits; ///< May be empty.
 };
 
 } // namespace isoline::symbols::detail

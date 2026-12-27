@@ -51,6 +51,9 @@ class MadeUpGuest final: public IGuest
         _noise = EveryNoise[(_seed >> 4U) % EveryNoise.size()];
     }
 
+    /// How many times the memory was read, or tried to be.
+    [[nodiscard]] uint64_t reads() const noexcept { return _reads; }
+
     /// Forgets what was written.
     void restore()
     {
@@ -61,6 +64,7 @@ class MadeUpGuest final: public IGuest
     [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
                                                             std::span<std::byte> into) override
     {
+        ++_reads;
         if (!isInside(address, into.size()))
             return std::unexpected { ReadError::OutsideMemory };
         for (auto& byte: into)
@@ -235,6 +239,7 @@ class MadeUpGuest final: public IGuest
     MadeUpMemory _memory;
     Links _links = Links::Chain;
     uint32_t _noise = 0; ///< How many of 16 words are none of the links.
+    uint64_t _reads = 0; ///< reads().
     uint32_t _phase;     ///< Where the first node begins: variables lie at any multiple of 4.
     std::map<uint32_t, std::byte> _bytes {};                       ///< What was written to the memory.
     std::map<std::pair<WasmSpace, uint32_t>, WasmBits> _values {}; ///< What was written to locals.

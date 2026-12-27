@@ -285,7 +285,9 @@ Four targets read what a debugger reads of a guest (`DebugFuzzTargets.hpp`), and
 reads every unit, entry, attribute, line table and range, and evaluates every expression. `isoline_symbols_fuzzer`
 (row `symbols`) takes the same input and asks `DwarfSymbols` for its files, lines, functions, stacks, steps and
 variables, for some inputs under small limits; each place must be one to stop at, each text UTF-8, a value that was
-written one that can be written again, and the memory kept within its budget. The code is what the input has before its
+written one that can be written again, and the memory kept within its budget. It also looks up the names of the shown
+variables, of the enumerators they are and of some that may not be there, asks each value for its number, its string, its
+address and single children, and evaluates expressions over them. The code is what the input has before its
 debug information; an input that does not begin with a module's first four bytes, or whose code does not load, is asked
 about the code of a debug guest instead, which its first byte chooses. Bytes 4 to 7 are the seed of the questions and
 of the guest's memory, whose words lead along chains and trees, or anywhere, so that the formatters have containers to
@@ -304,6 +306,12 @@ forbidden names, and the section's byte, line and entry limits, set small so tha
 every operation each handle's entries must be the model's; so no CR, LF or NUL is ever accepted, an immutable child
 never changes, the limits hold, and a child keeps its entries once its parent is dropped. Its seeds are short
 programs that reach each refusal (`tests/fuzz/seeds/wasi_http_fields/`).
+
+`isoline_expression_fuzzer` (row `expression`; issue #17) reads each input as an expression that a debugger's client
+evaluates (`symbols/Expression.hpp`, `ExpressionFuzzer.cpp`). A refusal's place must be within the text, and its words
+valid UTF-8 without control characters; a tree must keep its order and its depth, and read again with parentheses
+around every operation it must be the same expression. The same input is read as one that a brace ends, as in a log
+message. Its seeds are `tests/fuzz/seeds/expression/`.
 
 `isoline_c_api_sequence_fuzzer` (row `c-api-sequence`; P17a Task 18) runs each input as a script of at most 256 calls
 of the C API (`CApiSequenceFuzzer.cpp`), one row of `CApiOperationRows.hpp` per family of entry, its arguments chosen

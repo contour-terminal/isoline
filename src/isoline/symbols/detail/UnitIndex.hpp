@@ -33,7 +33,7 @@ class UnitIndex
     [[nodiscard]] static dwarf::Expected<UnitIndex> of(dwarf::Unit const& unit, uint64_t readBudget);
 
     /// The namespace, type or function an entry is in; blocks of functions are passed over.
-    /// @param entry A type, function, namespace or static member of this unit.
+    /// @param entry A type, function, namespace, static member or `using` of this unit.
     /// @return It; nothing for what is in none.
     [[nodiscard]] std::optional<dwarf::Entry> scopeOf(dwarf::Entry const& entry) const;
 
@@ -53,6 +53,22 @@ class UnitIndex
     /// The types that have a name and are just declared.
     /// @return Their places, rising.
     [[nodiscard]] std::span<uint32_t const> declaredTypes() const noexcept { return _declaredTypes; }
+
+    /// The enumerations that are not just declared, also those without a name and in functions.
+    /// @return Their places, rising.
+    [[nodiscard]] std::span<uint32_t const> enumerations() const noexcept { return _enumerations; }
+
+    /// The entries of namespaces, one for each place where one is opened.
+    /// @return Their places, rising.
+    [[nodiscard]] std::span<uint32_t const> namespaces() const noexcept { return _namespaces; }
+
+    /// What `using` and the aliases of namespaces bring outside of functions.
+    /// @return The places of the entries that say so, rising.
+    [[nodiscard]] std::span<uint32_t const> imports() const noexcept { return _imports; }
+
+    /// What has a name outside of functions and is of a kind that is none of the others.
+    /// @return The places of the entries, rising.
+    [[nodiscard]] std::span<uint32_t const> others() const noexcept { return _others; }
 
     /// The inline namespaces with what they are in, such as `std::__2`, the longest first.
     /// @return Their names.
@@ -95,6 +111,10 @@ class UnitIndex
     std::vector<uint32_t> _statics;
     std::vector<uint32_t> _types;
     std::vector<uint32_t> _declaredTypes;
+    std::vector<uint32_t> _enumerations;
+    std::vector<uint32_t> _namespaces;
+    std::vector<uint32_t> _imports;
+    std::vector<uint32_t> _others;
     std::vector<std::string> _inlineNamespaces;
 };
 

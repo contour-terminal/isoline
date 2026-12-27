@@ -18,7 +18,7 @@
 namespace isoline::symbols::detail
 {
 
-std::optional<Number> parseNumber(std::string_view text) noexcept
+std::optional<RuleNumber> parseNumber(std::string_view text) noexcept
 {
     auto const isNegative = text.starts_with('-');
     auto digits = text.substr(isNegative ? 1 : 0);
@@ -31,8 +31,8 @@ std::optional<Number> parseNumber(std::string_view text) noexcept
     constexpr auto LeastNegative = uint64_t { 1 } << 63U;
     if (error != std::errc {} || stop != end || (isNegative && number > LeastNegative))
         return std::nullopt;
-    return Number { .bits = isNegative ? uint64_t { 0 } - number : number,
-                    .isNegative = isNegative && number != 0 };
+    return RuleNumber { .bits = isNegative ? uint64_t { 0 } - number : number,
+                        .isNegative = isNegative && number != 0 };
 }
 
 RuleSet::RuleSet(std::vector<Rule> rules): _rules { std::move(rules) }
