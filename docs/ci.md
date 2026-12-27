@@ -315,11 +315,11 @@ its runner:
 - **The build yields to the runner.** On a hosted runner the script runs the build at `nice` 10 and as the kernel's first
   choice to kill (`oom_score_adj` 1000). It also puts it in a cgroup of its own, whose memory limit is 2 GiB below the
   machine's. A build that outgrows its memory and the swap then loses a compiler or a linker, not its runner: the log has
-  the failed step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 jobs
-  have the priority and the kernel's choice alone.
-- **The hosted GCC build links without debug information** (`-Wl,--strip-debug`, in `linux-gcc-build`'s Configure step).
-  GNU ld then leaves out the objects' debug sections and skips their relocations. The objects keep theirs, so the
-  compile cache's entries stay the same, but a debugger or a backtrace finds no line numbers in that tree's executables.
+  the failed step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 and
+  GCC modules jobs have the priority and the kernel's choice alone.
+- **The hosted debug GCC builds link without debug information** (`-Wl,--strip-debug`, the workflow's
+  `HOSTED_GCC_LINK_FLAGS`): `linux-gcc-build`, `linux-gcc-cxx26` and `linux-gcc-modules`. GNU ld then leaves out the objects' debug sections and skips their relocations. The objects keep theirs, so the
+  compile cache's entries stay the same, but a debugger or a backtrace finds no line numbers in these trees' executables.
 
 The last two are from 2026-12-27. With the link pool and the swap in place, the `gcc-debug` build still lost its runner
 after 82 minutes ("lost communication", run 52049296094), and its log with it. That three compiles beside an 8.4 GB link
@@ -327,6 +327,15 @@ starved the runner of memory is the likely cause, not a proven one.
 
 The script logs the memory, swap and disk left every 30 seconds, and `free` and `df` after the build, failed or not. It
 does so in the build's own step, because a runner that is shut down runs no other: read the last `[room]` lines first.
+
+**Room for the tests.** The two GCC container lanes, C++26 and modules, test in the tree they built, beside its objects.
+The modules lane's shard 2 filled its runner's disk that way, 34 minutes into its tests (run 52049296094, 2026-12-27).
+- **Their Test step runs through `scripts/hosted-build.sh --tests`.** It logs the same `[room]` lines, and changes nothing
+  about how the tests run. A runner whose disk is full is lost with its log, so the script stops the tests, as a failure,
+  when less than 4 GiB is left. After them it lists the largest directories of `out/`.
+- **An install test removes what it made** once it passed or skipped (`tests/cmake/check-install.cmake`). Each mode had
+  left its installed prefix, a copy of that and its consumer's build: 2 to 8 GB a mode in an MSVC debug build. A failed
+  one leaves them, to look at. `ISOLINE_KEEP_INSTALL_PREFIXES=1` in the environment keeps the installed prefixes.
 
 **A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
 finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under

@@ -5,18 +5,24 @@
 # is left (docs/ci.md, "Room for a hosted build"). A runner out of memory or disk is shut down in the middle of a step:
 # no later step of the job runs, so only what the build itself has printed can say why.
 #
-# Usage: scripts/hosted-build.sh <command> [<argument>...], the workflow's build command. Its exit status is the
-# command's. On any machine but a GitHub-hosted runner, which is thrown away after its job, it only runs the command.
+# Usage: scripts/hosted-build.sh [--tests] <command> [<argument>...], the workflow's build command. Its exit status is
+# the command's. On any machine but a GitHub-hosted runner, which is thrown away after its job, it only runs the command.
 # On one, a `cmake --build` command with no `--` of its own gets `-- -k 0`: Ninja then reports every error in one run.
 # There the build also yields to the runner's own processes: it runs at a lower priority, is the kernel's first choice
 # to kill, and, outside a container, has a cgroup whose memory limit leaves the runner some. A build that outgrows its
 # memory then loses a compiler or a linker, with an error in this log, rather than its runner.
 #
+# With --tests before it, the command is a job's test run, which gets none of that: neither the priority, the limits
+# nor the room made. The script logs the room alone, and stops the command, as a failure, when the disk is nearly full:
+# a runner whose disk fills is lost with its log. After it, the log says what in out/ takes the most.
+#
 # ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed and for the cgroup, and turns the swap off.
 
 set -u
 
-[ $# -gt 0 ] || { echo "usage: scripts/hosted-build.sh <command> [<argument>...]" >&2; exit 2; }
+isTests=no
+if [ "${1:-}" = --tests ]; then isTests=yes; shift; fi
+[ $# -gt 0 ] || { echo "usage: scripts/hosted-build.sh [--tests] <command> [<argument>...]" >&2; exit 2; }
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exec "$@"
 
 # The preinstalled trees no job running this script uses (codeql.yml does, so does not run it), about 18 GB, one a line.
@@ -34,6 +40,8 @@ swapSize=8G
 reserveMib=2048 # the memory the build's cgroup leaves the runner, its agent and the system
 interval="${ISOLINE_HOSTED_INTERVAL:-30}" # seconds between two lines of the log
 root="${ISOLINE_HOSTED_ROOT:-}"
+checksPerLine=6 # with --tests, how often the disk is looked at between two lines: a test can write gigabytes in seconds
+diskFloorKib=$((4 * 1024 * 1024)) # with --tests, the disk left at which the command is stopped
 
 asRoot() { if [ "$(id -u)" = 0 ] || [ -n "$root" ]; then "$@"; else sudo "$@"; fi; }
 
@@ -45,6 +53,43 @@ room() {
                      kb["MemAvailable:"] / 1048576, kb["MemTotal:"] / 1048576,
                      (kb["SwapTotal:"] - kb["SwapFree:"]) / 1048576, kb["SwapTotal:"] / 1048576, disk / 1048576 }
         ' /proc/meminfo
+}
+
+# Runs the tests' command beside a watch on the disk, and returns its status.
+runTests() {
+    local command watch status
+    room
+    # Job control gives the command a process group of its own, which the watch can stop whole.
+    set -m
+    "$@" &
+    command=$!
+    set +m
+    (
+        pause=$(awk -v interval="$interval" -v checks="$checksPerLine" 'BEGIN { print interval / checks }')
+        checks=0
+        while sleep "$pause" > /dev/null 2>&1; do
+            checks=$((checks + 1))
+            [ $((checks % checksPerLine)) -ne 0 ] || room
+            if [ "$(df -Pk . | awk 'NR == 2 { print $4 }')" -lt "$diskFloorKib" ]; then
+                room
+                echo "::error title=Hosted build::the disk is nearly full: the tests are stopped"
+                kill -TERM -- "-$command"
+                break
+            fi
+        done
+    ) &
+    watch=$!
+    wait "$command"
+    status=$?
+    kill "$watch" 2> /dev/null
+    wait "$watch" 2> /dev/null
+    echo "[room] after the tests, which ended with exit $status:"
+    room
+    if [ -d out ]; then
+        echo "[room] the largest directories of out/, in MiB:"
+        du -xm --max-depth=4 out 2> /dev/null | sort -rn | head -n 25
+    fi
+    return "$status"
 }
 
 addSwap() {
@@ -71,6 +116,11 @@ yielding() (
         echo "::warning title=Hosted build::the build is not the kernel's first choice to kill"
     exec nice -n 10 "$@"
 )
+
+if [ "$isTests" = yes ]; then
+    runTests "$@"
+    exit
+fi
 
 # A container may not add swap, and its host's cannot be reached from it.
 if [ -z "$root" ] && [ ! -e /.dockerenv ] && [ ! -e "$swapFile" ]; then

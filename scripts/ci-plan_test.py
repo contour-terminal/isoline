@@ -1399,12 +1399,26 @@ class WorkflowsTest(unittest.TestCase):
         self.assertLessEqual({"linux-clang-asan-build", "linux-gcc-build", "linux-clang-tsan", "linux-clang-modules",
                               "linux-gcc-modules", "linux-gcc-cxx26", "linux-clang-coverage-build"}, wrapped)
 
-    def test_theHostedGccBuildLinksWithoutDebugInformation(self):
-        # docs/ci.md, "Room for a hosted build". On our runners the flags stay empty.
-        text = workflowJobs("build.yml")["linux-gcc-build"]["text"]
-        self.assertIn("LINK_FLAGS: ${{ runner.environment == 'github-hosted' && '-Wl,--strip-debug' || '' }}\n", text)
-        for kind in ("EXE", "SHARED"):
-            self.assertIn(f'-DCMAKE_{kind}_LINKER_FLAGS="$LINK_FLAGS"\n', text)
+    def test_theHostedDebugGccBuildsLinkWithoutDebugInformation(self):
+        # docs/ci.md, "Room for a hosted build". One definition, which linux-gcc-build leaves out on our runners.
+        workflow = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^.*--strip-debug.*$", workflow, re.M),
+                         ['  HOSTED_GCC_LINK_FLAGS: "-Wl,--strip-debug"'])
+        jobs = workflowJobs("build.yml")
+        self.assertIn("LINK_FLAGS: ${{ runner.environment == 'github-hosted' && env.HOSTED_GCC_LINK_FLAGS || '' }}\n",
+                      jobs["linux-gcc-build"]["text"])
+        for name, variable in (("linux-gcc-build", "LINK_FLAGS"), ("linux-gcc-cxx26", "HOSTED_GCC_LINK_FLAGS"),
+                               ("linux-gcc-modules", "HOSTED_GCC_LINK_FLAGS")):
+            for kind in ("EXE", "SHARED"):
+                with self.subTest(job=name, kind=kind):
+                    self.assertIn(f'-DCMAKE_{kind}_LINKER_FLAGS="${variable}"\n', jobs[name]["text"])
+
+    def test_theContainerLanesTestsWatchTheDisk(self):
+        # They test in the tree they built, beside its objects: a runner whose disk fills is lost with its log.
+        for name in ("linux-gcc-cxx26", "linux-gcc-modules"):
+            with self.subTest(job=name):
+                self.assertRegex(workflowJobs("build.yml")[name]["text"],
+                                 r"scripts/hosted-build\.sh --tests\n +ctest --preset .*--tests-from-file")
 
     def test_aContainerBuildMountsWhatItsRunnerCanSpare(self):
         # A container reaches the host's disk through a mount alone: the trees hosted-build.sh deletes under /host.

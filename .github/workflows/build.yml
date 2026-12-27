@@ -78,6 +78,9 @@ env:
   # The LLVM toolchain every Linux Clang job, clang-tidy and clang-format use.
   LLVM_VERSION: "22"
   GCC_VERSION: "14"
+  # A hosted runner's debug GCC links leave the objects' debug information out: less memory a link, and less disk an
+  # executable (docs/ci.md, "Room for a hosted build").
+  HOSTED_GCC_LINK_FLAGS: "-Wl,--strip-debug"
   # The MSVC build's and its shards' Python, to the patch: the build tree names the interpreter by a path that
   # holds its whole version, and two runner images of one rollout carry different ones (docs/ci.md, "What a shard
   # installs").
@@ -602,10 +605,9 @@ jobs:
           store: ${{ matrix.pace }}
       - name: Configure
         # GCC 14 is below every C++26 feature row: the lane builds the fallback, and fails should it not.
-        # A hosted runner links without the objects' debug information, to take less memory (docs/ci.md, "Room for a
-        # hosted build"). The compiles, and so the compile cache, are the same either way.
+        # The compiles, and so the compile cache, are the same with the link flags and without.
         env:
-          LINK_FLAGS: ${{ runner.environment == 'github-hosted' && '-Wl,--strip-debug' || '' }}
+          LINK_FLAGS: ${{ runner.environment == 'github-hosted' && env.HOSTED_GCC_LINK_FLAGS || '' }}
         run: >
           cmake --preset ${{ matrix.preset }}
           -DCMAKE_C_COMPILER="gcc-$GCC_VERSION"
@@ -829,6 +831,8 @@ jobs:
           cmake --preset "${{ matrix.preset }}"
           -DCMAKE_MAKE_PROGRAM="$NINJA_EXECUTABLE"
           -DCMAKE_CXX_COMPILER="${{ matrix.compiler }}"
+          -DCMAKE_EXE_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
+          -DCMAKE_SHARED_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
           -DISOLINE_MODULE_LINT_CLANG="$LINT_CLANG"
           -DISOLINE_EXPECT_LANGUAGE_FEATURES="${{ matrix.languageFeatures }}"
           -DISOLINE_EXPECT_MODULE_SURFACE="${{ matrix.moduleSurface }}"
@@ -856,7 +860,11 @@ jobs:
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        run: ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure --no-tests=error
+        # Through the script, which logs the disk left and stops the tests before it is full.
+        run: >
+          scripts/hosted-build.sh --tests
+          ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure
+          --no-tests=error
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
 
@@ -2310,6 +2318,8 @@ jobs:
           cmake --preset "${{ matrix.preset }}"
           -DCMAKE_MAKE_PROGRAM="$NINJA_EXECUTABLE"
           -DCMAKE_CXX_COMPILER="${{ matrix.compiler }}"
+          -DCMAKE_EXE_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
+          -DCMAKE_SHARED_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
           -DISOLINE_EXPECT_IMPORT_STD="${{ matrix.expectImportStd }}"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
@@ -2326,7 +2336,11 @@ jobs:
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        run: ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure --no-tests=error
+        # Through the script, which logs the disk left and stops the tests before it is full.
+        run: >
+          scripts/hosted-build.sh --tests
+          ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure
+          --no-tests=error
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
 
@@ -2405,6 +2419,9 @@ jobs:
       - name: Test
         # The whole suite runs in the Windows MSVC job, on the same compiler: this lane tests what modules add.
         run: ctest --preset "${{ matrix.preset }}" --output-on-failure --label-regex "modules|lint|install"
+        env:
+          # The step after this one consumes two of them (tests/cmake/check-install.cmake).
+          ISOLINE_KEEP_INSTALL_PREFIXES: "1"
       # The installed package under a real Visual Studio generator (D11), where check-install's package
       # probe only names one to the config. The prefixes are those the install tests above left, each
       # check-install's moved prefix of a mode (<build>/install-tests/<mode>/moved-prefix): the consumer

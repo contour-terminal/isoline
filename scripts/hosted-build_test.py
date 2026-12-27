@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests hosted-build.sh: that it returns its command's status, what it removes and keeps, that it logs the room left
 while the command runs and after it, that the build yields to the runner's own processes, and that it only runs the
-command on every machine but a GitHub-hosted runner. That the workflows' builds go through it is ci-plan_test.py's."""
+command on every machine but a GitHub-hosted runner. With --tests, that it watches the disk and
+does nothing else. That the workflows' builds go through it is ci-plan_test.py's."""
 
 import os
 import pathlib
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -132,6 +134,50 @@ class HostedBuildTest(unittest.TestCase):
                 finished = self.run_("github-hosted", command, root)
                 self.assertEqual(finished.returncode, 1)
                 self.assertEqual(error in finished.stdout, expected)
+
+    # A df that says @p kib are left, after @p before calls that say plenty is.
+    @staticmethod
+    def fakeDf(root, kib, before=0):
+        fake = pathlib.Path(root) / "df"
+        fake.write_text(f"""#!/bin/sh
+echo call >> '{root}/calls'
+left={kib}
+[ "$(wc -l < '{root}/calls')" -gt {before} ] || left=99999999
+echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+echo "disk 100000000 1 $left 1% /"
+""")
+        fake.chmod(0o755)
+
+    def test_aTestRunIsLoggedAndGetsNoneOfTheBuildsSettings(self):
+        own = pathlib.Path("/proc/self/oom_score_adj").read_text(encoding="utf-8").strip()
+        with tempfile.TemporaryDirectory() as root:
+            unused = pathlib.Path(root) / UNUSED[0]
+            unused.parent.mkdir(parents=True)
+            unused.touch()
+            finished = self.run_("github-hosted", ["--tests", "sh", "-c", f"{self.ITSELF}; sleep 2; exit 8"], root)
+            self.assertTrue(unused.exists())
+            self.assertFalse((pathlib.Path(root) / "sys").exists())
+        self.assertEqual(finished.returncode, 8)
+        self.assertRegex(finished.stdout, rf"pid=\d+ nice={os.nice(0)} oom={own}\n(?:\[room\] memory .*\n){{2,}}"
+                                          r"\[room\] after the tests, which ended with exit 8:\n\[room\] memory ")
+
+    def test_aTestRunElsewhereIsOnlyRun(self):
+        with tempfile.TemporaryDirectory() as root:
+            finished = self.run_("self-hosted", ["--tests", "sh", "-c", "echo tested; exit 8"], root)
+        self.assertEqual((finished.returncode, finished.stdout), (8, "tested\n"))
+
+    def test_aTestRunIsStoppedBeforeTheDiskIsFull(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.fakeDf(root, kib=4 * 1024 * 1024 - 1, before=3)
+            # The command's own child is stopped too: it would say so in a file.
+            command = f"(sleep 3; touch '{root}/survived') & wait; echo finished"
+            finished = self.run_("github-hosted", ["--tests", "sh", "-c", command], root, path=root)
+            time.sleep(3)
+            self.assertFalse((pathlib.Path(root) / "survived").exists())
+        self.assertNotEqual(finished.returncode, 0)
+        self.assertNotIn("finished", finished.stdout)
+        self.assertIn("::error title=Hosted build::the disk is nearly full: the tests are stopped\n", finished.stdout)
+        self.assertIn("[room] after the tests, which ended with exit 143:\n", finished.stdout)
 
 
 if __name__ == "__main__":
