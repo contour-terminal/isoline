@@ -141,6 +141,12 @@ class CtestShardsTest(unittest.TestCase):
         kept, leftOut = ctestShards.quickSelection(names, times)
         self.assertEqual((kept, leftOut), (names[2:], names[:2]))
 
+    def test_theQuickLaneLeavesOutTheEnumTablesScanHoweverItIsSplit(self):
+        names = ["enum-tables-current.0", "enum-tables-current.7", "enum-tables-current.merge",
+                 "check-enum-tables-selftest"]
+        kept, leftOut = ctestShards.quickSelection(names, {name: 1.0 for name in names})
+        self.assertEqual((kept, leftOut), (names[3:], names[:3]))
+
     def test_theQuickLaneSamplesTheStatesOfDebugCode(self):
         names = ["spec.debug-compare.switch.wasm3.core.fac", "spec.debug-step-stress.switch.wasm3.core.fac",
                  "spec.debug-sample.switch.wasm3.core.fac", "spec.debug.compares"]
