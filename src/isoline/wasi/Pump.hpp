@@ -13,7 +13,6 @@
 #include <core/net/EventLoop.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -146,59 +145,29 @@ namespace detail
         loop.post([&loop, held] { loop.spawn(std::move(*held)); });
     }
 
-    /// The callback writeBytes()'s requirement offers a destination's writeDirect(): a named type rather than
-    /// a lambda, as Clang 22 crashes mangling a lambda of a requires-expression (its JSON AST dump, which the
-    /// lint enum-tables-current reads). Declared only: the requirement never calls it.
-    struct DirectFillProbe
-    {
-        /// Writes into @p into. @return How many elements it wrote.
-        uint32_t operator()(std::span<std::byte> into) const noexcept;
-    };
-
-    /// The callback readBytes()'s requirement offers a source's readDirect(), as DirectFillProbe is
-    /// writeBytes()'s. Declared only.
-    struct DirectTakeProbe
-    {
-        /// Reads out of @p from. @return How many elements it read.
-        uint32_t operator()(std::span<std::byte const> from) const noexcept;
-    };
-
-    /// Writes as many of @p bytes as @p destination takes: in place where it offers direct bytes, else by
-    /// lowering them. A template, so that the branch a host does not take is never instantiated.
+    /// Writes as many of @p bytes as @p destination takes, in place.
     /// @return How many it wrote.
-    template <typename Destination>
-    [[nodiscard]] std::size_t writeBytes(Destination& destination, std::span<std::byte const> bytes)
+    [[nodiscard]] inline std::size_t writeBytes(component::api::Destination<uint8_t>& destination,
+                                                std::span<std::byte const> bytes)
     {
-        if constexpr (requires { destination.writeDirect(DirectFillProbe {}); })
-            return destination.writeDirect([bytes](std::span<std::byte> into) {
-                auto const count = std::min(into.size(), bytes.size());
-                std::memcpy(into.data(), bytes.data(), count);
-                return static_cast<uint32_t>(count);
-            });
-        else
-        {
-            auto const count = std::min<std::size_t>(bytes.size(), destination.remaining());
-            auto elements = std::vector<uint8_t>(count);
-            std::memcpy(elements.data(), bytes.data(), count);
-            return destination.write(std::span<uint8_t const> { elements }).value_or(0);
-        }
+        return destination.writeDirect([bytes](std::span<std::byte> into) {
+            auto const count = std::min(into.size(), bytes.size());
+            std::memcpy(into.data(), bytes.data(), count);
+            return static_cast<uint32_t>(count);
+        });
     }
 
-    /// Reads at most @p count of what @p source offers: in place where it offers direct bytes, else by
-    /// lifting them.
-    template <typename Source>
-    [[nodiscard]] std::vector<std::byte> readBytes(Source& source, uint32_t count)
+    /// Reads at most @p count of what @p source offers, in place.
+    /// @return Them.
+    [[nodiscard]] inline std::vector<std::byte> readBytes(component::api::Source<uint8_t>& source,
+                                                          uint32_t count)
     {
         auto bytes = std::vector<std::byte> {};
-        if constexpr (requires { source.readDirect(DirectTakeProbe {}); })
-            std::ignore = source.readDirect([&bytes, count](std::span<std::byte const> offered) {
-                auto const taken = std::min<std::size_t>(offered.size(), count);
-                bytes.assign(offered.begin(), offered.begin() + static_cast<std::ptrdiff_t>(taken));
-                return static_cast<uint32_t>(taken);
-            });
-        else if (auto const elements = source.read(count))
-            for (auto const element: *elements)
-                bytes.push_back(static_cast<std::byte>(element));
+        std::ignore = source.readDirect([&bytes, count](std::span<std::byte const> offered) {
+            auto const taken = std::min<std::size_t>(offered.size(), count);
+            bytes.assign(offered.begin(), offered.begin() + static_cast<std::ptrdiff_t>(taken));
+            return static_cast<uint32_t>(taken);
+        });
         return bytes;
     }
 

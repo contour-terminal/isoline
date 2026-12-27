@@ -61,11 +61,13 @@ class Waker
 
 namespace detail
 {
-    /// Whether @p T is an integer whose guest bytes are its host bytes, on a little-endian host (the
-    /// canonical ABI's byte order). Only such a row offers direct buffers: a float's NaNs are canonicalized
-    /// as they cross (T6a's byte path keeps them off it too), which bytes copied in place would skip.
+    /// Whether @p T is an integer whose guest bytes are its host bytes: a byte on every host, which has no
+    /// byte order, and a wider one on a little-endian host (the canonical ABI's byte order). Only such a row
+    /// offers direct buffers: a float's NaNs are canonicalized as they cross (T6a's byte path keeps them off
+    /// it too), which bytes copied in place would skip.
     template <typename T>
-    concept IsDirectRow = typed::detail::IsIntegerRow<T> && std::endian::native == std::endian::little;
+    concept IsDirectRow =
+        typed::detail::IsIntegerRow<T> && (sizeof(T) == 1 || std::endian::native == std::endian::little);
 
     /// Whether @p T may be the elements of a host stream or future: a typed row, owns among it too (as
     /// Wasmtime 51's Resource<T> items), or none.
