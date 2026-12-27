@@ -20,12 +20,12 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
-| `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
+| `tsan` | Linux Clang TSan, eight shards | over 180 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
-| `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39 to over 120 min | full | `ci:modules` | none |
+| `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39 to over 180 min | full | `ci:modules` | none |
 | `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |
 | `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | over 120 min | full | `ci:qemu` | none |
-| `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11–80 min | full | `ci:hardening` | none |
+| `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11 to over 180 min | full | `ci:hardening` | none |
 | `simd-sde` | x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories once x86-64 compiles them | not yet measured | full | `ci:simd-sde` | none |
 | `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |

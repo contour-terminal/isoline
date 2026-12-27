@@ -398,7 +398,7 @@ GROUPS = (
           "fuzz smoke, x86-64 and arm64", "41–60 min",
           paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt")),
     Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
-          "Linux Clang TSan, eight shards", "70–96 min"),
+          "Linux Clang TSan, eight shards", "over 180 min"),
     # GCC 14, built once per preset and tested in shards (BUILD_JOBS["gcc"]): in the quick lane's three debug shards of
     # the quick share when its label enables it; in the full lane the debug and the release build's whole suites. No
     # path rule (the owner's decision of 2026-12-16): a change is compiled with GCC locally before it merges
@@ -407,14 +407,14 @@ GROUPS = (
           "Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane",
           "15–48 min"),
     Group("modules", "full", "ci:modules", ("linux-clang-modules", "linux-gcc-modules", "windows-msvc-modules"),
-          "C++ modules: Clang (four rows), GCC (two shards), MSVC", "39 to over 120 min"),
+          "C++ modules: Clang (four rows), GCC (two shards), MSVC", "39 to over 180 min"),
     Group("cxx26", "full", "ci:cxx26", ("linux-gcc-cxx26",),
           "GCC 16 C++26 reflection and contracts, six shards", "56–92 min"),
     Group("qemu", "full", "ci:qemu", ("linux-arm64-qemu-smoke", "linux-gcc-s390x-qemu"),
           "arm64 cross under qemu (cortex-a53), s390x big-endian under qemu", "over 120 min"),
     Group("hardening", "full", "ci:hardening",
           ("linux-shadow-stack", "linux-clang-libcxx-hardened", "windows-cfg-cet"),
-          "CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT", "11–80 min"),
+          "CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT", "11 to over 180 min"),
     # x86-64's SIMD tiers under Intel SDE (P5b D27): the schedule and a dispatch run it, a pull request only through
     # its label or ci:full, never through a path rule (D29, the owner's ruling of 2026-12-08: not on every pull
     # request; a red night blocks the next merge that touches compiler/x86_64/). scripts/simd-tiers-sde.py holds

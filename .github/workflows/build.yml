@@ -467,9 +467,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
-    # Its build, uncached, took 88 minutes on a slow runner, which left the tests a third done at two hours
-    # (2026-12-17).
-    timeout-minutes: 180
+    # In run 52049296094 (2026-12-27) the uncached build took 131 minutes, and 180 cancelled the job 48 minutes into the
+    # tests, 1902 of 9354 done. The night before, 95 minutes and 70 of tests passed.
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -509,14 +509,15 @@ jobs:
   # 258 minutes of tests serially in run 47235346180 (2026-12-04), where five shards ran 46 to 61 minutes of
   # them after a build of 22 to 42 and the slowest took 103 minutes in all. Sized as the ASan shards are (half
   # again a shard's tests within 45 % of the cap): eight shards, about 33 minutes of tests each.
-  # The cap is three hours: in run 49559944301 (2026-12-15) the build alone took 76 to 81 minutes, and the cap of two
-  # hours cancelled four shards 38 to 44 minutes into their tests. More shards would each pay that build again.
+  # The cap is five and a half hours, half an hour below GitHub's own: in run 52049296094 (2026-12-27) the uncached
+  # builds took 95 to 133 minutes, two were not done after 179, and three hours cancelled the others 42 to 84 minutes
+  # into their tests, 88 to 135 of about 125 to 149 done. More shards would each pay that build again.
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'tsan')
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
@@ -2269,9 +2270,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
-    # 84 to 91 minutes on an ordinary runner, its own uncached build 53 of them; a slow one took a shard past two
-    # hours (2026-12-16).
-    timeout-minutes: 180
+    # In run 52049296094 (2026-12-27) shard 1's uncached build took 80 minutes, and 180 cancelled the job 99 minutes
+    # into its tests, 4587 of 4665 done. The night before was no faster: 73 minutes, and cut after 107.
+    timeout-minutes: 300
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
     # tag's multi-arch index; its Python is externally managed, so the tools come as release archives.
     container:
