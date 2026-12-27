@@ -22,7 +22,7 @@
 # The third form builds examples/ against a prefix a mode already installed and moved (install-examples,
 # after the include-text mode, whose prefix has components core and text): configured with the consumer's
 # toolchain and the same isolation as step 7, it must build without a warning, and its tests must pass. It
-# changes nothing in PREFIX.
+# is PREFIX's last consumer, and once it passed removes it as a mode does its own.
 # MODE is a row of CONSUMER_SOURCE/ConsumerModes.cmake, which names what it installs and imports.
 # Every build it makes sits beside PREFIX, in PREFIX's parent directory (the registration puts it at
 # <build>/install-tests/<mode>/prefix). It takes these steps, and any step that fails prints its
@@ -248,6 +248,8 @@ if(EXAMPLES_ONLY)
     check_install_step("running examples/" ignored
         "${CMAKE_CTEST_COMMAND}" --test-dir "${examplesBuild}" --output-on-failure --no-tests=error
         ${testConfigArgs})
+    file(REMOVE_RECURSE "${examplesBuild}")
+    check_install_discard()
     message(STATUS "check-install: passed (examples)")
     return()
 endif()

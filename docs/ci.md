@@ -332,7 +332,7 @@ does so in the build's own step, because a runner that is shut down runs no othe
 The modules lane's shard 2 filled its runner's disk that way, 34 minutes into its tests (run 52049296094, 2026-12-27).
 - **Their Test step runs through `scripts/hosted-build.sh --tests`.** It logs the same `[room]` lines, and changes nothing
   about how the tests run. A runner whose disk is full is lost with its log, so the script stops the tests, as a failure,
-  when less than 4 GiB is left. After them it lists the largest directories of `out/`.
+  when less than 2 GiB is left. After them it lists the largest directories of `out/`.
 - **An install test removes what it made** once it passed or skipped (`tests/cmake/check-install.cmake`). Each mode had
   left its installed prefix, a copy of that and its consumer's build: 2 to 8 GB a mode in an MSVC debug build. A failed
   one leaves them, to look at. `ISOLINE_KEEP_INSTALL_PREFIXES=1` in the environment keeps the installed prefixes.

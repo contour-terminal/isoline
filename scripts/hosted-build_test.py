@@ -168,7 +168,7 @@ echo "disk 100000000 1 $left 1% /"
 
     def test_aTestRunIsStoppedBeforeTheDiskIsFull(self):
         with tempfile.TemporaryDirectory() as root:
-            self.fakeDf(root, kib=4 * 1024 * 1024 - 1, before=3)
+            self.fakeDf(root, kib=2 * 1024 * 1024 - 1, before=3)
             # The command's own child is stopped too: it would say so in a file.
             command = f"(sleep 3; touch '{root}/survived') & wait; echo finished"
             finished = self.run_("github-hosted", ["--tests", "sh", "-c", command], root, path=root)
@@ -178,6 +178,18 @@ echo "disk 100000000 1 $left 1% /"
         self.assertNotIn("finished", finished.stdout)
         self.assertIn("::error title=Hosted build::the disk is nearly full: the tests are stopped\n", finished.stdout)
         self.assertIn("[room] after the tests, which ended with exit 143:\n", finished.stdout)
+
+    def test_anInterruptedTestRunStopsItsCommand(self):
+        with tempfile.TemporaryDirectory() as root:
+            # The command signals the script, its parent, once its own child runs.
+            for signal, status in (("INT", 130), ("TERM", 143)):
+                with self.subTest(signal=signal):
+                    survived = pathlib.Path(root) / f"survived-{signal}"
+                    command = f"(sleep 3; touch '{root}/{survived.name}') & sleep 1; kill -{signal} $PPID; wait"
+                    finished = self.run_("github-hosted", ["--tests", "sh", "-c", command], root)
+                    self.assertEqual(finished.returncode, status)
+                    time.sleep(3)
+                    self.assertFalse(survived.exists())
 
 
 if __name__ == "__main__":

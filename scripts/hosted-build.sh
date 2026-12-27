@@ -41,7 +41,9 @@ reserveMib=2048 # the memory the build's cgroup leaves the runner, its agent and
 interval="${ISOLINE_HOSTED_INTERVAL:-30}" # seconds between two lines of the log
 root="${ISOLINE_HOSTED_ROOT:-}"
 checksPerLine=6 # with --tests, how often the disk is looked at between two lines: a test can write gigabytes in seconds
-diskFloorKib=$((4 * 1024 * 1024)) # with --tests, the disk left at which the command is stopped
+# With --tests, the disk left at which the command is stopped. Not measured: about what a test can write between two
+# looks, and room for the log.
+diskFloorKib=$((2 * 1024 * 1024))
 
 asRoot() { if [ "$(id -u)" = 0 ] || [ -n "$root" ]; then "$@"; else sudo "$@"; fi; }
 
@@ -79,8 +81,12 @@ runTests() {
         done
     ) &
     watch=$!
+    # The command's group is not the script's, so a signal to the script alone, or a terminal's interrupt, misses it.
+    trap 'kill -TERM -- "-$command"; kill "$watch"; exit 130' INT
+    trap 'kill -TERM -- "-$command"; kill "$watch"; exit 143' TERM
     wait "$command"
     status=$?
+    trap - INT TERM
     kill "$watch" 2> /dev/null
     wait "$watch" 2> /dev/null
     echo "[room] after the tests, which ended with exit $status:"
