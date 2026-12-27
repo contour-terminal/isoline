@@ -6,7 +6,7 @@
 283.22 isoline_test_memory
 144.33 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 141.87 isoline_differential_test.rest
-126.31 isoline_fuzz_test
+64.08 isoline_fuzz_test
 110.88 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 # Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
 # 2026-12-06, its whole time shared out evenly.
@@ -399,3 +399,12 @@
 34.85 enum-tables-current.5
 34.85 enum-tables-current.6
 34.85 enum-tables-current.7
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+17.58 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+17.33 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+9.82 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+9.01 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+8.48 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+8.53 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

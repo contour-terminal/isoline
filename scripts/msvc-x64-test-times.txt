@@ -1,7 +1,7 @@
 # The seconds each ctest entry took under the msvc-x64 build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the msvc-x64 shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-1086.14 isoline_fuzz_test
+551.04 isoline_fuzz_test
 425.16 isoline_crosshost_test
 405.35 isoline_crosshost_matrix.arm64-polls
 404.46 isoline_crosshost_test.linux
@@ -776,3 +776,12 @@
 389.28 isoline_crosshost_matrix.arm64-spectre-off
 80.37 isoline_benchmark_test
 10.81 isoline_benchmark_javascript_test.2
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+151.20 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+148.98 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+84.46 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+77.52 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+72.94 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+16.25 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

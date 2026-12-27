@@ -208,7 +208,7 @@
 1.06 isoline_test.Wait
 # Estimated, not measured, on 2026-12-27: entries of a shard that was cancelled or left no log. Each is the C++26 lane's
 # measured time (run 52049296094), scaled by this build's median ratio to it over the entry's executable.
-2147.46 isoline_fuzz_test
+1089.49 isoline_fuzz_test
 1085.05 isoline_crosshost_test
 1036.13 isoline_crosshost_matrix.arm64-windows-lse
 1032.59 isoline_crosshost_matrix.arm64-lse
@@ -402,3 +402,12 @@
 1.14 spec.interpreter.switch.threads.core.threads.unlinkable
 1.14 spec.interpreter.tailcall.threads.core.threads.unlinkable
 1.10 isoline_test.RuntimeStubs
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+298.94 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+294.56 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+166.99 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+153.26 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+144.21 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+54.89 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi
