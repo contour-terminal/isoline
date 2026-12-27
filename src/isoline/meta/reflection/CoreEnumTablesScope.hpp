@@ -3,9 +3,9 @@
 
 // The scope of the core libraries' enum-table check (EnumTablesCheck.cpp, built as
 // isoline_enum_tables_check): isoline_core's, isoline_text's, isoline_dwarf's, isoline_json's,
-// isoline_symbols's and isoline_cli's headers, discovered from isoline down, against meta/EnumTables.def. The
-// component model's are another translation unit's (ComponentEnumTablesScope.hpp), as are the C API's
-// (CEnumTablesScope.hpp).
+// isoline_symbols', isoline_dap's and isoline_cli's headers, discovered from isoline down, against
+// meta/EnumTables.def. The component model's are another translation unit's (ComponentEnumTablesScope.hpp),
+// as are the C API's (CEnumTablesScope.hpp).
 
 #include <array>
 #include <cstddef>
@@ -67,6 +67,8 @@ inline constexpr auto DiscoveredNamespaces = std::to_array<std::meta::info>({
     ^^isoline::compiler::x86_64::shuffleTemplates,
     ^^isoline::compiler::x86_64::stepRows,
     ^^isoline::config,
+    ^^isoline::dap,
+    ^^isoline::dap::members,
     ^^isoline::debug,
     ^^isoline::dwarf,
     ^^isoline::execution,

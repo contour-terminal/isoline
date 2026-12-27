@@ -58,6 +58,7 @@ target_sources(isoline_cli
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            ComponentFeatures.hpp
             ComponentRun.hpp
             ComponentSupport.hpp
             EngineChoice.hpp
@@ -66,6 +67,7 @@ target_sources(isoline_cli
             FileAccess.hpp
             GrantOptions.hpp
             IsolineApp.hpp
+            Reactor.hpp
             NetworkOptions.hpp
             Reference.hpp
             RequestWatchdog.hpp
