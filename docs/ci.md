@@ -393,7 +393,8 @@ The shard counts are still sized for 120 minutes: the limit is room for a slow r
 **Twice the slowest.** Hosted runners differ by a factor of about two in speed, so every other long job's limit is at least
 twice its slowest successful run, rounded up to a half hour, and at most 350 minutes, ten below GitHub's own. The times
 are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
-minutes, has twice that, and is split into shards. The Documentation site was cancelled at 75, its tests passing until then. A job that nears its
+minutes, and is split into shards. The slowest of six took 170 minutes (job 161089088968). With eight, three units at a
+time, that is about 204 by estimate, so the job has the 350. The Documentation site was cancelled at 75, its tests passing until then. A job that nears its
 limit gets a new one by the same rule.
 
 ## Draft pull requests
