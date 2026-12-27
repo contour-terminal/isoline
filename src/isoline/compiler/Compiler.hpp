@@ -148,7 +148,7 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .measuredBy = "trapping and saturating conversions, divisions and remainders" },
     { .weightClass = CompileWeightClass::StubCall,
       .name = "runtime stub call",
-      .bytesPerUnit = { 7'037, 8'016 },
+      .bytesPerUnit = { 10'764, 8'016 },
       .measuredBy =
           "data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, "
           "table.set, table.fill, table.copy, table.init and table.grow" },

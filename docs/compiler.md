@@ -1195,7 +1195,7 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights memory access (arm64)`: 4214 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
 - `CompileWeights checked arithmetic (x86-64)`: 11274 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
 - `CompileWeights checked arithmetic (arm64)`: 9825 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
-- `CompileWeights runtime stub call (x86-64)`: 7037 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
+- `CompileWeights runtime stub call (x86-64)`: 10764 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
 - `CompileWeights runtime stub call (arm64)`: 8016 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
 - `CompileWeights call (x86-64)`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments, and return_calls of two.
 - `CompileWeights call (arm64)`: 5690 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments, and return_calls of two.
@@ -1295,7 +1295,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | declared local | 49'000 unused `i64` locals | 16 | 24 |
 | memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'384 (chained loads; the plain loads and stores 111, re-measured 2026-11-30) | 3'585 |
 | checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 (trapping conversions and divisions) | 11'274 |
-| runtime stub call | `data.drop`, `elem.drop`, `memory.fill`/`copy`/`init`/`grow` (of locals and of constants), `table.get` of an import, `table.set`/`fill`/`copy`/`init`/`grow` | 4'691 (`table.init`) | 7'037 |
+| runtime stub call | `data.drop`, `elem.drop`, `memory.fill`/`copy`/`init`/`grow` (of locals and of constants), `table.get` of an import, `table.set`/`fill`/`copy`/`init`/`grow` | 7'176 (`memory.init`, `table.copy` and `table.init`, MSVC `msvc-debug` under Windows' ABI, 2026-12-27; 4'691 under Clang and System V) | 10'764 |
 | call | calls of none, two and twenty arguments; `return_call`s of two (none past the calls', 2026-12-11) | 3'138 (none) | 4'707 |
 | call_indirect | `call_indirect`s of none and two arguments; `call_ref`s, `return_call_indirect`s and `return_call_ref`s of two (at most 14'992, 2026-12-11) | 21'594 (none) | 32'391 |
 | bit count | `popcnt`, `clz` and `ctz` without POPCNT, LZCNT and BMI1 | 1'093 | 1'640 |
@@ -1422,6 +1422,13 @@ The first weights, 129 and 0, were measured under Clang alone, and GCC 16's buil
 on every supported toolchain and build type, so each column is the largest share any of them measures, with half
 again of headroom: 248 and 230.
 
+The runtime stub call's x86-64 weight, 7'037, held under System V and not under Windows' ABI (2026-12-27): a unit of
+`memory.init`, `table.copy` or `table.init` allocates 7'176 bytes in MSVC's debug build (101'540'296 bytes for the
+probe's 10'000 units), more than the weight. Most of it is the target's ABI, not the toolchain: the same MSVC builds
+compiling for System V allocate 5'493 bytes for the same unit (debug) and 4'914 (Release), and for Windows 7'176 and
+6'555. A compile for Windows allocates that much on every host, so the weight covers it, with half again of headroom:
+10'764. arm64's weight held in MSVC's debug build too, whose largest share was 7'632 (`table.set`) of 8'016.
+
 `br_on_null`, `br_on_non_null` and `ref.as_non_null` are a class of their own too (2026-12-11): measured as plain
 units, a piece of each measured 1'303 bytes a unit on x86-64 against Plain's 992, a test of the reference's kind
 byte with a branch or a trap site of its own.
@@ -1467,7 +1474,8 @@ of compile memory each (its bounds and signature checks, the dispatch row and th
 reserves 3'585 bytes, so a function of more than about 75'000 loads and stores is refused `BudgetExceeded` too,
 as is one of more than about 23'800 checked arithmetic units (11'274 bytes each: trapping conversions
 and divisions measured the class's largest share, 7'516 bytes, in both modes), and so is one of more than about
-31'000 float roundings (8'712 bytes each). A module that needs more raises `maxCompileBytes`.
+31'000 float roundings (8'712 bytes each) or 24'900 runtime stub calls (10'764 bytes each: bulk memory and table
+operations). A module that needs more raises `maxCompileBytes`.
 
 A call costs one operand for its clobbers, `machine::ClobberOperand`, which names its convention's row: the
 registers the row does not preserve, written at the call, as the allocator, the verifier and the assignment
