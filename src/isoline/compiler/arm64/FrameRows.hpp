@@ -365,11 +365,12 @@ static_assert(
 static_assert(
     [] {
         // The epilogue holds the BeforeReturn site's hardening itself: ExpansionRows.def comes before the
-        // rows here.
-        constexpr auto& Row = frameRows::AuthenticatedReturnHardening;
+        // rows here. The row by its namespace name: MSVC does not let a lambda without captures read a
+        // local reference (C3493).
         return std::ranges::any_of(expansionRowOf(Pseudo::Return).used(),
                                    [](machine::ExpansionStep const& step) {
-                                       return step.kind == Row[0].kind && step.form == Row[0].form
+                                       auto const& hardening = frameRows::AuthenticatedReturnHardening[0];
+                                       return step.kind == hardening.kind && step.form == hardening.form
                                               && step.when == frameRows::ArmPacCode;
                                    });
     }(),
