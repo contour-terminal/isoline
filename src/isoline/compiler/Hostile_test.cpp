@@ -1860,8 +1860,9 @@ bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
 TEST_CASE("Hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi", "[.hostile]")
 {
     // A stub call costs the most under Windows' x64 ABI, whose weight a host of another ABI would not measure
-    // (the class's own case compiles for the host's): the two pieces with the class's largest shares,
-    // compiled for Windows on every host. A Windows host's own case measures every piece.
+    // (the class's own case compiles for the host's): memory.init, whose share table.copy and table.init
+    // equal (the class's largest, docs/compiler.md), and table.set, the next, compiled for Windows on every
+    // host. A Windows host's own case measures every piece.
     constexpr auto Heaviest =
         std::array { std::string_view { "memory.init" }, std::string_view { "table.set" } };
     auto measured = std::size_t { 0 };
