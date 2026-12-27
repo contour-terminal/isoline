@@ -2335,8 +2335,8 @@ jobs:
           grep -E "skipped \(mode import-std\)" "$log"
 
   # The whole suite took 63 minutes of tests after a 16-minute build (2026-12-02), and a slow runner took the
-  # job past the 120-minute cap; so it runs as two shards by measured cost, as the ASan job does
-  # (scripts/gcc-modules-test-times.txt), about 32 minutes of tests each.
+  # job past the 120-minute cap; so it runs as shards by measured cost, as the ASan job does
+  # (scripts/gcc-modules-test-times.txt): three since 2026-12-27, about 85 minutes of tests each, where two had 127.
   linux-gcc-modules:
     name: Linux GCC (C++ modules, ${{ matrix.preset }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
@@ -2344,7 +2344,7 @@ jobs:
     runs-on: ubuntu-24.04
     # In run 52049296094 (2026-12-27) shard 1's uncached build took 80 minutes, and 180 cancelled the job 99 minutes
     # into its tests, 4587 of 4665 done. The night before was no faster: 73 minutes, and cut after 107.
-    # Shard 1 was still running at 288 of 300 minutes in run 52068090359, shard 2 at 234.
+    # Of two shards, the first was still running at 288 of 300 minutes in run 52068090359, the second at 234.
     timeout-minutes: 350
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
     # tag's multi-arch index; its Python is externally managed, so the tools come as release archives.
@@ -2360,7 +2360,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
         include:
           - preset: gcc-modules
             compiler: g++
@@ -2368,7 +2368,7 @@ jobs:
             cmake: pinned
             ninja: pinned
             expectImportStd: "ON"
-            shards: 2
+            shards: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data

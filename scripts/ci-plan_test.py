@@ -1501,6 +1501,16 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIn("- row: clang-22-asan\n            preset: clang-modules\n            linkerType: LLD\n", modules)
         self.assertIn('''-DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" ''', modules)
 
+    def test_theContainerLanesRunEveryShardTheyCount(self):
+        # Their matrices are the workflow's own: a list shorter than its count would leave a share of the tests out.
+        for name in ("linux-gcc-cxx26", "linux-gcc-modules"):
+            with self.subTest(job=name):
+                text = workflowJobs("build.yml")[name]["text"]
+                listed = json.loads(re.search(r"^        shard: (\[[\d, ]+\])$", text, re.M)[1])
+                counts = set(re.findall(r"^            shards: (\d+)$", text, re.M))
+                self.assertEqual(counts, {str(len(listed))})
+                self.assertEqual(listed, list(range(1, len(listed) + 1)))
+
     def test_theContainerLanesTestsWatchTheDisk(self):
         # They test in the tree they built, beside its objects: a runner whose disk fills is lost with its log.
         for name in ("linux-gcc-cxx26", "linux-gcc-modules"):

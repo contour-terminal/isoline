@@ -428,7 +428,7 @@ GROUPS = (
           "Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane",
           "15–48 min"),
     Group("modules", "full", "ci:modules", ("linux-clang-modules", "linux-gcc-modules", "windows-msvc-modules"),
-          "C++ modules: Clang (four rows), GCC (two shards), MSVC", "39 to over 180 min"),
+          "C++ modules: Clang (four rows), GCC (three shards), MSVC", "39 to over 180 min"),
     Group("cxx26", "full", "ci:cxx26", ("linux-gcc-cxx26",),
           "GCC 16 C++26 reflection and contracts, six shards", "56–92 min"),
     Group("qemu", "full", "ci:qemu", ("linux-arm64-qemu-smoke", "linux-gcc-s390x-qemu"),
