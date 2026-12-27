@@ -18092,7 +18092,8 @@ MoveConstant vg330:d #1 #0
 AndsImmediateX pg32:d vg328:u #255
 TrapIf #0 #25
 LdrX vg331:d [pg28,-,s1,x0,f0,c-,304]
-LdrX vg332:d [vg331,-,s1,x0,f0,c-,0]
+)"
+      R"(LdrX vg332:d [vg331,-,s1,x0,f0,c-,0]
 LdrW vg333:d [vg331,-,s1,x0,f0,c-,8]
 LdrX vg334:d [vg331,-,s1,x0,f0,c-,16]
 UbfmX vg335:d vg328:u #32 #63

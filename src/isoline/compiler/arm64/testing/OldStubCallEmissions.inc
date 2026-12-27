@@ -1253,7 +1253,7 @@ StrW vg1:u [vg2,-,s1,x0,f0,c-,2160]
 StrX pg32:u [vg2,-,s1,x0,f0,c-,2176]
 StrX pg32:u [vg2,-,s1,x0,f0,c-,2184]
 StrW vg1:u [vg2,-,s1,x0,f0,c-,2176]
-StrX pg32:u [vg2,-,s1,x0,f0,c-,2192]
+)text" R"text(StrX pg32:u [vg2,-,s1,x0,f0,c-,2192]
 StrX pg32:u [vg2,-,s1,x0,f0,c-,2200]
 StrW vg1:u [vg2,-,s1,x0,f0,c-,2192]
 StrX pg32:u [vg2,-,s1,x0,f0,c-,2208]
@@ -1671,7 +1671,7 @@ StrX pg32:u [vg26,-,s1,x0,f0,c-,0]
 StrX pg32:u [vg26,-,s1,x0,f0,c-,8]
 StrW vg1:u [vg26,-,s1,x0,f0,c-,0]
 MoveConstant vg27:d #4288 #1
-AddX vg28:d vg2:u vg27:u
+)text" R"text(AddX vg28:d vg2:u vg27:u
 StrX pg32:u [vg28,-,s1,x0,f0,c-,0]
 StrX pg32:u [vg28,-,s1,x0,f0,c-,8]
 StrW vg1:u [vg28,-,s1,x0,f0,c-,0]

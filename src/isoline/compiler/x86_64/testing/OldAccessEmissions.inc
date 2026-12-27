@@ -5633,7 +5633,7 @@ B22:
   Mov32MR [v233+-*1+16 x0 f0 m0 c-] v0:use
   Mov32RI v234:def #548
   Mov32RI v235:def #2
-  Mov32RI v236:def #0
+)text" R"text(  Mov32RI v236:def #0
   Mov64RR v237:def p0.15:use
   Mov64RR v238:def p0.14:use
   call-stub #26 v237:use v238:use v234:use v235:use v236:use #0 ? v239:def v240:def
@@ -6171,7 +6171,7 @@ B22:
   Mov32MR [v233+-*1+16 x0 f0 m0 c-] v0:use
   Mov32RI v234:def #548
   Mov32RI v235:def #2
-  Mov32RI v236:def #0
+)text" R"text(  Mov32RI v236:def #0
   Mov64RR v237:def p0.15:use
   Mov64RR v238:def p0.14:use
   call-stub #26 v237:use v238:use v234:use v235:use v236:use #0 ? v239:def v240:def
@@ -6709,7 +6709,7 @@ B22:
   Mov32MR [v233+-*1+16 x0 f0 m0 c-] v0:use
   Mov32RI v234:def #548
   Mov32RI v235:def #2
-  Mov32RI v236:def #0
+)text" R"text(  Mov32RI v236:def #0
   Mov64RR v237:def p0.15:use
   Mov64RR v238:def p0.14:use
   call-stub #26 v237:use v238:use v234:use v235:use v236:use #0 ? v239:def v240:def
@@ -7247,7 +7247,7 @@ B22:
   Mov32MR [v233+-*1+16 x0 f0 m0 c-] v0:use
   Mov32RI v234:def #548
   Mov32RI v235:def #2
-  Mov32RI v236:def #0
+)text" R"text(  Mov32RI v236:def #0
   Mov64RR v237:def p0.15:use
   Mov64RR v238:def p0.14:use
   call-stub #26 v237:use v238:use v234:use v235:use v236:use #0 ? v239:def v240:def
@@ -7779,7 +7779,7 @@ B21:
   Mov64RM v218:def [p0.14+-*1+32 x0 f0 m0 c-]
   Mov32RM v219:def [v218+-*1+8 x0 f0 m0 c-]
   Mov64RR v220:def v212:use
-  Shr64RI8 v220:usedef #32
+)text" R"text(  Shr64RI8 v220:usedef #32
   Mov32RR v221:def v220:use
   Sub32RR v221:usedef v216:use
   Lea64RM v222:def [v221+-*1+4 x0 f0 m0 c-]
