@@ -156,9 +156,9 @@ EXTRA_PUBLIC_INCLUDES = {
                            "(docs/c-api.md)",
 }
 
-## The vendored projects whose cache options a command may set: core-cpp, which a reader configures on its own to
-## install it beside Isoline (examples/website/commands/install.sh). Every other vendored file is not read.
-VENDORED_OPTION_SOURCES = ("vendor/core-cpp",)
+## The install test, which configures core-cpp to install it beside Isoline: a command may set the core-cpp options it
+## sets, since that run is what proves that they exist (examples/website/commands/install.sh).
+CORE_CPP_OPTION_SOURCE = "tests/cmake/check-install.cmake"
 
 ## The cache options a command may set without Isoline defining them: CMake's own.
 BUILTIN_OPTION_PREFIXES = ("CMAKE_", "FETCHCONTENT_", "BUILD_SHARED_LIBS")
@@ -409,7 +409,11 @@ def commandFindings(repository, name, text):
         for script in re.findall(r"(?<![\w/])(scripts/[\w./-]+)", command):
             if not (repository.root / script).exists():
                 findings.append(finding(name, number, "command-unknown-script", f"{script} does not exist"))
+        # What `cmake -P` runs reads its -D variables itself: they are what that script names, not cache options.
+        scripted = " ".join(repository.text(script) or "" for script in re.findall(r"(?<!\S)-P (\S+)", command))
         for option in re.findall(r"(?<!\S)-D([A-Za-z_][A-Za-z0-9_]*)(?::\w+)?=", command):
+            if re.search(rf"\b{option}\b", scripted):
+                continue
             if option not in repository.options and not option.startswith(BUILTIN_OPTION_PREFIXES):
                 findings.append(finding(name, number, "command-unknown-option", f"nothing defines {option}"))
         for label in re.findall(r"(?<!\S)-LE?[ =]['\"]?\^?([\w-]+)\$?['\"]?", command):
@@ -573,16 +577,15 @@ def readTables(repository):
     for pattern in ("**/*.cmake", "**/CMakeLists.txt"):
         for path in repository.root.glob(pattern):
             relative = path.relative_to(repository.root)
-            vendored = relative.as_posix().startswith(tuple(source + "/" for source in VENDORED_OPTION_SOURCES))
-            if "out" in relative.parts or ("vendor" in relative.parts and not vendored):
+            if "out" in relative.parts or "vendor" in relative.parts:
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             repository.options |= set(re.findall(r"\b(?:isoline_option|option)\(\s*(\w+)", text))
             repository.options |= set(re.findall(r"\bset\(\s*(\w+)\s+[^)]*?\bCACHE\b", text))
-            if vendored:
-                continue
             for quoted, bare in re.findall(r"\bLABELS\s+(?:\"([^\"]*)\"|([\w;-]+))", text):
                 repository.labels |= {label for label in (quoted or bare).split(";") if label and "$" not in label}
+    installTest = repository.text(CORE_CPP_OPTION_SOURCE) or ""
+    repository.options |= set(re.findall(r"^\s*-D(CORE_CPP_\w+)=", installTest, re.MULTILINE))
     repository.generatedBlocks = readGeneratedBlocks(repository)
 
 

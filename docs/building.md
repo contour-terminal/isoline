@@ -73,14 +73,17 @@ source behind a module's code, for a debugger; on `core`, `dwarf` and `json`). T
 (`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
 Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
 [core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp
-first, into the same prefix, built by the same compiler and standard library as the consumer.
+first, into the same prefix, built by the same compiler and standard library as the consumer. The first command below
+downloads the release Isoline pins and checks its digest:
 
 ```sh
-cmake -S vendor/core-cpp -B out/core-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -DARCHIVE_DIR=out -P cmake/IsolineCoreCppArchive.cmake
+tar -xzf out/core-cpp-v0.28.0-vendor.tar.gz -C out
+cmake -S out/core-cpp-v0.28.0 -B out/core-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCORE_CPP_INSTALL=ON -DCORE_CPP_TESTING=OFF -DCORE_CPP_CATCH2_MAIN=OFF \
       -DCORE_CPP_BUILD_EXAMPLES=OFF -DCORE_CPP_FETCH_DEPS=OFF \
       -DCORE_CPP_WITH_TUI=OFF -DCORE_CPP_WITH_TUI_OUTPUT=OFF -DCORE_CPP_WITH_TUI_CORE=OFF \
-      -DCORE_CPP_WITH_TLS=OFF -DCORE_CPP_WITH_SYSTEMD=OFF
+      -DCORE_CPP_WITH_TLS=OFF -DCORE_CPP_WITH_TEXT=OFF -DCORE_CPP_WITH_SYSTEMD=OFF
 cmake --build out/core-cpp
 cmake --install out/core-cpp --prefix <prefix> --component core-cpp
 cmake --install out/clang-release --prefix <prefix> --component isoline

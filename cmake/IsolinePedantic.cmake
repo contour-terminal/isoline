@@ -4,8 +4,8 @@
 #
 # Adapted from Contour's cmake/PedanticCompiler.cmake. Unlike there, nothing is directory-scoped:
 # isoline_apply_target_policy(<target>) puts the flags on the targets Isoline creates, so the
-# vendored core-cpp and a fetched Catch2 are compiled with their own settings, never with -Werror.
-# The one exception is the sanitizer set, which the vendored core-cpp's targets get too.
+# core-cpp and a fetched Catch2 are compiled with their own settings, never with -Werror.
+# The one exception is the sanitizer set, which the targets of a core-cpp built here get too.
 #
 # The warning set is data: one list per compiler front end. A flag the compiler does not know is
 # dropped at configure time (check_cxx_compiler_flag), so one list serves GCC and Clang alike.

@@ -39,7 +39,7 @@ ALL_TRIGGERS = (
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc", ".def", ".ipp", ".cppm")
 # The first-party directories, relative to the source tree: what the units checked come from.
-FIRST_PARTY_DIRECTORIES = ("src", "tests", "benchmarks", "vendor/core-cpp")
+FIRST_PARTY_DIRECTORIES = ("src", "tests", "benchmarks")
 
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 

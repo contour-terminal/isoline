@@ -48,7 +48,7 @@ import sys
 # as_rvalue and chunk_by exist there and have no row.
 MissingAdaptors = (
     ("chunk", "Apple libc++ (Xcode 26)", "iterate the count of chunks (std::views::iota) and take subspan()s"),
-    ("enumerate", "Apple libc++ (Xcode 26)", "core::views::enumerate (vendor/core-cpp), used across the tree"),
+    ("enumerate", "Apple libc++ (Xcode 26)", "core::views::enumerate (core-cpp's core/Ranges.hpp), used across the tree"),
     ("stride", "Apple libc++ (Xcode 26)", "iterate std::views::iota over the count of strides"),
     ("zip_transform", "Apple libc++ (Xcode 26)", "std::views::zip, then std::views::transform"),
     ("cartesian_product", "Apple libc++ (Xcode 26)", "two nested range-based for loops"),

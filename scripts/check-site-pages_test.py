@@ -224,15 +224,24 @@ class Rules(unittest.TestCase):
     def test_command_unknown_option(self):
         self.assertEqual(self.command("cmake -DISOLINE_NOPE=ON ."), ["command-unknown-option"])
 
-    def test_command_vendored_core_cpp_option(self):
-        core = {"vendor/core-cpp/cmake/Options.cmake": 'option(CORE_CPP_INSTALL "x" OFF)\n',
+    def test_command_core_cpp_option_of_the_install_test(self):
+        core = {"tests/cmake/check-install.cmake": "# -DCORE_CPP_COMMENTED=ON\nset(args\n    -DCORE_CPP_INSTALL=ON)\n",
                 "vendor/other/CMakeLists.txt": 'option(OTHER_INSTALL "x" OFF)\n'}
         files = self.page('```sh\n--8<-- "examples/website/commands/c.sh:c"\n```\n')
         files.update(core)
         files["examples/website/commands/c.sh"] = "# --8<-- [start:c]\ncmake -DCORE_CPP_INSTALL=ON\n# --8<-- [end:c]\n"
         self.assertEqual(self.rules(files), [])
-        files["examples/website/commands/c.sh"] = "# --8<-- [start:c]\ncmake -DOTHER_INSTALL=ON\n# --8<-- [end:c]\n"
-        self.assertEqual(self.rules(files), ["command-unknown-option"])
+        for option in ("OTHER_INSTALL", "CORE_CPP_COMMENTED", "CORE_CPP_NOPE"):
+            files["examples/website/commands/c.sh"] = f"# --8<-- [start:c]\ncmake -D{option}=ON\n# --8<-- [end:c]\n"
+            self.assertEqual(self.rules(files), ["command-unknown-option"], option)
+
+    def test_command_variable_of_a_cmake_script(self):
+        files = self.page('```sh\n--8<-- "examples/website/commands/c.sh:c"\n```\n')
+        files["cmake/Fetch.cmake"] = "if(NOT TARGET_DIR)\nendif()\n"
+        for variable, findings in (("TARGET_DIR", []), ("NOPE_DIR", ["command-unknown-option"])):
+            files["examples/website/commands/c.sh"] = ("# --8<-- [start:c]\n"
+                                                       f"cmake -D{variable}=x -P cmake/Fetch.cmake\n# --8<-- [end:c]\n")
+            self.assertEqual(self.rules(files), findings, variable)
 
     def test_command_unknown_label(self):
         self.assertEqual(self.command("ctest -L '^nope$'"), ["command-unknown-label"])

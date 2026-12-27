@@ -29,7 +29,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `simd-sde` | x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories once x86-64 compiles them | not yet measured | full | `ci:simd-sde` | none |
 | `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
-| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `vendor/*Windows*`, `vendor/*windows*`, `vendor/*Win32*`, `vendor/*win32*`, `vendor/*Msvc*`, `vendor/*msvc*`, `vendor/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
+| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
 | `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
 | `emscripten` | the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node | not yet measured | full | `ci:emscripten` | `src/isoline/binary/*`, `cmake/Isoline*`, `CMakePresets.json` |
 | `system-core-cpp` | Isoline built offline against an installed core-cpp, and consumed from C++ and C | not yet measured | full | `ci:system-core-cpp` | `cmake/IsolineCoreCpp*`, `cmake/core-cpp-probe/*`, `cmake/IsolineDependencies.cmake`, `cmake/IsolineInstall.cmake`, `cmake/IsolinePicTwins.cmake`, `src/isoline/c/CMakeLists.txt`, `tests/c/CheckInstall.cmake`, `tests/cmake/check-install.cmake`, `scripts/system-core-cpp.sh` |
@@ -135,9 +135,10 @@ GitHub counts as passed; a labelled pull request's failure still blocks its merg
 three jobs (`windows-msvc-build`, the `windows-msvc` shards, and the `Windows MSVC` verdict) are the `windows` group
 (`BuildJobs.group` in `scripts/ci-plan.py`), which runs:
 - on a pull request labelled `ci:windows`, in the quick lane's shape (x64, three shards of the quick share);
-- on a pull request that changes a file of `src/`, `tests/`, `vendor/` or `cmake/` whose path names Windows or MSVC
+- on a pull request that changes a file of `src/`, `tests/` or `cmake/` whose path names Windows or MSVC
   (`Windows`, `windows`, `Win32`, `win32`, `Msvc`, `msvc`, `MSVC`), or an MSVC timing table (`scripts/msvc-*`): the
-  Windows sources, `vendor/core-cpp`'s `windows/` backends and the toolchain files among them. A document or a
+  Windows sources and the toolchain files among them. So does another core-cpp (`cmake/IsolineCoreCppPin.cmake`),
+  whose Windows backends change with it. A document or a
   script about Windows is not Windows code, and runs nothing;
 - in the full lane (`ci:full`, a dispatch) and the nightly run, x64's whole suite and ARM64's unit label.
 

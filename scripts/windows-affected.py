@@ -7,8 +7,8 @@ and tested with Microsoft's compiler before it landed.
 
 A change is affected when any rule below matches, and the script names every rule that did:
   paths     a changed file's path: the windows group's path rules (scripts/ci-plan.py, one truth for both), and
-            PATH_RULES, the files every build reads (the CMake build, the presets, vendor/core-cpp's Windows
-            backends, the C API's headers and export lists).
+            PATH_RULES, the files every build reads (the CMake build, which pins core-cpp and its Windows
+            backends, the presets, the C API's headers and export lists).
   content   an added or removed line of a C, C++ or CMake file (CONTENT_RULES): the Windows and MSVC macros, Windows
             headers, MSVC's keywords, pragmas and flags; GCC and Clang extensions and POSIX interfaces that MSVC
             and Windows lack; and the constructs this repository's history shows MSVC alone refusing.
@@ -66,11 +66,9 @@ PATH_RULES = (
     # 47 of the 79 pull requests merged 2026-11-20 to 2026-12-10 changed one, and of the 30 commits that introduced
     # an MSVC-only break none was flagged by it alone; its MSVC lines are the content rules' (docs/windows-gate.md).
     PathRule("CMakeLists.txt", "the top-level CMake build"),
+    # cmake/IsolineCoreCppPin.cmake among them: another core-cpp brings other Windows backends.
     PathRule("cmake/*", "the CMake build's modules and toolchains"),
     PathRule("CMakePresets.json", "the presets, msvc-debug and msvc-wine-debug among them"),
-    # core-cpp carries Windows backends (fs/windows, http/windows, WindowsRandom.cpp, ValueBarrierMsvc.cpp, an I/O
-    # completion port loop) beside its POSIX ones: a re-vendoring changes both at once.
-    PathRule("vendor/core-cpp/*", "vendor/core-cpp, which carries Windows backends"),
     # The C API: its headers compile under cl /W4 too (cmake/IsolinePedantic.cmake), and Windows exports through
     # __declspec where ELF and Mach-O read the version script (isoline_c.map) and the symbol list.
     PathRule("src/isoline/c/*.h", "a C API header, which compiles under cl /W4 and exports through __declspec"),

@@ -270,8 +270,8 @@ RUNNER_JOBS = {
 LIGHT_RUNNER = "ubuntu-24.04"
 HOSTED_JOBS = {
     "plan": "Python over the event and the API, seconds",
-    "vendor-check": "two CMake scripts comparing files with their MANIFESTs, and the lowering-data lists against "
-    "their merge base, seconds",
+    "vendor-check": "a CMake script comparing files with its MANIFEST, and the lowering-data lists against their "
+    "merge base, seconds",
     "clang-format": "apt.llvm.org's clang-format, the release ours runs, over the sources, a minute",
     "linux-clang-asan-result": "a verdict over its needs' results, seconds",
     "linux-gcc-result": "a verdict over its needs' results, seconds",
@@ -435,7 +435,7 @@ GROUPS = (
     # scripts) is not one.
     Group("windows", "full", "ci:windows", ("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
           "Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane",
-          "25–88 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "vendor", "cmake")
+          "25–88 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "cmake")
                                    for name in ("Windows", "windows", "Win32", "win32", "Msvc", "msvc", "MSVC"))
           # Another core-cpp, whose Windows backends change with it.
           + ("scripts/msvc-*", "cmake/IsolineCoreCppPin.cmake")),

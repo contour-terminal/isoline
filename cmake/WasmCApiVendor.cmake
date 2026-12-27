@@ -7,7 +7,7 @@
 #   cmake -DMODE=check -DDEST=vendor/wasm-c-api -P cmake/WasmCApiVendor.cmake
 #   cmake -DMODE=selftest -DDEST=vendor/wasm-c-api -DSCRATCH=<empty directory> -P cmake/WasmCApiVendor.cmake
 #
-# It mirrors the vendored core-cpp's own tool (vendor/core-cpp/cmake/CoreCppVendor.cmake), whose check
+# It mirrors core-cpp's own tool (cmake/CoreCppVendor.cmake in its tree), whose check
 # rules it applies to a copy with no tool of its own: wasm-c-api is not a CMake project, so the tool
 # lives here and the copy holds the upstream files and the MANIFEST alone.
 #
