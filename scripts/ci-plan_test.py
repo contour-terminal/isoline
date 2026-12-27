@@ -1369,6 +1369,56 @@ class WorkflowsTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(re.search(coverage["name"], name) is not None, isLeftOut)
 
+    def test_clangTidyTakesAShardForEachShareOfItsSources(self):
+        share, most = ciPlan.TIDY_SOURCES_PER_SHARD, ciPlan.TIDY_SHARDS
+        for sources, shards in ((0, 1), (1, 1), (share, 1), (share + 1, 2), (share * most, most), (99_999, most),
+                                (None, most)):
+            with self.subTest(sources=sources):
+                self.assertEqual(ciPlan.tidyRows(sources, False),
+                                 [{"shard": shard, "shards": shards} for shard in range(1, shards + 1)])
+                # Our runners take the whole in one job.
+                self.assertEqual(ciPlan.tidyRows(sources, True), [{"shard": 1, "shards": 1}])
+        # The full lane checks every unit, whatever the change selects; a quick run what it selects.
+        for lane, rows in (("full", most), ("quick", 1)):
+            result = ciPlan.plan("workflow_dispatch", "refs/heads/x", {}, lane, tidySources=3)
+            self.assertEqual(len(result["tidyRows"]), rows)
+            line = next(line for line in ciPlan.outputs(result).splitlines() if line.startswith("tidy_matrix="))
+            self.assertEqual(json.loads(line.partition("=")[2]),
+                             {"include": ciPlan.tidyRows(None if lane == "full" else 3, False)})
+        # A change of the flags is every unit.
+        files = ciPlan.tidySources("push", {}, lambda base, head: ["CMakePresets.json"], SCRIPTS.parent)
+        self.assertIsNone(files)
+
+    def test_clangTidysSourcesAreReadFromTheChange(self):
+        diffs = []
+        def diff(base, head):
+            diffs.append((base, head))
+            return ["src/isoline/binary/ByteReader.cpp", "docs/ci.md"]
+        self.assertEqual(ciPlan.tidySources("push", {}, diff, SCRIPTS.parent), 1)
+        group = {"merge_group": {"base_sha": "b", "head_sha": "h"}}
+        self.assertEqual(ciPlan.tidySources("merge_group", group, diff, SCRIPTS.parent), 1)
+        self.assertEqual(diffs, [("HEAD^1", "HEAD"), ("b", "h")])
+        # What cannot be read, or a checkout without the sources, is every unit.
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(ciPlan.tidySources("push", {}, failing, SCRIPTS.parent))
+            self.assertIsNone(ciPlan.tidySources("merge_group", {}, diff, SCRIPTS.parent))
+        self.assertIsNone(ciPlan.tidySources("push", {}, diff, SCRIPTS))
+
+    def test_clangTidysShardsLeaveNothingOut(self):
+        # docs/ci.md, "What the quick lane leaves out": the job runs the plan's rows, each its share, the C headers
+        # once, and the required verdict is red unless every row passed.
+        jobs = workflowJobs("build.yml")
+        tidy = jobs["linux-clang-tidy"]["text"]
+        self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.tidy_matrix) }}\n", tidy)
+        self.assertIn("fail-fast: false\n", tidy)
+        self.assertIn('--built built.txt --shard "$SHARD" --shards "$SHARDS" > tidy-targets.txt\n', tidy)
+        self.assertIn("ninja -C out/clang-asan -k 0 < out/clang-asan/tidy-targets.txt\n", tidy)
+        self.assertIn("- name: Test the C headers under clang-tidy\n        if: matrix.shard == 1\n", tidy)
+        self.assertEqual(jobs["linux-clang-asan-result"]["name"], "Linux Clang (ASan + UBSan, clang-tidy)")
+        self.assertIn('test "$TIDY" = success', jobs["linux-clang-asan-result"]["text"])
+        # The plan reads the sources' include graph.
+        self.assertRegex(jobs["plan"]["text"], r"sparse-checkout: \|\n( +(scripts|src|tests|benchmarks)\n){4}")
+
     def test_thePlanJobPassesOnEveryOutput(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         plan = workflowJobs("build.yml")["plan"]["text"]

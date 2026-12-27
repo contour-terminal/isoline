@@ -62,6 +62,14 @@ and the runners stay free for the other pull requests' runs.
   the change can give a finding (`scripts/tidy-selection.py`): a changed source, or one including a
   changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
   unit.
+  - A whole tree is more than one hosted runner checks in a job: about 630 minutes, estimated. There the full lane, and a
+    quick run whose change selects as much, split the units over six shards; a smaller selection takes a shard for each
+    250 of its sources (`TIDY_SHARDS`, `TIDY_SOURCES_PER_SHARD` in `scripts/ci-plan.py`). Our own runners take the whole
+    in one job, as an ordinary build.
+  - The plan counts the sources from their include graph. Each shard then takes its share of the objects the build
+    builds, by the same rule (`tidy-selection.py --shard`), and links nothing. An object of the build that no compile
+    command makes fails the shard, so that no unit is left to none.
+  - A run shows every finding, not the first alone. Shard 1 runs the C headers' check.
 - **Jobs.** The quick lane skips these jobs entirely:
   - Windows MSVC, x64 and ARM64 (the `windows` group, below), unless a label or a path rule enables it
   - GCC 14, debug and release (the `gcc` group, below), unless its label enables it
@@ -376,7 +384,7 @@ The shard counts are still sized for 120 minutes: the limit is room for a slow r
 **Twice the slowest.** Hosted runners differ by a factor of about two in speed, so every other long job's limit is at least
 twice its slowest successful run, rounded up to a half hour, and at most 350 minutes, ten below GitHub's own. The times
 are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
-minutes, and has twice that. The Documentation site was cancelled at 75, its tests passing until then. A job that nears its
+minutes, has twice that, and is split into shards. The Documentation site was cancelled at 75, its tests passing until then. A job that nears its
 limit gets a new one by the same rule.
 
 ## Draft pull requests

@@ -130,6 +130,7 @@ jobs:
       self_hosted: ${{ steps.plan.outputs.self_hosted }}
       runners: ${{ steps.plan.outputs.runners }}
       sharded: ${{ steps.plan.outputs.sharded }}
+      tidy_matrix: ${{ steps.plan.outputs.tidy_matrix }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
       asan_build_matrix: ${{ steps.plan.outputs.asan_build_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
@@ -143,14 +144,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: scripts
-          # A merge group's history down to its base: one merge per pull request of the group; a pull request's
-          # merge commit and its base, the first parent, whose difference the path rules read. A string: the
+          # The sources too: their include graph says how many of them a change makes clang-tidy check.
+          sparse-checkout: |
+            scripts
+            src
+            tests
+            benchmarks
+          # A merge group's history down to its base: one merge per pull request of the group; else the commit and
+          # its first parent, a pull request's base, whose difference the path rules and clang-tidy read. A string: the
           # number 0 is false in an expression. Commits and trees alone, which the walk and the difference need,
           # as history grows (sparse-checkout implies the same filter; said here, the full fetch keeps it without
           # one).
           fetch-depth: >-
-            ${{ github.event_name == 'merge_group' && '0' || github.event_name == 'pull_request' && '2' || '1' }}
+            ${{ github.event_name == 'merge_group' && '0' || '2' }}
           filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
       - name: Plan
         id: plan
@@ -373,13 +379,19 @@ jobs:
   # lane, through the same build rules (a target's lifted checks included), only those the change can give a
   # finding (scripts/tidy-selection.py: a changed source, or one including a changed file at any depth; every
   # unit when the check set or the flags changed). Its compiles come from the ASan store: the same commands.
+  # A hosted runner cannot check a whole tree in one job, so there the units are split over the plan's rows
+  # (scripts/ci-plan.py, tidyRows): each shard builds its share of the objects, and links nothing. A small change, and
+  # our runners, take one row.
   linux-clang-tidy:
-    name: Linux Clang (clang-tidy)
+    name: Linux Clang (clang-tidy${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-clang-tidy'] || 'ubuntu-24.04' }}
     # docs/ci.md, "Twice the slowest".
     timeout-minutes: 240
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.tidy_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -412,31 +424,47 @@ jobs:
         id: select
         env:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          LANE: ${{ needs.plan.outputs.lane }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
         run: |
-          if [ "${{ needs.plan.outputs.lane }}" = full ]; then echo "targets=ALL" >> "$GITHUB_OUTPUT"; exit 0; fi
-          base=HEAD^1
-          if [ -n "$GROUP_BASE" ]; then
-            git fetch --no-tags --depth=1 origin "$GROUP_BASE"
-            base="$GROUP_BASE"
+          cd out/clang-asan
+          scope=(--all)
+          if [ "$LANE" != full ]; then
+            base=HEAD^1
+            if [ -n "$GROUP_BASE" ]; then
+              git fetch --no-tags --depth=1 origin "$GROUP_BASE"
+              base="$GROUP_BASE"
+            fi
+            git diff --name-only "$base" HEAD > changed-files.txt
+            scope=(--changed changed-files.txt)
           fi
-          git diff --name-only "$base" HEAD > out/clang-asan/changed-files.txt
-          python3 -I scripts/tidy-selection.py --compile-commands out/clang-asan/compile_commands.json \
-            --source-dir . --changed out/clang-asan/changed-files.txt > out/clang-asan/tidy-targets.txt
-          if [ "$(head -n 1 out/clang-asan/tidy-targets.txt)" = ALL ]; then
-            echo "targets=ALL" >> "$GITHUB_OUTPUT"
-          else
-            echo "targets=SOME" >> "$GITHUB_OUTPUT"
-            echo "clang-tidy checks $(wc -l < out/clang-asan/tidy-targets.txt) translation units" >> "$GITHUB_STEP_SUMMARY"
+          select=(python3 -I ../../scripts/tidy-selection.py --compile-commands compile_commands.json --source-dir ../..)
+          # One row for the whole tree, our runners': an ordinary build of everything.
+          if [ "$SHARDS" = 1 ]; then
+            if [ "$LANE" = full ] || [ "$("${select[@]}" "${scope[@]}" | head -n 1)" = ALL ]; then
+              echo "targets=ALL" >> "$GITHUB_OUTPUT"; exit 0
+            fi
           fi
+          # What the build builds: compile_commands.json also has objects it does not, cases that must not compile.
+          ninja -t inputs all > built.txt
+          "${select[@]}" "${scope[@]}" --built built.txt --shard "$SHARD" --shards "$SHARDS" > tidy-targets.txt
+          echo "targets=SOME" >> "$GITHUB_OUTPUT"
+          echo "clang-tidy checks $(wc -l < tidy-targets.txt) translation units" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
         if: steps.select.outputs.targets == 'ALL'
         run: scripts/hosted-build.sh cmake --build --preset clang-asan
       - name: Build the selected translation units
         if: steps.select.outputs.targets == 'SOME'
         run: |
-          if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit changed"; exit 0; fi
-          xargs cmake --build --preset clang-asan --target < out/clang-asan/tidy-targets.txt
+          if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit to check"; exit 0; fi
+          # Every finding in one run (-k 0). A shard of a large selection takes the room a whole build does.
+          room=(); if [ "$SHARDS" -gt 1 ]; then room=(scripts/hosted-build.sh); fi
+          xargs "${room[@]}" ninja -C out/clang-asan -k 0 < out/clang-asan/tidy-targets.txt
+        env:
+          SHARDS: ${{ matrix.shards }}
       - name: Test the C headers under clang-tidy
+        if: matrix.shard == 1
         run: ctest --preset clang-asan -R '^clang-tidy-' --output-on-failure --no-tests=error
       - name: Report the compile cache
         if: ${{ !cancelled() }}

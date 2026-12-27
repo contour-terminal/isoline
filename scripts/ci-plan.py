@@ -55,6 +55,7 @@ Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 """
 
 import fnmatch
+import importlib.util
 import json
 import os
 import pathlib
@@ -262,6 +263,25 @@ RUNNER_JOBS = {
     "linux-clang-tidy": "ubuntu-24.04",
     "docs": "ubuntu-24.04",
 }
+
+# linux-clang-tidy's shards on hosted runners. A whole tree is about 2'850 units, more than one runner checks in a job:
+# it was cancelled at 120 minutes in every run looked at (52014877666, 52076121084). Estimated, for no hosted run ended:
+# our desktop runner checked 834 units, 84 % of their compiles cached, in 13 minutes of about 30 threads (run
+# 52049296094), 28 seconds of a thread each. At half again that on a hosted runner's four slower processors, and with
+# the 128 minutes a slow one compiles for uncached (run 52065848169), the tree takes about 630 minutes. Six shards bring
+# that to 105, under half the job's 240. A change that selects fewer units (scripts/tidy-selection.py) takes a shard for
+# each TIDY_SOURCES_PER_SHARD of its sources, a sixth of the tree's; our runners take the whole in one job.
+TIDY_SHARDS = 6
+TIDY_SOURCES_PER_SHARD = 250
+
+
+def tidyRows(sources, selfHosted):
+    """linux-clang-tidy's matrix rows, `{shard, shards}`: for @p sources to check, None for every one, on our runners
+    when @p selfHosted."""
+    shards = TIDY_SHARDS if sources is None else min(TIDY_SHARDS, max(1, -(-sources // TIDY_SOURCES_PER_SHARD)))
+    shards = 1 if selfHosted else shards
+    return [{"shard": shard, "shards": shards} for shard in range(1, shards + 1)]
+
 
 # The light jobs: seconds to minutes each, needing neither our compile cache nor our toolchains, so they run on a
 # hosted runner in every run, trusted or not (issue #214). On ours they queued for hours behind the hour-long builds
@@ -730,7 +750,7 @@ def runDocChecks(root, run=subprocess.run):
 
 
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups="", repository="",
-         selfHostedSwitch="", switches=None):
+         selfHostedSwitch="", switches=None, tidySources=0):
     """The plan of a run: {lane, jobsLane, groups, publish, storeSave, docsOnly, matrices, warnings, notes}.
     @p groupLabels
     are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
@@ -744,7 +764,8 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     @p selfHostedSwitch, the Linux switch, is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours.
     @p switches holds every kind's switch by its variable's name (PLATFORMS), the Linux one defaulting to
     @p selfHostedSwitch; a sharded job takes SELF_HOSTED_MATRICES' rows where its kind's switch is on in a trusted
-    run, unless the run saves a store."""
+    run, unless the run saves a store. @p tidySources is how many sources the change makes clang-tidy check, None for
+    every one, as the full lane does whatever it says (tidyRows)."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
@@ -775,6 +796,7 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
                 and all(isDocumentation(path) for path in changedFiles))
     return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "storeSave": storeSave,
             "docsOnly": docsOnly, "selfHosted": selfHosted, "runners": runners, "matrices": matrices,
+            "tidyRows": tidyRows(None if jobsLane == "full" else tidySources, selfHosted),
             "warnings": warnings, "notes": notes}
 
 
@@ -782,7 +804,8 @@ def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
     jobs), groups (a JSON array of the enabled groups' names), publish, store_save (the minutes of STORE_SAVES, empty
     when the run saves no store), docs_only, self_hosted, runners (RUNNER_JOBS' runs-on, a JSON object), sharded (a
-    JSON array of the sharded jobs with a shard job to run: a row that tests in its build job is none), and per
+    JSON array of the sharded jobs with a shard job to run: a row that tests in its build job is none), tidy_matrix
+    (tidyRows), and per
     sharded job its shards' <job>_matrix and its builds' <job>_build_matrix (an underscore: an expression reads it as
     needs.plan.outputs.<job>_matrix)."""
     def compact(value):
@@ -795,7 +818,8 @@ def outputs(result):
              f"self_hosted={'true' if result['selfHosted'] else 'false'}", f"runners={compact(result['runners'])}"]
     shards = {job: [row for row in matrix["include"] if not row.get("testsInBuild")]
               for job, matrix in result["matrices"].items()}
-    lines.append(f"sharded={compact([job for job, rows in shards.items() if rows])}")
+    lines += [f"sharded={compact([job for job, rows in shards.items() if rows])}",
+              f"tidy_matrix={compact({'include': result['tidyRows']})}"]
     for job, matrix in result["matrices"].items():
         builds = {"include": buildRows(matrix["include"])}
         lines += [f"{job}_matrix={compact({'include': shards[job]})}", f"{job}_build_matrix={compact(builds)}"]
@@ -890,6 +914,24 @@ def githubPullsOfCommit(sha):
         return json.load(response)
 
 
+def tidySources(eventName, event, diff, root):
+    """How many sources of the checkout at @p root the run's change makes clang-tidy check, None for every one, and
+    where that cannot be told: the job's own selection (its step "Select the translation units"), before there is a
+    build tree. A merge group's change is read as changedFiles() does, any other run's as its commit's against the
+    first parent."""
+    try:
+        changed = (changedFiles(eventName, event, diff) if eventName == "merge_group" else diff("HEAD^1", "HEAD"))
+        script = pathlib.Path(__file__).resolve().parent / "tidy-selection.py"
+        spec = importlib.util.spec_from_file_location("tidySelection", script)
+        selection = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(selection)
+        files = selection.firstPartyFiles(root)
+        return selection.affectedUnits(set(changed), files) if files and changed is not None else None
+    except Exception as error:  # Unread, clang-tidy takes the whole tree's shards.
+        print(f"clang-tidy's sources: {error!r}", file=sys.stderr)
+        return None
+
+
 def gitChangedFiles(base, head):
     """The files changed from @p base to @p head in the checkout. Without rename detection: it would fetch the blobs
     a partial clone leaves out, and a rename lists both of its paths anyway."""
@@ -934,14 +976,15 @@ def main(arguments):
     result = plan(eventName, os.environ.get("GITHUB_REF", ""), event, os.environ.get("ISOLINE_CI_LANE", ""),
                   groupLabels, changedFiles(eventName, event, gitChangedFiles), os.environ.get("ISOLINE_CI_GROUPS", ""),
                   os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get(SELF_HOSTED_SWITCH, ""),
-                  {platform.switch: os.environ.get(platform.switch, "") for platform in PLATFORMS.values()})
+                  {platform.switch: os.environ.get(platform.switch, "") for platform in PLATFORMS.values()},
+                  tidySources(eventName, event, gitChangedFiles, pathlib.Path(__file__).resolve().parent.parent))
     # Workflow commands on stderr: stdout is GITHUB_OUTPUT's.
     for warning in result["warnings"]:
         print(f"::warning title=ci-plan::{warning}", file=sys.stderr)
     for note in result["notes"]:
         print(f"note: {note}", file=sys.stderr)
     print(f"lane {result['lane']}, groups {', '.join(result['groups']) or 'none'}, publish {result['publish']}, "
-          f"runners {'ours' if result['selfHosted'] else 'hosted'}",
+          f"runners {'ours' if result['selfHosted'] else 'hosted'}, clang-tidy shards {len(result['tidyRows'])}",
           file=sys.stderr)
     sys.stdout.write(outputs(result))
     return 0
