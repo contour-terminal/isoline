@@ -299,7 +299,8 @@ configuration, and GCC has a debug and a release one. Coverage has an x86-64 and
   after one without a byte, and the next goes on from what has arrived. The whole is held to the digest GitHub recorded.
   `actions/download-artifact` has no such limit: twice on 2026-12-27 it hung until the step's 30 minutes were over
   (jobs 161038902086 and 161164530000). The step has 45 now, for three attempts and the unpacking.
-- **No tree at all**, after a failed build, fails the shard at once.
+- **No tree at all**, after a failed build, fails the shard at once, and so does a token without the right. A rate limit
+  of the API is a failed attempt, told in GitHub's words. The next waits as long as GitHub asks, within the ten minutes.
 - The script asks GitHub's API with the job's token, so a job that restores a tree names `actions: read` in its
   `permissions`. A fork's pull request may have it.
 
@@ -394,9 +395,9 @@ The shard counts are still sized for 120 minutes: the limit is room for a slow r
 **Twice the slowest.** Hosted runners differ by a factor of about two in speed, so every other long job's limit is at least
 twice its slowest successful run, rounded up to a half hour, and at most 350 minutes, ten below GitHub's own. The times
 are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
-minutes, and is split into shards. The slowest of six took 170 minutes (job 161089088968). With eight, three units at a
-time, that is about 204 by estimate, so the job has the 350. The Documentation site was cancelled at 75, its tests passing until then. A job that nears its
-limit gets a new one by the same rule.
+minutes, and is split into shards. The slowest of six took 170 minutes (job 161089088968), the slowest of
+eight, three units at a time, 167 (run 52146417035), so the job has the 350. The Documentation site was cancelled at 75,
+its tests passing until then. A job that nears its limit gets a new one by the same rule.
 
 ## Draft pull requests
 

@@ -6,7 +6,9 @@ actions/download-artifact waits for a transfer without an overall limit: twice o
 its step's 30 minutes were over, and the shard failed before its first test. This script gives each of ATTEMPTS attempts
 ATTEMPT_SECONDS, ends one that receives nothing for STALL_SECONDS, and goes on in the next from the bytes it has. The
 whole file is then held to the SHA-256 digest GitHub recorded for the upload; one that differs is fetched again from
-its start. What no repetition can change ends it at once: a run without such an artifact, a token without the right.
+its start. What no repetition can change ends it at once: a run without such an artifact, a token without the right. A
+rate limit, which GitHub answers with 403 too, is a failed attempt: the next one waits as long as GitHub asks, though
+not past the failed one's ATTEMPT_SECONDS.
 
   fetch   writes the artifact, the zip GitHub keeps it as, to --output. The environment names the run as a workflow's
           does (GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID) and holds a token in GITHUB_TOKEN with
@@ -39,8 +41,10 @@ STALL_SECONDS = 60.0
 PAUSE_SECONDS = 10.0
 CHUNK_BYTES = 1 << 20
 PROGRESS_SECONDS = 30.0
-# Answers of the API that asking again does not change.
+# Answers of the API that asking again does not change, but for a rate limit's (rateLimitSeconds).
 FINAL_STATUS = (400, 401, 403, 404, 410)
+# The most that is read of an error's body.
+ERROR_BYTES = 1 << 16
 
 
 class Refused(Exception):
@@ -48,7 +52,11 @@ class Refused(Exception):
 
 
 class Failed(Exception):
-    """This attempt failed; another may succeed."""
+    """This attempt failed; another may succeed, after @p waitSeconds where the API asked for a wait."""
+
+    def __init__(self, reason, waitSeconds=0.0):
+        super().__init__(reason)
+        self.waitSeconds = waitSeconds
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -56,6 +64,31 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def headerNumber(headers, name):
+    """The number the header @p name of @p headers holds, None without one."""
+    value = (headers.get(name) or "").strip()
+    return int(value) if value.isascii() and value.isdigit() else None
+
+
+def rateLimitSeconds(headers, now=time.time):
+    """How long the API's error with @p headers asks to wait, 0 when it does not say, None when it is no rate limit."""
+    if headers.get("Retry-After") is not None:
+        return float(headerNumber(headers, "Retry-After") or 0)
+    if headerNumber(headers, "x-ratelimit-remaining") != 0:
+        return None
+    reset = headerNumber(headers, "x-ratelimit-reset")
+    return 0.0 if reset is None else max(0.0, reset - now())
+
+
+def messageOf(error):
+    """What the API says in the body of @p error, an HTTPError, on one line, and its status line's reason without one."""
+    try:
+        message = json.loads(error.read(ERROR_BYTES))["message"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        message = None
+    return " ".join(str(message or error.reason).split())
 
 
 class Artifact:
@@ -79,10 +112,13 @@ class Artifact:
         except urllib.error.HTTPError as error:
             if error.code in (301, 302, 303, 307, 308):
                 return error
+            answered = f"the API answered {error.code} ({messageOf(error)})"
+            wait = rateLimitSeconds(error.headers) if error.code in (403, 429) else None
+            if wait is not None:
+                raise Failed(f"{answered}, a rate limit", wait) from None
             if error.code in FINAL_STATUS:
-                raise Refused(f"the API answered {error.code} ({error.reason}); the job needs `actions: read`"
-                              ) from None
-            raise Failed(f"the API answered {error.code}") from None
+                raise Refused(f"{answered}; the job needs `actions: read`") from None
+            raise Failed(answered) from None
 
     def find(self):
         """The run's newest artifact of the name as the API describes it, None where it has none."""
@@ -176,7 +212,9 @@ def fetch(artifact, output, attempts=ATTEMPTS, attemptSeconds=ATTEMPT_SECONDS, s
             reason = str(error) or type(error).__name__
             print(f"::warning title=Artifact download::attempt {attempt} of {attempts}: {reason}", flush=True)
             if attempt < attempts:
-                time.sleep(pauseSeconds)
+                # A wait the API asks for takes what is left of the attempt's time at most: the limits stay as they are.
+                asked = min(getattr(error, "waitSeconds", 0.0), deadline - time.monotonic())
+                time.sleep(max(pauseSeconds, asked))
     raise Refused(f"{attempts} attempts failed")
 
 

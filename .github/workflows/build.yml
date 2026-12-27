@@ -465,7 +465,7 @@ jobs:
           if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit to check"; exit 0; fi
           # Every finding in one run (-k 0). A hosted runner, for one row as for a shard of many, takes the room a whole
           # build does, and checks three units at a time: four took up to 3 GiB each and all but filled the memory
-          # (scripts/ci-plan.py, TIDY_SHARDS, which has the times: about 204 minutes for the slowest shard, of this
+          # (scripts/ci-plan.py, TIDY_SHARDS, which has the times: 167 minutes for the slowest shard, of this
           # job's 350).
           room=(); jobs=()
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then room=(scripts/hosted-build.sh); jobs=(-j 3); fi

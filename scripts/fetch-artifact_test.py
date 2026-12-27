@@ -29,7 +29,8 @@ TREE = {"id": 7, "name": "build-tree-x", "expired": False, "digest": DIGEST}
 
 class GitHub(http.server.ThreadingHTTPServer):
     """The API and the storage. @p listings and @p transfers are what each request in turn gets, the last one again:
-    a list of artifacts or a status; and "whole", "stall", "cut", "trickle", "damaged", "ignore-range" or a status."""
+    a list of artifacts, a status or a (status, message, headers); and "whole", "stall", "cut", "trickle", "damaged",
+    "ignore-range" or a status."""
 
     def __init__(self, listings, transfers):
         super().__init__(("127.0.0.1", 0), Handler)
@@ -68,6 +69,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         listing = github.next(github.listings)
         if isinstance(listing, int):
             return self.answer(listing)
+        if isinstance(listing, tuple):
+            status, message, headers = listing
+            return self.answer(status, json.dumps({"message": message}).encode(), **headers)
         return self.answer(200, json.dumps({"total_count": len(listing), "artifacts": listing}).encode())
 
     def blob(self, how):
@@ -101,7 +105,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class FetchArtifactTest(unittest.TestCase):
-    def fetch(self, transfers=("whole",), listings=((TREE,),), **limits):
+    def fetch(self, transfers=("whole",), listings=([TREE],), **limits):
         """(the bytes fetched, None when refused; what was printed; the server; the seconds it took)."""
         github = GitHub(listings, transfers)
         thread = threading.Thread(target=github.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
@@ -189,6 +193,47 @@ class FetchArtifactTest(unittest.TestCase):
         self.assertIn("the job needs `actions: read`", printed)
         self.assertEqual(len(github.asked), 1)
         self.assertEqual(self.fetch(listings=[502, [TREE]])[0], CONTENT)
+
+    def test_aRateLimitIsAskedAgainAndToldInTheApisWords(self):
+        exceeded = "API rate limit exceeded for installation."
+        for status, headers in ((403, {"Retry_After": 0}), (403, {"x_ratelimit_remaining": 0}),
+                                (429, {"Retry_After": 0})):
+            with self.subTest(status=status, headers=headers):
+                limited = (status, exceeded, headers)
+                content, printed, github, _ = self.fetch(listings=[limited, [TREE]])
+                self.assertEqual(content, CONTENT)
+                self.assertIn(f"attempt 1 of 3: the API answered {status} ({exceeded}), a rate limit", printed)
+                self.assertNotIn("actions: read", printed)
+                # One that stays ends with the attempts.
+                content, printed, github, _ = self.fetch(listings=[limited])
+                self.assertIsNone(content)
+                self.assertEqual(len(github.asked), 3)
+                self.assertIn("refused: 3 attempts failed", printed)
+
+    def test_aRateLimitsWaitIsKeptWithinTheAttemptsTime(self):
+        for wait, attemptSeconds, least in ((1, 5.0, 1.0), (3600, 0.5, 0.4)):
+            with self.subTest(wait=wait):
+                limited = (403, "slow down", {"Retry_After": wait})
+                content, _, _, seconds = self.fetch(listings=[limited, [TREE]], attemptSeconds=attemptSeconds)
+                self.assertEqual(content, CONTENT)
+                self.assertGreaterEqual(seconds, least)
+                self.assertLess(seconds, 5)
+
+    def test_whatTheApiAsksToWait(self):
+        spent = {"x-ratelimit-remaining": "0"}
+        for headers, wait in (({}, None), ({"x-ratelimit-remaining": "12", "x-ratelimit-reset": "1060"}, None),
+                              ({"Retry-After": "60", **spent, "x-ratelimit-reset": "1030"}, 60),
+                              ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 0), (spent, 0),
+                              ({**spent, "x-ratelimit-reset": "1060"}, 60), ({**spent, "x-ratelimit-reset": "900"}, 0)):
+            with self.subTest(headers=headers):
+                self.assertEqual(fetchArtifact.rateLimitSeconds(headers, now=lambda: 1000), wait)
+
+    def test_a403ThatIsNoRateLimitFailsAtOnceInTheApisWords(self):
+        denied = (403, "Resource not accessible\nby integration", {"x_ratelimit_remaining": 4999})
+        content, printed, github, _ = self.fetch(listings=[denied])
+        self.assertIsNone(content)
+        self.assertEqual(len(github.asked), 1)
+        self.assertIn("refused: the API answered 403 (Resource not accessible by integration); the job needs", printed)
 
     def test_anArtifactWithoutADigestIsRefused(self):
         self.assertIsNone(self.fetch(listings=[[{**TREE, "digest": None}]])[0])
