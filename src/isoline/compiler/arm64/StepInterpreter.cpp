@@ -856,7 +856,7 @@ namespace
     /// Emits the step at @p Position of @p Source where it applies under @p facts, as emitSteps() does: a
     /// constant of the instantiation, so that its kind, its facts and its operands fold (#541's stage 7).
     template <machine::StepSource Source, std::size_t Position>
-    ISOLINE_ALWAYS_INLINE void emitCompiledStep(StepEmission& emission, machine::Facts facts)
+    ISOLINE_ALWAYS_INLINE inline void emitCompiledStep(StepEmission& emission, machine::Facts facts)
     {
         constexpr auto const& Current = Source::steps()[Position];
         if constexpr (Current.kind == StepKind::ForEach)
@@ -881,9 +881,9 @@ namespace
 
     /// Emits the steps of @p Source at machine::WalkedStepsOf's positions @p Index.
     template <machine::StepSource Source, std::size_t... Index>
-    ISOLINE_ALWAYS_INLINE void emitCompiledSteps(StepEmission& emission,
-                                                 machine::Facts facts,
-                                                 std::index_sequence<Index...> /*positions*/)
+    ISOLINE_ALWAYS_INLINE inline void emitCompiledSteps(StepEmission& emission,
+                                                        machine::Facts facts,
+                                                        std::index_sequence<Index...> /*positions*/)
     {
         (emitCompiledStep<Source, machine::WalkedStepsOf<Source>[Index]>(emission, facts), ...);
     }

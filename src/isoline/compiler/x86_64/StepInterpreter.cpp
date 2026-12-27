@@ -745,8 +745,8 @@ namespace
         /// Appends the machine operands of the operands @p Index of the step @p Steps[@p Position]
         /// (appendOperand()), each a constant.
         template <auto const& Steps, std::size_t Position, std::size_t... Index>
-        ISOLINE_ALWAYS_INLINE void appendCompiled(std::span<MachineOperand> machineOperands,
-                                                  std::size_t& count,
+        ISOLINE_ALWAYS_INLINE void appendCompiled([[maybe_unused]] std::span<MachineOperand> machineOperands,
+                                                  [[maybe_unused]] std::size_t& count,
                                                   std::index_sequence<Index...> /*operands*/)
         {
             (appendOperand(machineOperands, count, Steps[Position].operands[Index]), ...);
@@ -1159,7 +1159,7 @@ namespace
     /// Runs the step at @p Position of @p Steps where it applies under @p facts: a constant of the
     /// instantiation, so that its kind, its facts and its operands fold (#541's stage 7).
     template <auto const& Steps, std::size_t Position>
-    ISOLINE_ALWAYS_INLINE void runCompiled(StepRun& run, machine::Facts facts)
+    ISOLINE_ALWAYS_INLINE inline void runCompiled(StepRun& run, machine::Facts facts)
     {
         constexpr auto const& Current = Steps[Position];
         constexpr auto Emits =
@@ -1186,9 +1186,9 @@ namespace
 
     /// Runs the steps of @p Steps at WalkedStepsOf's positions @p Index.
     template <auto const& Steps, std::size_t... Index>
-    ISOLINE_ALWAYS_INLINE void runCompiledSteps(StepRun& run,
-                                                machine::Facts facts,
-                                                std::index_sequence<Index...>)
+    ISOLINE_ALWAYS_INLINE inline void runCompiledSteps(StepRun& run,
+                                                       machine::Facts facts,
+                                                       std::index_sequence<Index...>)
     {
         (runCompiled<Steps, WalkedStepsOf<Steps>[Index]>(run, facts), ...);
     }

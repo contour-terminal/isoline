@@ -2435,8 +2435,11 @@ namespace
                       std::optional<PhysicalRegister> countdown):
             _emitter { &emitter },
             _code { code },
-            _countdown { countdown ? std::array { operandOf(*countdown) }
-                                   : std::array<MachineOperand, 1> {} },
+            // One element built from an operand on either path, never a default-constructed array: GCC 14
+            // at -O3 otherwise reports the empty site's variant bytes as maybe-uninitialized where it copies
+            // operands()' element, which _count keeps it from reading.
+            _countdown { std::array { countdown ? operandOf(*countdown)
+                                                : MachineOperand { RegisterOperand {} } } },
             _count { countdown ? std::size_t { 1 } : std::size_t { 0 } }
         {
         }

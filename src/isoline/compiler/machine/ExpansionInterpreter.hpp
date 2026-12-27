@@ -247,7 +247,7 @@ template <typename Trait>
 /// @param trait The target's trait for the pseudo-instruction (the members above).
 /// @param element The ForEach element the step is emitted for; none outside a ForEach's body.
 template <typename Trait>
-ISOLINE_ALWAYS_INLINE [[nodiscard]] MachineOperand expansionOperandOf(
+ISOLINE_ALWAYS_INLINE [[nodiscard]] inline MachineOperand expansionOperandOf(
     ExpansionOperand const& operand,
     Trait const& trait,
     [[maybe_unused]] std::optional<ExpansionElement> element)
@@ -718,9 +718,9 @@ namespace detail
     /// Visits the step at @p Position of @p Source's steps, where it holds under @p facts, for @p element:
     /// its facts, its kind and its operands' slots constants of the instantiation.
     template <ExpansionStepSource Source, std::size_t Position, typename Walk>
-    ISOLINE_ALWAYS_INLINE void compiledStep(Walk& walk,
-                                            ExpansionFacts facts,
-                                            std::optional<ExpansionElement> element)
+    ISOLINE_ALWAYS_INLINE inline void compiledStep(Walk& walk,
+                                                   ExpansionFacts facts,
+                                                   std::optional<ExpansionElement> element)
     {
         constexpr auto const& Current = Source::steps()[Position];
         if constexpr (Current.when.empty() && Current.unless.empty())
@@ -731,7 +731,7 @@ namespace detail
 
     /// Walks the step at @p Position, a ForEach's whole loop, of @p Source's steps under @p facts.
     template <ExpansionStepSource Source, std::size_t Position, typename Walk>
-    ISOLINE_ALWAYS_INLINE void compiledAt(Walk& walk, ExpansionFacts facts)
+    ISOLINE_ALWAYS_INLINE inline void compiledAt(Walk& walk, ExpansionFacts facts)
     {
         constexpr auto const& Current = Source::steps()[Position];
         if constexpr (Current.kind != ExpansionStepKind::ForEach)
@@ -749,10 +749,18 @@ namespace detail
             }
         }
     }
+
+    /// The positions a walk of all of @p Source's steps reaches itself (walkedPositions()), a constant of
+    /// the namespace rather than of a function, so that a lambda's constant expressions may read it (MSVC).
+    template <ExpansionStepSource Source>
+    inline constexpr auto ExpansionPositionsOf =
+        walkedPositions<walkedCount(Source::steps(), 0, Source::steps().size())>(
+            Source::steps(), 0, Source::steps().size());
+
     /// Walks @p Source's steps from @p Begin to @p End as runExpansion() does, each step and each ForEach's
     /// body named at build time.
     template <ExpansionStepSource Source, std::size_t Begin, std::size_t End, typename Walk>
-    ISOLINE_ALWAYS_INLINE void compiledRun(Walk& walk, ExpansionFacts facts)
+    ISOLINE_ALWAYS_INLINE inline void compiledRun(Walk& walk, ExpansionFacts facts)
     {
         constexpr auto Count = walkedCount(Source::steps(), Begin, End);
         constexpr auto Positions = walkedPositions<Count>(Source::steps(), Begin, End);
@@ -795,22 +803,25 @@ template <ExpansionStepSource Source, typename Label, typename Trait, typename S
 void compiledSection(Trait const& trait, Sink& sink, DeferredSection<Label> const& section)
 {
     constexpr auto Steps = Source::steps();
-    constexpr auto Count = detail::walkedCount(Steps, 0, Steps.size());
-    constexpr auto Positions = detail::walkedPositions<Count>(Steps, 0, Steps.size());
+    constexpr auto Count = detail::ExpansionPositionsOf<Source>.size();
     auto const walked = std::optional { section };
     auto found = false;
     [&]<std::size_t... Index>(std::index_sequence<Index...>) {
         (
             [&] {
-                constexpr auto Position = Positions[Index];
-                if constexpr (Steps[Position].kind == ExpansionStepKind::Defer)
-                    if (!found && section.entry == Steps[Position].label)
+                // Namespace constants, not the enclosing function's: MSVC cannot read a local constant of the
+                // enclosing function in this lambda's constant expressions (C2672 on compiledRun's
+                // arguments).
+                constexpr auto Position = detail::ExpansionPositionsOf<Source>[Index];
+                constexpr auto const& Current = Source::steps()[Position];
+                if constexpr (Current.kind == ExpansionStepKind::Defer)
+                    if (!found && section.entry == Current.label)
                     {
                         found = true;
                         auto walk = ExpansionWalk<Label, Trait, Sink> { Steps, trait, sink, walked };
                         constexpr auto Begin = Position + 1;
-                        detail::compiledRun<Source, Begin, Begin + bodyAt(Steps, Position).size()>(
-                            walk, walk.facts());
+                        constexpr auto End = Begin + bodyAt(Source::steps(), Position).size();
+                        detail::compiledRun<Source, Begin, End>(walk, walk.facts());
                         walk.bindResumes();
                     }
             }(),
