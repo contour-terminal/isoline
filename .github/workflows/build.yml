@@ -2383,9 +2383,9 @@ jobs:
     # Visual Studio 2026, which also carries the v143 toolset of the MSVC modules floor (19.44, VS 17.14).
     # The Visual Studio generator is a column, so a runner image that moves on is a row change.
     runs-on: windows-latest
-    # In run 52049296094 (2026-12-27) the build took 92 minutes and the tests 19, and 120 cancelled the job 7 minutes
-    # into its last build, the module consumer's.
-    timeout-minutes: 180
+    # The build took 92 minutes in run 52049296094 (2026-12-27), and 135 on a slow runner in run 52065848169, whose tests
+    # took 22: 180 cancelled it 21 minutes into its last build, the module consumer's.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
