@@ -870,7 +870,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'qemu')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # 120 minutes cancelled run 52049296094 (2026-12-27) at step 2133 of the build's 3177, after 119 minutes of an
+    # uncached build: about 180 for them all, and the tests under qemu come after.
+    timeout-minutes: 300
     env:
       # The fewest spec.interpreter.* tests the selection may hold: 248 files under each of the switch and
       # threaded dispatches (GCC 14 has labels as values, not guaranteed tail calls), so that a label,
@@ -1519,7 +1521,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'qemu')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # In run 52049296094 (2026-12-27) the uncached build took 98 minutes, and 120 cancelled the job 21 minutes into
+    # the tests, 871 of 1022 done, the long differential ones among the rest.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -2333,7 +2337,9 @@ jobs:
     # Visual Studio 2026, which also carries the v143 toolset of the MSVC modules floor (19.44, VS 17.14).
     # The Visual Studio generator is a column, so a runner image that moves on is a row change.
     runs-on: windows-latest
-    timeout-minutes: 120
+    # In run 52049296094 (2026-12-27) the build took 92 minutes and the tests 19, and 120 cancelled the job 7 minutes
+    # into its last build, the module consumer's.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
