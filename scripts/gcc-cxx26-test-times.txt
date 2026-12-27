@@ -1,7 +1,7 @@
 # The seconds each ctest entry took under the gcc-cxx26 build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the gcc-cxx26 shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-420.62 isoline_fuzz_test
+213.40 isoline_fuzz_test
 298.32 isoline_benchmark_javascript_test.0
 214.90 isoline_crosshost_test
 205.21 isoline_crosshost_matrix.arm64-windows-lse
@@ -510,3 +510,12 @@
 1.02 isoline_test.Wait
 1.02 isoline_wasi_http_test
 1.01 shared-memory-bytes
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+58.55 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+57.70 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+32.71 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+30.02 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+28.25 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+8.27 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

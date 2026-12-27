@@ -185,7 +185,8 @@ inline void skipUnlessWithin(EngineRow const& row, FeatureSet needed)
 
 /// Skips the case where this build runs no compiled code (execution::hostRunsCompiledCode(): Windows on
 /// arm64, a host without a backend): what a case that names the compiled engine itself, not a row, calls
-/// first.
+/// first. The case, not a helper it calls: a SKIP thrown within an assertion's expression fails the
+/// assertion.
 inline void skipUnlessCompiledCodeRuns()
 {
     if (!execution::hostRunsCompiledCode())

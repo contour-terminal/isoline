@@ -10,7 +10,7 @@
 66.97 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
 66.97 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Production
 66.65 install-core-cpp
-65.27 isoline_fuzz_test
+33.11 isoline_fuzz_test
 62.74 isoline_lowering_bounds_test
 61.61 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
 61.61 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Production
@@ -286,3 +286,12 @@
 14.79 isoline_crosshost_matrix.arm64-polls
 8.50 isoline_crosshost_matrix.x64-windows-zen5
 14.79 isoline_crosshost_matrix.arm64-windows-lse
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+9.09 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+8.95 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+5.08 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+4.66 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+4.38 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+8.07 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

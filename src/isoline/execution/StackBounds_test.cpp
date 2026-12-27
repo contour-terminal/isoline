@@ -13,6 +13,7 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <tuple>
@@ -409,14 +410,17 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     // against itself, and CopyElements' memmove of four bytes within the array. Each runs the reference
     // interpreter's executeAggregate(), the store's display or the memmove.
     // A call of the GC function first, which covers the host scratch for its instructions
-    // (coverHostScratch()).
+    // (coverHostScratch()). It is the one place here that runs generated code: a host without a backend of
+    // its own (s390x), which the code is not for, leaves these four unmeasured.
+    constexpr auto GcStubs = std::array {
+        RuntimeStub::AllocateObject, RuntimeStub::BulkArray, RuntimeStub::CastSlow, RuntimeStub::CopyElements
+    };
+    auto const hasBackend = isoline::execution::hostFrameRule().has_value();
     auto const length = std::array<isoline::runtime::Value, 1> { isoline::runtime::I32 { 4 } };
-    REQUIRE(instance.call(1, length).has_value());
+    if (hasBackend)
+        REQUIRE(instance.call(1, length).has_value());
     auto array = uint64_t { 0 };
-    for (auto const stub: { RuntimeStub::AllocateObject,
-                            RuntimeStub::BulkArray,
-                            RuntimeStub::CastSlow,
-                            RuntimeStub::CopyElements })
+    for (auto const stub: std::span { GcStubs }.first(hasBackend ? GcStubs.size() : 0))
     {
         auto result = isoline::compiler::StubResult {};
         auto depth = std::size_t { 0 };
@@ -462,7 +466,7 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         measured.push_back(stub);
         std::cout << std::format("stub stack: {} took {} bytes\n", rowOf(stub).name, depth);
     }
-    CHECK(array != 0);
+    CHECK((array != 0) == hasBackend);
     // The painting sees frames below its margin: a recursion known to take CalibrationBytesPerLevel a level
     // at the least measures at least that, far past the margin. (A stub need not: an optimized arm64 build
     // runs every one within the margin.)
@@ -475,10 +479,12 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     // The measurement, against the budget, for the reports (F7).
     std::cout << std::format(
         "stub stack: the deepest stub took {} bytes, against the budget {}\n", deepest, Budget);
-    // Every stub but CallHost, the one a host function's own stack follows, and the unmeasured shared ones.
+    // Every stub but CallHost, the one a host function's own stack follows, the unmeasured shared ones, and
+    // the GC stubs where no backend covers their operands.
     for (auto const& row: isoline::execution::RuntimeStubTable)
         CHECK((row.stub == RuntimeStub::CallHost || std::ranges::contains(measured, row.stub)
-               || std::ranges::contains(unmeasured, row.stub)));
+               || std::ranges::contains(unmeasured, row.stub)
+               || (!hasBackend && std::ranges::contains(GcStubs, row.stub))));
 }
 
 TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")

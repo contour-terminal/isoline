@@ -715,7 +715,7 @@
 # Estimated, not measured, on 2026-12-27: the crosshost entries, and the hostile and fuzz entries this table lacked or
 # had far too low. No ASan log holds them, so each is the C++26 lane's measured time (run 52049296094), scaled by this
 # table's ratio to it over the hostile entries both have.
-1878.86 isoline_fuzz_test
+953.22 isoline_fuzz_test
 888.93 isoline_crosshost_test
 858.74 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call_indirect
 848.85 isoline_crosshost_matrix.arm64-windows-lse
@@ -803,6 +803,15 @@
 8.11 isoline_hostile.tailCallChainsWithThousandArguments
 6.66 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.vector_rounding
 5.92 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.vector_shuffle
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+261.55 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+257.72 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+146.10 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+134.09 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+126.18 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+26.97 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi
 # Estimated, not measured, on 2026-12-27: the C API's precondition scan, from arm64's 602 s and the coverage
 # lanes' ratio of x86-64 to arm64, 0.95.
 570.00 c-api-require-reach

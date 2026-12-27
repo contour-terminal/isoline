@@ -163,7 +163,6 @@ struct Outcome
 Outcome callGuest(
     Path path, Behaviour behaviour, Setting setting, std::string_view exportName, uint32_t argument)
 {
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     config.store.maxSteps = setting.maxSteps;
@@ -270,7 +269,6 @@ Reentered reenterObjectGuest(Path path,
                              std::string_view target,
                              std::unique_ptr<isoline::garbagecollection::ICollector> (*collector)())
 {
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -330,6 +328,7 @@ auto const copyingCollector =
 
 TEST_CASE("TypedHostContext.reentersTheGuest", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     CHECK(callGuest(Path::Typed, Behaviour::Reenter, Setting {}, "once", 20).value == 42U);
     checkAgreement(Behaviour::Reenter, Setting {}, "run", 3);
     checkAgreement(Behaviour::Reenter, Setting { .observed = true }, "run", 3);
@@ -337,6 +336,7 @@ TEST_CASE("TypedHostContext.reentersTheGuest", "[typed-host]")
 
 TEST_CASE("TypedHostContext.aThrownExceptionIsCaughtByTheGuest", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     CHECK(callGuest(Path::Typed, Behaviour::Throw, Setting {}, "caught", 7).value == 99U);
     checkAgreement(Behaviour::Throw, Setting {}, "caught", 7);
     checkAgreement(Behaviour::Throw, Setting {}, "caught", 8);
@@ -346,6 +346,7 @@ TEST_CASE("TypedHostContext.aThrownExceptionIsCaughtByTheGuest", "[typed-host]")
 
 TEST_CASE("TypedHostContext.aForgedExceptionIsAResultMismatch", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     // An exception the store does not hold is no exception a handler may read: a HostFailure, as through the
     // generic path (checkHostOutcome()), caught or not.
     checkAgreement(Behaviour::Forge, Setting {}, "caught", 7);
@@ -355,12 +356,14 @@ TEST_CASE("TypedHostContext.aForgedExceptionIsAResultMismatch", "[typed-host]")
 
 TEST_CASE("TypedHostContext.readsTheCallersMemory", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     CHECK(callGuest(Path::Typed, Behaviour::Memory, Setting {}, "once", 1).value == 43U);
     checkAgreement(Behaviour::Memory, Setting {}, "once", 1);
 }
 
 TEST_CASE("TypedHostContext.agreesWithTheGenericPathAtEveryLimit", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const behaviour = GENERATE(Behaviour::Echo, Behaviour::Reenter);
     auto const steps = GENERATE(range(uint64_t { 0 }, uint64_t { 30 }));
     checkAgreement(behaviour, Setting { .maxSteps = steps }, "run", 4);
@@ -370,6 +373,7 @@ TEST_CASE("TypedHostContext.agreesWithTheGenericPathAtEveryLimit", "[typed-host]
 
 TEST_CASE("TypedHostContext.reentryHandlesEndWithTheCall", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     // A typed context callable's call is a host call's scope for the host roots too (P20 D9), as the generic
     // path's is (runtime::callHostFunction()): the handle of an object a re-entry returned, and the exception
     // a re-entry threw, pinned for the host's frame, are released when the call returns, not kept for the
@@ -388,6 +392,7 @@ TEST_CASE("TypedHostContext.reentryHandlesEndWithTheCall", "[typed-host]")
 
 TEST_CASE("TypedHostContext.theHostReturnIsASafepoint", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     // A host function's return is a safepoint (P20 D5), where the stress collector collects: a typed context
     // callable's as the generic path's, so that each collects as often as the reference does.
     auto const target = GENERATE(std::string_view { "make" }, std::string_view { "raise" });

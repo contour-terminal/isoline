@@ -1,7 +1,7 @@
 # The seconds each ctest entry took under the coverage build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the coverage shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-848.73 isoline_fuzz_test
+430.60 isoline_fuzz_test
 449.29 wasi-suite-http
 363.57 isoline_crosshost_test
 354.71 isoline_crosshost_matrix.arm64-lse-cssc
@@ -682,3 +682,12 @@
 1.00 spec.compiled-object-guard.capped.production.wasm3.core.const
 1.00 spec.compiled.production.threads.core.threads.thread
 1.00 spec.compiled-object.production.wasm3.core.const
+# Estimated, not measured, on 2026-12-27: five cases split out of isoline_fuzz_test, whose row above keeps the rest: its
+# time shared out by what each took of it under a local msvc-debug run on x64.
+118.15 isoline_fuzz_test.ModuleGenerator.gcModulesValidate
+116.42 isoline_fuzz_test.Differential.stressLaneEqualsPlain
+66.00 isoline_fuzz_test.ModuleGenerator.alwaysValidates
+60.57 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
+57.00 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
+15.51 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi
