@@ -28,6 +28,9 @@ set_tests_properties(determinism-names-its-refusal PROPERTIES
 # configuration; the matrix rows (CPU tiers, bounds layouts, the Spectre guard off, the observer polls) are
 # isoline_crosshost_matrix entries, which the pull-request lane leaves out (scripts/ctest-shards.py) and the
 # full lane runs, and every pull request of #528 by their label: ctest -L goldens.
+# Every cross-host entry compiles the whole spec suite for its row. Under ASan + UBSan they took 720-790 s on the
+# desktop runner with the machine otherwise quiet, and timed out at the presets' 900 s under load (#551's runs).
+set(isolineCrossHostTimeout 1800)
 add_executable(isoline_crosshost_x64_test CrossHostX64_test.cpp)
 target_link_libraries(isoline_crosshost_x64_test PRIVATE isoline::core core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -40,18 +43,18 @@ foreach(row IN LISTS isolineCrossHostX64Rows)
     add_test(NAME isoline_crosshost_x64_test.${row}
              COMMAND isoline_crosshost_x64_test "CrossHost.x64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_x64_test.${row} PROPERTIES
-                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
 endforeach()
 foreach(row IN LISTS isolineCrossHostX64MatrixRows)
     add_test(NAME isoline_crosshost_matrix.x64-${row}
              COMMAND isoline_crosshost_x64_test "CrossHost.x64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_matrix.x64-${row} PROPERTIES
-                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
 endforeach()
 add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test "~CrossHost.x64CodeIsIdenticalOnEveryHost")
 string(REPLACE ";" "," isolineCrossHostX64RowList "${isolineCrossHostX64Rows};${isolineCrossHostX64MatrixRows}")
 set_tests_properties(isoline_crosshost_x64_test PROPERTIES
-                     LABELS unit TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostX64RowList}")
+                     LABELS unit TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostX64RowList}")
 
 # Cross-host determinism of arm64's code (CrossHost_test.cpp): every host that builds the compiler, natively or
 # under its emulator, compiles the spec binaries for arm64 to the goldens arm64-<row>.sha256 generated on x86-64.
@@ -73,18 +76,18 @@ foreach(row IN LISTS isolineCrossHostRows)
     add_test(NAME isoline_crosshost_test.${row}
              COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_test.${row} PROPERTIES
-                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
 endforeach()
 foreach(row IN LISTS isolineCrossHostMatrixRows)
     add_test(NAME isoline_crosshost_matrix.arm64-${row}
              COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_matrix.arm64-${row} PROPERTIES
-                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
 endforeach()
 add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~CrossHost.arm64CodeIsIdenticalOnEveryHost")
 string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows};${isolineCrossHostMatrixRows}")
 set_tests_properties(isoline_crosshost_test PROPERTIES
-                     LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostRowList}")
+                     LABELS unit TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostRowList}")
 
 # The contraction check (FloatContraction_test.cpp): a * b + c under the target policy's row and, as its control,
 # under the contraction the row forbids, both optimized, since GCC fuses only when it optimizes. One row per
