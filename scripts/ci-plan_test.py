@@ -1341,6 +1341,34 @@ class WorkflowsTest(unittest.TestCase):
                     self.assertIn("      - name: Save the build tree\n        if: ${{ !matrix.testsInBuild }}\n",
                                   build["text"])
 
+    def test_aFailedCoverageTestHidesNoReport(self):
+        # docs/ci.md, "Build once, test in shards": the shard hands its profile on, the report is written, and the
+        # verdict is red by its last step.
+        def steps(job):
+            return re.split(r"\n      - (?:name: )?", workflowJobs("build.yml")[job]["text"])[1:]
+        shard = {step.split("\n", 1)[0]: step for step in steps("linux-clang-coverage-shard")}
+        for name in ("Merge the profiles", "Upload the profile"):
+            with self.subTest(step=name):
+                self.assertIn("\n        if: ${{ !cancelled() }}\n", shard[name])
+        report = steps("linux-clang-coverage")
+        self.assertTrue(report[-1].startswith("Check that the build and every shard passed\n"
+                                              "        if: ${{ !cancelled() }}\n"), report[-1])
+        self.assertNotIn("continue-on-error", "".join(report))
+        # The badge takes no partial report's totals.
+        totals = next(step for step in report if step.startswith("Upload the coverage totals\n"))
+        self.assertIn("needs.linux-clang-coverage-shard.result == 'success'", totals)
+
+    def test_coverageLeavesOutTheScansAlone(self):
+        presets = json.loads((SCRIPTS.parent / "CMakePresets.json").read_text(encoding="utf-8"))["testPresets"]
+        exclude = {preset["name"]: preset.get("filter", {}).get("exclude", {}) for preset in presets}
+        coverage, common = exclude["clang-coverage"], exclude["isoline-test-common"]
+        self.assertEqual(coverage["label"], common["label"])
+        for name, isLeftOut in (("enum-tables-current.0", True), ("enum-tables-current.merge", True),
+                                ("c-api-require-reach", True), ("c-api-require-reach-selftest", False),
+                                ("check-enum-tables-selftest", False), ("isoline_test.Calls", False)):
+            with self.subTest(name=name):
+                self.assertEqual(re.search(coverage["name"], name) is not None, isLeftOut)
+
     def test_thePlanJobPassesOnEveryOutput(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         plan = workflowJobs("build.yml")["plan"]["text"]

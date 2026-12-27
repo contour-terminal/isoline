@@ -185,7 +185,6 @@
 2.54 spec.compiled.deterministic.wasm3.core.float_exprs
 2.51 stack.Calls.deepRecursionDoesNotRecurseOnTheHostStack
 2.50 isoline_test.Exceptions
-2.48 enum-tables-current.merge
 2.48 spec.compiled-guard.capped.production.wasm3.core.float_exprs
 2.47 spec.compiled.production.wasm3.core.float_exprs
 2.45 language-features-header-check-sealed-early
@@ -401,13 +400,3 @@
 8.63 isoline_crosshost_matrix.x64-spectre-off
 8.63 isoline_crosshost_matrix.x64-polls
 8.63 isoline_crosshost_matrix.x64-windows-zen5
-# Estimated, not measured: enum-tables-current split into 8 parts instead of 4 on 2026-12-27, the four's time
-# shared out evenly.
-30.72 enum-tables-current.0
-30.72 enum-tables-current.1
-30.72 enum-tables-current.2
-30.72 enum-tables-current.3
-30.72 enum-tables-current.4
-30.72 enum-tables-current.5
-30.72 enum-tables-current.6
-30.72 enum-tables-current.7

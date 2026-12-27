@@ -936,13 +936,14 @@ jobs:
   # shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
   # The ratchet is x86-64's (coverage-baseline.txt); the arm64 rows' report covers the files only arm64
   # builds (its CPU feature probes), which coverage-baseline-arm64.txt ratchets, and is uploaded for merging.
-  # The build's cap is three hours, against the 128 minutes of a cold build; a shard's two, for its tests alone.
+  # The caps are four hours each. In run 52049296094 (2026-12-27) the builds took 136 and 128 minutes (146 the night
+  # before), and two hours cancelled 4 of the 12 shards in their tests: no profile, so no report at all.
   linux-clang-coverage-build:
     name: Linux Clang (coverage, build)${{ matrix.suffix }}
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["coverage"], one per architecture of the shards'): x86-64 and arm64.
@@ -987,13 +988,14 @@ jobs:
           path: out/clang-coverage
 
   # The coverage shards: each downloads its architecture's tree and runs its share of the entries, compiling
-  # nothing. A failed build fails every shard, which finds no tree to download, rather than skipping it.
+  # nothing. A failed build fails every shard, which finds no tree to download, rather than skipping it. A failed test
+  # fails its shard, whose profile is handed on all the same.
   linux-clang-coverage-shard:
     name: Linux Clang (coverage, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'coverage') && contains(fromJSON(needs.plan.outputs.groups), 'coverage') }}
     needs: [plan, linux-clang-coverage-build]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["coverage"]): six shards per architecture, in either lane.
@@ -1017,8 +1019,8 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Test
-        # The test preset writes each process's profile to out/clang-coverage/profiles/. Every entry in either lane
-        # (lane: full): the ratchet holds the whole suite.
+        # The test preset writes each process's profile to out/clang-coverage/profiles/, and leaves out two scans that
+        # run no binary of the build. Every other entry in either lane (lane: full): the ratchet holds the whole suite.
         uses: ./.github/actions/ctest-shard
         with:
           preset: clang-coverage
@@ -1028,20 +1030,24 @@ jobs:
           shards: ${{ matrix.shards }}
       - name: Merge the profiles
         # One indexed profile per shard, a few MB in place of the processes' GBs; the report merges them again.
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p out/clang-coverage/shard-profiles
           "llvm-profdata-$LLVM_VERSION" merge -sparse out/clang-coverage/profiles/*.profraw \
             -o "out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata"
       - name: Upload the profile
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-profile-${{ matrix.arch }}-${{ matrix.shard }}
           path: out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata
           retention-days: 1
+          # A re-run of a failed shard replaces its profile.
+          overwrite: true
 
-  # The coverage verdict, one per architecture: the build and every shard passed, then the report over their
-  # profiles. It runs after a failed build or shard too, to fail with it rather than be skipped: a skipped report
-  # would read as no failure to the nightly report.
+  # The coverage verdict, one per architecture: the report over the shards' profiles, and that the build and every shard
+  # passed. It runs after a failed build or shard too, to fail with it rather than be skipped: a skipped report would
+  # read as no failure to the nightly report. The check comes last, so that one failed test does not hide the report.
   linux-clang-coverage:
     name: Linux Clang (coverage)${{ matrix.platform.suffix }}
     needs: [plan, linux-clang-coverage-build, linux-clang-coverage-shard]
@@ -1055,16 +1061,11 @@ jobs:
           - { runner: ubuntu-24.04, suffix: "", arch: x64, target: isoline_coverage_check }
           - { runner: ubuntu-24.04-arm, suffix: " arm64", arch: arm64, target: isoline_coverage_report }
     steps:
-      - name: Check that the build and every shard passed
-        env:
-          BUILD: ${{ needs.linux-clang-coverage-build.result }}
-          SHARDS: ${{ needs.linux-clang-coverage-shard.result }}
-          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()); coverage has none
-          # such today.
-          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'coverage') }}
+      - name: Say when the report may be partial
+        if: needs.linux-clang-coverage-shard.result != 'success'
         run: >
-          test "$BUILD" = success &&
-          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
+          echo "::warning title=Coverage::a shard did not pass: the report covers what the uploaded profiles hold, and
+          the ratchet may fail for that alone"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
       - name: Restore the build tree
@@ -1112,14 +1113,29 @@ jobs:
             out/clang-coverage/coverage-totals.json
             out/clang-coverage/coverage.lcov
             out/clang-coverage/coverage-html
+          # A re-run of the verdict replaces its report, and its totals below.
+          overwrite: true
       - name: Upload the coverage totals
-        # The coverage badge's input alone, so that the badges job need not download the whole report.
-        if: ${{ !cancelled() && matrix.platform.arch == 'x64' && needs.plan.outputs.publish == 'true' }}
+        # The coverage badge's input alone, so that the badges job need not download the whole report. Never a partial
+        # report's.
+        if: ${{ !cancelled() && needs.linux-clang-coverage-shard.result == 'success' && matrix.platform.arch == 'x64' && needs.plan.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-totals
           path: out/clang-coverage/coverage-totals.json
           retention-days: 7
+          overwrite: true
+      - name: Check that the build and every shard passed
+        if: ${{ !cancelled() }}
+        env:
+          BUILD: ${{ needs.linux-clang-coverage-build.result }}
+          SHARDS: ${{ needs.linux-clang-coverage-shard.result }}
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()); coverage has none
+          # such today.
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'coverage') }}
+        run: >
+          test "$BUILD" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
 
   linux-clang-libcxx-hardened:
     # libc++ in its fast hardening mode traps on a broken precondition of its own, such as a string_view

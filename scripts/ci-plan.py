@@ -118,7 +118,8 @@ BUILD_JOBS = {
     "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result", group="gcc"),
     "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result", group="windows"),
     "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
-    # The coverage report is the verdict: it checks the build and the shards first, then merges their profiles.
+    # The coverage report is the verdict: it merges the shards' profiles, and
+    # checks the build and the shards last, so that a failed test does not hide the report.
     "coverage": BuildJobs("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage",
                           group="coverage"),
 }
@@ -392,7 +393,7 @@ GROUPS = (
     # Built once per architecture and tested in shards (BUILD_JOBS["coverage"]).
     Group("coverage", "full", "ci:coverage",
           ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
-          "Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet", "56–86 min",
+          "Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet", "over 120 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",

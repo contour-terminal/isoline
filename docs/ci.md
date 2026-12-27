@@ -18,7 +18,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | deferred | `ci:freebsd` | none |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
-| `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
+| `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | over 120 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | over 180 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
@@ -263,9 +263,15 @@ jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
 - **The shard jobs** download that tree into the same path and run their share of its tests
   (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
 
-Coverage's verdict is its report job (`linux-clang-coverage`, one per architecture): it checks the build and the shards,
-then restores the same tree, for the instrumented binaries llvm-cov reads, and merges the shards' profiles into the
-report and the ratchet.
+Coverage's verdict is its report job (`linux-clang-coverage`, one per architecture): it restores the same tree, for the
+instrumented binaries llvm-cov reads, merges the shards' profiles into the report and the ratchet, and then checks the
+build and the shards.
+- **A failed test does not hide the report.** Its shard still uploads its profile, and the report is written and uploaded
+  over the profiles there are. The verdict is red all the same, and a warning says that the report may be partial. A shard
+  cancelled at its limit has no profile.
+- **Two scans are left out** by the `clang-coverage` test preset: `enum-tables-current` and `c-api-require-reach` compile
+  the sources for minutes and run no binary of the build, so they cover no line. The full lane's ASan and
+  `linux-arm64-clang` jobs run both.
 
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
