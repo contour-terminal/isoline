@@ -936,9 +936,9 @@ namespace detail
                     auto const kernel = static_cast<numerics::NumericKernel>(node.literal);
                     auto const count = numerics::numericKernelRow(kernel).operands;
                     auto operands = std::array<BitVector, 3> {};
-                    for (auto const [position, operand]: std::array { std::pair { 0U, node.lhs },
-                                                                      std::pair { 1U, node.rhs },
-                                                                      std::pair { 2U, node.third } })
+                    for (auto const& [position, operand]: std::array { std::pair { 0U, node.lhs },
+                                                                       std::pair { 1U, node.rhs },
+                                                                       std::pair { 2U, node.third } })
                         if (position < count)
                             operands[position] = at(operand);
                     auto const value = kernels(kernel, std::span<BitVector const>(operands).first(count));
