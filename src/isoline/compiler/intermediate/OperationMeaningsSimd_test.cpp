@@ -293,7 +293,7 @@ TEST_CASE("OperationMeanings.everySimdIntegerOperationHasAMeaning")
         CHECK(meaningOf(operation).has_value());
     // Every choice either target takes of a relaxed integer operator (x86_64/RelaxedChoices.hpp,
     // arm64/RelaxedChoices.hpp; their tests hold each production row to it).
-    for (auto const [operation, choices]: std::to_array<std::pair<Operation, std::array<uint8_t, 2>>>({
+    for (auto const& [operation, choices]: std::to_array<std::pair<Operation, std::array<uint8_t, 2>>>({
              { Operation::I8x16RelaxedSwizzleProduction, { 0, 1 } },
              { Operation::I8x16RelaxedLaneselectProduction, { 0, 1 } },
              { Operation::I16x8RelaxedLaneselectProduction, { 0, 1 } },
