@@ -3121,10 +3121,12 @@ namespace
                 foldedOperation = _function.instruction(instruction).operation;
                 // Its first two operands: a splat has one.
                 auto const foldedOperands = operandsOf(instruction);
-                for (auto const [position, operand]: core::views::enumerate(
-                         foldedOperands.first(std::min(foldedOperands.size(), folded.size()))))
+                // Over the array's own positions, so that GCC 14 sees the bound (-Wstringop-overflow).
+                for (auto const at: std::views::iota(std::size_t { 0 }, folded.size()))
                 {
-                    auto const at = static_cast<std::size_t>(position);
+                    if (at >= foldedOperands.size())
+                        break;
+                    auto const& operand = foldedOperands[at];
                     if ((named.operandRegisters & (1U << (FoldedConstantBase + at))) != 0)
                         folded[at] = registerOf(operand);
                     constants[FoldedConstantBase + at] =

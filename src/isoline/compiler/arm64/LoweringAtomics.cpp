@@ -169,8 +169,12 @@ namespace
       public:
         ExclusiveLoopTrait(std::span<MachineOperand const> operands,
                            AtomicWidthForms const& width,
-                           std::optional<binary::AtomicOperation> operation) noexcept:
-            _operands { operands }, _width { &width }, _operation { operation }
+                           std::optional<binary::AtomicOperation> const& operation) noexcept:
+            _operands { operands },
+            _width { &width },
+            // The operation's row, not the optional itself: GCC 14 at -O3 reports a compare-exchange's
+            // empty optional copied here as maybe-uninitialized.
+            _operationForms { operation ? &atomicOperationForms(*operation) : nullptr }
         {
         }
 
@@ -203,9 +207,9 @@ namespace
                 case ExclusiveForm::Store: return _width->exclusiveStore;
                 case ExclusiveForm::Compare: return isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW;
                 case ExclusiveForm::Operation: {
-                    ISOLINE_PRECONDITION(_operation.has_value()); // a read-modify-write's
-                    auto const& row = atomicOperationForms(*_operation);
-                    auto const step = isDoubleword ? row.exclusiveX : row.exclusiveW;
+                    ISOLINE_PRECONDITION(_operationForms != nullptr); // a read-modify-write's
+                    auto const step =
+                        isDoubleword ? _operationForms->exclusiveX : _operationForms->exclusiveW;
                     ISOLINE_INVARIANT(step.has_value()); // ExclusiveLoop::Operation: not an exchange
                     return *step;
                 }
@@ -217,7 +221,7 @@ namespace
       private:
         std::span<MachineOperand const> _operands;
         AtomicWidthForms const* _width;
-        std::optional<binary::AtomicOperation> _operation;
+        AtomicOperationForms const* _operationForms; ///< The operation's forms; none for a compare-exchange.
     };
 
     /// The loop @p pseudo of @p operands expands into: by its operation (an exchange stores its operand as it
