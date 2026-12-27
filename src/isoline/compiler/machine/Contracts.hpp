@@ -517,8 +517,13 @@ struct DerivedConstraints
         auto rows = std::array<OperandConstraint, RowCount> {};
         auto next = std::size_t { 0 };
         for (auto const& contract: Contracts)
-            for (auto const& row: constraintsOf(contract, Host).view())
+        {
+            // Named first: view() points into it, and before C++23's P2718 (GCC 14) a range-for ends a
+            // temporary in its range expression before the loop runs.
+            auto const constraints = constraintsOf(contract, Host);
+            for (auto const& row: constraints.view())
                 rows[next++] = row;
+        }
         return rows;
     }();
 

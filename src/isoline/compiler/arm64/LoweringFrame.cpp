@@ -1312,8 +1312,8 @@ class FunctionLowering::TrapSiteTrait
                   std::optional<PhysicalRegister> countdown) noexcept:
         _lowering { &lowering },
         _code { code },
-        // One element built from an operand on either path, as x86-64's TrapSiteTrait (GCC 14's
-        // maybe-uninitialized over a default-constructed array).
+        // One element built from an operand on either path, never a default-constructed array (GCC 14's
+        // maybe-uninitialized over its variant bytes).
         _countdown { std::array { countdown ? operandOf(*countdown)
                                             : MachineOperand { RegisterOperand {} } } },
         _count { countdown ? std::size_t { 1 } : std::size_t { 0 } }

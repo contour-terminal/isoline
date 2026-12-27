@@ -15,6 +15,7 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/Inline.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
@@ -2435,17 +2436,24 @@ namespace
                       std::optional<PhysicalRegister> countdown):
             _emitter { &emitter },
             _code { code },
-            // One element built from an operand on either path, never a default-constructed array: GCC 14
-            // at -O3 otherwise reports the empty site's variant bytes as maybe-uninitialized where it copies
-            // operands()' element, which _count keeps it from reading.
-            _countdown { std::array { countdown ? operandOf(*countdown)
-                                                : MachineOperand { RegisterOperand {} } } },
+            _countdown { countdownOperands(countdown) },
             _count { countdown ? std::size_t { 1 } : std::size_t { 0 } }
         {
         }
 
         TrapSiteTrait(TrapSiteTrait const&) = delete;
         TrapSiteTrait& operator=(TrapSiteTrait const&) = delete;
+
+        /// @return The site's one operand: @p countdown's register, or an unused register operand for none.
+        /// @param countdown The register the site stores the countdown from first, if any.
+        /// Out of line (a trap site is cold): built where GCC 14 at -O3 sees it, the operand's variant
+        /// copy in expansionOperandOf reads the bytes of alternatives the register operand leaves unwritten,
+        /// and -Wmaybe-uninitialized refuses the build.
+        ISOLINE_COLD static std::array<MachineOperand, 1> countdownOperands(
+            std::optional<PhysicalRegister> countdown)
+        {
+            return { countdown ? operandOf(*countdown) : MachineOperand { RegisterOperand {} } };
+        }
 
         [[nodiscard]] std::span<MachineOperand const> operands() const noexcept
         {
