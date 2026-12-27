@@ -27,6 +27,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **The debugger no longer shows overwritten values of optimised code**
   ([debug-symbols.md](docs/debug-symbols.md)). A variable whose place may hold another value by now is `not available`,
   with the reason, and not shown with that other value.
+- **A component that is always ready no longer keeps everything else waiting.** Where a guest's threads yielded without
+  ever waiting for the host, `isoline run` wrote no output and saw no timer meanwhile, and `isoline serve` served no
+  other connection.
 
 ## 1.0.0-beta.1 — 2026-12-25
 

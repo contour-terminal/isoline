@@ -116,27 +116,36 @@ Task<FsResult<core::fs::ReadChunk>> FailingDescriptor::read(std::size_t maxBytes
 
 Task<FsResult<std::size_t>> FailingDescriptor::write(std::vector<std::byte> bytes, std::uint64_t offset)
 {
-    ++_faults->writes;
-    if (!_faults->writeFailure || _faults->writeFailure->failingWrite != _faults->writes)
-    {
-        auto written = co_await _inner->write(std::move(bytes), offset);
-        if (written && _faults->hook)
-            co_await _faults->hook(FaultMoment::AfterWrite, _path);
-        co_return written;
-    }
-    bytes.resize(bytes.size() / 2);
-    auto const written = co_await _inner->write(std::move(bytes), offset);
-    if (!written || _faults->writeFailure->kind == WriteFailure::Kind::Short)
-        co_return written;
-    co_return std::unexpected { core::fs::FsError { .code = core::fs::FsErrorCode::Io,
-                                                    .systemCode = 0,
-                                                    .context =
-                                                        "FailingDescriptor: the injected write failure" } };
+    return written(std::move(bytes), offset);
 }
 
 Task<FsResult<std::size_t>> FailingDescriptor::append(std::vector<std::byte> bytes)
 {
-    return _inner->append(std::move(bytes));
+    return written(std::move(bytes), std::nullopt);
+}
+
+Task<FsResult<std::size_t>> FailingDescriptor::written(std::vector<std::byte> bytes,
+                                                       std::optional<std::uint64_t> offset)
+{
+    auto const forward = [this, offset](std::vector<std::byte> some) {
+        return offset ? _inner->write(std::move(some), *offset) : _inner->append(std::move(some));
+    };
+    ++_faults->writes;
+    if (!_faults->writeFailure || _faults->writeFailure->failingWrite != _faults->writes)
+    {
+        auto done = co_await forward(std::move(bytes));
+        if (done && _faults->hook)
+            co_await _faults->hook(FaultMoment::AfterWrite, _path);
+        co_return done;
+    }
+    bytes.resize(bytes.size() / 2);
+    auto const done = co_await forward(std::move(bytes));
+    if (!done || _faults->writeFailure->kind == WriteFailure::Kind::Short)
+        co_return done;
+    co_return std::unexpected { core::fs::FsError { .code = core::fs::FsErrorCode::Io,
+                                                    .systemCode = 0,
+                                                    .context =
+                                                        "FailingDescriptor: the injected write failure" } };
 }
 
 Task<FsResult<std::size_t>> FailingDescriptor::writeSecret(core::SecretBytes bytes, std::uint64_t offset)

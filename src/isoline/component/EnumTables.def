@@ -49,6 +49,7 @@ ISOLINE_KEYED_TABLE(component::validate::CanonRefusalTable, "keyed by the CanonB
 ISOLINE_ENUM_TABLE(component::validate::LabelKindTable, component::validate::LabelKind::FunctionParameter, component::validate::LabelKindRow::kind)
 
 // isoline::component::runtime
+ISOLINE_ENUM_TABLE(component::runtime::GuestWaitTable, component::runtime::LastGuestWait, component::runtime::GuestWaitRow::wait)
 ISOLINE_KEYED_TABLE(component::runtime::BuiltinHandlerTable, "keyed by the CanonBuiltins past Lift and Lower, each at its enumerator less two")
 ISOLINE_KEYED_TABLE(component::runtime::BlockingBuiltinTable, "keyed by the CanonBuiltins that may block, a subset")
 ISOLINE_KEYED_TABLE(component::runtime::EndKindTable, "keyed by the stream and future end WaitableKinds, each at its enumerator past Subtask")

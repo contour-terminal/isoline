@@ -376,7 +376,8 @@ TEST_CASE("wasiCommand.testsuiteSubset", "[.][c-api][wasi][wasi-suite]")
 TEST_CASE("wasiCommand.endsWithoutStatusExitOne", "[c-api][wasi]")
 {
     using isoline::wasi::CommandEnd;
-    for (auto const end: { CommandEnd::HostFailure, CommandEnd::NoResult, CommandEnd::Stuck })
+    for (auto const end:
+         { CommandEnd::HostFailure, CommandEnd::NoResult, CommandEnd::Stuck, CommandEnd::Stopped })
     {
         INFO(static_cast<int>(end));
         CHECK(isoline::c::detail::commandEndOutcome(end).exitCode == 1);

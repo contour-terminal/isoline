@@ -85,6 +85,7 @@ target_sources(isoline_component
             runtime/Growth.hpp
             runtime/CallSides.hpp
             runtime/PassedValues.hpp
+            runtime/GuestThreads.hpp
             runtime/Threads.hpp
             runtime/Scheduler.hpp
             runtime/FiberWaiting.hpp

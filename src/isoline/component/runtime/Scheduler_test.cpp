@@ -1116,3 +1116,38 @@ TEST_CASE("Scheduler.loopsEndAtACompletionsFailureAndAnInterrupt")
     for (auto const loop: { 1, 2 })
         CHECK(codeOf(loop) == TrapCode::Interrupted);
 }
+
+TEST_CASE("Scheduler.aThreadMadeAtAStopThatFailsEndsTheWaitForIt")
+{
+    // A debugger's client calls the guest at a stop, whose callee makes a thread: that one runs, and its
+    // error is the call's. One of before the stop does not run.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& scheduler = harness.scheduler();
+    auto hasOldRun = false;
+    auto const failing = [](Thread& self) -> std::expected<void, CallError> {
+        if (auto waited = self.waitUntil(Always {}, Cancellable::No); !waited)
+            return outcomeOf(std::move(waited));
+        return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
+    };
+    auto& old = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
+        if (auto waited = self.waitUntil(Always {}, Cancellable::No); !waited)
+            return outcomeOf(std::move(waited));
+        hasOldRun = true;
+        return {};
+    });
+    // Threads that entered their instance have an index there.
+    auto table = ThreadIndexTable { 8 };
+    REQUIRE(table.add(old).has_value());
+    REQUIRE(scheduler.resume(old));
+    scheduler.hold();
+    auto& made = harness.thread(failing);
+    REQUIRE(table.add(made).has_value());
+    REQUIRE(scheduler.resume(made));
+    auto const never = Subtask {};
+    auto const ran = scheduler.runInstanceUntil(0, SubtaskResolved { .subtask = &never });
+    REQUIRE_FALSE(ran.has_value());
+    CHECK(std::get<Trap>(ran.error()).code == TrapCode::CannotLeave);
+    CHECK_FALSE(hasOldRun);
+    scheduler.letGo();
+}

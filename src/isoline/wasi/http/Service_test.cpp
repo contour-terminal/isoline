@@ -9,7 +9,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <format>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -247,6 +250,12 @@ class CountingLease final: public IRequestLease
     {
         ++turns;
         ++open;
+        if (loop == nullptr || std::exchange(_isAsked, true))
+            return;
+        loop->post([this, asked = turns] {
+            _isAsked = false;
+            longestWait = std::max(longestWait, turns - asked);
+        });
     }
 
     void turnEnded() noexcept override { --open; }
@@ -255,6 +264,11 @@ class CountingLease final: public IRequestLease
     std::size_t turns = 0;                      ///< turnStarted()'s calls.
     int open = 0;                               ///< The turns begun and not yet ended.
     std::chrono::milliseconds lastGrace { -1 }; ///< The grace it was last told.
+    core::net::EventLoop* loop = nullptr;       ///< Is asked for a turn again and again, where there is one.
+    std::size_t longestWait = 0;                ///< The most turns of the store the loop waited for its own.
+
+  private:
+    bool _isAsked = false; ///< Whether the loop has yet to have the turn it was asked for.
 };
 
 /// Waits, on @p world's loop and at most two seconds, until @p done holds.
@@ -312,6 +326,46 @@ TEST_CASE("Service.leaseHearsEveryTurn")
     // The start, at least one tick to the head, and the body's.
     CHECK(lease->turns >= 3);
     CHECK(lease->open == 0);
+}
+
+// A guest that is always ready leaves the loop its turns, before its response and after it: the other
+// connections are served on the same loop.
+TEST_CASE("Service.aGuestThatIsAlwaysReadyDoesNotStarveTheLoop")
+{
+    constexpr auto Yields = std::size_t { 1'000 };
+    auto text = std::string { HttpServiceGuest };
+    auto const replace = [&text](std::string_view from, std::string const& to) {
+        auto const at = text.find(from);
+        REQUIRE(at != std::string::npos);
+        text.replace(at, from.size(), to);
+    };
+    auto const yields =
+        std::format("(local.set $which (i32.const {}))\n"
+                    "(loop $more (drop (call $yield))\n"
+                    "  (br_if $more (local.tee $which (i32.sub (local.get $which) (i32.const 1)))))",
+                    Yields);
+    replace("(core func $set-new ", "(core func $yield (canon thread.yield)) (core func $set-new ");
+    replace(R"((import "" "set-new")",
+            R"((import "" "yield" (func $yield (result i32))) (import "" "set-new")");
+    replace(R"((export "set-new")", R"((export "yield" (func $yield)) (export "set-new")");
+    replace("(local.set $pair (call $s-new))\n      (local.set $body-in",
+            yields + "(local.set $pair (call $s-new))\n      (local.set $body-in");
+    replace("(if (i32.eq (local.get $which) (i32.const 108)) (then (call $forever)))", yields);
+    auto const lease = std::make_shared<CountingLease>();
+    // The store goes on for that long after the response.
+    auto world = ServiceWorld { componentBytes(text),
+                                policyOf({ "127.0.0.0/8:*" }),
+                                ServiceOptions { .postResponseGrace = std::chrono::seconds { 2 } } };
+    lease->loop = &world.loop;
+    world.stores().lease = lease;
+    auto const served = world.ask(Asked { .target = "/ok" });
+    CHECK(served.status == 200);
+    CHECK(served.body == "ok\n");
+    CHECK(eventually(world, [&lease] { return lease->turns >= 2 * Yields; }));
+    // The drives let the store run at most 64 times in a row.
+    CHECK(lease->longestWait > 0);
+    CHECK(lease->longestWait < 200);
+    lease->loop = nullptr;
 }
 
 // A guest task that never ends after the response keeps its store for the grace, and no longer (D9).

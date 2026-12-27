@@ -88,6 +88,7 @@ namespace
                 return fail(Refusal::HostFailure,
                             std::format("isoline: host failure: {} waits for nothing that can happen",
                                         wasi::CommandRunExport));
+            case wasi::CommandEnd::Stopped: break; // Only a hook of the drive stops a guest.
         }
         // uncovered-begin(command-end-unknown)
         return fail(Refusal::InternalError,
@@ -162,7 +163,7 @@ namespace
         if (!pending)
             co_return outcomeFailure(
                 wasi::failedCommandOutcome(pending.error(), wasi->exitRequest()), input, run.status);
-        auto const end = co_await wasi::driveCall(run.loop, &store, &*pending);
+        auto const end = co_await wasi::driveCall(run.loop, &store, &*pending, nullptr);
         co_return outcomeFailure(
             wasi::commandOutcomeOf(end, *pending, wasi->exitRequest()), input, run.status);
     }

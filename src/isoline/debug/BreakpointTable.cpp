@@ -220,6 +220,13 @@ std::optional<ThrowInstruction> BreakpointTable::throwAt(runtime::DebugPosition 
     return throwOf(instructionAt(rowOfInstance(position.instance), position));
 }
 
+bool BreakpointTable::waitsAt(runtime::DebugPosition const& position) const
+{
+    using enum binary::Opcode;
+    auto const opcode = instructionAt(rowOfInstance(position.instance), position).opcode;
+    return opcode == MemoryAtomicWait32 || opcode == MemoryAtomicWait64;
+}
+
 bool BreakpointTable::isSetAt(runtime::DebugPosition const& position) const
 {
     auto const& row = rowOfInstance(position.instance);

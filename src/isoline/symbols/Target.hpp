@@ -93,6 +93,7 @@ enum class WriteError : uint8_t
     NoSuchValue,   ///< There is no such local, global or operand.
     NotWritable,   ///< It cannot be changed: a constant global, or an operand, which a debugger only reads.
     WrongSize,     ///< The bytes given are not as many as the value's type has.
+    ReadOnly,      ///< Nothing can be changed here, whatever it is: the thread waits, and is only read.
 };
 
 /// One frame of a paused guest, as a symbol source reads and writes it: the memory and the globals of the
@@ -139,7 +140,7 @@ class IGuest
     /// Writes memory.
     /// @param address The first byte.
     /// @param from The bytes.
-    /// @return Nothing; OutsideMemory or NoMemory.
+    /// @return Nothing; OutsideMemory, NoMemory or ReadOnly.
     [[nodiscard]] virtual std::expected<void, WriteError> writeMemory(uint64_t address,
                                                                       std::span<std::byte const> from) = 0;
 
@@ -147,7 +148,7 @@ class IGuest
     /// @param space Which of them.
     /// @param index Its number, as for readWasm().
     /// @param value The value, of as many bytes as readWasm() gives for it.
-    /// @return Nothing; NoSuchValue, NotWritable or WrongSize.
+    /// @return Nothing; NoSuchValue, NotWritable, WrongSize or ReadOnly.
     [[nodiscard]] virtual std::expected<void, WriteError> writeWasm(WasmSpace space,
                                                                     uint32_t index,
                                                                     WasmBits const& value) = 0;

@@ -180,6 +180,12 @@ class FailingDescriptor final: public core::fs::IDescriptor
     /// @return It relative to the decorated root.
     [[nodiscard]] std::string pathOf(std::string_view path) const;
 
+    /// A write, counted, and failed where it is the one to fail.
+    /// @param bytes What to write.
+    /// @param offset Where; empty: at the end of the file.
+    [[nodiscard]] core::async::Task<core::fs::FsResult<std::size_t>> written(
+        std::vector<std::byte> bytes, std::optional<std::uint64_t> offset);
+
     std::unique_ptr<core::fs::IDescriptor> _inner; ///< Where every operation goes.
     std::shared_ptr<DescriptorFaults> _faults;     ///< What the tree injects.
     std::string _path;                             ///< This descriptor's path from the decorated root.

@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include <isoline/component/api/Typed.hpp>
+#include <isoline/wasi/LoopTurn.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
 
 namespace isoline::wasi
@@ -49,12 +50,15 @@ namespace
 
 core::async::Task<DriveEnd> driveCall(core::net::EventLoop* loop,
                                       componentApi::ComponentStore* store,
-                                      componentApi::PendingCall const* call)
+                                      componentApi::PendingCall const* call,
+                                      IDriveHook* turns)
 {
     auto wait = std::chrono::microseconds { 0 };
     auto runs = 0;
     while (call->state() == componentApi::PendingState::Running)
     {
+        if (askBetweenTurns(turns) == Turn::End)
+            co_return DriveEnd { .state = DriveState::Stopped };
         auto const ticked = store->tick();
         if (!ticked)
             co_return DriveEnd { .state = DriveState::Failed, .failure = ticked.error() };
@@ -65,7 +69,7 @@ core::async::Task<DriveEnd> driveCall(core::net::EventLoop* loop,
                 if (++runs < RunsPerLoopTurn)
                     continue;
                 runs = 0;
-                co_await loop->delay(std::chrono::microseconds { 0 });
+                co_await turnOf(loop);
                 continue;
             case componentApi::TickResult::AwaitingHost:
                 co_await loop->delay(wait);
@@ -119,6 +123,7 @@ CommandOutcome commandOutcomeOf(DriveEnd const& end,
         case DriveState::Failed:
             return failedCommandOutcome(end.failure.value_or(componentApi::ComponentCallError {}), exit);
         case DriveState::Stuck: return CommandOutcome { .end = CommandEnd::Stuck };
+        case DriveState::Stopped: return CommandOutcome { .end = CommandEnd::Stopped };
         case DriveState::Resolved: break;
     }
     if (call.state() != componentApi::PendingState::Returned)

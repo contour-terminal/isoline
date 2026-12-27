@@ -21,7 +21,7 @@ struct DebuggerAccess
     [[nodiscard]] static std::span<runtime::IDebuggedInvocation* const> invocationsOf(
         PausedGuest const& guest) noexcept
     {
-        return guest._invocations;
+        return guest._reader.invocations();
     }
 
     /// Tells @p debugger of a module its store is about to instantiate, as api::Store::instantiate() does:
@@ -32,6 +32,14 @@ struct DebuggerAccess
     static void prepare(Debugger& debugger, api::Store& store, api::Module const& module)
     {
         debugger.prepare(store, module);
+    }
+
+    /// Attaches @p debugger, as a store does once it found it free.
+    /// @param debugger The debugger.
+    /// @return Its hook; null where another store took it meanwhile.
+    [[nodiscard]] static runtime::IDebugHook* attach(Debugger& debugger) noexcept
+    {
+        return debugger.attach();
     }
 };
 

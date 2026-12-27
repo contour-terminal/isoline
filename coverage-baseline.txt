@@ -1574,7 +1574,6 @@ exclude src/isoline/wasi/http/HostClient.cpp store-refused-own the store refused
 exclude src/isoline/wasi/http/HostService.cpp body-after-failure a response body chunk after the request's run failed: the run fails only by its call, before the head, which then is a 500 without the guest's body
 exclude src/isoline/wasi/http/HostService.cpp handler-checked-at-load the handle export missing, mistyped or not answering one result: serve and the service world load only a component that exports wasi:http/handler, whose binder checks the export's type
 exclude src/isoline/wasi/http/HostService.cpp handler-stuck a handler that waits on nothing that can happen: the test guests' handlers always return or await the host
-exclude src/isoline/wasi/http/HostService.cpp many-threads-per-turn a store that resumes RunsPerLoopTurn threads in one turn without awaiting the host: the test handlers run one thread each
 exclude src/isoline/wasi/http/HostService.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
 exclude src/isoline/wasi/http/HostService.cpp response-unmade outgoingOf() refused the handler's response: it refuses only for a response own the store does not hold (the call returned it, so it does) or an end the store refused past its handle cap
 exclude src/isoline/wasi/http/HostService.cpp service-response-consumed consume-body takes the response's own with its body, so a response the guest consumed is no longer one it can hand back
@@ -1640,6 +1639,7 @@ src/isoline/api/Store.cpp                                 100.00 94.88
 src/isoline/api/RunnableHere.cpp                          100.00 100.00
 src/isoline/api/SharedMemory.cpp                          100.00 96.77
 src/isoline/api/SharedMemory.hpp                          100.00 -
+src/isoline/api/StackId.hpp                               100.00 -
 # api/Store.cpp's branches lowered from 95.90 (P5b-a flat dispatch): requiredDispatchRowsOf()'s invariant that the
 # reservation a constructor cannot refuse succeeded, whose failing side ends the process before its profile is written;
 # create()'s HostMemory refusal of the rows is covered (Store.createRefusesDispatchRowsItCannotReserve).
@@ -2012,6 +2012,7 @@ src/isoline/component/runtime/FiberWaiting.hpp            100.00 -
 src/isoline/component/runtime/Forwarding.cpp              99.35 90.37
 src/isoline/component/runtime/Forwarding.hpp              100.00 -
 src/isoline/component/runtime/Growth.hpp                  100.00 100.00
+src/isoline/component/runtime/GuestThreads.hpp            100.00 -
 src/isoline/component/runtime/HandleTable.cpp             96.90 88.88
 src/isoline/component/runtime/HandleTable.hpp             100.00 100.00
 src/isoline/component/runtime/HostCalls.cpp               97.82 90.47
@@ -2468,8 +2469,10 @@ src/isoline/validate/ValidationError.hpp                  100.00 94.87
 src/isoline/validate/Validator.cpp                        99.78 97.82
 src/isoline/validate/Validator.hpp                        100.00 -
 src/isoline/wasi/CallRecorder.cpp                         91.30 100.00
+src/isoline/wasi/DriveHook.hpp                            100.00 100.00
 src/isoline/wasi/HostBytes.hpp                            100.00 88.88
 src/isoline/wasi/HostFailures.hpp                         100.00 -
+src/isoline/wasi/LoopTurn.cpp                             100.00 -
 src/isoline/wasi/NativeWasiServices.cpp                   96.29 50.00
 src/isoline/wasi/Pump.hpp                                 91.87 79.80
 src/isoline/wasi/StandardStreams.cpp                      80.70 76.19

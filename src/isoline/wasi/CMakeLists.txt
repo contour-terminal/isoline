@@ -25,6 +25,7 @@ target_sources(isoline_wasi
         BlockingExecutor.cpp
         CallRecorder.cpp
         CommandRun.cpp
+        LoopTurn.cpp
         NativeWasiServices.cpp
         StandardStreams.cpp
         StoreThread.cpp
@@ -58,9 +59,11 @@ target_sources(isoline_wasi
             BlockingExecutor.hpp
             CallRecorder.hpp
             CommandRun.hpp
+            DriveHook.hpp
             Grants.hpp
             HostBytes.hpp
             HostFailures.hpp
+            LoopTurn.hpp
             Pump.hpp
             cli/ErrorMapping.hpp
             cli/HostCli.hpp
@@ -126,7 +129,8 @@ if(ISOLINE_TESTING)
     # The mechanical 100 % check's static half (P14a D11, Task 19) reads the vendored WIT from the source tree.
     add_executable(isoline_wasi_test ${isolineWasiTestSources} ${isolineWasiSwapRows}
                                      "${PROJECT_SOURCE_DIR}/tests/wasi/Coverage_test.cpp")
-    target_link_libraries(isoline_wasi_test PRIVATE isoline::wasi isoline::wit isoline_file_testing
+    # isoline::symbols shows the variables of the SDK's program (ComponentDebug_test.cpp).
+    target_link_libraries(isoline_wasi_test PRIVATE isoline::wasi isoline::wit isoline::symbols isoline_file_testing
                                                     isoline::component_text isoline::text core::net core::testing
                                                     Catch2::Catch2WithMain)
     target_compile_definitions(isoline_wasi_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

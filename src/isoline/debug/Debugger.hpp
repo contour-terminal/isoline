@@ -8,6 +8,7 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/fiber/Fiber.hpp>
 
 namespace isoline::api
 {
@@ -100,7 +101,7 @@ class IDebugHandler
     ///
     /// The object handles and exceptions @p guest gave end as this returns (DebugValue).
     ///
-    /// It runs on the stack of the thread that stopped (PausedGuest::thread()). In a core module's store that
+    /// It runs on the stack of the thread that stopped. In a core module's store that
     /// is the calling thread's. In a component store it is as a rule a fiber's, whose room for host code is
     /// component::ComponentLimits::fiberHostReserveBytes, 1 MiB unless set. At a breakpoint of a plain
     /// program all but some 11 KB of it is left, but a guest that nests calls through the host deeply takes
@@ -115,16 +116,6 @@ class IDebugHandler
     /// @param guest The paused guest.
     /// @return How it goes on; at a StopReason::Trap, once the trap ended the call it arose in.
     [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
-
-    /// Guest code of a component store begins to run on another stack while the debugged thread has guest
-    /// code in progress, and is not debugged: it stops at no breakpoint, step or throw, but only at a trap
-    /// and at a pause asked for (StoppedThread::Another). It is a second thread's or a second call's, or a
-    /// function the host calls to hand over a result the first waits for, such as `cabi_realloc`.
-    ///
-    /// Told once for a store, as that code begins, on the thread that runs it, for the client to tell its
-    /// user. It must not throw, and must use neither the guest, the store nor the debugger. Does nothing
-    /// unless overridden.
-    virtual void onUndebuggedContext() {}
 };
 
 /// Whether an outermost call into the guest stops at its first instruction.
@@ -132,7 +123,8 @@ enum class StopAtEntry : uint8_t
 {
     No, ///< It does not.
     /// It does (StopReason::Entry): a start function too, and each call into the guest made by a host
-    /// function the embedder called directly (ResumeKind).
+    /// function the embedder called directly (ResumeKind). In a component store only a call that begins while
+    /// no guest code is in progress on any stack does, so not the start of a second thread.
     Yes,
 };
 
@@ -170,12 +162,12 @@ struct DebuggerOptions
 /// but none runs. requestPause() alone may be called on any thread at any time, as long as the debugger
 /// lives.
 ///
-/// The threads of a component store run on stacks of their own, and one at a time is debugged: the one whose
-/// guest code is in progress the longest, until its outermost call ended. Another that runs guest code
-/// meanwhile stops for a trap and for a requested pause alone, with its own frames
-/// (PausedGuest::thread()), which the handler is told once (IDebugHandler::onUndebuggedContext()). A
-/// termination ends the thread that stopped, and the component store with it. A component of one thread is
-/// debugged whole.
+/// The threads of a component store run on stacks of their own, and all of them stop. PausedGuest::frames()
+/// is the stack of the one that stopped, which component::api::ComponentStore::threads() names. A step is
+/// that thread's: what others run meanwhile does not end it, but a stop there for a breakpoint, a throw, a
+/// trap or a requested pause does, unless it is answered by ResumeKind::Proceed. A step ends unreported with
+/// the outermost call of its thread's stack, which for a function lifted with a callback is each call of the
+/// callback. A termination ends the thread that stopped, and the component store with it.
 class Debugger
 {
   public:
@@ -227,6 +219,18 @@ class Debugger
     /// kept for the next store, as where api::Store::create() refused one.
     void requestPause() noexcept;
 
+    /// The stacks of the guest's threads between two turns of a component store's loop, for a client to show
+    /// where a guest that waits for the host stands. component::api::ComponentStore::threads() says which is
+    /// whose (GuestThread::stack), and what it waits for; a thread that has no stack then is not here.
+    ///
+    /// Called when setBreakpoint() may be, but not within IDebugHandler::onStop(), where
+    /// PausedGuest::suspended() is (checked): no guest code runs then. An object read is a handle in the
+    /// innermost api::RootScope of SuspendedStack::store(), which the client opens; an exception cannot be
+    /// looked into until the next stop. Running out of memory terminates.
+    /// @return Them, in the order their code began, good until guest code goes on; none for a core module's
+    ///         store, and without one.
+    [[nodiscard]] std::vector<SuspendedStack> suspended() const noexcept;
+
   private:
     /// A store attaches its debugger as it is made, and detaches it once it is gone.
     friend class api::Store;
@@ -245,6 +249,11 @@ class Debugger
     /// @param store The store.
     /// @param module The module.
     void prepare(api::Store& store, api::Module const& module);
+
+    /// Tells it that its store resumes a suspended stack, on which guest code goes on without another word of
+    /// the engine, or ends (SuspendedStack).
+    /// @param signal Whether it goes on or is unwound.
+    void stackResumed(fiber::ResumeSignal signal) noexcept;
 
     /// Detaches it from its store, whose instances are gone.
     void detach() noexcept;

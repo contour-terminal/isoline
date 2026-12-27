@@ -43,6 +43,7 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/testing/DebuggedGuest.hpp>
+#include <isoline/debug/testing/DebuggerAccess.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
@@ -54,6 +55,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -555,6 +557,8 @@ TEST_CASE("Debugger.oneDebuggerServesOneLiveStore")
         REQUIRE(outcomeOf(first) == "made");
         CHECK((*first)->instantiate(module, Imports {}).has_value());
         CHECK(outcomeOf(Store::create(engine, allocator, options)) == "DebuggerInUse");
+        // Another thread's store may find it free, and taken only then.
+        CHECK(isoline::debug::testing::DebuggerAccess::attach(debugger) == nullptr);
         // The refused store did not free it.
         CHECK(outcomeOf(Store::create(engine, allocator, options)) == "DebuggerInUse");
     }
@@ -1868,6 +1872,54 @@ TEST_CASE("Debugger.terminateEndsACallThatStopsNoMore")
     // Undisturbed, each call ends as its host function says.
     CHECK(debugged.call(instance, "tailCalls", 1).has_value() == (ends == HostEnds::Returning));
     CHECK_FALSE(isInterrupted(debugged.call(instance, "tailCalls", 1)));
+}
+
+TEST_CASE("Debugger.aTerminationLeavesTheCallsOfAnotherStackAlone")
+{
+    // The host function swallows the termination, and calls on: on its own stack, which is being ended, and
+    // then on another, which is not.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto here = std::optional<uint32_t> {};
+    auto there = std::optional<uint32_t> {};
+    debugged.imports.define(
+        "host",
+        "call",
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        runtime::makeHostFunction(
+            [&](runtime::HostContext& context,
+                std::span<Value const> args,
+                std::span<Value> results) noexcept -> std::expected<void, runtime::Abrupt> {
+                auto const leaf =
+                    context.store().moduleInstance(context.callerInstance().value()).functions.at(1);
+                auto const called = [&]() -> std::optional<uint32_t> {
+                    auto result = std::array<Value, 1> {};
+                    if (!context.invoke(leaf, args, result))
+                        return std::nullopt;
+                    return std::get<runtime::I32>(result[0]).bits;
+                };
+                std::ignore = called();
+                here = called();
+                auto& store = isoline::api::testing::RuntimeAccess::runtimeOf(debugged.store());
+                auto other = runtime::ExecutionContext { store };
+                {
+                    auto const on = runtime::ExecutionContextSwitch { store, other };
+                    there = called();
+                }
+                results[0] = args[0];
+                return {};
+            }));
+    auto const module = debugged.load("a", R"((module (type $unary (func (param i32) (result i32)))
+        (import "host" "call" (func $host (type $unary)))
+        (func (export "leaf") (type $unary) (local.get 0))
+        (func (export "calls") (type $unary) (call $host (local.get 0)))))");
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 0, 0);
+    debugged.resumes = { Resume { ResumeKind::Terminate } };
+    CHECK(isInterrupted(debugged.call(instance, "calls", 7)));
+    CHECK(here == std::nullopt);
+    CHECK(there == 7U);
+    // The call that was ended on its first stop, and the one on the other stack.
+    CHECK(debugged.stops == Stops { "Breakpoint a0:0 host a1:1", "Breakpoint a0:0" });
 }
 
 TEST_CASE("Debugger.aPauseDuringAStepEndsIt")

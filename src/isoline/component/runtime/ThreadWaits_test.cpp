@@ -7,6 +7,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -14,6 +15,7 @@
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/GuestThreads.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
@@ -28,26 +30,32 @@ using isoline::component::canonical::LiveBytesBudget;
 using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
+using isoline::component::runtime::Always;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::CancelDelivery;
 using isoline::component::runtime::CancelHandle;
 using isoline::component::runtime::Cancellable;
 using isoline::component::runtime::Event;
 using isoline::component::runtime::EventCode;
+using isoline::component::runtime::GuestWait;
 using isoline::component::runtime::ITaskCaller;
 using isoline::component::runtime::PassedValues;
+using isoline::component::runtime::ReadyPredicate;
 using isoline::component::runtime::Seatless;
 using isoline::component::runtime::Subtask;
+using isoline::component::runtime::SubtaskResolved;
 using isoline::component::runtime::SyncWaiter;
 using isoline::component::runtime::Task;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::TaskId;
+using isoline::component::runtime::TaskResolved;
 using isoline::component::runtime::TaskTable;
 using isoline::component::runtime::Thread;
 using isoline::component::runtime::ThreadBody;
 using isoline::component::runtime::ThreadState;
 using isoline::component::runtime::TickOutcome;
 using isoline::component::runtime::Waitable;
+using isoline::component::runtime::WaitableHasEvent;
 using isoline::component::runtime::WaitableSet;
 using isoline::component::runtime::testing::SchedulerHarness;
 using isoline::component::types::TypeArena;
@@ -401,4 +409,28 @@ TEST_CASE("Threads.cancelNeedsADeliveredCancel")
     CHECK(caller.resolutions == std::vector { Resolution::Cancelled });
     CHECK(std::get<Trap>(task.cancel().error()).code == TrapCode::TaskNotCancelled);
     tasks.end(task.id());
+}
+
+TEST_CASE("Threads.whatAThreadWaitsForIsNamed")
+{
+    // Whatever a thread may wait for: a debugger names it, and asks no thread that could go on at once.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto const waitsFor = [&](ReadyPredicate const& ready) {
+        auto& thread = harness.thread([ready](Thread& self) -> std::expected<void, CallError> {
+            std::ignore = self.waitUntil(ready, Cancellable::No);
+            return {};
+        });
+        REQUIRE(harness.scheduler().resume(thread));
+        REQUIRE(thread.state() == ThreadState::Waiting);
+        return thread.waitsFor();
+    };
+    auto const waitable = TestWaitable {};
+    auto const subtask = Subtask {};
+    auto const task = harness.tasks().begin(0, TaskExclusivity::Shared).id();
+    CHECK(waitsFor(Always {}) == GuestWait::Turn);
+    CHECK(waitsFor(WaitableHasEvent { .waitable = &waitable }) == GuestWait::Event);
+    CHECK(waitsFor(SubtaskResolved { .subtask = &subtask }) == GuestWait::Call);
+    CHECK(waitsFor(TaskResolved { .tasks = &harness.tasks(), .task = task }) == GuestWait::Call);
+    harness.scheduler().unwindAll();
 }

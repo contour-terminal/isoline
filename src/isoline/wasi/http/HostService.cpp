@@ -11,6 +11,7 @@
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/wasi/LoopTurn.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
@@ -163,11 +164,9 @@ namespace
                     wait = std::chrono::microseconds { 0 };
                     if (++runs < RunsPerLoopTurn)
                         continue;
-                    // uncovered-begin(many-threads-per-turn)
                     runs = 0;
-                    co_await loop->delay(std::chrono::microseconds { 0 });
+                    co_await turnOf(loop);
                     continue;
-                    // uncovered-end(many-threads-per-turn)
                 case api::TickResult::AwaitingHost:
                     co_await loop->delay(wait);
                     wait = std::min(std::max(wait * 2, FirstHostWait), MaxHostWait);
@@ -207,7 +206,7 @@ namespace
                 if (++runs < RunsPerLoopTurn)
                     continue;
                 runs = 0;
-                co_await loop->delay(std::chrono::microseconds { 0 });
+                co_await turnOf(loop);
                 continue;
             }
             co_await loop->delay(wait);

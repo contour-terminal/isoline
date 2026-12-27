@@ -905,9 +905,11 @@ namespace
         { wasi::CommandEnd::HostFailure, ISOLINE_COMMAND_HOST_FAILURE, FailedExitCode },
         { wasi::CommandEnd::NoResult, ISOLINE_COMMAND_NO_RESULT, FailedExitCode },
         { wasi::CommandEnd::Stuck, ISOLINE_COMMAND_STUCK, FailedExitCode },
+        // Only a drive's hook stops a run, and driveOnHost() has none: the C API has no constant for it.
+        { wasi::CommandEnd::Stopped, ISOLINE_COMMAND_HOST_FAILURE, FailedExitCode },
     });
-    static_assert(isoline::meta::rowsAtEnumeratorIndex<wasi::CommandEnd::Stuck>(CommandEndRows,
-                                                                                &CommandEndRow::end),
+    static_assert(isoline::meta::rowsAtEnumeratorIndex<wasi::CommandEnd::Stopped>(CommandEndRows,
+                                                                                  &CommandEndRow::end),
                   "CommandEndRows: one row per CommandEnd, at its enumerator's index");
 
 } // namespace

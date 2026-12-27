@@ -14,6 +14,7 @@
 #include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/wasi/DriveHook.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiServices.hpp>
 
@@ -32,6 +33,7 @@ enum class DriveState : uint8_t
     Resolved, ///< The call resolved: returned, cancelled, or failed with its store.
     Failed,   ///< A turn of the store failed (DriveEnd::failure).
     Stuck,    ///< The call runs, and nothing can move it on: the guest waits for nothing.
+    Stopped,  ///< The hook ended the guest; the call still runs, and ends with its store.
 };
 
 /// How driving a call ended, and the failure of a Failed one.
@@ -41,17 +43,19 @@ struct DriveEnd
     std::optional<component::api::ComponentCallError> failure {}; ///< What a turn of the store failed with.
 };
 
-/// Turns the store's loop until @p call resolves, giving the event loop a turn whenever the store awaits the
-/// host (its completions arrive there) and every few threads it resumed. A store that awaits the host is
-/// polled, at most every millisecond. Runs on the loop's thread: the WASI host's resumptions are the store's
-/// there (requireStoreOnLoopThread()).
+/// Turns the store's loop until @p call resolves or @p turns ends the guest, giving the event loop a turn
+/// whenever the store awaits the host (its completions arrive there) and every few threads it resumed. A
+/// store that awaits the host is polled, at most every millisecond. Runs on the loop's thread: the WASI
+/// host's resumptions are the store's there (requireStoreOnLoopThread()).
 /// @param loop The WASI host's loop; outlives the task.
 /// @param store The store; outlives the task.
 /// @param call A call of @p store; outlives the task.
+/// @param turns Asked before each turn of the store; null: nobody. Outlives the task.
 /// @return How it ended.
 [[nodiscard]] core::async::Task<DriveEnd> driveCall(core::net::EventLoop* loop,
                                                     component::api::ComponentStore* store,
-                                                    component::api::PendingCall const* call);
+                                                    component::api::PendingCall const* call,
+                                                    IDriveHook* turns);
 
 /// Records the run export as reached, as the generated export binder would (D11).
 /// @param recorder Sees every bound call; none when null.
@@ -66,6 +70,7 @@ enum class CommandEnd : uint8_t
     HostFailure,   ///< A host function failed, or the call was refused (CommandOutcome::failure).
     NoResult,      ///< `run` resolved without a result and without asking to exit.
     Stuck,         ///< `run` waits for nothing that can happen.
+    Stopped,       ///< The drive's hook ended the guest: it has no exit status of its own.
 };
 
 /// What a command's `run` ended in.
