@@ -62,13 +62,15 @@ and the runners stay free for the other pull requests' runs.
   the change can give a finding (`scripts/tidy-selection.py`): a changed source, or one including a
   changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
   unit.
-  - A whole tree is more than one hosted runner checks in a job: about 630 minutes, estimated. There the full lane, and a
-    quick run whose change selects as much, split the units over six shards; a smaller selection takes a shard for each
-    250 of its sources (`TIDY_SHARDS`, `TIDY_SOURCES_PER_SHARD` in `scripts/ci-plan.py`). Our own runners take the whole
-    in one job, as an ordinary build.
+  - A whole tree is more than one hosted runner checks in a job. There the full lane, and a quick run whose change
+    selects as much, split the units over eight shards, each checking three at a time, as four at once all but filled a
+    runner's memory (run 52095919758); a smaller selection takes a shard for each 190 of its sources
+    (`TIDY_SHARDS`, `TIDY_SOURCES_PER_SHARD` in `scripts/ci-plan.py`). Our own runners take the whole in one job, as an
+    ordinary build.
   - The plan counts the sources from their include graph. Each shard then takes its share of the objects the build
-    builds, by the same rule (`tidy-selection.py --shard`), and links nothing. An object of the build that no compile
-    command makes fails the shard, so that no unit is left to none.
+    builds, by the same rule (`tidy-selection.py --shard`), and what those need first: the `isoline` tool, some 600 units,
+    where one needs a file the tool generates. An object of the build that no compile command makes fails the shard, so
+    that no unit is left to none.
   - A run shows every finding, not the first alone. Shard 1 runs the C headers' check.
 - **Jobs.** The quick lane skips these jobs entirely:
   - Windows MSVC, x64 and ARM64 (the `windows` group, below), unless a label or a path rule enables it

@@ -380,7 +380,7 @@ jobs:
   # finding (scripts/tidy-selection.py: a changed source, or one including a changed file at any depth; every
   # unit when the check set or the flags changed). Its compiles come from the ASan store: the same commands.
   # A hosted runner cannot check a whole tree in one job, so there the units are split over the plan's rows
-  # (scripts/ci-plan.py, tidyRows): each shard builds its share of the objects, and links nothing. A small change, and
+  # (scripts/ci-plan.py, tidyRows): each shard builds its share of the objects, and what they need. A small change, and
   # our runners, take one row.
   linux-clang-tidy:
     name: Linux Clang (clang-tidy${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
@@ -458,9 +458,12 @@ jobs:
         if: steps.select.outputs.targets == 'SOME'
         run: |
           if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit to check"; exit 0; fi
-          # Every finding in one run (-k 0). A shard of a large selection takes the room a whole build does.
-          room=(); if [ "$SHARDS" -gt 1 ]; then room=(scripts/hosted-build.sh); fi
-          xargs "${room[@]}" ninja -C out/clang-asan -k 0 < out/clang-asan/tidy-targets.txt
+          # Every finding in one run (-k 0). A shard of a large selection takes the room a whole build does, and checks
+          # three units at a time: four took up to 3 GiB each and all but filled the memory (scripts/ci-plan.py,
+          # TIDY_SHARDS, which has the times: about 145 minutes for the slowest shard, of this job's 240).
+          room=(); jobs=()
+          if [ "$SHARDS" -gt 1 ]; then room=(scripts/hosted-build.sh); jobs=(-j 3); fi
+          xargs "${room[@]}" ninja -C out/clang-asan -k 0 "${jobs[@]}" < out/clang-asan/tidy-targets.txt
         env:
           SHARDS: ${{ matrix.shards }}
       - name: Test the C headers under clang-tidy

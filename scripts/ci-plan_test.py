@@ -1412,7 +1412,9 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.tidy_matrix) }}\n", tidy)
         self.assertIn("fail-fast: false\n", tidy)
         self.assertIn('--built built.txt --shard "$SHARD" --shards "$SHARDS" > tidy-targets.txt\n', tidy)
-        self.assertIn("ninja -C out/clang-asan -k 0 < out/clang-asan/tidy-targets.txt\n", tidy)
+        self.assertIn('ninja -C out/clang-asan -k 0 "${jobs[@]}" < out/clang-asan/tidy-targets.txt\n', tidy)
+        # Three units at a time in a shard: four run a hosted runner out of memory.
+        self.assertIn('if [ "$SHARDS" -gt 1 ]; then room=(scripts/hosted-build.sh); jobs=(-j 3); fi\n', tidy)
         self.assertIn("- name: Test the C headers under clang-tidy\n        if: matrix.shard == 1\n", tidy)
         self.assertEqual(jobs["linux-clang-asan-result"]["name"], "Linux Clang (ASan + UBSan, clang-tidy)")
         self.assertIn('test "$TIDY" = success', jobs["linux-clang-asan-result"]["text"])

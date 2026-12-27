@@ -264,15 +264,16 @@ RUNNER_JOBS = {
     "docs": "ubuntu-24.04",
 }
 
-# linux-clang-tidy's shards on hosted runners. A whole tree is about 2'850 units, more than one runner checks in a job:
-# it was cancelled at 120 minutes in every run looked at (52014877666, 52076121084). Estimated, for no hosted run ended:
-# our desktop runner checked 834 units, 84 % of their compiles cached, in 13 minutes of about 30 threads (run
-# 52049296094), 28 seconds of a thread each. At half again that on a hosted runner's four slower processors, and with
-# the 128 minutes a slow one compiles for uncached (run 52065848169), the tree takes about 630 minutes. Six shards bring
-# that to 105, under half the job's 240. A change that selects fewer units (scripts/tidy-selection.py) takes a shard for
-# each TIDY_SOURCES_PER_SHARD of its sources, a sixth of the tree's; our runners take the whole in one job.
-TIDY_SHARDS = 6
-TIDY_SOURCES_PER_SHARD = 250
+# linux-clang-tidy's shards on hosted runners. A whole tree is about 2'500 units, more than one runner checks in a job:
+# it was cancelled at 120 minutes in every run looked at (52014877666, 52076121084). Six shards, four units at a time,
+# took 48, 87 and 105 minutes in run 52095919758; one lost its runner after 108, and two were still running after 112
+# and 121. Units of 3 GiB each had left the runner 1.6 GiB, so a shard checks three at a time now, which takes up to a
+# third longer: 161 minutes and more for the slowest. A share is not all a shard compiles: where a unit needs a file the
+# isoline tool generates, the tool's some 600 units come first. With those, eight shards bring the slowest to about 145
+# minutes by that estimate, of the job's 240. A change that selects fewer units (scripts/tidy-selection.py) takes a
+# shard for each TIDY_SOURCES_PER_SHARD of its sources, an eighth of the tree's; our runners take the whole in one job.
+TIDY_SHARDS = 8
+TIDY_SOURCES_PER_SHARD = 190
 
 
 def tidyRows(sources, selfHosted):
