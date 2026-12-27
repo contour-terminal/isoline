@@ -107,7 +107,7 @@ TEST_CASE("Arm64Contracts.stubCallRowsCallTheirMeaningsCallee")
                     auto const callsStub = step.kind == machine::StepKind::Pseudo
                                            && step.form == std::to_underlying(arm64::Pseudo::CallStub)
                                            && step.operands[0].slot == machine::Slot::Immediate
-                                           && step.operands[0].value == callee;
+                                           && std::cmp_equal(step.operands[0].value, callee);
                     return callsStub || (step.kind == machine::StepKind::StubCall && step.form == callee);
                 }));
         }

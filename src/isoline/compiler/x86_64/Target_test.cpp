@@ -428,7 +428,8 @@ TEST_CASE("Target.copiesClampFromTheFunctionsZero")
                                                    0x00,     // memory.copy 0 0
                                                    0x01 })); // nop
     REQUIRE_FALSE(decoded.empty());
-    auto const codeEnd = static_cast<int64_t>(decoded.back().offset + decoded.back().instruction.length);
+    auto const codeEnd =
+        static_cast<int64_t>(decoded.back().offset) + static_cast<int64_t>(decoded.back().instruction.length);
     auto clamps = 0;
     for (auto const& entry: decoded)
     {

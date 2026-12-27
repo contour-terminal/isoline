@@ -337,7 +337,7 @@ void checkAgainst(std::span<OldBytes const> old,
 {
     auto const recorded =
         old | std::views::filter([prefix](OldBytes const& row) { return row.name.starts_with(prefix); })
-        | std::ranges::to<std::vector>();
+        | std::ranges::to<std::vector<OldBytes>>();
     REQUIRE(texts.size() == recorded.size());
     for (auto const& [row, text]: std::views::zip(recorded, texts))
     {

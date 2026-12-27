@@ -4773,10 +4773,10 @@ TEST_CASE("X86_64Steps.jumpEmitsTheOldCode")
     auto const cases = controlTextCases();
     auto const jumps =
         std::views::filter(cases, [](TextCase const& text) { return text.row == SelectionRowId::Jump; })
-        | std::ranges::to<std::vector>();
+        | std::ranges::to<std::vector<TextCase>>();
     auto const old = std::views::filter(OldControlEmissions,
                                         [](OldEmission const& row) { return row.name.starts_with("jump"); })
-                     | std::ranges::to<std::vector>();
+                     | std::ranges::to<std::vector<OldEmission>>();
     checkStageSevenCases(jumps, old);
 }
 
@@ -4788,10 +4788,10 @@ TEST_CASE("X86_64Steps.switchEmitsTheOldCode")
     auto const cases = controlTextCases();
     auto const switches =
         std::views::filter(cases, [](TextCase const& text) { return text.row == SelectionRowId::Switch; })
-        | std::ranges::to<std::vector>();
+        | std::ranges::to<std::vector<TextCase>>();
     auto const old = std::views::filter(OldControlEmissions,
                                         [](OldEmission const& row) { return row.name.starts_with("switch"); })
-                     | std::ranges::to<std::vector>();
+                     | std::ranges::to<std::vector<OldEmission>>();
     checkStageSevenCases(switches, old);
 }
 
@@ -4803,10 +4803,10 @@ TEST_CASE("X86_64Steps.entryPollEmitsTheOldCode")
     auto const polls =
         std::views::filter(cases,
                            [](TextCase const& text) { return text.row == SelectionRowId::PollStoredAtEntry; })
-        | std::ranges::to<std::vector>();
+        | std::ranges::to<std::vector<TextCase>>();
     auto const old = std::views::filter(OldControlEmissions,
                                         [](OldEmission const& row) { return row.name.starts_with("entry"); })
-                     | std::ranges::to<std::vector>();
+                     | std::ranges::to<std::vector<OldEmission>>();
     checkStageSevenCases(polls, old);
 }
 
@@ -4866,13 +4866,13 @@ TEST_CASE("X86_64Steps.controlFamiliesEmitTheOldCode")
                                           std::pair { TrapIfCompare, RowConversion::Steps } })
     {
         auto const ofRow = std::views::filter(cases, [row](TextCase const& text) { return text.row == row; })
-                           | std::ranges::to<std::vector>();
+                           | std::ranges::to<std::vector<TextCase>>();
         auto const old =
             std::views::filter(OldBranchTrapEmissions,
                                [&ofRow](OldEmission const& emission) {
                                    return std::ranges::contains(ofRow, emission.name, &TextCase::name);
                                })
-            | std::ranges::to<std::vector>();
+            | std::ranges::to<std::vector<OldEmission>>();
         checkStageSevenCases(ofRow, old, conversion);
     }
 }

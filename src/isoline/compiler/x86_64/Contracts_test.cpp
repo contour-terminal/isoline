@@ -115,7 +115,7 @@ TEST_CASE("X86_64Contracts.stubCallRowsCallTheirMeaningsCallee")
                 x64::StepRowTable[row.emitter.parameter].steps, [callee](machine::Step const& step) {
                     auto const namesStub = step.kind == machine::StepKind::Derive
                                            && step.derive == std::to_underlying(x64::StepProvider::StubWord)
-                                           && step.operands[1].value == callee;
+                                           && std::cmp_equal(step.operands[1].value, callee);
                     return namesStub || (step.kind == machine::StepKind::StubCall && step.form == callee);
                 }));
         }
