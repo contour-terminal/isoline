@@ -2,7 +2,14 @@
 /* isoline_interrupt_handle_interrupt() from a signal handler (plan P17a, D6: it is async-signal-safe): a
  * SIGALRM 50 ms into `loop (br 0)` ends the call with ISOLINE_CALL_FAILURE_INTERRUPTED. POSIX only (CMake
  * builds it where there is SIGALRM); a 10 s watchdog ends a call the interrupt never reached. Label
- * threading. */
+ * threading.
+ *
+ * Skipped under ThreadSanitizer. Its runtime runs no handler of an asynchronous signal at once, unless the
+ * thread is in a blocking call it intercepts: it marks the signal pending, and runs the handler at the
+ * thread's next intercepted call or instrumented atomic (compiler-rt's sighandler() and
+ * ProcessPendingSignals()). The compiled code of `loop (br 0)`, whose poll is a plain load, makes neither, so
+ * the handler never runs. asyncCall.interruptFromSignalEndsRunUntil interrupts from a handler under TSan too,
+ * and c_api.threads ends this loop from another thread. */
 #define _XOPEN_SOURCE 700
 
 #include <sys/time.h>
@@ -18,6 +25,21 @@
 #define C_TEST_SUITE    "signal"
 #define C_TEST_CASES(X) X(interruptFromSignal)
 #include "IsolineCTest.h"
+
+/* Whether this build's runtime holds a signal back until the thread leaves the guest's code. */
+#if defined(__SANITIZE_THREAD__)
+    #define C_TEST_DEFERS_SIGNALS 1
+#elif defined(__has_feature)
+    #if __has_feature(thread_sanitizer)
+        #define C_TEST_DEFERS_SIGNALS 1
+    #endif
+#endif
+#ifndef C_TEST_DEFERS_SIGNALS
+    #define C_TEST_DEFERS_SIGNALS 0
+#endif
+
+/* The exit status CTest reports as a skip (tests/c/CMakeLists.txt). */
+#define C_TEST_SKIPPED 77
 
 /* (module (func (export "loop") (loop (br 0)))) */
 static uint8_t const c_test_loop[] = {
@@ -81,5 +103,11 @@ ISOLINE_TEST_CASE(interruptFromSignal)
 
 int main(int argc, char** argv)
 {
+    if (C_TEST_DEFERS_SIGNALS)
+    {
+        puts("skipped signal.interruptFromSignal: ThreadSanitizer runs no signal handler while compiled code "
+             "loops");
+        return C_TEST_SKIPPED;
+    }
     return c_test_run_all(argc, argv);
 }

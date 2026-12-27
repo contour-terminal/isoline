@@ -97,6 +97,7 @@ foreach(row IN LISTS ISOLINE_C_EXAMPLE_ROWS)
         add_test(NAME c_api.example.${name}.${engine}
                  COMMAND ${cap} "${CMAKE_COMMAND}" "-DEXAMPLE=$<TARGET_FILE:${target}>" "-DDIRECTORY=${isolineExampleDirectory}"
                          "-DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/golden/${name}.txt" "-DCOMPARISON=${comparison}"
+                         "-DEMULATOR=${isolineExampleEmulator}"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/RunExample.cmake")
         set_tests_properties(c_api.example.${name}.${engine} PROPERTIES LABELS "${labels}" TIMEOUT 300
                              SKIP_REGULAR_EXPRESSION "RunExample: skipped")

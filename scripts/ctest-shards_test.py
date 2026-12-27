@@ -141,6 +141,22 @@ class CtestShardsTest(unittest.TestCase):
         kept, leftOut = ctestShards.quickSelection(names, times)
         self.assertEqual((kept, leftOut), (names[2:], names[:2]))
 
+    def test_theQuickLaneLeavesOutTheScansWhateverTheTableSays(self):
+        names = ["enum-tables-current.0", "enum-tables-current.7", "enum-tables-current.merge", "c-api-require-reach",
+                 "check-enum-tables-selftest", "c-api-require-reach-selftest"]
+        for times in ({}, {name: 1.0 for name in names}):
+            with self.subTest(times=times):
+                kept, leftOut = ctestShards.quickSelection(names, times)
+                self.assertEqual((kept, leftOut), (names[4:], names[:4]))
+
+    def test_theQuickLaneKeepsTheDefaultGoldensAndTheInstallTestsWhateverTheyCost(self):
+        names = ["isoline_crosshost_test", "isoline_crosshost_test.apple", "isoline_crosshost_x64_test.systemv",
+                 "install-core-cpp", "install-examples", "isoline_crosshost_test.linux",
+                 "isoline_crosshost_matrix.x64-avx2"]
+        times = {name: ctestShards.QUICK_MAX_SECONDS * 5 for name in names}
+        kept, leftOut = ctestShards.quickSelection(names, times, [["install-core-cpp", "install-examples"]])
+        self.assertEqual((kept, leftOut), (names[:5], names[5:]))
+
     def test_theQuickLaneSamplesTheStatesOfDebugCode(self):
         names = ["spec.debug-compare.switch.wasm3.core.fac", "spec.debug-step-stress.switch.wasm3.core.fac",
                  "spec.debug-sample.switch.wasm3.core.fac", "spec.debug.compares"]
@@ -161,10 +177,14 @@ class CtestShardsTest(unittest.TestCase):
             times = pathlib.Path(directory, "times.txt")
             times.write_text("9.0 a\n500.0 c\n")
             output = io.StringIO()
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            errors = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
                 self.assertEqual(ctestShards.main(["shard", "--tests", str(tests), "--times", str(times),
                                                    "--shard", "1", "--shards", "1", "--lane", "quick"]), 0)
             self.assertEqual(output.getvalue(), "a\n")
+            # What the lane loses to a measurement is named; what a rule names is not.
+            self.assertEqual([line for line in errors.getvalue().splitlines() if "its cost" in line],
+                             ["quick lane: left out for its cost, or its fixture group's: c (500 s)"])
 
     def test_theCheckedInTablesParse(self):
         for build in ctestShards.BUILDS:

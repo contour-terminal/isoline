@@ -249,11 +249,13 @@ constexpr auto sumOf(uint64_t count) -> uint32_t
 /// What the producer does and saw.
 struct Producer
 {
-    uint64_t length = MiB;   ///< The bytes it writes before it answers DROPPED; UINT64_MAX for no end.
-    uint64_t written = 0;    ///< The bytes written so far.
-    uint32_t largestAsk = 0; ///< The most a read asked for.
-    int asks = 0;            ///< How often it was asked.
-    int pendingFirst = 0;    ///< How many asks it answers PENDING first, keeping the waker.
+    uint64_t length = MiB;    ///< The bytes it writes before it answers DROPPED; UINT64_MAX for no end.
+    uint64_t written = 0;     ///< The bytes written so far.
+    uint32_t largestAsk = 0;  ///< The most a read asked for.
+    int asks = 0;             ///< How often it was asked.
+    int fullWrites = 0;       ///< How often it wrote one byte more into a read it had filled.
+    uint64_t overwritten = 0; ///< The bytes those writes were said to write.
+    int pendingFirst = 0;     ///< How many asks it answers PENDING first, keeping the waker.
     std::atomic<isoline_stream_waker_t*> kept { nullptr }; ///< The waker it kept.
     std::atomic<int> finalized { 0 };                      ///< How often its finalizer ran.
 };
@@ -288,6 +290,14 @@ auto ISOLINE_CALL produce(void* context,
     if (auto* error = isoline_stream_destination_write(destination, chunk.data(), chunk.size(), &taken))
         return error;
     producer.written += taken;
+    if (isoline_stream_destination_remaining(destination) == 0)
+    {
+        auto const more = uint8_t { 0xFF };
+        if (auto* error = isoline_stream_destination_write(destination, &more, 1, &taken))
+            return error;
+        ++producer.fullWrites;
+        producer.overwritten += taken;
+    }
     *outProgress = static_cast<isoline_stream_progress_t>(
         producer.written == producer.length ? ISOLINE_STREAM_DROPPED : ISOLINE_STREAM_COMPLETED);
     return nullptr;
@@ -304,6 +314,8 @@ struct Consumer
     uint64_t read = 0;                ///< The bytes read so far.
     uint32_t sum = 0;                 ///< Their u32 sum.
     uint32_t largestOffer = 0;        ///< The most a write offered.
+    int emptyReads = 0;               ///< How often it read one byte more of a write it had read whole.
+    uint64_t overread = 0;            ///< The bytes those reads were said to read.
     std::atomic<int> finalized { 0 }; ///< How often its finalizer ran.
 };
 
@@ -328,6 +340,14 @@ auto ISOLINE_CALL consume(void* context,
     for (auto const byte: std::span { bytes }.first(read))
         consumer.sum += byte;
     consumer.read += read;
+    if (isoline_stream_source_remaining(source) == 0)
+    {
+        auto more = uint8_t { 0 };
+        if (auto* error = isoline_stream_source_read(source, &more, 1, &read))
+            return error;
+        ++consumer.emptyReads;
+        consumer.overread += read;
+    }
     *outProgress = ISOLINE_STREAM_COMPLETED;
     return nullptr;
 }
@@ -546,6 +566,9 @@ TEST_CASE("streams.hostProducesGuestReads", "[c-api][component]")
     CHECK(rig.producer.written == MiB);
     CHECK(rig.producer.largestAsk <= Chunk);
     CHECK(std::cmp_greater_equal(rig.producer.asks, MiB / Chunk));
+    // A write into a read already full takes nothing.
+    CHECK(rig.producer.fullWrites > 0);
+    CHECK(rig.producer.overwritten == 0);
 }
 
 TEST_CASE("streams.hostConsumesGuestWrites", "[c-api][component]")
@@ -556,6 +579,9 @@ TEST_CASE("streams.hostConsumesGuestWrites", "[c-api][component]")
     CHECK(rig.consumer.read == MiB);
     CHECK(rig.consumer.sum == sumOf(MiB));
     CHECK(rig.consumer.largestOffer <= Chunk);
+    // A read of a write already read whole gives nothing.
+    CHECK(rig.consumer.emptyReads > 0);
+    CHECK(rig.consumer.overread == 0);
 }
 
 TEST_CASE("streams.pendingThenWakeFromOtherThread", "[c-api][component][threading]")

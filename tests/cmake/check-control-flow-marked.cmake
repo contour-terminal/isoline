@@ -70,6 +70,8 @@ if(unmarked)
                         "property note (${rowFlag}, ISOLINE_CONTROL_FLOW_MARKING):\n  ${unmarkedLines}")
 endif()
 list(LENGTH libraries libraryCount)
+# Every library of the build, a copy: nothing consumes it. A failed check leaves it, to look at.
+file(REMOVE_RECURSE "${PREFIX}")
 isoline_marking_row(${MARKING} row)
 list(JOIN rowFeatures " and " featureText)
 message(STATUS "check-control-flow-marked: ${objectCount} objects of ${libraryCount} installed libraries are all "

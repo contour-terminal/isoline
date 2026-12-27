@@ -53,6 +53,10 @@ if(PROJECT_IS_TOP_LEVEL)
     else()
         message(STATUS "[isoline] Compiler launcher: none (compiles uncached)")
     endif()
+    # Before the first target, which takes its link pool from the variable the macro sets. Isoline's own builds alone,
+    # as the launcher: an embedder's pools are its own.
+    include(IsolineLinkPool)
+    isoline_apply_link_pool()
 endif()
 
 include(IsolineOptions)

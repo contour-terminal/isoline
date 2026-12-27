@@ -40,6 +40,10 @@ namespace
     }
 } // namespace
 
+ReentryContext::ReentryContext(runtime::HostContext& host) noexcept: _host { &host }
+{
+}
+
 std::optional<std::span<std::byte>> ReentryContext::callerMemory(uint32_t index) noexcept
 {
     if (_host != nullptr)

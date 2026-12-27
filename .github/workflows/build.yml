@@ -78,6 +78,9 @@ env:
   # The LLVM toolchain every Linux Clang job, clang-tidy and clang-format use.
   LLVM_VERSION: "22"
   GCC_VERSION: "14"
+  # A hosted runner's debug GCC links leave the objects' debug information out: less memory a link, and less disk an
+  # executable (docs/ci.md, "Room for a hosted build").
+  HOSTED_GCC_LINK_FLAGS: "-Wl,--strip-debug"
   # The MSVC build's and its shards' Python, to the patch: the build tree names the interpreter by a path that
   # holds its whole version, and two runner images of one rollout carry different ones (docs/ci.md, "What a shard
   # installs").
@@ -127,6 +130,7 @@ jobs:
       self_hosted: ${{ steps.plan.outputs.self_hosted }}
       runners: ${{ steps.plan.outputs.runners }}
       sharded: ${{ steps.plan.outputs.sharded }}
+      tidy_matrix: ${{ steps.plan.outputs.tidy_matrix }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
       asan_build_matrix: ${{ steps.plan.outputs.asan_build_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
@@ -140,14 +144,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: scripts
-          # A merge group's history down to its base: one merge per pull request of the group; a pull request's
-          # merge commit and its base, the first parent, whose difference the path rules read. A string: the
+          # The sources too: their include graph says how many of them a change makes clang-tidy check.
+          sparse-checkout: |
+            scripts
+            src
+            tests
+            benchmarks
+          # A merge group's history down to its base: one merge per pull request of the group; else the commit and
+          # its first parent, a pull request's base, whose difference the path rules and clang-tidy read. A string: the
           # number 0 is false in an expression. Commits and trees alone, which the walk and the difference need,
           # as history grows (sparse-checkout implies the same filter; said here, the full fetch keeps it without
           # one).
           fetch-depth: >-
-            ${{ github.event_name == 'merge_group' && '0' || github.event_name == 'pull_request' && '2' || '1' }}
+            ${{ github.event_name == 'merge_group' && '0' || '2' }}
           filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
       - name: Plan
         id: plan
@@ -182,7 +191,11 @@ jobs:
   linux-clang-asan-build:
     name: Linux Clang (ASan + UBSan, build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # Five of the six hours GitHub gives a hosted job: a build without cache hits is some three hours on its
+    # four CPUs (the Build step, below), and the links come at its end, about 15 minutes of them on an arm64 runner
+    # (run 51949037852). Nothing but the shards and the verdict waits for it, and a newer push cancels it.
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 300
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -212,29 +225,27 @@ jobs:
           step: start
           store: ${{ matrix.pace }}
       - name: Configure
+        # A hosted runner links with the LLVM's own lld, which llvm.sh installs beside clang: a GNU ld link of an ASan
+        # debug binary fills its memory (docs/ci.md, "Room for a hosted build"). The debug information stays, for the
+        # line numbers of the shards' reports. The compiles, and so the compile cache, are the same either way.
+        env:
+          LINKER_TYPE: ${{ runner.environment == 'github-hosted' && 'LLD' || 'DEFAULT' }}
         run: >
           cmake --preset clang-asan
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DCMAKE_LINKER_TYPE="$LINKER_TYPE"
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
-      - name: Swap for the heaviest units
-        # As the GCC build's (linux-gcc-build): on a hosted runner this build too was ended by the runner's shutdown
-        # signal (exit 143), some 35 minutes in (runs 51827086327 and 51854246430 of master). Our runners need none.
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo fallocate -l 8G /mnt/isoline.swap
-          sudo chmod 600 /mnt/isoline.swap
-          sudo mkswap /mnt/isoline.swap
-          sudo swapon /mnt/isoline.swap
-          free -h
       - name: Build
         # Its own limit, below the job's: a build that reaches it fails, and the job still has the time to save the
         # compile cache, so the next build starts from what this one compiled. At the job's limit the job is cancelled
-        # instead: from 2026-12-23 to 26 no build of master saved its store, and three ended at 120 minutes. The
-        # 20 minutes left cover what comes before (about 2) and after (the tree's upload about 8, the store's 1).
-        timeout-minutes: 100
-        run: cmake --build --preset clang-asan
+        # instead: from 2026-12-23 to 26 no build of master saved its store, and three ended at 120 minutes. At
+        # 100 minutes, run 51979381469 had made 1645 of its 3100 steps, 6 % of its compiles hits: 190 for them all at
+        # that speed, and a quarter more for a slower runner. The 30 minutes left cover what comes before (about 2)
+        # and after (the tree's upload about 8, the store's 1).
+        timeout-minutes: 270
+        run: scripts/hosted-build.sh cmake --build --preset clang-asan
       # The stack constants' measurements (F7: EntryOverheadBytes, the stub budget, NestedInvocationBytes),
       # printed: ctest shows a passing case's output to no one, and the reports read them per architecture.
       - name: Stack measurements
@@ -285,8 +296,13 @@ jobs:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'asan') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, linux-clang-asan-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.asan_matrix) }}
@@ -297,7 +313,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -367,12 +384,19 @@ jobs:
   # lane, through the same build rules (a target's lifted checks included), only those the change can give a
   # finding (scripts/tidy-selection.py: a changed source, or one including a changed file at any depth; every
   # unit when the check set or the flags changed). Its compiles come from the ASan store: the same commands.
+  # A hosted runner cannot check a whole tree in one job, so there the units are split over the plan's rows
+  # (scripts/ci-plan.py, tidyRows): each shard builds its share of the objects, and what they need. A small change, and
+  # our runners, take one row.
   linux-clang-tidy:
-    name: Linux Clang (clang-tidy)
+    name: Linux Clang (clang-tidy${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-clang-tidy'] || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 350
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.tidy_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -405,31 +429,49 @@ jobs:
         id: select
         env:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          LANE: ${{ needs.plan.outputs.lane }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
         run: |
-          if [ "${{ needs.plan.outputs.lane }}" = full ]; then echo "targets=ALL" >> "$GITHUB_OUTPUT"; exit 0; fi
-          base=HEAD^1
-          if [ -n "$GROUP_BASE" ]; then
-            git fetch --no-tags --depth=1 origin "$GROUP_BASE"
-            base="$GROUP_BASE"
+          cd out/clang-asan
+          scope=(--all)
+          if [ "$LANE" != full ]; then
+            base=HEAD^1
+            if [ -n "$GROUP_BASE" ]; then
+              git fetch --no-tags --depth=1 origin "$GROUP_BASE"
+              base="$GROUP_BASE"
+            fi
+            git diff --name-only "$base" HEAD > changed-files.txt
+            scope=(--changed changed-files.txt)
           fi
-          git diff --name-only "$base" HEAD > out/clang-asan/changed-files.txt
-          python3 -I scripts/tidy-selection.py --compile-commands out/clang-asan/compile_commands.json \
-            --source-dir . --changed out/clang-asan/changed-files.txt > out/clang-asan/tidy-targets.txt
-          if [ "$(head -n 1 out/clang-asan/tidy-targets.txt)" = ALL ]; then
-            echo "targets=ALL" >> "$GITHUB_OUTPUT"
-          else
-            echo "targets=SOME" >> "$GITHUB_OUTPUT"
-            echo "clang-tidy checks $(wc -l < out/clang-asan/tidy-targets.txt) translation units" >> "$GITHUB_STEP_SUMMARY"
+          select=(python3 -I ../../scripts/tidy-selection.py --compile-commands compile_commands.json --source-dir ../..)
+          # One row for the whole tree, our runners': an ordinary build of everything.
+          if [ "$SHARDS" = 1 ]; then
+            if [ "$LANE" = full ] || [ "$("${select[@]}" "${scope[@]}" | head -n 1)" = ALL ]; then
+              echo "targets=ALL" >> "$GITHUB_OUTPUT"; exit 0
+            fi
           fi
+          # What the build builds: compile_commands.json also has objects it does not, cases that must not compile.
+          ninja -t inputs all > built.txt
+          "${select[@]}" "${scope[@]}" --built built.txt --shard "$SHARD" --shards "$SHARDS" > tidy-targets.txt
+          echo "targets=SOME" >> "$GITHUB_OUTPUT"
+          echo "clang-tidy checks $(wc -l < tidy-targets.txt) translation units" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
         if: steps.select.outputs.targets == 'ALL'
-        run: cmake --build --preset clang-asan
+        run: scripts/hosted-build.sh cmake --build --preset clang-asan
       - name: Build the selected translation units
         if: steps.select.outputs.targets == 'SOME'
         run: |
-          if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit changed"; exit 0; fi
-          xargs cmake --build --preset clang-asan --target < out/clang-asan/tidy-targets.txt
+          if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit to check"; exit 0; fi
+          # Every finding in one run (-k 0). A hosted runner, for one row as for a shard of many, takes the room a whole
+          # build does, and checks three units at a time: four took up to 3 GiB each and all but filled the memory
+          # (scripts/ci-plan.py, TIDY_SHARDS, which has the times: 167 minutes for the slowest shard, of this
+          # job's 350).
+          room=(); jobs=()
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then room=(scripts/hosted-build.sh); jobs=(-j 3); fi
+          xargs "${room[@]}" ninja -C out/clang-asan -k 0 "${jobs[@]}" < out/clang-asan/tidy-targets.txt
       - name: Test the C headers under clang-tidy
+        if: matrix.shard == 1
         run: ctest --preset clang-asan -R '^clang-tidy-' --output-on-failure --no-tests=error
       - name: Report the compile cache
         if: ${{ !cancelled() }}
@@ -469,9 +511,10 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
-    # Its build, uncached, took 88 minutes on a slow runner, which left the tests a third done at two hours
-    # (2026-12-17).
-    timeout-minutes: 180
+    # In run 52049296094 (2026-12-27) the uncached build took 131 minutes, and 180 cancelled the job 48 minutes into the
+    # tests, 1902 of 9354 done. The night before, 95 minutes and 70 of tests passed.
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -489,7 +532,7 @@ jobs:
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
-        run: cmake --build --preset clang-cet
+        run: scripts/hosted-build.sh cmake --build --preset clang-cet
       - name: Can this runner enforce shadow stacks?
         run: |
           set +e
@@ -509,20 +552,22 @@ jobs:
 
   # Sharded as the ASan job is, by measured cost (scripts/tsan-test-times.txt): the unit label under TSan took
   # 258 minutes of tests serially in run 47235346180 (2026-12-04), where five shards ran 46 to 61 minutes of
-  # them after a build of 22 to 42 and the slowest took 103 minutes in all. Sized as the ASan shards are (half
-  # again a shard's tests within 45 % of the cap): eight shards, about 33 minutes of tests each.
-  # The cap is three hours: in run 49559944301 (2026-12-15) the build alone took 76 to 81 minutes, and the cap of two
-  # hours cancelled four shards 38 to 44 minutes into their tests. More shards would each pay that build again.
+  # them after a build of 22 to 42 and the slowest took 103 minutes in all.
+  # Twelve shards since 2026-12-27, about 89 minutes of tests each by the table, where eight had 133. In run 52068090359
+  # the uncached builds took 86 to 187 minutes, and one shard's 132 and 197 of tests, ten entries short of the end, met
+  # the job's limit. The slowest build with tests on a runner 1.5 times slower than the table's is now 320 minutes. The
+  # cap is ten minutes below GitHub's own. Every shard pays the build again.
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'tsan')
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -542,7 +587,7 @@ jobs:
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
-        run: cmake --build --preset clang-tsan
+        run: scripts/hosted-build.sh cmake --build --preset clang-tsan
       - name: Pick the shard's tests
         # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
         run: |
@@ -571,7 +616,10 @@ jobs:
   linux-gcc-build:
     name: Linux GCC (${{ matrix.preset }}, build)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # A cold debug build had compiled for 83 minutes when its links began (run 51949037852), and they take about 15
+    # more; the tree's upload comes after them.
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 240
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'gcc')
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -605,25 +653,19 @@ jobs:
           store: ${{ matrix.pace }}
       - name: Configure
         # GCC 14 is below every C++26 feature row: the lane builds the fallback, and fails should it not.
+        # The compiles, and so the compile cache, are the same with the link flags and without.
+        env:
+          LINK_FLAGS: ${{ runner.environment == 'github-hosted' && env.HOSTED_GCC_LINK_FLAGS || '' }}
         run: >
           cmake --preset ${{ matrix.preset }}
           -DCMAKE_C_COMPILER="gcc-$GCC_VERSION"
           -DCMAKE_CXX_COMPILER="g++-$GCC_VERSION"
+          -DCMAKE_EXE_LINKER_FLAGS="$LINK_FLAGS"
+          -DCMAKE_SHARED_LINKER_FLAGS="$LINK_FLAGS"
           -DISOLINE_EXPECT_LANGUAGE_FEATURES=fallback
           -DISOLINE_FETCH_DEPS=ON
-      - name: Swap for GCC's heaviest units
-        # A hosted runner's 16 GB no longer hold four GCC compiles of the heaviest units at once: from 2026-12-24
-        # on, its gcc-debug build was ended by the runner's shutdown signal (exit 143) some 35 minutes in, on master
-        # as on pull requests. 8 GB of swap on the runner's spare disk keeps its four jobs; our runners need none.
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo fallocate -l 8G /mnt/isoline.swap
-          sudo chmod 600 /mnt/isoline.swap
-          sudo mkswap /mnt/isoline.swap
-          sudo swapon /mnt/isoline.swap
-          free -h
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: scripts/hosted-build.sh cmake --build --preset ${{ matrix.preset }}
       # A row on our runners tests here, in the tree it just built (scripts/ci-plan.py, ours()), instead of
       # uploading it for a shard job.
       - name: Test
@@ -661,8 +703,13 @@ jobs:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, linux-gcc-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["gcc"]): the full lane's gcc-debug in three shards and gcc-release
@@ -675,7 +722,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -732,23 +780,23 @@ jobs:
   # after a build of 22 to 31, and gcc-cxx26-modules 97, its two shards 41 and 60 after 22 and 37, 100 minutes
   # in all. Sized as the ASan shards are (half again a shard's tests within 45 % of the cap): three shards
   # each, about 33 minutes of tests apiece.
-  # The cap is three hours: in run 49559944301 (2026-12-15) the build took 64 to 68 minutes, and the cap of two
-  # hours cancelled four shards within their last 60 entries.
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'cxx26')
     runs-on: ubuntu-24.04
-    # Each shard builds the whole C++26 debug tree first (about 90 minutes on a hosted runner) and then runs its
-    # third of the tests, which took longer than the other 90 on #551's run: 180 minutes cancelled shards 2 and 3.
-    timeout-minutes: 300
+    # Each shard builds the whole C++26 debug tree first, about 100 minutes on a hosted runner, and then runs its third
+    # of the tests, 70 to 93 more. A runner of half that speed took 154 to build, and 300 cancelled it 143 minutes into
+    # its tests, 43 entries left (run 52049296094, 2026-12-27). GitHub's own limit is 360.
+    timeout-minutes: 350
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
     # Updating a pin: docs/language-features.md, "Updating an image pin".
     container:
       image: gcc:16.2.0@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a
-      # The hosted runner's preinstalled SDKs, which the job never uses, mounted so that its first step can
-      # delete them: a container job's steps reach the host's disk through a mount alone. Without that the
-      # C++26 debug build tree and the tests' outputs fill the runner's free space (#551, both shard 1 jobs).
+      # The hosted runner's preinstalled SDKs, which the job never uses, mounted so that its build step
+      # (scripts/hosted-build.sh) can delete them: a container job's steps reach the host's disk through a mount
+      # alone. Without that the C++26 debug build tree and the tests' outputs fill the runner's free space (#551,
+      # both shard 1 jobs).
       volumes:
         - /usr/share/dotnet:/host/dotnet
         - /usr/local/lib/android:/host/android
@@ -787,11 +835,6 @@ jobs:
       # LINT_CLANG or PATH entry would resolve against whatever directory runs it, a try_compile's included.
       TOOLS_CACHE: .cache/isoline-tools
     steps:
-      - name: Free the runner's disk
-        run: |
-          df -h /__w
-          rm -rf /host/dotnet/* /host/android/* /host/ghc/* /host/codeql/*
-          df -h /__w
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key. The export lint's
       # LLVM is 1.9 GB, which a cache hit saves downloading; extracting it again takes a minute.
@@ -841,6 +884,8 @@ jobs:
           cmake --preset "${{ matrix.preset }}"
           -DCMAKE_MAKE_PROGRAM="$NINJA_EXECUTABLE"
           -DCMAKE_CXX_COMPILER="${{ matrix.compiler }}"
+          -DCMAKE_EXE_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
+          -DCMAKE_SHARED_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
           -DISOLINE_MODULE_LINT_CLANG="$LINT_CLANG"
           -DISOLINE_EXPECT_LANGUAGE_FEATURES="${{ matrix.languageFeatures }}"
           -DISOLINE_EXPECT_MODULE_SURFACE="${{ matrix.moduleSurface }}"
@@ -855,7 +900,7 @@ jobs:
             exit 1
           fi
       - name: Build
-        run: cmake --build --preset "${{ matrix.preset }}"
+        run: scripts/hosted-build.sh cmake --build --preset "${{ matrix.preset }}"
       - name: Pick the shard's tests
         # The list's path is absolute: with --preset, ctest reads a relative one against the build tree. It is
         # $GITHUB_WORKSPACE's, the container's view; github.workspace is the host's.
@@ -868,7 +913,11 @@ jobs:
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        run: ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure --no-tests=error
+        # Through the script, which logs the disk left and stops the tests before it is full.
+        run: >
+          scripts/hosted-build.sh --tests
+          ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure
+          --no-tests=error
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
 
@@ -882,7 +931,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'qemu')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # 120 minutes cancelled run 52049296094 (2026-12-27) at step 2133 of the build's 3177, after 119 minutes of an
+    # uncached build: about 180 for them all, and the tests under qemu come after.
+    timeout-minutes: 300
     env:
       # The fewest spec.interpreter.* tests the selection may hold: 248 files under each of the switch and
       # threaded dispatches (GCC 14 has labels as values, not guaranteed tail calls), so that a label,
@@ -901,7 +952,7 @@ jobs:
       - name: Configure
         run: cmake --preset gcc-s390x
       - name: Build
-        run: cmake --build --preset gcc-s390x
+        run: scripts/hosted-build.sh cmake --build --preset gcc-s390x
       - name: Check the selection
         run: |
           count=$(ctest --preset gcc-s390x -N -R '^spec\.interpreter\.' | grep -c ' Test *#')
@@ -937,13 +988,15 @@ jobs:
   # shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
   # The ratchet is x86-64's (coverage-baseline.txt); the arm64 rows' report covers the files only arm64
   # builds (its CPU feature probes), which coverage-baseline-arm64.txt ratchets, and is uploaded for merging.
-  # The build's cap is three hours, against the 128 minutes of a cold build; a shard's two, for its tests alone.
+  # In run 52049296094 (2026-12-27) the builds took 136 and 128 minutes (146 the night before), and the shards' then two
+  # hours cancelled 4 of the 12 shards in their tests: no profile, so no report at all.
   linux-clang-coverage-build:
     name: Linux Clang (coverage, build)${{ matrix.suffix }}
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["coverage"], one per architecture of the shards'): x86-64 and arm64.
@@ -959,14 +1012,10 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Configure
-        # Two links at a time: an arm64 runner was shut down twice (exit 143, #448, 2026-12-21) while ninja linked
-        # several coverage-instrumented test binaries at once, about 72 minutes in; compiles keep every core.
         run: >
           cmake --preset clang-coverage
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
-          -DCMAKE_JOB_POOLS=link=2
-          -DCMAKE_JOB_POOL_LINK=link
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
@@ -976,7 +1025,7 @@ jobs:
         # entries, and the generated WASI bindings are covered by the suite's guests, as the owner ruled
         # (2026-12-21). About a minute of tests under coverage.
         run: |
-          cmake --build --preset clang-coverage
+          scripts/hosted-build.sh cmake --build --preset clang-coverage
           cmake --build --preset clang-coverage --target wasi-testsuite-fetch
       # The whole tree, as the other build jobs save theirs: besides the instrumented binaries, CTestTestfile.cmake
       # and the generated files, the tests build targets through it (the C headers', the compile-fail and the
@@ -992,13 +1041,18 @@ jobs:
           path: out/clang-coverage
 
   # The coverage shards: each downloads its architecture's tree and runs its share of the entries, compiling
-  # nothing. A failed build fails every shard, which finds no tree to download, rather than skipping it.
+  # nothing. A failed build fails every shard, which finds no tree to download, rather than skipping it. A failed test
+  # fails its shard, whose profile is handed on all the same.
   linux-clang-coverage-shard:
     name: Linux Clang (coverage, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'coverage') && contains(fromJSON(needs.plan.outputs.groups), 'coverage') }}
     needs: [plan, linux-clang-coverage-build]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 240
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["coverage"]): six shards per architecture, in either lane.
@@ -1006,7 +1060,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1022,8 +1077,8 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Test
-        # The test preset writes each process's profile to out/clang-coverage/profiles/. Every entry in either lane
-        # (lane: full): the ratchet holds the whole suite.
+        # The test preset writes each process's profile to out/clang-coverage/profiles/, and leaves out two scans that
+        # run no binary of the build. Every other entry in either lane (lane: full): the ratchet holds the whole suite.
         uses: ./.github/actions/ctest-shard
         with:
           preset: clang-coverage
@@ -1033,26 +1088,35 @@ jobs:
           shards: ${{ matrix.shards }}
       - name: Merge the profiles
         # One indexed profile per shard, a few MB in place of the processes' GBs; the report merges them again.
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p out/clang-coverage/shard-profiles
           "llvm-profdata-$LLVM_VERSION" merge -sparse out/clang-coverage/profiles/*.profraw \
             -o "out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata"
       - name: Upload the profile
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-profile-${{ matrix.arch }}-${{ matrix.shard }}
           path: out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata
           retention-days: 1
+          # A re-run of a failed shard replaces its profile.
+          overwrite: true
 
-  # The coverage verdict, one per architecture: the build and every shard passed, then the report over their
-  # profiles. It runs after a failed build or shard too, to fail with it rather than be skipped: a skipped report
-  # would read as no failure to the nightly report.
+  # The coverage verdict, one per architecture: the report over the shards' profiles, and that the build and every shard
+  # passed. It runs after a failed build or shard too, to fail with it rather than be skipped: a skipped report would
+  # read as no failure to the nightly report. The check comes last, so that one failed test does not hide the report.
   linux-clang-coverage:
     name: Linux Clang (coverage)${{ matrix.platform.suffix }}
     needs: [plan, linux-clang-coverage-build, linux-clang-coverage-shard]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'coverage') }}
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 30
+    # Up to 45 of them the build tree's restore.
+    timeout-minutes: 90
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -1060,20 +1124,16 @@ jobs:
           - { runner: ubuntu-24.04, suffix: "", arch: x64, target: isoline_coverage_check }
           - { runner: ubuntu-24.04-arm, suffix: " arm64", arch: arm64, target: isoline_coverage_report }
     steps:
-      - name: Check that the build and every shard passed
-        env:
-          BUILD: ${{ needs.linux-clang-coverage-build.result }}
-          SHARDS: ${{ needs.linux-clang-coverage-shard.result }}
-          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()); coverage has none
-          # such today.
-          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'coverage') }}
+      - name: Say when the report may be partial
+        if: needs.linux-clang-coverage-shard.result != 'success'
         run: >
-          test "$BUILD" = success &&
-          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
+          echo "::warning title=Coverage::a shard did not pass: the report covers what the uploaded profiles hold, and
+          the ratchet may fail for that alone"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1117,14 +1177,29 @@ jobs:
             out/clang-coverage/coverage-totals.json
             out/clang-coverage/coverage.lcov
             out/clang-coverage/coverage-html
+          # A re-run of the verdict replaces its report, and its totals below.
+          overwrite: true
       - name: Upload the coverage totals
-        # The coverage badge's input alone, so that the badges job need not download the whole report.
-        if: ${{ !cancelled() && matrix.platform.arch == 'x64' && needs.plan.outputs.publish == 'true' }}
+        # The coverage badge's input alone, so that the badges job need not download the whole report. Never a partial
+        # report's.
+        if: ${{ !cancelled() && needs.linux-clang-coverage-shard.result == 'success' && matrix.platform.arch == 'x64' && needs.plan.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-totals
           path: out/clang-coverage/coverage-totals.json
           retention-days: 7
+          overwrite: true
+      - name: Check that the build and every shard passed
+        if: ${{ !cancelled() }}
+        env:
+          BUILD: ${{ needs.linux-clang-coverage-build.result }}
+          SHARDS: ${{ needs.linux-clang-coverage-shard.result }}
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()); coverage has none
+          # such today.
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'coverage') }}
+        run: >
+          test "$BUILD" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
 
   linux-clang-libcxx-hardened:
     # libc++ in its fast hardening mode traps on a broken precondition of its own, such as a string_view
@@ -1134,7 +1209,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1151,7 +1227,7 @@ jobs:
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
       - name: Build
-        run: cmake --build --preset clang-libcxx-hardened
+        run: scripts/hosted-build.sh cmake --build --preset clang-libcxx-hardened
       - name: Test
         run: ctest --preset clang-libcxx-hardened --output-on-failure --no-tests=error
 
@@ -1162,7 +1238,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'system-core-cpp')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1186,7 +1263,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1218,7 +1296,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1388,8 +1467,8 @@ jobs:
       runner: ${{ matrix.arch.runner }}
       trees: ${{ matrix.part.trees }}
       seconds: 300
-      # 90: a cold compile cache's build took 28 of 60 minutes on #448 (2026-12-21), and warm runs take 40 to 52.
-      timeout-minutes: 90
+      # docs/ci.md, "Twice the slowest": a run took 57 minutes, and on #448 a cold cache's build 28 of them.
+      timeout-minutes: 120
 
   # The AVX-512 tiers of the shared bulk kernels (runtime/SharedCopyX86_64Tiers.cpp) under Intel SDE, which
   # emulates them on a runner without AVX-512: whether a hosted runner has it is luck, and a case of a tier the
@@ -1406,7 +1485,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1535,7 +1615,10 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'qemu')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # In run 52049296094 (2026-12-27) the uncached build took 98 minutes, and 120 cancelled the job 21 minutes into
+    # the tests, 871 of 1022 done, the long differential ones among the rest.
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1579,7 +1662,8 @@ jobs:
   macos-clang-build:
     name: macOS Apple Clang (build)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     env:
       # 516 spec.compiled.* tests are registered on 2026-12-04; a host that stopped running compiled code
       # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
@@ -1655,8 +1739,13 @@ jobs:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, macos-clang-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["macos"]): four shards in the full lane, three of the quick share.
@@ -1664,7 +1753,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1719,7 +1809,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'macos')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -1813,7 +1904,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1833,7 +1925,7 @@ jobs:
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
-        run: cmake --build --preset clang-release
+        run: scripts/hosted-build.sh cmake --build --preset clang-release
       - name: Test
         run: ctest --preset clang-release --output-on-failure
       - name: Instruction cache under callgrind
@@ -1939,9 +2031,10 @@ jobs:
   windows-msvc-build:
     name: Windows MSVC (build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    # 180: on #448 (2026-12-21) the build took 110 of 120 minutes on a cold compile cache, and the cap cancelled
-    # the build tree's save, so the shards ran with no build.
-    timeout-minutes: 180
+    # On #448 (2026-12-21) the build took 110 of then 120 minutes on a cold compile cache, and the cap cancelled the
+    # build tree's save, so the shards ran with no build.
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 330
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'windows')
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -2001,8 +2094,13 @@ jobs:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'msvc') && contains(fromJSON(needs.plan.outputs.groups), 'windows') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, windows-msvc-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["msvc"]): x64 in four shards and ARM64 in six in the full lane, x64
@@ -2011,7 +2109,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -2077,7 +2176,10 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # In run 52049296094 (2026-12-27) 180 minutes cancelled two rows: clang-floor, after 130 of uncached build, 47 into
+    # its tests with 1900 of 9348 done, and clang-22-libc++-install, whose build was not done after 178.
+    # clang-22-asan ended at 292 of 300 in run 52068090359: 193 minutes of build with GNU ld, and 98 of tests.
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -2091,14 +2193,15 @@ jobs:
         # `importStdSkip`, where `import std;` is not expected, is the reason install-import-std-consumer
         # must give for its skip, so that the branch taken is checked, not assumed. `units`, what the build
         # builds: empty for every target, `modules` for the module translation units alone
-        # (scripts/tidy-selection.py --modules); and `testRegex`, the tests' names, beside or instead of
-        # `testLabels`.
+        # (scripts/tidy-selection.py --modules); `testRegex`, the tests' names, beside or instead of `testLabels`; and
+        # `linkerType`, CMake's CMAKE_LINKER_TYPE, where it is not the default: the ASan row's LLD, as the ASan job's.
         include:
           # The sanitizer build of the whole suite. It took 63 to 105 minutes with clang-tidy (2026-12-04 and
           # 06), past the 120-minute cap with its tests on a slow runner, of which clang-tidy was most; so the
           # clang-tidy of a modules build is a row of its own (clang-22-tidy).
           - row: clang-22-asan
             preset: clang-modules
+            linkerType: LLD
             llvm: "22"
             llvmPackages: ""
             compiler: clang++
@@ -2229,12 +2332,13 @@ jobs:
             -DCMAKE_MAKE_PROGRAM="$NINJA_EXECUTABLE" \
             -DCMAKE_CXX_COMPILER="$LLVM_BIN/${{ matrix.compiler }}" \
             -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$LLVM_BIN/${{ matrix.scanDeps }}" \
+            -DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" \
             "${tidyArguments[@]}" "${stdlibArguments[@]}" \
             -DISOLINE_EXPECT_IMPORT_STD="${{ matrix.expectImportStd }}" \
             -DISOLINE_FETCH_DEPS=ON
       - name: Build
         if: ${{ matrix.units == '' }}
-        run: cmake --build --preset "${{ matrix.preset }}"
+        run: scripts/hosted-build.sh cmake --build --preset "${{ matrix.preset }}"
       - name: Build the module translation units
         if: ${{ matrix.units == 'modules' }}
         run: |
@@ -2264,23 +2368,32 @@ jobs:
           grep -E "skipped \(mode import-std\)" "$log"
 
   # The whole suite took 63 minutes of tests after a 16-minute build (2026-12-02), and a slow runner took the
-  # job past the 120-minute cap; so it runs as two shards by measured cost, as the ASan job does
-  # (scripts/gcc-modules-test-times.txt), about 32 minutes of tests each.
+  # job past the 120-minute cap; so it runs as shards by measured cost, as the ASan job does
+  # (scripts/gcc-modules-test-times.txt): three since 2026-12-27, about 85 minutes of tests each, where two had 127.
   linux-gcc-modules:
     name: Linux GCC (C++ modules, ${{ matrix.preset }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
-    # 84 to 91 minutes on an ordinary runner, its own uncached build 53 of them; a slow one took a shard past two
-    # hours (2026-12-16).
-    timeout-minutes: 180
+    # In run 52049296094 (2026-12-27) shard 1's uncached build took 80 minutes, and 180 cancelled the job 99 minutes
+    # into its tests, 4587 of 4665 done. The night before was no faster: 73 minutes, and cut after 107.
+    # Of two shards, the first was still running at 288 of 300 minutes in run 52068090359, the second at 234.
+    timeout-minutes: 350
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
     # tag's multi-arch index; its Python is externally managed, so the tools come as release archives.
-    container: gcc:15.2.0@sha256:3ae15afe768b06d0c0fe088d822ba5f8045c26630bdacc8d8e7713cf5d8e7289
+    container:
+      image: gcc:15.2.0@sha256:3ae15afe768b06d0c0fe088d822ba5f8045c26630bdacc8d8e7713cf5d8e7289
+      # As linux-gcc-cxx26's: for the build step to delete. Shard 2 filled the runner's disk while it tested
+      # (run 51854246430, 2026-12-26).
+      volumes:
+        - /usr/share/dotnet:/host/dotnet
+        - /usr/local/lib/android:/host/android
+        - /opt/ghc:/host/ghc
+        - /opt/hostedtoolcache/CodeQL:/host/codeql
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
         include:
           - preset: gcc-modules
             compiler: g++
@@ -2288,7 +2401,7 @@ jobs:
             cmake: pinned
             ninja: pinned
             expectImportStd: "ON"
-            shards: 2
+            shards: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -2312,10 +2425,12 @@ jobs:
           cmake --preset "${{ matrix.preset }}"
           -DCMAKE_MAKE_PROGRAM="$NINJA_EXECUTABLE"
           -DCMAKE_CXX_COMPILER="${{ matrix.compiler }}"
+          -DCMAKE_EXE_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
+          -DCMAKE_SHARED_LINKER_FLAGS="$HOSTED_GCC_LINK_FLAGS"
           -DISOLINE_EXPECT_IMPORT_STD="${{ matrix.expectImportStd }}"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
-        run: cmake --build --preset "${{ matrix.preset }}"
+        run: scripts/hosted-build.sh cmake --build --preset "${{ matrix.preset }}"
       - name: Pick the shard's tests
         # The list's path is absolute: with --preset, ctest reads a relative one against the build tree. It is
         # $GITHUB_WORKSPACE's, the container's view; github.workspace is the host's.
@@ -2328,7 +2443,11 @@ jobs:
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        run: ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure --no-tests=error
+        # Through the script, which logs the disk left and stops the tests before it is full.
+        run: >
+          scripts/hosted-build.sh --tests
+          ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure
+          --no-tests=error
         env:
           SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
 
@@ -2339,7 +2458,9 @@ jobs:
     # Visual Studio 2026, which also carries the v143 toolset of the MSVC modules floor (19.44, VS 17.14).
     # The Visual Studio generator is a column, so a runner image that moves on is a row change.
     runs-on: windows-latest
-    timeout-minutes: 120
+    # The build took 92 minutes in run 52049296094 (2026-12-27), and 135 on a slow runner in run 52065848169, whose tests
+    # took 22: 180 cancelled it 21 minutes into its last build, the module consumer's.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -2405,6 +2526,9 @@ jobs:
       - name: Test
         # The whole suite runs in the Windows MSVC job, on the same compiler: this lane tests what modules add.
         run: ctest --preset "${{ matrix.preset }}" --output-on-failure --label-regex "modules|lint|install"
+        env:
+          # The step after this one consumes two of them (tests/cmake/check-install.cmake).
+          ISOLINE_KEEP_INSTALL_PREFIXES: "1"
       # The installed package under a real Visual Studio generator (D11), where check-install's package
       # probe only names one to the config. The prefixes are those the install tests above left, each
       # check-install's moved prefix of a mode (<build>/install-tests/<mode>/moved-prefix): the consumer
@@ -2468,7 +2592,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: windows-latest
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/unicode-data
@@ -2593,7 +2718,8 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: plan
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['docs'] || 'ubuntu-24.04' }}
-    timeout-minutes: 75
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     env:
       TOOLS_CACHE: .cache/isoline-tools
     steps:

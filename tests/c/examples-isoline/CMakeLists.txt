@@ -38,6 +38,7 @@ foreach(row IN LISTS isolineIsolineExampleRows)
     add_test(NAME c_api.isoline_example.${name}
              COMMAND "${CMAKE_COMMAND}" "-DEXAMPLE=$<TARGET_FILE:${target}>" "-DDIRECTORY=${isolineCTestComponentDir}"
                      "-DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/golden/${name}.txt" "-DCOMPARISON=exact"
+                     "-DEMULATOR=${isolineExampleEmulator}"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/../examples/RunExample.cmake")
     set_tests_properties(c_api.isoline_example.${name} PROPERTIES LABELS "${labels}" TIMEOUT 120)
 endforeach()

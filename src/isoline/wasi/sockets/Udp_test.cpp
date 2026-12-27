@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -166,7 +167,7 @@ TEST_CASE("Udp.concurrentSendsQueued")
         REQUIRE(datagram.payload.size() == 1);
         CHECK(static_cast<uint8_t>(datagram.payload[0]) == index);
     }
-    udp.world.turnFor(5ms);
+    udp.world.turnUntil([&] { return std::ranges::all_of(sends, [](auto& send) { return send.done(); }); });
     for (auto& send: sends)
     {
         REQUIRE(send.done());
@@ -189,13 +190,13 @@ TEST_CASE("Udp.queueCap")
         receives.push_back(socket->receive(udp.world.call()));
         start(receives.back(), stop);
     }
-    udp.world.turnFor(5ms);
+    udp.world.turnUntil([&] { return receives[2].done() && std::get<1>(socket->queued()) == 2; });
     REQUIRE(receives[2].done());
     CHECK(caseOf(*receives[2].result()) == "out-of-memory");
     CHECK(std::get<1>(socket->queued()) == 2);
     // Cancelled, the queued ones leave their lane.
     stop.request_stop();
-    udp.world.turnFor(5ms);
+    udp.world.turnUntil([&] { return std::get<1>(socket->queued()) == 0; });
     CHECK(std::get<1>(socket->queued()) == 0);
 }
 
@@ -362,14 +363,18 @@ TEST_CASE("Udp.cancelledReceiveReleasesSocket")
     udp.world.turnFor(5ms);
     REQUIRE_FALSE(receive.done());
     stop.request_stop();
-    udp.world.turnFor(5ms);
+    udp.world.turnUntil([&] { return receive.done(); });
     CHECK(receive.done());
     socket.reset();
-    udp.world.turnFor(5ms);
-    auto rebound = core::net::openAsyncDatagramSocket(udp.world.loop, AddressFamily::Ipv4);
-    REQUIRE(rebound.has_value());
-    CHECK((*rebound)
-              ->bind(core::net::toEndpoint(core::net::IpSocketAddress {
-                  .address = core::net::Ipv4Address { .octets = { 127, 0, 0, 1 } }, .port = port }))
-              .has_value());
+    auto isRebound = false;
+    udp.world.turnUntil([&] {
+        auto const rebound = core::net::openAsyncDatagramSocket(udp.world.loop, AddressFamily::Ipv4);
+        REQUIRE(rebound.has_value());
+        isRebound = (*rebound)
+                        ->bind(core::net::toEndpoint(core::net::IpSocketAddress {
+                            .address = core::net::Ipv4Address { .octets = { 127, 0, 0, 1 } }, .port = port }))
+                        .has_value();
+        return isRebound;
+    });
+    CHECK(isRebound);
 }

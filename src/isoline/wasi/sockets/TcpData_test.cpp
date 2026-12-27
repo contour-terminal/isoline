@@ -243,7 +243,7 @@ TEST_CASE("TcpData.droppedReceiveReleasesSocket")
         auto const count = co_await socket->read(buffer);
         peerRead->ended = !count || *count == 0;
     }(connected.peer.connection, read));
-    world.turnFor(200ms);
+    world.turnUntil([&] { return read->ended; });
     CHECK(read->ended);
     connected.peer.connection->close();
     world.turnFor(10ms);

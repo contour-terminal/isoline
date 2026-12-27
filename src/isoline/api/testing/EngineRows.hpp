@@ -183,6 +183,16 @@ inline void skipUnlessWithin(EngineRow const& row, FeatureSet needed)
          + std::string { deferred->plan } + ")");
 }
 
+/// Skips the case where this build runs no compiled code (execution::hostRunsCompiledCode(): Windows on
+/// arm64, a host without a backend): what a case that names the compiled engine itself, not a row, calls
+/// first. The case, not a helper it calls: a SKIP thrown within an assertion's expression fails the
+/// assertion.
+inline void skipUnlessCompiledCodeRuns()
+{
+    if (!execution::hostRunsCompiledCode())
+        SKIP("this build runs no compiled code");
+}
+
 namespace contract
 {
     /// The guard pages of @p row under a memory cap of @p maxMemoryBytes, with the process's shared handler;

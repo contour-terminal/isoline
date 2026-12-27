@@ -21,7 +21,6 @@
 
 using isoline::binary::AtomicAccessTable;
 using isoline::binary::AtomicOperation;
-using isoline::binary::atomicOperationRow;
 using isoline::binary::I64;
 using isoline::runtime::applyAtomicOperation;
 using isoline::runtime::AtomicCell;
@@ -283,13 +282,12 @@ TEST_CASE("AtomicAccess.everyRowAgreesWithItsScalarKernel", "[atomics]")
             [&]<std::size_t... Index>(std::index_sequence<Index...>) {
                 (
                     [&] {
-                        constexpr auto Row = AtomicAccessTable[Index];
-                        DYNAMIC_SECTION(
-                            std::format("{}, {}, {} {} bytes",
-                                        cellName<Cell>(),
-                                        HostOrder == std::endian::big ? "big-endian" : "little-endian",
-                                        atomicOperationRow(Row.operation).textStem,
-                                        Row.widthBytes))
+                        DYNAMIC_SECTION(std::format(
+                            "{}, {}, {} {} bytes",
+                            cellName<Cell>(),
+                            HostOrder == std::endian::big ? "big-endian" : "little-endian",
+                            isoline::binary::atomicOperationRow(AtomicAccessTable[Index].operation).textStem,
+                            AtomicAccessTable[Index].widthBytes))
                         {
                             checkRow<Index, Cell, HostOrder>();
                         }

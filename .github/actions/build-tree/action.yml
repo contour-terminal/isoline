@@ -2,7 +2,8 @@ name: Build tree
 description: >
   Carries a build tree from the job that compiled it to the jobs that test it (docs/ci.md, "Build once, test in
   shards"). `save` packs the tree whole into one tar, zstd-compressed, and uploads it as an artifact of the run;
-  `restore` downloads it into the same path and unpacks it there. The tree is whole because the tests use more of
+  `restore` downloads it into the same path and unpacks it there, in up to three attempts of ten minutes, which needs
+  `actions: read` of the job (scripts/fetch-artifact.py). The tree is whole because the tests use more of
   it than their executables: some build targets through it (`cmake --build --target`: the C headers' and the
   compile-fail checks), install from it (the install and consumer tests), or read its objects
   (interpreter-spectre-select), its compile_commands.json or its generated files. A tar keeps the executable bits
@@ -62,10 +63,16 @@ runs:
         overwrite: true
     - name: Download the build tree
       if: inputs.step == 'restore'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: ${{ inputs.name }}
-        path: ${{ runner.temp }}/build-tree
+      # Not actions/download-artifact: a transfer that hangs holds it until the step's limit.
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        # Windows' runners call it python, and may have a python3 that only opens the Store.
+        python=python3; if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+        "$python" -I "$GITHUB_WORKSPACE/scripts/fetch-artifact.py" fetch --name "$NAME" \
+          --output "$RUNNER_TEMP/build-tree.zip"
     - name: Unpack the build tree
       if: inputs.step == 'restore'
       shell: bash
@@ -75,12 +82,14 @@ runs:
       run: |
         cd "$GITHUB_WORKSPACE"
         start=$SECONDS
-        archive="$RUNNER_TEMP/build-tree/build-tree.tar.zst"
+        python=python3; if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+        archive="$RUNNER_TEMP/build-tree.zip"
         packed=$(wc -c < "$archive")
         # The checkout's files, dated before the tree's outputs: freshly checked out they are newer, and Ninja would
         # rebuild every output of a target a test builds, and rerun the configure, from sources it already compiled.
         git ls-files -z | xargs -0 touch -c -m -t 200001010000
-        zstd -d -q -c "$archive" | tar -xf -
+        # GitHub keeps the archive in a zip, stored: read out of it, so that the disk never holds it twice.
+        "$python" -I scripts/fetch-artifact.py member "$archive" | zstd -d -q -c | tar -xf -
         rm -f "$archive"
         recorded=$(cat "$TREE/.build-tree-workspace")
         if [ "$recorded" != "$GITHUB_WORKSPACE" ]; then

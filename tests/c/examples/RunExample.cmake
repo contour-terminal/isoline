@@ -11,7 +11,10 @@
 # A golden's lines that begin with '#' are its header, which names the source lines it follows, and are no
 # output. The example must exit with status 0, or 77 where the host cannot run the row's engine (a skip).
 #
-#   cmake -DEXAMPLE=<program> -DDIRECTORY=<its directory> -DGOLDEN=<golden> -DCOMPARISON=<mode> -P RunExample.cmake
+#   cmake -DEXAMPLE=<program> -DDIRECTORY=<its directory> -DGOLDEN=<golden> -DCOMPARISON=<mode> [-DEMULATOR=<a|b|c>]
+#         -P RunExample.cmake
+#
+# EMULATOR is a cross build's (qemu, wine), its items separated by |.
 
 foreach(argument IN ITEMS EXAMPLE DIRECTORY GOLDEN COMPARISON)
     if(NOT DEFINED ${argument})
@@ -19,7 +22,8 @@ foreach(argument IN ITEMS EXAMPLE DIRECTORY GOLDEN COMPARISON)
     endif()
 endforeach()
 
-execute_process(COMMAND "${EXAMPLE}" WORKING_DIRECTORY "${DIRECTORY}"
+string(REPLACE "|" ";" emulator "${EMULATOR}")
+execute_process(COMMAND ${emulator} "${EXAMPLE}" WORKING_DIRECTORY "${DIRECTORY}"
                 OUTPUT_VARIABLE output ERROR_VARIABLE errors RESULT_VARIABLE status)
 # ISOLINE_EXAMPLE_SKIPPED (IsolineExamplePrelude.h): the host cannot run the row's engine. The test's
 # SKIP_REGULAR_EXPRESSION reads the line below.

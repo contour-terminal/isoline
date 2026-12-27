@@ -148,9 +148,12 @@ class ReentryContext
     {
     }
 
-    /// A context of a call through the generic host path.
+    /// A context of a call through the generic host path. Out of line: such a context holds no state, store
+    /// or stack, and no lane serves it (ReentryLane::serves()), which a compiler cannot know. Inlined into a
+    /// callable's call back, the nulls would reach ReentryLane::admits() (GCC's -Wnull-dereference). Only the
+    /// generic path (TypedHostFunction::outcomeThroughChecked()) makes this context, and so pays the call.
     /// @param host The call's HostContext; must outlive the context.
-    explicit ReentryContext(runtime::HostContext& host) noexcept: _host { &host } {}
+    explicit ReentryContext(runtime::HostContext& host) noexcept;
 
     ReentryContext(ReentryContext const&) = delete;
     ReentryContext(ReentryContext&&) = delete;
