@@ -299,6 +299,10 @@ jobs:
     # docs/ci.md, "Four hours for the tests".
     timeout-minutes: 240
     needs: [plan, linux-clang-asan-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.asan_matrix) }}
@@ -309,7 +313,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -702,6 +707,10 @@ jobs:
     # docs/ci.md, "Four hours for the tests".
     timeout-minutes: 240
     needs: [plan, linux-gcc-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["gcc"]): the full lane's gcc-debug in three shards and gcc-release
@@ -714,7 +723,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1040,6 +1050,10 @@ jobs:
     needs: [plan, linux-clang-coverage-build]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["coverage"]): six shards per architecture, in either lane.
@@ -1047,7 +1061,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1097,7 +1112,12 @@ jobs:
     needs: [plan, linux-clang-coverage-build, linux-clang-coverage-shard]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'coverage') }}
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 30
+    # Up to 45 of them the build tree's restore.
+    timeout-minutes: 90
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -1113,7 +1133,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1722,6 +1743,10 @@ jobs:
     # docs/ci.md, "Four hours for the tests".
     timeout-minutes: 240
     needs: [plan, macos-clang-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["macos"]): four shards in the full lane, three of the quick share.
@@ -1729,7 +1754,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -2072,6 +2098,10 @@ jobs:
     # docs/ci.md, "Four hours for the tests".
     timeout-minutes: 240
     needs: [plan, windows-msvc-build]
+    # actions: read for the build tree's download, which a fork's pull request may have too.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["msvc"]): x64 in four shards and ARM64 in six in the full lane, x64
@@ -2080,7 +2110,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        timeout-minutes: 30
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
           step: restore

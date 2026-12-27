@@ -1520,6 +1520,23 @@ class WorkflowsTest(unittest.TestCase):
         self.assertEqual(listed, list(range(1, len(listed) + 1)))
         self.assertIn("--shards ${{ strategy.job-total }}", text)
 
+    def test_everyJobThatRestoresATreeMayAndHasTheTime(self):
+        # docs/ci.md, "Build once, test in shards": scripts/fetch-artifact.py asks the API with the job's token, and its
+        # attempts and the unpacking fit the step, and the step its job.
+        restoring = {name: job["text"] for name, job in workflowJobs("build.yml").items()
+                     if "          step: restore\n          name: build-tree-" in job["text"]}
+        shards = {wiring.shards for wiring in ciPlan.BUILD_JOBS.values()}
+        self.assertEqual(set(restoring), shards | {"linux-clang-coverage"})
+        for name, text in restoring.items():
+            with self.subTest(job=name):
+                self.assertIn("\n    permissions:\n      contents: read\n      actions: read\n", text)
+                step = re.search(r"- name: Restore the build tree\n(?: +#.*\n)* +timeout-minutes: (\d+)\n", text)
+                self.assertEqual(int(step[1]), 45)
+                self.assertGreater(int(re.search(r"^    timeout-minutes: (\d+)$", text, re.M)[1]), 45)
+        action = (WORKFLOWS.parent / "actions" / "build-tree" / "action.yml").read_text(encoding="utf-8")
+        self.assertNotIn("uses: actions/download-artifact", action)
+        self.assertIn("scripts/fetch-artifact.py", action)
+
     def test_theContainerLanesTestsWatchTheDisk(self):
         # They test in the tree they built, beside its objects: a runner whose disk fills is lost with its log.
         for name in ("linux-gcc-cxx26", "linux-gcc-modules"):

@@ -942,6 +942,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME hosted-build-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/hosted-build_test.py")
     set_tests_properties(hosted-build-selftest PROPERTIES LABELS lint)
+    # The build trees' download (docs/ci.md, "Build once, test in shards"), against a server of its own.
+    add_test(NAME fetch-artifact-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-artifact_test.py")
+    set_tests_properties(fetch-artifact-selftest PROPERTIES LABELS lint TIMEOUT 120)
     add_test(NAME nightly-run-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/nightly-run_test.py")
     set_tests_properties(nightly-run-selftest PROPERTIES LABELS lint)

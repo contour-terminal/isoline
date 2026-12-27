@@ -291,9 +291,16 @@ Each sharded row of `MATRICES` names its configuration in `build`. The build job
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
 configuration, and GCC has a debug and a release one. Coverage has an x86-64 and an arm64 configuration in either lane.
 
-**A hung transfer fails fast.** Every save and restore of the tree has `timeout-minutes: 30`. A save takes about
-8 minutes; without the bound, a hung upload once held a Windows build job for over an hour, and could have held it
-until the 6-hour job limit.
+**A hung transfer is cut, and a download repeated.**
+- **A save** has `timeout-minutes: 30`. It takes about 8; without the bound, a hung upload once held a Windows build job
+  for over an hour, and could have held it until the 6-hour job limit.
+- **A restore** downloads through `scripts/fetch-artifact.py`, in up to three attempts. Each ends after ten minutes, or
+  after one without a byte, and the next goes on from what has arrived. The whole is held to the digest GitHub recorded.
+  `actions/download-artifact` has no such limit: twice on 2026-12-27 it hung until the step's 30 minutes were over
+  (jobs 161038902086 and 161164530000). The step has 45 now, for three attempts and the unpacking.
+- **No tree at all**, after a failed build, fails the shard at once.
+- The script asks GitHub's API with the job's token, so a job that restores a tree names `actions: read` in its
+  `permissions`. A fork's pull request may have it.
 
 **What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
 use more of the tree than their executables:
