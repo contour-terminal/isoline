@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -545,6 +546,17 @@ class SocketWorld
     {
         auto const until = std::chrono::steady_clock::now() + duration;
         while (std::chrono::steady_clock::now() < until)
+            std::ignore = loop.runOnce(std::chrono::milliseconds { 5 });
+    }
+
+    /// Turns the loop until @p done holds, or for LoopbackDeadline at most: what a test waits with for
+    /// something to happen, which it checks afterwards (turnFor() is for what must not happen).
+    /// @param done Whether it happened; asked before each turn.
+    template <std::predicate Done>
+    void turnUntil(Done const& done)
+    {
+        auto const deadline = std::chrono::steady_clock::now() + LoopbackDeadline;
+        while (!done() && std::chrono::steady_clock::now() < deadline)
             std::ignore = loop.runOnce(std::chrono::milliseconds { 5 });
     }
 
