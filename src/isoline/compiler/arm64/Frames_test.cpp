@@ -739,9 +739,8 @@ constexpr auto CatchModule = std::string_view { R"((module
 /// Checks @p texts against the recorded ones whose name starts with @p prefix, in order.
 void checkAgainst(std::span<OldBytes const> old, std::string_view prefix, Texts const& texts)
 {
-    auto const recorded =
-        old | std::views::filter([prefix](OldBytes const& row) { return row.name.starts_with(prefix); })
-        | std::ranges::to<std::vector<OldBytes>>();
+    auto const recorded = std::ranges::to<std::vector<OldBytes>>(
+        old | std::views::filter([prefix](OldBytes const& row) { return row.name.starts_with(prefix); }));
     REQUIRE(texts.size() == recorded.size());
     for (auto const& [row, text]: std::views::zip(recorded, texts))
     {
