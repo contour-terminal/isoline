@@ -7,6 +7,7 @@
 #
 # Usage: scripts/hosted-build.sh <command> [<argument>...], the workflow's build command. Its exit status is the
 # command's. On any machine but a GitHub-hosted runner, which is thrown away after its job, it only runs the command.
+# On one, a `cmake --build` command with no `--` of its own gets `-- -k 0`: Ninja then reports every error in one run.
 #
 # ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed, and turns the swap off.
 
@@ -58,6 +59,14 @@ while IFS= read -r tree; do
     if [ -d "$root$tree" ]; then asRoot find "$root$tree" -mindepth 1 -delete; fi
 done <<< "$unused" > /dev/null 2>&1 &
 removal=$!
+
+# Ninja, every preset's generator, stops at the first failing step unless told otherwise.
+if [ "$1" = cmake ] && [ "${2:-}" = --build ]; then
+    case " $* " in
+        *" -- "*) ;;
+        *) set -- "$@" -- -k 0 ;;
+    esac
+fi
 
 room
 # The sleep holds none of the step's output: it outlives the loop by up to one interval.

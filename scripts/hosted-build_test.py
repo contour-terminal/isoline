@@ -22,14 +22,17 @@ DEADLINE = 60
 
 @unittest.skipUnless(sys.platform == "linux", "GitHub's Linux runners' script")
 class HostedBuildTest(unittest.TestCase):
-    def run_(self, environment, command, root):
-        """The finished run of the script on shell @p command, with RUNNER_ENVIRONMENT @p environment, None for unset,
-        and @p root for the runner's root directory."""
+    def run_(self, environment, command, root, path=None):
+        """The finished run of the script on @p command, a shell's text or an argument list, with RUNNER_ENVIRONMENT
+        @p environment, None for unset, @p root for the runner's root directory and @p path first on PATH."""
+        arguments = ["sh", "-c", command] if isinstance(command, str) else command
         variables = {key: value for key, value in os.environ.items() if key != "RUNNER_ENVIRONMENT"}
         variables |= {"ISOLINE_HOSTED_ROOT": root, "ISOLINE_HOSTED_INTERVAL": "0.2"}
         if environment is not None:
             variables["RUNNER_ENVIRONMENT"] = environment
-        return subprocess.run([str(SCRIPT), "sh", "-c", command], env=variables, capture_output=True, text=True,
+        if path is not None:
+            variables["PATH"] = f"{path}{os.pathsep}{variables['PATH']}"
+        return subprocess.run([str(SCRIPT), *arguments], env=variables, capture_output=True, text=True,
                               timeout=DEADLINE)
 
     def leftOf(self, environment):
@@ -58,6 +61,22 @@ class HostedBuildTest(unittest.TestCase):
                 for status in (0, 7):
                     with self.subTest(environment=environment, status=status):
                         self.assertEqual(self.run_(environment, f"exit {status}", root).returncode, status)
+
+    def test_aHostedBuildReportsEveryError(self):
+        build = ["cmake", "--build", "--preset", "p"]
+        rows = [("github-hosted", build, "--build --preset p -- -k 0"),
+                ("github-hosted", build + ["--", "-j", "2"], "--build --preset p -- -j 2"),
+                ("github-hosted", ["cmake", "--preset", "p"], "--preset p"),
+                ("self-hosted", build, "--build --preset p")]
+        with tempfile.TemporaryDirectory() as root:
+            # A cmake that says what it was given.
+            fake = pathlib.Path(root) / "cmake"
+            fake.write_text('#!/bin/sh\necho "given: $*"\n')
+            fake.chmod(0o755)
+            for environment, command, given in rows:
+                with self.subTest(environment=environment, command=command):
+                    output = self.run_(environment, command, root, path=root).stdout
+                    self.assertIn(f"given: {given}\n", output)
 
     def test_logsTheRoomWhileTheBuildRunsAndAfterIt(self):
         line = (r"\[room\] memory available [\d.]+ of [\d.]+ GiB, swap used [\d.]+ of [\d.]+ GiB, "

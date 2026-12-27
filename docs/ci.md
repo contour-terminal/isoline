@@ -307,7 +307,8 @@ inside its runner:
   smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
   every processor.
 - **`scripts/hosted-build.sh`** runs the build command of every job of `build.yml` whose Build step builds a whole Linux
-  tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it
+  tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
+  `cmake --build` `-- -k 0`, so that a failing build reports every error in one run and not the first alone. There it also
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
   container job mounts those under `/host`. A debug tree takes 51 GB, and a shard's tests write more. Elsewhere it only
   runs the command.
