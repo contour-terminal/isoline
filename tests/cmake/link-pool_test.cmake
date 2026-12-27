@@ -81,6 +81,10 @@ if(GENERATOR MATCHES "Ninja" AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     file(REMOVE_RECURSE "${WORK_DIR}")
     expectPool(default "^isoline_link=[1-9][0-9]*\\|isoline_link$")
     expectPool(callers-pools "^\\|own$" -DCMAKE_JOB_POOLS=own=3 -DCMAKE_JOB_POOL_LINK=own)
+    # A self-hosted runner slot's 14 GiB (.github/runner/host/isoline-runner-supervise): one link, on any machine.
+    set(ENV{ISOLINE_MEMORY_LIMIT_BYTES} 15032385536)
+    expectPool(slot-limit "^isoline_link=1\\|isoline_link$")
+    unset(ENV{ISOLINE_MEMORY_LIMIT_BYTES})
 endif()
 
 if(NOT failures STREQUAL "")
