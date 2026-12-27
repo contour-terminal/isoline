@@ -803,3 +803,6 @@
 8.11 isoline_hostile.tailCallChainsWithThousandArguments
 6.66 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.vector_rounding
 5.92 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.vector_shuffle
+# Estimated, not measured, on 2026-12-27: the C API's precondition scan, from arm64's 602 s and the coverage
+# lanes' ratio of x86-64 to arm64, 0.95.
+570.00 c-api-require-reach

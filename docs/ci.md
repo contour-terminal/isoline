@@ -48,10 +48,14 @@ and the runners stay free for the other pull requests' runs.
     (`QUICK_SKIP_ENTRIES`); and the spec suite on debug code with its state compared at every instruction
     (`spec.debug-compare*`, `spec.debug-step-stress*`), of which it keeps a sample on one dispatch
     (`spec.debug-sample.*`). Every stop of the whole suite runs in the nightly differential run
-    (`spec.debug-nightly-*`).
-  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
-    lanes' rest and their race-free case, which the quick lane keeps whatever they cost
-    (`QUICK_KEEP_ENTRIES`).
+    (`spec.debug-nightly-*`). And two scans that compile the sources for minutes, `enum-tables-current` and
+    `c-api-require-reach`.
+  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except those the quick
+    lane keeps whatever they cost (`QUICK_KEEP_ENTRIES`): the threads lanes' rest and their race-free case, the
+    default goldens (`isoline_crosshost_test` and `isoline_crosshost_x64_test`, but not
+    `isoline_crosshost_test.linux`), and `install-core-cpp` and `install-examples`. Tests that share a fixture are
+    left out together, so either of those two would take every install test with it. The shard's log names each entry
+    left out for its cost.
 
   What remains takes about an eighth of the ASan suite's serial time: 46 minutes of 365.
 - **clang-tidy on unchanged code.** The quick lane builds, with clang-tidy, only the translation units

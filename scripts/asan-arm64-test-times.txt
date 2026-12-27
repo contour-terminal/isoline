@@ -810,3 +810,5 @@
 1.26 isoline_hostile.eachWeightClassStaysWithinItsWeight.parameter
 1.14 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.declared_local
 1.14 isoline_hostile.eachWeightClassStaysWithinItsWeight.declared_local
+# Measured by CI on 2026-12-27, in run 52049296094 by itself: the C API's precondition scan.
+601.57 c-api-require-reach
