@@ -145,6 +145,7 @@ TEST_CASE("SocketMemory.receiveHugeLength")
     REQUIRE(world.await("close-out") == 0);
     REQUIRE(world.await("send-future") == 0);
     // The peer saw the end and holds its reply before the measurement begins.
+    world.turnUntil([&] { return read->ended; });
     world.turnFor(50ms);
     REQUIRE(read->ended);
 
@@ -235,7 +236,7 @@ TEST_CASE("SocketMemory.droppedHandlesUnderStreams")
     }
     auto const sum = patternSum(Bytes);
     CHECK(world.await("sum") == static_cast<uint32_t>(Sockets * sum));
-    world.turnFor(10ms);
+    world.turnUntil([&] { return std::ranges::all_of(peers, [](auto const& peer) { return peer->ended; }); });
     auto const complete = std::ranges::count_if(
         peers, [sum](auto const& peer) { return peer->ended && peer->bytes == Bytes && peer->sum == sum; });
     CHECK(std::cmp_equal(complete, Sockets));
