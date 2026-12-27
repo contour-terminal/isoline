@@ -391,12 +391,17 @@ function(isoline_add_install_tests)
             endif()
             list(APPEND labels modules)
         endif()
+        # install-examples, below, consumes this mode's prefix.
+        set(keepsPrefix OFF)
+        if(ISOLINE_BUILD_EXAMPLES AND mode STREQUAL "include-text")
+            set(keepsPrefix ON)
+        endif()
         add_test(NAME ${consumerTest}
                  COMMAND "${CMAKE_COMMAND}" ${toolchainArguments}
                          "-DPREFIX=${PROJECT_BINARY_DIR}/install-tests/${mode}/prefix"
                          "-DCORE_CPP_PREFIX=${coreCppPrefix}"
                          "-DCONSUMER_SOURCE=${PROJECT_SOURCE_DIR}/tests/consumer"
-                         "-DMODE=${mode}"
+                         "-DMODE=${mode}" "-DKEEP_PREFIX=${keepsPrefix}"
                          "-DEXPECT_IMPORT_STD=${isExpectingImportStd}"
                          "-DFORBIDDEN_OPTIONS_FILE=${forbiddenOptionsFile}"
                          -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install.cmake")
@@ -418,7 +423,13 @@ function(isoline_add_install_tests)
                          -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install.cmake")
         set_tests_properties(install-examples PROPERTIES LABELS install TIMEOUT 900
                                                          FIXTURES_REQUIRED isoline-install-text-prefix)
-        math(EXPR testCount "${testCount} + 1")
+        # Once the examples ran, or failed, nothing consumes the prefix.
+        add_test(NAME install-examples-cleanup
+                 COMMAND "${CMAKE_COMMAND}" -E rm -rf "${PROJECT_BINARY_DIR}/install-tests/include-text/moved-prefix"
+                         "${PROJECT_BINARY_DIR}/install-tests/include-text/examples-build")
+        set_tests_properties(install-examples-cleanup PROPERTIES LABELS install TIMEOUT 300
+                                                                 FIXTURES_CLEANUP isoline-install-text-prefix)
+        math(EXPR testCount "${testCount} + 2")
     endif()
     message(STATUS "[isoline] install tests: ${testCount} registered")
 endfunction()
