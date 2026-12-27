@@ -289,7 +289,8 @@ jobs:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'asan') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, linux-clang-asan-build]
     strategy:
       fail-fast: false
@@ -662,7 +663,8 @@ jobs:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, linux-gcc-build]
     strategy:
       fail-fast: false
@@ -740,9 +742,10 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'cxx26')
     runs-on: ubuntu-24.04
-    # Each shard builds the whole C++26 debug tree first (about 90 minutes on a hosted runner) and then runs its
-    # third of the tests, which took longer than the other 90 on #551's run: 180 minutes cancelled shards 2 and 3.
-    timeout-minutes: 300
+    # Each shard builds the whole C++26 debug tree first, about 100 minutes on a hosted runner, and then runs its third
+    # of the tests, 70 to 93 more. A runner of half that speed took 154 to build, and 300 cancelled it 143 minutes into
+    # its tests, 43 entries left (run 52049296094, 2026-12-27). GitHub's own limit is 360.
+    timeout-minutes: 350
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
     # Updating a pin: docs/language-features.md, "Updating an image pin".
     container:
@@ -1674,7 +1677,8 @@ jobs:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, macos-clang-build]
     strategy:
       fail-fast: false
@@ -1738,7 +1742,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'macos')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -1832,7 +1837,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -2020,7 +2026,8 @@ jobs:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'msvc') && contains(fromJSON(needs.plan.outputs.groups), 'windows') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, windows-msvc-build]
     strategy:
       fail-fast: false
@@ -2376,9 +2383,9 @@ jobs:
     # Visual Studio 2026, which also carries the v143 toolset of the MSVC modules floor (19.44, VS 17.14).
     # The Visual Studio generator is a column, so a runner image that moves on is a row change.
     runs-on: windows-latest
-    # In run 52049296094 (2026-12-27) the build took 92 minutes and the tests 19, and 120 cancelled the job 7 minutes
-    # into its last build, the module consumer's.
-    timeout-minutes: 180
+    # The build took 92 minutes in run 52049296094 (2026-12-27), and 135 on a slow runner in run 52065848169, whose tests
+    # took 22: 180 cancelled it 21 minutes into its last build, the module consumer's.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -2510,7 +2517,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: windows-latest
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/unicode-data

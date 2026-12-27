@@ -70,10 +70,15 @@ QUICK_MAX_SECONDS = 90.0
 #    compiles in all.
 #  - QUICK_KEEP_ENTRIES: entries kept whatever their measured cost, which QUICK_MAX_SECONDS would otherwise leave
 #    out: the threads lanes' rest (the generator's shapes and the lanes' own cases) and
-#    raceFreeModeIsScheduleIndependent, which the quick lane ran whole before T1 was split off (P21b Task 20).
+#    raceFreeModeIsScheduleIndependent, which the quick lane ran whole before T1 was split off (P21b Task 20). The
+#    default goldens of both backends, whose further CPU tiers are isoline_crosshost_matrix, left out above; but not
+#    isoline_crosshost_test.linux, which the ASan lane has left out for its cost before. And install-examples, which
+#    would take every install test with it: they share a fixture.
 QUICK_SKIP_ENTRIES = re.compile(
     r"^(isoline_threads_lanes_test\.t1|spec\.debug-(compare|step)(-stress)?|enum-tables-current)\.")
-QUICK_KEEP_ENTRIES = re.compile(r"^isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?$")
+QUICK_KEEP_ENTRIES = re.compile(
+    r"^(isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?|install-examples"
+    r"|isoline_crosshost_(x64_)?test(\.(apple|windows|systemv))?)$")
 
 LANES = ("full", "quick")
 

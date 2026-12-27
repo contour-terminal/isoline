@@ -424,7 +424,7 @@ GROUPS = (
           "x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories "
           "once x86-64 compiles them", "not yet measured"),
     Group("linux-arm64", "full", "ci:linux-arm64", ("linux-arm64-clang", "linux-clang-release-perf-arm64"),
-          "Linux arm64 Clang, release interrupt latency (arm64)", "34–59 min"),
+          "Linux arm64 Clang, release interrupt latency (arm64)", "34 to over 120 min"),
     Group("macos", "full", "ci:macos", ("macos-hardened-jit", "macos-x86_64-compile"),
           "macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile", "5–89 min"),
     # Windows MSVC, built once per architecture and tested in shards (BUILD_JOBS["msvc"]): x64 in the quick lane's
@@ -435,7 +435,7 @@ GROUPS = (
     # scripts) is not one.
     Group("windows", "full", "ci:windows", ("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
           "Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane",
-          "25–88 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "cmake")
+          "25 to over 120 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "cmake")
                                    for name in ("Windows", "windows", "Win32", "win32", "Msvc", "msvc", "MSVC"))
           # Another core-cpp, whose Windows backends change with it.
           + ("scripts/msvc-*", "cmake/IsolineCoreCppPin.cmake")),
