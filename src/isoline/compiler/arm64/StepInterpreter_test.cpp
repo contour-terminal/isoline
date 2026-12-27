@@ -9955,17 +9955,17 @@ template <Lse WithLse, Layout MemoryLayout>
 SelectionOptions atomicOptions()
 {
     auto options = SelectionOptions { .frame = testing::FrameRewrite::None };
-    if (WithLse == Lse::Yes)
+    if constexpr (WithLse == Lse::Yes)
         options.features = machine::CpuFeatures {}.with(machine::CpuFeature::Lse);
     options.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
-    if (MemoryLayout == Layout::GuardPages)
+    if constexpr (MemoryLayout == Layout::GuardPages)
     {
         options.translation.guardLayout =
             isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
                                              .guardBytes = uint64_t { 32 } << 20 };
         options.optimization = testing::Optimization::Passes;
     }
-    if (MemoryLayout == Layout::KnownMinimum)
+    if constexpr (MemoryLayout == Layout::KnownMinimum)
     {
         options.optimization = testing::Optimization::Passes;
         options.minimums = testing::MemoryMinimums::Declared;
