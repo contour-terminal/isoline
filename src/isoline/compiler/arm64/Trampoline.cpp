@@ -98,7 +98,7 @@ namespace
         return (bytes + 15) / 16 * 16;
     }
 
-    [[nodiscard]] constexpr bool isFloatType(Type type) noexcept
+    [[nodiscard]] bool isFloatType(Type type) noexcept
     {
         return machine::registerClassOf(type) == RegisterClass::Float;
     }
