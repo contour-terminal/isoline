@@ -218,10 +218,16 @@ jobs:
           step: start
           store: ${{ matrix.pace }}
       - name: Configure
+        # A hosted runner links with the LLVM's own lld, which llvm.sh installs beside clang: a GNU ld link of an ASan
+        # debug binary fills its memory (docs/ci.md, "Room for a hosted build"). The debug information stays, for the
+        # line numbers of the shards' reports. The compiles, and so the compile cache, are the same either way.
+        env:
+          LINKER_TYPE: ${{ runner.environment == 'github-hosted' && 'LLD' || 'DEFAULT' }}
         run: >
           cmake --preset clang-asan
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DCMAKE_LINKER_TYPE="$LINKER_TYPE"
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
@@ -2106,14 +2112,15 @@ jobs:
         # `importStdSkip`, where `import std;` is not expected, is the reason install-import-std-consumer
         # must give for its skip, so that the branch taken is checked, not assumed. `units`, what the build
         # builds: empty for every target, `modules` for the module translation units alone
-        # (scripts/tidy-selection.py --modules); and `testRegex`, the tests' names, beside or instead of
-        # `testLabels`.
+        # (scripts/tidy-selection.py --modules); `testRegex`, the tests' names, beside or instead of `testLabels`; and
+        # `linkerType`, CMake's CMAKE_LINKER_TYPE, where it is not the default: the ASan row's LLD, as the ASan job's.
         include:
           # The sanitizer build of the whole suite. It took 63 to 105 minutes with clang-tidy (2026-12-04 and
           # 06), past the 120-minute cap with its tests on a slow runner, of which clang-tidy was most; so the
           # clang-tidy of a modules build is a row of its own (clang-22-tidy).
           - row: clang-22-asan
             preset: clang-modules
+            linkerType: LLD
             llvm: "22"
             llvmPackages: ""
             compiler: clang++
@@ -2244,6 +2251,7 @@ jobs:
             -DCMAKE_MAKE_PROGRAM="$NINJA_EXECUTABLE" \
             -DCMAKE_CXX_COMPILER="$LLVM_BIN/${{ matrix.compiler }}" \
             -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$LLVM_BIN/${{ matrix.scanDeps }}" \
+            -DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" \
             "${tidyArguments[@]}" "${stdlibArguments[@]}" \
             -DISOLINE_EXPECT_IMPORT_STD="${{ matrix.expectImportStd }}" \
             -DISOLINE_FETCH_DEPS=ON

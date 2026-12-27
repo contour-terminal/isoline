@@ -324,12 +324,19 @@ its runner:
   the failed step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 and
   GCC modules jobs have the priority and the kernel's choice alone.
 - **The hosted debug GCC builds link without debug information** (`-Wl,--strip-debug`, the workflow's
-  `HOSTED_GCC_LINK_FLAGS`): `linux-gcc-build`, `linux-gcc-cxx26` and `linux-gcc-modules`. GNU ld then leaves out the objects' debug sections and skips their relocations. The objects keep theirs, so the
-  compile cache's entries stay the same, but a debugger or a backtrace finds no line numbers in these trees' executables.
+  `HOSTED_GCC_LINK_FLAGS`): `linux-gcc-build`, `linux-gcc-cxx26` and `linux-gcc-modules`. GNU ld then leaves out the
+  objects' debug sections and skips their relocations. The objects keep theirs, so the compile cache's entries stay the
+  same, but a debugger or a backtrace finds no line numbers in these trees' executables.
+- **The hosted ASan builds link with lld** (`CMAKE_LINKER_TYPE=LLD`): `linux-clang-asan-build` and the ASan row of
+  `linux-clang-modules`. Their executables keep the debug information, for the line numbers of ASan's reports. With the
+  protection above in place, the x86-64 build still lost its runner after 89 minutes (run 52068090359, 2026-12-27). On
+  arm64, whose build passed, 4.9 GiB went to swap within a minute around the GNU ld link of `libisoline_c.so`, beside
+  three compiles. That memory was the cause on x86-64 is likely, not proven, and what lld saves is not measured yet. Our
+  runners keep their linker.
 
-The last two are from 2026-12-27. With the link pool and the swap in place, the `gcc-debug` build still lost its runner
-after 82 minutes ("lost communication", run 52049296094), and its log with it. That three compiles beside an 8.4 GB link
-starved the runner of memory is the likely cause, not a proven one.
+The two points before that one are from 2026-12-27 as well. With the link pool and the swap in place, the `gcc-debug`
+build still lost its runner after 82 minutes ("lost communication", run 52049296094), and its log with it. That three
+compiles beside an 8.4 GB link starved the runner of memory is the likely cause, not a proven one.
 
 The script logs the memory, swap and disk left every 30 seconds, and `free` and `df` after the build, failed or not. It
 does so in the build's own step, because a runner that is shut down runs no other: read the last `[room]` lines first.

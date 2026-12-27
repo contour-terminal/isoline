@@ -1441,6 +1441,16 @@ class WorkflowsTest(unittest.TestCase):
                 with self.subTest(job=name, kind=kind):
                     self.assertIn(f'-DCMAKE_{kind}_LINKER_FLAGS="${variable}"\n', jobs[name]["text"])
 
+    def test_theHostedAsanBuildsLinkWithLld(self):
+        # docs/ci.md, "Room for a hosted build". Our runners keep their linker.
+        jobs = workflowJobs("build.yml")
+        asan = jobs["linux-clang-asan-build"]["text"]
+        self.assertIn("LINKER_TYPE: ${{ runner.environment == 'github-hosted' && 'LLD' || 'DEFAULT' }}\n", asan)
+        self.assertIn('-DCMAKE_LINKER_TYPE="$LINKER_TYPE"\n', asan)
+        modules = jobs["linux-clang-modules"]["text"]
+        self.assertIn("- row: clang-22-asan\n            preset: clang-modules\n            linkerType: LLD\n", modules)
+        self.assertIn('''-DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" ''', modules)
+
     def test_theContainerLanesTestsWatchTheDisk(self):
         # They test in the tree they built, beside its objects: a runner whose disk fills is lost with its log.
         for name in ("linux-gcc-cxx26", "linux-gcc-modules"):
