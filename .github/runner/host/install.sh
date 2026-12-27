@@ -16,8 +16,9 @@ set -euo pipefail
 declare -A ROW_CPUS=([desktop]=0-5,7-21,23-31 [laptop]=)
 declare -A ROW_SLOTS=([desktop]="fedora" [laptop]="fedora gcc14")
 declare -A ROW_SLOT_MEMORY=([desktop]=14 [laptop]=14)
-# A GCC debug build's last stage is its test executables' links, a GNU ld of 1 to 2 GB each: ten at a time in 12 GB
-# held the desktop's slot at its cap for 40 minutes (2026-12-10). Six fit 14 GB, with room for the compiles beside.
+# A GCC debug build's last stage is its test executables' links, a GNU ld of up to 8.4 GB each: ten at a time in 12 GB
+# held the desktop's slot at its cap for 40 minutes (2026-12-10). BUILD_PARALLEL bounds the compiles; the links are
+# bounded by the build's own link pool, sized by the slot's memory (cmake/IsolineLinkPool.cmake): one at a time in 14.
 declare -A ROW_BUILD_PARALLEL=([desktop]=6 [laptop]=6)
 [ -n "${ROW_SLOTS[$MACHINE]+set}" ] || { echo "no row for machine $MACHINE: add one to install.sh" >&2; exit 1; }
 ALLOWED_CPUS=${ALLOWED_CPUS-${ROW_CPUS[$MACHINE]}}
@@ -140,6 +141,7 @@ if [ -n "${IMAGES_ONLY:-}" ]; then echo "images built and checked; nothing switc
   echo "RUNNER_NAME_PREFIX=$MACHINE"
   echo "RUNNER_USER=$user"
   echo "BUILD_PARALLEL=$BUILD_PARALLEL"
+  echo "SLOT_MEMORY=$SLOT_MEMORY"
   echo "PACE_NODE=$PACE_NODE"
   echo "PACE_NODE_IMAGE=localhost/isoline-runner-gcc14:$version"
   echo "PACE_FLEET_ID=$PACE_FLEET_ID"

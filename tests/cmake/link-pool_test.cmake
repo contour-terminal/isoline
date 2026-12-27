@@ -4,7 +4,8 @@
 #
 #   cmake -DWORK_DIR=<dir> [-DGENERATOR=<g>] [-DMAKE_PROGRAM=<p>] -P tests/cmake/link-pool_test.cmake
 #
-# - The decision: the links at once for each machine of the table below.
+# - The decision: the memory a build may use under each limit, and the links at once for each machine, of the tables
+#   below.
 # - The pool, where the generator is Ninja and the host Linux: a project of its own (no language, so no compiler) gets
 #   it, and one whose caller chose job pools keeps those.
 #
@@ -23,15 +24,28 @@ set(failures "")
 
 # --- the decision --------------------------------------------------------------------------------
 
-# <memory in MiB>=<links>: next to nothing, a small machine, GitHub's runner (15 GiB and a little more), 24, 46 and
-# 125 GiB.
-foreach(row IN ITEMS 0=1 7000=1 15360=2 15990=2 24576=2 46990=3 128000=8)
+# <memory in MiB>=<links>: next to nothing, a small machine, a self-hosted slot's 14 GiB, GitHub's runner (15.6 GiB),
+# two links' worth, 24, 46, 48 and 125 GiB.
+foreach(row IN ITEMS 0=1 7000=1 14336=1 15974=1 16400=2 24576=2 46990=2 49200=3 128000=7)
     string(REPLACE "=" ";" row "${row}")
     list(GET row 0 memory)
     list(GET row 1 expected)
     isoline_links_at_once(${memory} links)
     if(NOT links EQUAL expected)
         string(APPEND failures "\n  ${memory} MiB: ${links} links at once, expected ${expected}")
+    endif()
+endforeach()
+
+# <limits in bytes, ","-separated>=<memory in MiB> on a machine with 46990 MiB: none, cgroup v2's "max", a slot's
+# 14 GiB, cgroup v1's "unlimited", and the smaller of two.
+foreach(row IN ITEMS =46990 max=46990 15032385536=14336 9223372036854771712=46990 max,15032385536=14336
+                     17179869184,15032385536=14336)
+    string(REGEX MATCH "^(.*)=([0-9]+)$" matched "${row}")
+    set(expected ${CMAKE_MATCH_2})
+    string(REPLACE "," ";" limits "${CMAKE_MATCH_1}")
+    isoline_memory_within(46990 memory ${limits})
+    if(NOT memory EQUAL expected)
+        string(APPEND failures "\n  limits '${limits}': ${memory} MiB, expected ${expected}")
     endif()
 endforeach()
 

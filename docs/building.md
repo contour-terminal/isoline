@@ -19,9 +19,9 @@ Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `m
 (from a Visual Studio Developer Command Prompt); `clang-fuzz` and `clang-fuzz-asan` build the fuzz targets
 with libFuzzer. Every preset builds into `out/<preset>/`.
 
-On Linux, Ninja links only one or two executables at once, more where half the machine's memory holds more, at 7.2 GB
-each (`cmake/IsolineLinkPool.cmake`): linking a debug test executable takes up to 8 GB. Your own `CMAKE_JOB_POOLS` or
-`CMAKE_JOB_POOL_LINK` replaces that.
+On Linux, Ninja links only one or two executables at once, more where half the memory holds more, at 8200 MiB
+each (`cmake/IsolineLinkPool.cmake`): linking a debug test executable takes up to 8.4 GB. The memory is the machine's,
+or the cgroup's limit where that is smaller. Your own `CMAKE_JOB_POOLS` or `CMAKE_JOB_POOL_LINK` replaces that.
 
 ## Where core-cpp comes from
 

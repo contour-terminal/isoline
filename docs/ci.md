@@ -302,10 +302,12 @@ has received a shutdown signal", or with "lost communication", and none of its l
 ended most of the full lane's builds. The test executables come up for linking together, at the build's end; the largest
 links take 7 to 8.4 GB each under ASan and in a GCC debug build, and Ninja ran four at once. Two things keep a build
 inside its runner:
-- **Two links at a time.** `cmake/IsolineLinkPool.cmake` puts every link of a Linux build into a Ninja pool, sized by the
-  machine's memory (`ISOLINE_LINK_MEMORY_MIB` a link), so a job needs no setting of its own. The compiles keep every
-  processor.
-- **`scripts/hosted-build.sh`** runs the build command of every Linux job that builds a whole tree. On a hosted runner it
+- **One link at a time.** `cmake/IsolineLinkPool.cmake` puts every link of a Linux build into a Ninja pool, sized by the
+  memory the build may use (`ISOLINE_LINK_MEMORY_MIB` a link): the machine's, or the cgroup's limit where that is
+  smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
+  every processor.
+- **`scripts/hosted-build.sh`** runs the build command of every job of `build.yml` whose Build step builds a whole Linux
+  tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
   container job mounts those under `/host`. A debug tree takes 51 GB, and a shard's tests write more. Elsewhere it only
   runs the command.
@@ -686,9 +688,12 @@ all of it when the other is idle. A nice value only orders processes within a cg
 laptop's fleet node stays at weight 20, on the terms agreed with the session working there; the GCC 14 node runs in
 `pace.slice` beside it, as fleet work rather than CI's.
 
-`CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of 1 to 2 GB each.
-Ten at a time in 12 GB held a slot at its cap for 40 minutes. There is no `MemoryHigh`, so a job that outgrows its
-slot is killed at once rather than throttled. The image builds on the slice's CPUs too.
+`CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of up to 8.4 GB
+each. Ten at a time in 12 GB held a slot at its cap for 40 minutes. The link pool (["Room for a hosted
+build"](#build-once-test-in-shards)) now holds a 14 GB slot to one link at a time. A slot's container runs in its unit's
+cgroup (`--cgroups=disabled`), where the cgroup's file need not show the slot's limit, so the supervisor passes it as
+`ISOLINE_MEMORY_LIMIT_BYTES`. There is no `MemoryHigh`, so a job that outgrows its slot is killed at once rather than
+throttled. The image builds on the slice's CPUs too.
 
 Tests run eight at a time. Those that measure time are kept out of that: the timing suite is `RUN_SERIAL`, and the
 `perf` label, which asserts wall-clock latency, runs in no preset.
