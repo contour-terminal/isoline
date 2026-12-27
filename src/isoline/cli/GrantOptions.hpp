@@ -4,8 +4,10 @@
 #include <core/Environment.hpp>
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/wasi/Grants.hpp>
@@ -17,6 +19,18 @@ namespace isoline::cli
 
 /// What separates a grant's host directory from its guest path: `--dir HOST::GUEST`.
 inline constexpr auto GuestPathSeparator = std::string_view { "::" };
+
+/// @param option An option.
+/// @return What a guest may do in a directory that @p option grants; none where it grants none.
+[[nodiscard]] std::optional<wasi::DirectoryAccess> accessOf(VerbOption option) noexcept;
+
+/// The arguments a component's command line gives its guest: the component's basename, then the trailing
+/// ones.
+/// @param arguments The verb's command line.
+/// @param componentPath The component's path, whose last component is the guest's argument 0.
+/// @return The arguments.
+[[nodiscard]] std::vector<std::string> guestArgumentsOf(VerbArguments const& arguments,
+                                                        std::string_view componentPath);
 
 /// The grants a component's command line gives: its arguments (its basename first, then the trailing
 /// arguments), `--dir` and `--read-only-dir` (HOST[::GUEST], GUEST defaulting to HOST as spelled), `--env`

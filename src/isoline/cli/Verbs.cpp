@@ -23,7 +23,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
-#include <isoline/cli/ComponentSupport.hpp>
+#include <isoline/cli/ComponentFeatures.hpp>
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/VerbArguments.hpp>
@@ -207,7 +207,7 @@ namespace
             auto validator = component::api::EngineCoreModuleValidator { engine };
             // What `isoline run` runs, `isoline compile` takes.
             auto const config = component::api::ComponentConfig {
-                .features = componentRunFeatures(),
+                .features = componentFeaturesFor(ComponentHosting::Command),
                 .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes }
             };
             if (auto const loaded =

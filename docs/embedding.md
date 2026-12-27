@@ -50,6 +50,19 @@ if (!run)
 auto const result = run->call(store, 42); // std::expected<int32_t, CallError>
 ```
 
+**A reactor is initialized first.** A module that exports `_initialize` and no `_start` (WASI's reactor, what a C++
+module built without a `main` is) needs `_initialize` called once before any other export of the instance, else its
+global constructors never run. That is the embedder's to do; `isoline run --invoke` does it for itself:
+
+<!-- example: examples/website/typed_calls.cpp#reactor -->
+```cpp
+if (auto const initialize = instance.typed<void()>("_initialize"); initialize && !initialize->call(store))
+{
+    std::println(stderr, "_initialize trapped");
+    return EXIT_FAILURE;
+}
+```
+
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
    are decoded and validated with, the execution engine and mode, the interpreter's `Dispatch`, the
    `LoadLimits`, and the `StoreLimits` every store made for it keeps to unless it overrides them
@@ -2154,8 +2167,9 @@ watchdog thread interrupts, and prints the p50, p99 and maximum.
 An embedder can stop its guest at any instruction, step it, read and change its state, and call its functions
 while it is paused. The API is in `isoline::debug`, and works for every module: it knows instructions, locals and
 memory, not source lines or variable names. Those come from a module's debug information through a library on top of it,
-`isoline::symbols`: [debug-symbols.md](debug-symbols.md) shows a debugger for C++ source with it. Both are libraries, not
-a debugger for users: there is no Debug Adapter Protocol and no command line.
+`isoline::symbols`: [debug-symbols.md](debug-symbols.md) shows a debugger for C++ source with it. Both are libraries.
+The debugger for users is `isoline debug`, a server of the Debug Adapter Protocol over them:
+[debugging.md](debugging.md).
 
 Three things take part:
 

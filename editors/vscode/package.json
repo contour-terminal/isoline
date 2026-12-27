@@ -1,0 +1,288 @@
+{
+  "name": "isoline-debug",
+  "displayName": "Isoline Debug",
+  "description": "Debug WebAssembly programs with isoline debug",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "contour-terminal",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Debuggers"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onDebug"
+  ],
+  "contributes": {
+    "breakpoints": [
+      {
+        "language": "c"
+      },
+      {
+        "language": "cpp"
+      },
+      {
+        "language": "rust"
+      }
+    ],
+    "configuration": {
+      "title": "Isoline",
+      "properties": {
+        "isoline.path": {
+          "type": "string",
+          "default": "isoline",
+          "description": "The isoline executable."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "isoline",
+        "label": "Isoline",
+        "languages": [
+          "c",
+          "cpp",
+          "rust"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The module (.wasm, .wat) or component to debug.",
+                "default": "${workspaceFolder}/program.wasm"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first instruction.",
+                "default": false
+              },
+              "noDebug": {
+                "type": "boolean",
+                "description": "Run without stopping anywhere."
+              },
+              "builtInFormatters": {
+                "type": "boolean",
+                "description": "Use the built-in rules for the types of the C++ library.",
+                "default": true
+              },
+              "cwd": {
+                "type": "string",
+                "description": "A directory of the host: the launch's relative paths are taken from it.",
+                "default": "${workspaceFolder}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "A component's arguments."
+              },
+              "invokeArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The arguments of the export a core module is run by."
+              },
+              "stdin": {
+                "type": "string",
+                "description": "The file a component reads as its standard input."
+              },
+              "stdout": {
+                "type": "string",
+                "description": "The file the standard output is written to."
+              },
+              "stderr": {
+                "type": "string",
+                "description": "The file a component's standard error is written to."
+              },
+              "formatters": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Files of rules that say how values of your types are shown."
+              },
+              "symbolFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Files with the debug information that a module names but does not hold."
+              },
+              "sourceMap": {
+                "description": "Where a directory that the debug information names is on your machine.",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  }
+                ]
+              },
+              "dispatch": {
+                "type": "string",
+                "description": "How the interpreter runs the code. It changes only the speed."
+              },
+              "maxSteps": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The most steps the program may run before it is stopped."
+              },
+              "maxCompileBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The most memory that loading one module may take."
+              },
+              "features": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "wasm3"
+                ],
+                "description": "The proposals the program may use."
+              },
+              "invoke": {
+                "type": "string",
+                "description": "The export of a core module to call; _start by default."
+              },
+              "dir": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "host": {
+                          "type": "string"
+                        },
+                        "guest": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "host"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "description": "Directories the component may read and write: HOST[::GUEST], or an object with host and guest."
+              },
+              "readOnlyDir": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "host": {
+                          "type": "string"
+                        },
+                        "guest": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "host"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "description": "Directories the component may only read."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "A component's environment variables; null passes the server's own value."
+              },
+              "guestCwd": {
+                "type": "string",
+                "description": "A component's initial working directory, by its guest path."
+              },
+              "wasiCallLog": {
+                "type": "string",
+                "description": "Writes every WASI function the component reached to this file."
+              },
+              "allowConnect": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "ADDRESS[/PREFIX]:PORT[-PORT] the component may connect to."
+              },
+              "allowBind": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "ADDRESS[/PREFIX]:PORT[-PORT] the component may bind."
+              },
+              "allowListen": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "ADDRESS[/PREFIX]:PORT[-PORT] the component may listen on."
+              },
+              "allowLookup": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Names the component may look up: NAME, *.SUFFIX or *."
+              },
+              "inheritNetwork": {
+                "type": "boolean",
+                "description": "Let the component do anything with the network that the server could."
+              },
+              "tlsTrust": {
+                "type": "string",
+                "description": "What TLS connections trust: system, or a PEM file."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "isoline",
+            "request": "launch",
+            "name": "Debug with Isoline",
+            "program": "${workspaceFolder}/program.wasm"
+          }
+        ]
+      }
+    ]
+  }
+}

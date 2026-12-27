@@ -20,6 +20,11 @@ component-recorded-skips  docs/conformance.md             conformance-doc-curren
 component-divergences     docs/conformance.md             conformance-doc-current  -
 cli-verbs                 docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-verbs
 cli-options               docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-options
+launch-keys               docs/debugging.md               generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference launch-keys
+debug-example-program     docs/debugging.md               generated-blocks-current python3 -I -c "import sys,pathlib; L=pathlib.Path(sys.argv[1]).read_text().splitlines(); print(*[chr(96)*3+sys.argv[2],*L,chr(96)*3],sep=chr(10))" examples/debug/main.cpp cpp
+debug-example-nvim        docs/debugging.md               generated-blocks-current python3 -I -c "import sys,pathlib; L=pathlib.Path(sys.argv[1]).read_text().splitlines(); i=next(k for k,l in enumerate(L) if l and not l.startswith(('//','--','# ',';;'))); print(*[chr(96)*3+sys.argv[2],*L[i:],chr(96)*3],sep=chr(10))" examples/debug/nvim.lua lua
+debug-example-vscode      docs/debugging.md               generated-blocks-current python3 -I -c "import sys,pathlib; L=pathlib.Path(sys.argv[1]).read_text().splitlines(); i=next(k for k,l in enumerate(L) if l and not l.startswith(('//','--','# ',';;'))); print(*[chr(96)*3+sys.argv[2],*L[i:],chr(96)*3],sep=chr(10))" examples/debug/launch.json json
+debug-example-helix       docs/debugging.md               generated-blocks-current python3 -I -c "import sys,pathlib; L=pathlib.Path(sys.argv[1]).read_text().splitlines(); i=next(k for k,l in enumerate(L) if l and not l.startswith(('//','--','# ',';;'))); print(*[chr(96)*3+sys.argv[2],*L[i:],chr(96)*3],sep=chr(10))" examples/debug/languages.toml toml
 cli-exit-codes            docs/cli.md                     cache-doc-current        -
 envelope                  docs/cache.md                   cache-doc-current        -
 payload-sections          docs/cache.md                   cache-doc-current        -

@@ -797,6 +797,9 @@ and one that deletes a registered table's row, which must fail.
 - `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
 - `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
+- `cli/GrantOptions.cpp`: `DirectoryOptionRows`, keyed by VerbOption, a subset: what the guest may do in the directory that an option grants, read by the file alone
+- `cli/LaunchArguments.cpp`: `LaunchOptionRows`, keyed by VerbOption, a subset: the options whose key in a launch or whose path differs from the rest, read by the file alone
+- `cli/LaunchArguments.cpp`: `OptionWordsRows`, keyed by VerbOption, a subset, which the file asserts to be the options a launch takes: how each is described there, read by the file alone
 - `component/runtime/ComponentPlan.cpp`: `StoredImmediates`, keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
 - `reference/Aggregates.cpp`: `AggregateTable`, one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads

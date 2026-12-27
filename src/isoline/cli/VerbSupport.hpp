@@ -62,6 +62,15 @@ namespace isoline::cli
                                                                           VerbContext const& context,
                                                                           std::string_view input);
 
+/// The binary a run's input holds: a core module's or a component's as read, or text compiled to one.
+/// @param bytes What was read, no object.
+/// @param context The limits.
+/// @param input The input's path.
+/// @return The binary; or the text's error.
+[[nodiscard]] std::expected<std::vector<std::byte>, Failure> binaryOf(std::vector<std::byte> bytes,
+                                                                      VerbContext const& context,
+                                                                      std::string_view input);
+
 /// Whether @p bytes begin with an object's magic number.
 /// @param bytes What was read.
 /// @return Whether it is an object, which `aot` made.

@@ -6,11 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+### Added
+
+- **`isoline debug`** ([debugging.md](docs/debugging.md)). A server of the Debug Adapter Protocol: an editor starts it
+  and debugs a core module or a `wasm32-wasip3` command component, with breakpoints, steps by line, variables, watches
+  and a console. `editors/vscode/` has a small extension for Visual Studio Code, not published (issue #17).
+
 ### Changed
 
 - **core-cpp is no longer in the source tree or the source archive.** A build uses an installed one or downloads the
   pinned release ([building.md](docs/building.md#where-core-cpp-comes-from)). To build without a network, install
   core-cpp first and configure with `-DISOLINE_CORE_CPP=system`.
+- **`isoline run` and `isoline debug` take components with threads of their own** (`thread.new-indirect` and the other
+  thread built-ins of the component model). `isoline serve` does not: it refuses such a component as before.
+- **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
+  called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
+  run so.
 - **The compiled engine on x86-64 refuses a function of more than about 24,900 bulk memory and table operations under
   the default compile budget**, not of more than about 38,100: each reserves what it can take when compiled for
   Windows. `LoadLimits::maxCompileBytes` raises the budget
@@ -18,18 +29,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- **Byte streams of a component on a big-endian host (s390x) are copied in place**, as on every other host: TCP, HTTP
-  bodies, files and standard streams took some 48 bytes of host memory for each byte of a chunk, and far more time.
-  `Destination::writeDirect()` and `Source::readDirect()` are offered there for `uint8_t` and `int8_t`.
-
-### Fixed
-
 - **The debugger no longer shows overwritten values of optimised code**
   ([debug-symbols.md](docs/debug-symbols.md)). A variable whose place may hold another value by now is `not available`,
   with the reason, and not shown with that other value.
+- **`isoline run` writes the last output of a component that does not wait for it.** What a guest gave to a WASI 0.2
+  output stream just before it ended, without a flush, could be dropped.
 - **A component that is always ready no longer keeps everything else waiting.** Where a guest's threads yielded without
   ever waiting for the host, `isoline run` wrote no output and saw no timer meanwhile, and `isoline serve` served no
   other connection.
+- **Byte streams of a component on a big-endian host (s390x) are copied in place**, as on every other host: TCP, HTTP
+  bodies, files and standard streams took some 48 bytes of host memory for each byte of a chunk, and far more time.
+  `Destination::writeDirect()` and `Source::readDirect()` are offered there for `uint8_t` and `int8_t`.
 
 ## 1.0.0-beta.1 — 2026-12-25
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Typed calls both ways (docs/embedding.md, "Calls and re-entrancy"): a host function made from a C++ lambda,
-// a guest function called as a C++ function, its signature checked once, and a host function that calls back
-// into its guest through a re-entry context ("Calling back from a host function").
+// a guest function called as a C++ function, its signature checked once, after the guest was initialized, and a
+// host function that calls back into its guest through a re-entry context ("Calling back from a host function").
 
 #include <cstdint>
 #include <cstdlib>
@@ -32,12 +32,19 @@ int report(TypedCallError const& error)
     return EXIT_FAILURE;
 }
 
-/// Calls the guest's step(7, 0.5).
+/// Initializes the guest, which is a reactor, and calls its step(7, 0.5).
 /// @param store The guest's store.
 /// @param instance The guest.
 /// @return The program's exit status.
 int callStep(Store& store, Instance const& instance)
 {
+    // --8<-- [start:reactor]
+    if (auto const initialize = instance.typed<void()>("_initialize"); initialize && !initialize->call(store))
+    {
+        std::println(stderr, "_initialize trapped");
+        return EXIT_FAILURE;
+    }
+    // --8<-- [end:reactor]
     // --8<-- [start:typed-call]
     auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
     if (!step)
@@ -103,13 +110,15 @@ int main()
 {
     auto const engine = Engine { EngineConfig {} };
     auto memory = HeapMemoryAllocator {};
-    // step(n, x) asks the host to add n and x * 10.
+    // step(n, x) asks the host to add n and x * 10; the 10 is there once _initialize() ran.
     auto const module = website::load(engine, R"(
         (module
           (import "env" "add" (func $add (param i32 i32) (result i32)))
+          (global $scale (mut f64) (f64.const 0))
+          (func (export "_initialize") (global.set $scale (f64.const 10)))
           (func (export "step") (param $n i64) (param $x f64) (result i32)
             (call $add (i32.wrap_i64 (local.get $n))
-                       (i32.trunc_f64_s (f64.mul (local.get $x) (f64.const 10))))))
+                       (i32.trunc_f64_s (f64.mul (local.get $x) (global.get $scale))))))
     )");
     auto const store = website::makeStore(engine, memory);
     auto imports = Imports {};

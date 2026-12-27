@@ -7,7 +7,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/cli/Verbs.hpp>
 
-// How `isoline run` words what the API refuses it once the module has loaded (cli/RunVerb.cpp): a store
+// How `isoline run` words what the API refuses it once the module has loaded (cli/ModuleRun.cpp): a store
 // it cannot make, a call that ends without results, an instantiation that fails. Pure mappings, so each
 // alternative is tested here even where no module the tool runs meets it.
 namespace isoline::cli
