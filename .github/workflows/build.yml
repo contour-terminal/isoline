@@ -289,7 +289,8 @@ jobs:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'asan') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, linux-clang-asan-build]
     strategy:
       fail-fast: false
@@ -662,7 +663,8 @@ jobs:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, linux-gcc-build]
     strategy:
       fail-fast: false
@@ -1674,7 +1676,8 @@ jobs:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, macos-clang-build]
     strategy:
       fail-fast: false
@@ -1738,7 +1741,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'macos')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -1832,7 +1836,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -2020,7 +2025,8 @@ jobs:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'msvc') && contains(fromJSON(needs.plan.outputs.groups), 'windows') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     needs: [plan, windows-msvc-build]
     strategy:
       fail-fast: false
@@ -2510,7 +2516,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: windows-latest
-    timeout-minutes: 120
+    # docs/ci.md, "Four hours for the tests".
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/unicode-data

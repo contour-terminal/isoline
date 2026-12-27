@@ -27,9 +27,9 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | over 120 min | full | `ci:qemu` | none |
 | `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11 to over 180 min | full | `ci:hardening` | none |
 | `simd-sde` | x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories once x86-64 compiles them | not yet measured | full | `ci:simd-sde` | none |
-| `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
+| `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34 to over 120 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
-| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
+| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25 to over 120 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
 | `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
 | `emscripten` | the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node | not yet measured | full | `ci:emscripten` | `src/isoline/binary/*`, `cmake/Isoline*`, `CMakePresets.json` |
 | `system-core-cpp` | Isoline built offline against an installed core-cpp, and consumed from C++ and C | not yet measured | full | `ci:system-core-cpp` | `cmake/IsolineCoreCpp*`, `cmake/core-cpp-probe/*`, `cmake/IsolineDependencies.cmake`, `cmake/IsolineInstall.cmake`, `cmake/IsolinePicTwins.cmake`, `src/isoline/c/CMakeLists.txt`, `tests/c/CheckInstall.cmake`, `tests/cmake/check-install.cmake`, `scripts/system-core-cpp.sh` |
@@ -358,6 +358,16 @@ wait for the arm64 build too.
 **Shard counts.** The quick lane's counts aim at about 20 minutes of tests a shard. On master's quick run of
 2026-12-10, the quick share took 49 minutes of tests under ASan, 41 under GCC debug, 54 under MSVC and 52 under Apple
 Clang. That makes three shards each. The full lane's counts are unchanged.
+
+**Four hours for the tests.** The shard jobs of ASan, GCC, macOS, MSVC and coverage have 240 minutes, and so have the jobs
+that build and test the same entries in one: `linux-arm64-clang`, `macos-hardened-jit` and `windows-cfg-cet`. Until
+2026-12-27 they had 120, which slow hosted runners reach:
+- 8 of 10 MSVC shards were cancelled with 10 to 40 entries left, all in the crosshost matrix (run 52049296094), and all 10
+  the night before.
+- `linux-arm64-clang` built for 112 minutes on a slow runner and was then cut (run 52065848169). An ordinary one took 63,
+  and 51 for its tests.
+
+The shard counts are still sized for 120 minutes: the limit is room for a slow runner, not for more tests.
 
 ## Draft pull requests
 
