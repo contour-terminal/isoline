@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **core-cpp is no longer in the source tree or the source archive.** A build uses an installed one or downloads the
   pinned release ([building.md](docs/building.md#where-core-cpp-comes-from)). To build without a network, install
   core-cpp first and configure with `-DISOLINE_CORE_CPP=system`.
+- **The compiled engine on x86-64 refuses a function of more than about 24,900 bulk memory and table operations under
+  the default compile budget**, not of more than about 38,100: each reserves what it can take when compiled for
+  Windows. `LoadLimits::maxCompileBytes` raises the budget
+  ([compiler.md](docs/compiler.md#compile-memory-and-the-artifact-cap)).
 
 ### Fixed
 

@@ -120,9 +120,10 @@ struct CompileWeightRow
 
 /// The weight column, in CompileWeightClass order: each the most bytes per unit of its class any of its
 /// probes was measured to allocate on its function's arena (FunctionArena), its share of the code buffer
-/// included and its other units' weights taken off, with half again of headroom (docs/compiler.md, "How the
-/// weights were measured"). Measuring a new opcode class is adding a row here, its opcodes to
-/// CompileWeightOpcodes, and a probe to Hostile_test.cpp's weightProbes().
+/// included and its other units' weights taken off, with half again of headroom over Clang's and GCC's
+/// builds; MSVC's debug build, which allocates more, stays within each with less to spare (docs/compiler.md,
+/// "How the weights were measured", which names the closest). Measuring a new opcode class is adding a row
+/// here, its opcodes to CompileWeightOpcodes, and a probe to Hostile_test.cpp's weightProbes().
 inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
     { .weightClass = CompileWeightClass::Plain,
       .name = "plain",

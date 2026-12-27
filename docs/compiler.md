@@ -1279,14 +1279,14 @@ drives a construct wider than an instruction's fixed part ends on its shortfall,
 ### How the weights were measured
 
 `Hostile.eachWeightClassStaysWithinItsWeight` (`src/isoline/compiler/Hostile_test.cpp`, `[.hostile]`) compiles one
-probe function per row of its table, a piece of WebAssembly repeated until the probe's class dominates the
-body, on a counting arena that measures what is allocated from the function's reservation on, its share of the
-code buffer included, reservations aside. A probe's class share is that allocation less the weights of its
-units of other classes, divided by its units of the class; a class's weight is its largest share over its
-probes and both execution modes, with half again of headroom, rounded up. Plain is fixed first, from the probes
-of plain units alone; every other probe holds only plain units besides its class's, so its share rests on Plain
-alone, and the column is a fixed point after one more run. Measured with clang-release on x86-64, Production
-and Deterministic alike, Spectre guard on (2026-11-29):
+probe function per row of its table, a piece of WebAssembly repeated until the probe's class dominates the body, on a
+counting arena that measures what is allocated from the function's reservation on, its share of the code buffer
+included, reservations aside. A probe's class share is that allocation less the weights of its units of other classes,
+divided by its units of the class; a class's weight is its largest share over its probes and both execution modes,
+with half again of headroom, rounded up (less under MSVC's debug build, below). Plain is fixed first, from the probes
+of plain units alone; every other probe holds only plain units besides its class's, so its share rests on Plain alone,
+and the column is a fixed point after one more run. Measured with clang-release on x86-64, Production and
+Deterministic alike, Spectre guard on (2026-11-29):
 
 | Class | Probes | Largest share (bytes per unit) | Weight |
 |---|---|---:|---:|
@@ -1374,7 +1374,7 @@ allocated does not depend on the sanitizer):
 | declared local | 16 | 24 |
 | memory access | 2'809 (chained loads) | 4'214 |
 | checked arithmetic | 6'550 (trapping conversions and divisions) | 9'825 |
-| runtime stub call | 5'344 (`table.set`) | 8'016 |
+| runtime stub call | 7'632 (`table.set`, MSVC `msvc-debug`, 2026-12-27; 5'344 under Clang, which the weight is half again of) | 8'016 |
 | call | 3'793 (none) | 5'690 |
 | call_indirect | 26'650 (none) | 39'975 |
 | bit count | none past Plain (`clz`, `rbit` and `clz`, `cnt`: no sequence of its own) | 1'157 (Plain's) |
@@ -1418,16 +1418,31 @@ at `4745a267`, and with the compile's features without exception handling: that 
 Under the weight it reserves 1'520'532. The weights are GCC's: a debug build with GCC 16 (`gcc-debug`, libstdc++)
 allocates 165 bytes an argument on x86-64 (24'241'888 bytes for the probe's 20'000, on the reference machine, and
 the same on macOS) and 153 on arm64, where Clang's builds measured 86 and nothing past the constants' Plain weight.
-The first weights, 129 and 0, were measured under Clang alone, and GCC 16's build overran both. A weight must hold
-on every supported toolchain and build type, so each column is the largest share any of them measures, with half
-again of headroom: 248 and 230.
+The first weights, 129 and 0, were measured under Clang alone, and GCC 16's build overran both: 248 and 230 are
+half again over GCC's shares.
+
+A weight must hold on every supported toolchain and build type. The headroom, half again (twice for the SIMD classes
+but the shuffle), is over the largest share Clang's and GCC's builds measured, but for the x86-64 runtime stub call,
+whose is over MSVC's (below). MSVC's debug build allocates more than they do, and every weight holds there too, with
+less to spare. Three are closest (MSVC `msvc-debug`, 2026-12-27; the x86-64 vector shuffle follows with 18 %), and a
+change that makes one of them allocate more fails there first:
+
+| Class | Largest share under `msvc-debug` | Weight | To spare |
+|---|---:|---:|---:|
+| plain (x86-64) | 978 | 992 | 1 % |
+| runtime stub call (arm64) | 7'632 (`table.set`) | 8'016 | 5 % |
+| float operation (x86-64) | 3'233 | 3'774 | 17 % |
+
+Plain keeps its weight: half again over 978 is 1'467, under which a function of 200'000 plain units would no longer
+compile within the default budget.
 
 The runtime stub call's x86-64 weight, 7'037, held under System V and not under Windows' ABI (2026-12-27): a unit of
 `memory.init`, `table.copy` or `table.init` allocates 7'176 bytes in MSVC's debug build (101'540'296 bytes for the
 probe's 10'000 units), more than the weight. Most of it is the target's ABI, not the toolchain: the same MSVC builds
 compiling for System V allocate 5'493 bytes for the same unit (debug) and 4'914 (Release), and for Windows 7'176 and
 6'555. A compile for Windows allocates that much on every host, so the weight covers it, with half again of headroom:
-10'764. arm64's weight held in MSVC's debug build too, whose largest share was 7'632 (`table.set`) of 8'016.
+10'764. `Hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi` compiles the heaviest pieces for Windows on
+every host.
 
 `br_on_null`, `br_on_non_null` and `ref.as_non_null` are a class of their own too (2026-12-11): measured as plain
 units, a piece of each measured 1'303 bytes a unit on x86-64 against Plain's 992, a test of the reference's kind

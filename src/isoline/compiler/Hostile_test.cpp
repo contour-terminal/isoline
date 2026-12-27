@@ -1737,6 +1737,52 @@ void checkVectorProbe(VectorProbe const& probe,
 
 namespace
 {
+/// One weight probe's measurement (checkWeightClass()): @p probe compiled for @p architecture in @p mode with
+/// @p features under @p abi (the host's when none) allocates within its class's weight per unit of the class.
+void checkWeightProbe(WeightProbe const& probe,
+                      Architecture architecture,
+                      ExecutionMode mode,
+                      isoline::compiler::machine::CpuFeatures features,
+                      std::optional<OperatingSystemAbi> abi = {})
+{
+    auto const column = static_cast<std::size_t>(architecture);
+    auto const module = moduleOf(probe);
+    auto const& function = module->module().code.front();
+    auto arena = MeasuringArena { LargeBudget };
+    auto const compiled = compileOn(*module,
+                                    uncapped(hostileConfigFor(architecture, mode, features, abi)),
+                                    arena,
+                                    CompileCancellation {});
+    INFO(probe.name << (mode == ExecutionMode::Production ? " (Production)" : " (Deterministic)") << ": "
+                    << (compiled ? std::string { "compiled" }
+                                 : isoline::compiler::describe(compiled.error())));
+    REQUIRE(compiled.has_value());
+    REQUIRE(arena.windows().size() == 4);
+    auto const& window = arena.windows().front();
+    auto const allocated = window.peak - window.baseline;
+    auto const units = unitsOf(module->module(), function, probe.weightClass);
+    REQUIRE(units > 0);
+    auto const& weight = isoline::compiler::CompileWeights[static_cast<std::size_t>(probe.weightClass)];
+    auto const bytesPerUnit = isoline::compiler::compileWeightOf(probe.weightClass, architecture, features);
+    // The class's share: the allocation less the weights of the function's other units.
+    auto const reservation =
+        isoline::compiler::compileReservationOf(module->module(), function, architecture, features);
+    auto const others =
+        reservation - isoline::compiler::CompileFunctionOverheadBytes[column] - (units * bytesPerUnit);
+    auto const perUnit = (allocated > others ? allocated - others : 0) / units;
+    std::println("{} weight probe {} ({}): {} units of {}, {} bytes allocated, {} per unit (weight {})",
+                 isoline::compiler::CompileArchitectureNames[column],
+                 probe.name,
+                 mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                 units,
+                 weight.name,
+                 allocated,
+                 perUnit,
+                 bytesPerUnit);
+    CHECK(perUnit <= bytesPerUnit);
+    CHECK(allocated <= reservation);
+}
+
 /// The weight column (CompileWeights), measured for @p weightClass: each of its probes' functions
 /// allocates, from its reservation on and its code included, no more than the class's weight per unit of
 /// the class, the whole allocation counted against those units alone; and so within its reservation. It
@@ -1751,7 +1797,6 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass,
                       isoline::compiler::machine::CpuFeatures features,
                       std::string_view target)
 {
-    auto const column = static_cast<std::size_t>(architecture);
     REQUIRE((std::ranges::any_of(weightProbes(),
                                  [&](WeightProbe const& probe) { return probe.weightClass == weightClass; })
              || !std::ranges::empty(vectorProbesOf(weightClass))));
@@ -1761,47 +1806,7 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass,
         for (auto const& probe: weightProbes() | std::views::filter([&](WeightProbe const& candidate) {
                                     return candidate.weightClass == weightClass;
                                 }))
-        {
-            auto const module = moduleOf(probe);
-            auto const& function = module->module().code.front();
-            auto arena = MeasuringArena { LargeBudget };
-            auto const compiled = compileOn(*module,
-                                            uncapped(hostileConfigFor(architecture, mode, features)),
-                                            arena,
-                                            CompileCancellation {});
-            INFO(probe.name << (mode == ExecutionMode::Production ? " (Production)" : " (Deterministic)")
-                            << ": "
-                            << (compiled ? std::string { "compiled" }
-                                         : isoline::compiler::describe(compiled.error())));
-            REQUIRE(compiled.has_value());
-            REQUIRE(arena.windows().size() == 4);
-            auto const& window = arena.windows().front();
-            auto const allocated = window.peak - window.baseline;
-            auto const units = unitsOf(module->module(), function, probe.weightClass);
-            REQUIRE(units > 0);
-            auto const& weight =
-                isoline::compiler::CompileWeights[static_cast<std::size_t>(probe.weightClass)];
-            auto const bytesPerUnit =
-                isoline::compiler::compileWeightOf(probe.weightClass, architecture, features);
-            // The class's share: the allocation less the weights of the function's other units.
-            auto const reservation =
-                isoline::compiler::compileReservationOf(module->module(), function, architecture, features);
-            auto const others = reservation - isoline::compiler::CompileFunctionOverheadBytes[column]
-                                - (units * bytesPerUnit);
-            auto const perUnit = (allocated > others ? allocated - others : 0) / units;
-            std::println(
-                "{} weight probe {} ({}): {} units of {}, {} bytes allocated, {} per unit (weight {})",
-                isoline::compiler::CompileArchitectureNames[column],
-                probe.name,
-                mode == ExecutionMode::Production ? "Production" : "Deterministic",
-                units,
-                weight.name,
-                allocated,
-                perUnit,
-                bytesPerUnit);
-            CHECK(perUnit <= bytesPerUnit);
-            CHECK(allocated <= reservation);
-        }
+            checkWeightProbe(probe, architecture, mode, features);
 }
 
 /// The case of the weight class at @p Index of CompileWeights, for @p Target's column.
@@ -1851,6 +1856,25 @@ bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
     && registerWeightClassCases<Architecture::Arm64>(
         std::make_index_sequence<isoline::compiler::CompileWeights.size()> {});
 } // namespace
+
+TEST_CASE("Hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi", "[.hostile]")
+{
+    // A stub call costs the most under Windows' x64 ABI, whose weight a host of another ABI would not measure
+    // (the class's own case compiles for the host's): the two pieces with the class's largest shares,
+    // compiled for Windows on every host. A Windows host's own case measures every piece.
+    constexpr auto Heaviest =
+        std::array { std::string_view { "memory.init" }, std::string_view { "table.set" } };
+    auto measured = std::size_t { 0 };
+    for (auto const& probe: weightProbes())
+        if (probe.weightClass == isoline::compiler::CompileWeightClass::StubCall
+            && std::ranges::contains(Heaviest, std::string_view { probe.name }))
+        {
+            checkWeightProbe(
+                probe, P5Architecture, ExecutionMode::Production, {}, OperatingSystemAbi::Windows);
+            ++measured;
+        }
+    CHECK(measured == Heaviest.size());
+}
 
 TEST_CASE("Hostile.eachFeatureWeightStaysWithinItsWeight", "[.hostile]")
 {

@@ -1971,6 +1971,7 @@ set(isolineHostileCases
     "Hostile.specFunctionsStayWithinTheirReservation|900"
     # The weights CompileWeightsWithFeature holds, each measured as its column's weight is, with its feature.
     "Hostile.eachFeatureWeightStaysWithinItsWeight|1200"
+    "Hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi|600"
     # Hostile.everyVectorOpcodeStaysWithinItsWeight, one case per x86-64 SIMD tier above the baseline
     # (x86_64::SimdTierTable): every SIMD opcode's probe within its class's weight at the tier.
     "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSSE3|1200"
