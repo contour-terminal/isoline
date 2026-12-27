@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # core-cpp-targets: ISOLINE_CORE_CPP_TARGET_ROWS (cmake/IsolineCoreCpp.cmake), the core:: targets an installed core-cpp
-# must have, names every core:: target Isoline's build files link and no other.
+# must have, names every core:: target Isoline's build files link and no other. And the documented commands that unpack
+# core-cpp's release name the pinned one (cmake/IsolineCoreCppPin.cmake).
 #
 #   cmake -DSOURCE_DIR=<isoline> -P tests/cmake/check-core-cpp-targets.cmake
 #
@@ -57,5 +58,17 @@ if(problems)
     message(FATAL_ERROR "check-core-cpp-targets: ISOLINE_CORE_CPP_TARGET_ROWS (cmake/IsolineCoreCpp.cmake) is not what "
                         "the build links:${problems}")
 endif()
+foreach(path IN ITEMS docs/building.md docs/modules.md examples/website/commands/install.sh)
+    file(READ "${SOURCE_DIR}/${path}" text)
+    string(REGEX MATCHALL "core-cpp-v[0-9]+[.][0-9]+[.][0-9]+" releases "${text}")
+    if(NOT releases)
+        message(FATAL_ERROR "check-core-cpp-targets: ${path} names no core-cpp release to install")
+    endif()
+    list(REMOVE_DUPLICATES releases)
+    if(NOT releases STREQUAL "core-cpp-v${ISOLINE_CORE_CPP_VERSION}")
+        message(FATAL_ERROR "check-core-cpp-targets: ${path} names ${releases}, and the pin is "
+                            "${ISOLINE_CORE_CPP_VERSION} (cmake/IsolineCoreCppPin.cmake)")
+    endif()
+endforeach()
 list(LENGTH listed count)
 message(STATUS "check-core-cpp-targets: ${count} targets, each linked and each with a row")

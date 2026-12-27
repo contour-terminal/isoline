@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+### Changed
+
+- **core-cpp is no longer in the source tree or the source archive.** A build uses an installed one or downloads the
+  pinned release ([building.md](docs/building.md#where-core-cpp-comes-from)). To build without a network, install
+  core-cpp first and configure with `-DISOLINE_CORE_CPP=system`.
+
 ## 1.0.0-beta.1 — 2026-12-25
 
 The first public pre-release of Isoline, a WebAssembly runtime written in C++23. It runs WebAssembly 3.0, garbage

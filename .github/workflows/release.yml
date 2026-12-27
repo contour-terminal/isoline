@@ -9,7 +9,7 @@
 #                   --version` names the version, the tool runs a module, and the installed package passes the
 #                   install tests of the C++ and C consumers and of the examples (tests/cmake/check-install.cmake)
 #   linux-distros   each Linux archive runs on the latest Fedora and Ubuntu, both architectures
-#   source          the source archive, by git archive (core-cpp is vendored in the tree)
+#   source          the source archive, by git archive (it names core-cpp's release, and does not hold it)
 #   publish-draft   SHA256SUMS, the attestations and the draft; a tag's run only, never a dry run
 #
 # A dispatch is a dry run unless dry-run is false and it runs on a tag: everything but publish-draft, on any branch.
@@ -198,7 +198,7 @@ jobs:
           result="$("$tool" run examples/website/cli/gcd.wat --no-cache --invoke gcd 12 18 | tr -d '\r')"
           if [ "$result" != 6 ]; then echo "::error::gcd(12, 18) printed '$result', not 6"; exit 1; fi
       - name: Smoke the installed package (C++ and C consumers, the examples)
-        # tests/cmake/check-install.cmake installs core-cpp from vendor/core-cpp and the components into fresh
+        # tests/cmake/check-install.cmake installs the core-cpp the build fetched and the components into fresh
         # prefixes, moves them, and builds and runs a consumer against each; install-examples builds and runs
         # examples/ (hello among them) against the moved prefix of include-text.
         run: >
@@ -275,7 +275,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           git archive --format=tar --prefix="isoline-$VERSION/" HEAD | xz -9 > "dist/isoline-$VERSION.tar.xz"
-          tar -tJf "dist/isoline-$VERSION.tar.xz" "isoline-$VERSION/vendor/core-cpp/MANIFEST" > /dev/null
+          tar -tJf "dist/isoline-$VERSION.tar.xz" "isoline-$VERSION/cmake/IsolineCoreCppPin.cmake" > /dev/null
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

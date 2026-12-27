@@ -91,7 +91,7 @@ def dependencyCall(*allowed):
     names = "|".join(("core-cpp ", "Threads ", "Python3 ", "isoline[ )]", *allowed))
     return (r"^\s*(?:find_package|CPMAddPackage|CPMFindPackage|FetchContent_Declare|FetchContent_MakeAvailable|"
             rf"ExternalProject_Add|pkg_check_modules)\((?!{names})|"
-            r"^\s*add_subdirectory\([^)\n]*vendor/(?!core-cpp\")")
+            r"^\s*add_subdirectory\([^)\n]*vendor/")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -142,7 +142,7 @@ BADGES = (
           evidence=(Evidence("Apache-2.0", "LICENSE", r"^ +Apache License\n +Version 2\.0, January 2004$"),)),
     Badge("basics", "cxx", "C++", "static", message="23", link=repoLink("CMakeLists.txt"),
           evidence=(Evidence("C++23", "CMakeLists.txt", r"^set\(CMAKE_CXX_STANDARD 23\)$"),)),
-    # core-cpp is first-party (contour-terminal/core-cpp, vendored), and so is libunicode
+    # core-cpp is first-party (contour-terminal/core-cpp), and so is libunicode
     # (contour-terminal/libunicode), which core-cpp's core::text brings and IsolineDependencies.cmake looks for
     # before core-cpp fetches it. Catch2, third-party, is allowed only where
     # it is test-only: in an ISOLINE_TESTING block, or under tests/. vendor/wasm-c-api is the standard

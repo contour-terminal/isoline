@@ -500,7 +500,7 @@ function(isoline_add_module)
     endif()
 
     # The include directories the headers compile with: the library's own, which carry its link
-    # interface's. Those of a dependency that is SYSTEM (as the vendored core-cpp is) or imported, and every
+    # interface's. Those of a dependency that is SYSTEM (as a core-cpp built here is) or imported, and every
     # dependency's INTERFACE_SYSTEM_INCLUDE_DIRECTORIES, are system ones, as in the library's own build.
     get_target_property(linkLibraries ${arg_LIBRARY} LINK_LIBRARIES)
     get_target_property(noSystemFromImported ${arg_LIBRARY} NO_SYSTEM_FROM_IMPORTED)

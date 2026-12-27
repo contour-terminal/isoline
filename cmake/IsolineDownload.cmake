@@ -166,7 +166,7 @@ endfunction()
 
 ## Fetches the CPM.cmake bootstrap, with retries, into the place core-cpp's cmake/CPM.cmake downloads it
 ## to, before that file runs. Its own file(DOWNLOAD) then finds the file with the expected hash and makes
-## no request: core-cpp's copy is vendored verbatim and cannot carry the retry itself.
+## no request: core-cpp's release is used as it is and cannot carry the retry itself.
 ## @param bootstrap  Path to core-cpp's cmake/CPM.cmake, whose pin and download location are used.
 ##
 ## A no-op once CPM is loaded. A bootstrap whose pin no longer reads as expected is left to download on

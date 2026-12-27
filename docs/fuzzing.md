@@ -163,7 +163,7 @@ cmake --preset clang-fuzz-asan && cmake --build --preset clang-fuzz-asan   # wit
 cmake --preset clang-fuzz && cmake --build --preset clang-fuzz             # optimized, several times faster
 ```
 
-Both set `ISOLINE_FUZZING`. With it, every Isoline target and the vendored core-cpp are instrumented for
+Both set `ISOLINE_FUZZING`. With it, every Isoline target and the core-cpp it is built with are instrumented for
 coverage, and the three targets link libFuzzer's `main`. Use `clang-fuzz-asan` to find memory errors and
 `clang-fuzz` to cover more inputs per hour; a campaign spends time in both.
 
