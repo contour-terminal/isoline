@@ -273,9 +273,9 @@ TEST_CASE("X86_64Selector.tableShufflesHaveNoFixedLanes")
 
 TEST_CASE("X86_64Selector.pseudoInstructionConstraints")
 {
-    // The contracts' constraint spelling, which Instructions.hpp's tables evaluate at compile time, at run time: a low
-    // Float operand is xmm0 to xmm15's; a tail call's layout has the internal convention's arguments and no
-    // result.
+    // The contracts' constraint spelling, which Instructions.hpp's tables evaluate at compile time, at run
+    // time: a low Float operand is xmm0 to xmm15's; a tail call's layout has the internal convention's
+    // arguments and no result.
     auto const low = isoline::compiler::machine::contract::lowFloat(OperandRole::Use).constraint;
     CHECK(low.role == OperandRole::Use);
     CHECK(low.registerClass == isoline::compiler::machine::RegisterClass::Float);

@@ -394,19 +394,20 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
         CHECK(std::ranges::equal(std::span { rebuilt.rows }.first(rebuilt.count),
                                  std::span { built.rows }.first(built.count)));
     }
-    // A pseudo-instruction's are derived from its contract (PseudoContracts.def) at compile time; derived again
-    // at run time, they agree.
+    // A pseudo-instruction's are derived from its contract (PseudoContracts.def) at compile time; derived
+    // again at run time, they agree.
     using Constraints = x64::PseudoConstraints<x64::SystemVConvention>;
     for (auto const index: std::views::iota(std::size_t { 0 }, x64::PseudoCount))
     {
         INFO(x64::nameOf(static_cast<x64::Pseudo>(index)));
-        auto const rebuilt =
-            isoline::compiler::machine::constraintsOf(x64::PseudoContractTable[index], x64::SystemVConvention);
+        auto const rebuilt = isoline::compiler::machine::constraintsOf(x64::PseudoContractTable[index],
+                                                                       x64::SystemVConvention);
         CHECK(std::ranges::equal(rebuilt.view(), Constraints::Table[index]));
     }
     auto const direct = Constraints::Table[std::to_underlying(x64::Pseudo::CallDirect)];
     CHECK(direct.size() == Constraints::DirectLayout.size());
-    CHECK(direct[Constraints::DirectLayout.clobber()].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(direct[Constraints::DirectLayout.clobber()].role
+          == isoline::compiler::machine::OperandRole::Clobber);
     CHECK(Constraints::wasmCall(3).size() == Constraints::DirectLayout.size());
 }
 

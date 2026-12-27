@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// x86-64's pseudo-instruction constraint tables as they were before #541's E18 derived them from the contracts
-// (PseudoContracts.def): a verbatim copy, for X86_64Contracts.constraintsDerivedFromContractsEqualTheOld only,
-// which holds the derived constraints to them for every pseudo and every host convention. Never edited.
+// x86-64's pseudo-instruction constraint tables as they were before #541's E18 derived them from the
+// contracts (PseudoContracts.def): a verbatim copy, for
+// X86_64Contracts.constraintsDerivedFromContractsEqualTheOld only, which holds the derived constraints to
+// them for every pseudo and every host convention. Never edited.
 
 #include <array>
 #include <cstddef>
@@ -186,11 +187,11 @@ struct OldPseudoConstraints
     static constexpr auto LoadIncomingVector = LoadIncomingFloat;
     static constexpr auto Poll =
         oldRows::callRows<PollLayout.size()>(std::array { oldRows::general(machine::OperandRole::UseDef),
-                                                         oldRows::general(machine::OperandRole::Use),
-                                                         oldRows::NotRead },
-                                            Host,
-                                            oldRows::Positions::None,
-                                            oldRows::Positions::None);
+                                                          oldRows::general(machine::OperandRole::Use),
+                                                          oldRows::NotRead },
+                                             Host,
+                                             oldRows::Positions::None,
+                                             oldRows::Positions::None);
     static constexpr auto PollCountdown = oldRows::callRows<PollCountdownLayout.size()>(
         std::array { oldRows::general(machine::OperandRole::UseDef), oldRows::NotRead },
         Host,

@@ -2,8 +2,9 @@
 #pragma once
 
 // arm64's pseudo-instruction constraint rows as PseudoTable held them before #541's E18 derived them from the
-// contracts (PseudoContracts.def): a verbatim copy, for Arm64Contracts.constraintsDerivedFromContractsEqualTheOld
-// only, which holds the derived constraints to them for every pseudo. Never edited.
+// contracts (PseudoContracts.def): a verbatim copy, for
+// Arm64Contracts.constraintsDerivedFromContractsEqualTheOld only, which holds the derived constraints to them
+// for every pseudo. Never edited.
 
 #include <array>
 #include <cstddef>
@@ -142,8 +143,8 @@ namespace oldPseudoRows
     inline constexpr auto Entry = std::to_array({ oldRows::NotRead, oldRows::NotRead, oldRows::NotRead });
     inline constexpr auto LoadIncomingGeneral =
         std::to_array({ oldRows::general(OperandRole::Def), oldRows::NotRead });
-    inline constexpr auto LoadIncomingFloat =
-        std::to_array({ oldRows::ofClass(OperandRole::Def, machine::RegisterClass::Float), oldRows::NotRead });
+    inline constexpr auto LoadIncomingFloat = std::to_array(
+        { oldRows::ofClass(OperandRole::Def, machine::RegisterClass::Float), oldRows::NotRead });
     inline constexpr auto LoadVectorConstant =
         std::to_array({ oldRows::ofClass(OperandRole::Def, machine::RegisterClass::Float),
                         oldRows::NotRead,
@@ -154,7 +155,9 @@ namespace oldPseudoRows
             oldRows::general(OperandRole::UseDef), oldRows::general(OperandRole::Use), oldRows::NotRead },
         Safepoint);
     inline constexpr auto PollCountdown = oldRows::callRows<PollCountdownLayout.size()>(
-        PollCountdownLayout, std::array { oldRows::general(OperandRole::UseDef), oldRows::NotRead }, Safepoint);
+        PollCountdownLayout,
+        std::array { oldRows::general(OperandRole::UseDef), oldRows::NotRead },
+        Safepoint);
     inline constexpr auto PollStored = oldRows::callRows<PollStoredLayout.size()>(
         PollStoredLayout, std::array { oldRows::NotRead }, Safepoint);
     // A trap site's last row: the step countdown its trap path stores, when the selection named one
@@ -254,6 +257,7 @@ inline constexpr auto OldPseudoConstraintTable = std::to_array<std::span<machine
     oldPseudoRows::ThrowExit,
 });
 
-static_assert(OldPseudoConstraintTable.size() == PseudoCount, "OldPseudoConstraintTable must hold one row per Pseudo");
+static_assert(OldPseudoConstraintTable.size() == PseudoCount,
+              "OldPseudoConstraintTable must hold one row per Pseudo");
 
 } // namespace isoline::compiler::arm64::testing
