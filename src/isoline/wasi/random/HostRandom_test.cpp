@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -115,10 +117,11 @@ TEST_CASE("Random.guestReachesTheHost")
         REQUIRE(value.has_value());
         return *value;
     };
-    // SequenceRandom 1: bytes 1..8, little-endian; the insecure source starts at 101 (and drew the seed's
-    // 16).
-    CHECK(call("u64") == 0x0807060504030201ULL);
-    CHECK(call("insecure-u64") == 0x7c7b7a7978777675ULL);
+    // SequenceRandom 1: bytes 1..8, in the host's byte order; the insecure source starts at 101 (and drew the
+    // seed's 16).
+    CHECK(call("u64") == std::bit_cast<uint64_t>(std::array<uint8_t, 8> { 1, 2, 3, 4, 5, 6, 7, 8 }));
+    CHECK(call("insecure-u64")
+          == std::bit_cast<uint64_t>(std::array<uint8_t, 8> { 117, 118, 119, 120, 121, 122, 123, 124 }));
     fixture.clock().advance(std::chrono::milliseconds { 5 });
     CHECK(call("now") == 5'000'000);
 }

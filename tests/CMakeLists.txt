@@ -938,6 +938,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME drop-unused-apt-sources-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/drop-unused-apt-sources_test.py")
     set_tests_properties(drop-unused-apt-sources-selftest PROPERTIES LABELS lint)
+    # The hosted runners' builds (docs/ci.md, "Room for a hosted build"): what the script frees, logs and returns.
+    add_test(NAME hosted-build-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/hosted-build_test.py")
+    set_tests_properties(hosted-build-selftest PROPERTIES LABELS lint)
+    # The build trees' download (docs/ci.md, "Build once, test in shards"), against a server of its own.
+    add_test(NAME fetch-artifact-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-artifact_test.py")
+    set_tests_properties(fetch-artifact-selftest PROPERTIES LABELS lint TIMEOUT 120)
     add_test(NAME nightly-run-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/nightly-run_test.py")
     set_tests_properties(nightly-run-selftest PROPERTIES LABELS lint)
@@ -1035,13 +1043,14 @@ if(Python3_Interpreter_FOUND)
     # (407 s whole on CI's 4-vCPU ASan runner), so they split into isolineEnumTablesParts ctest entries
     # enum-tables-current.<part>, each dumping its share of the units into the cache, and
     # enum-tables-current.merge, the whole check over the cached results (a header's table is indexed in
-    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py).
+    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py). Eight parts:
+    # with four, a part took 240 to 600 s on hosted runners and two ran into the timeout (run 52049296094).
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
        AND CMAKE_EXPORT_COMPILE_COMMANDS)
         set(isolineEnumTablesCommand "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
             --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json" --clang "${CMAKE_CXX_COMPILER}"
             --jobs 4 --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
-        set(isolineEnumTablesParts 4)
+        set(isolineEnumTablesParts 8)
         math(EXPR isolineLastEnumTablesPart "${isolineEnumTablesParts} - 1")
         foreach(part RANGE ${isolineLastEnumTablesPart})
             add_test(NAME enum-tables-current.${part}
@@ -1084,6 +1093,12 @@ add_test(NAME core-cpp-choice-selftest
                  "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-cpp-choice_test.cmake")
 set_tests_properties(core-cpp-choice-selftest PROPERTIES LABELS lint TIMEOUT 300)
+# How many links a build runs at once (cmake/IsolineLinkPool.cmake).
+add_test(NAME link-pool-selftest
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/link-pool"
+                 "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/link-pool_test.cmake")
+set_tests_properties(link-pool-selftest PROPERTIES LABELS lint TIMEOUT 60)
 # The core:: targets it asks an installed core-cpp for are those the build files link.
 add_test(NAME core-cpp-targets
          COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
@@ -1960,6 +1975,7 @@ set(isolineHostileCases
     "Hostile.specFunctionsStayWithinTheirReservation|900"
     # The weights CompileWeightsWithFeature holds, each measured as its column's weight is, with its feature.
     "Hostile.eachFeatureWeightStaysWithinItsWeight|1200"
+    "Hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi|600"
     # Hostile.everyVectorOpcodeStaysWithinItsWeight, one case per x86-64 SIMD tier above the baseline
     # (x86_64::SimdTierTable): every SIMD opcode's probe within its class's weight at the tier.
     "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSSE3|1200"

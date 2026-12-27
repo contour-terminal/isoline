@@ -11,10 +11,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -61,6 +64,19 @@ namespace
         return false;
     std::filesystem::remove(directory / "probe-link", error);
     return true;
+}
+
+/// Whether the root an absolute path opens is the one `..` ends at from @p directory. It is, but under
+/// qemu-user with a prefix (`-L`, QEMU_LD_PREFIX, as the qemu lanes set): `/` then opens the prefix, and `..`
+/// still ends at the machine's own root.
+[[nodiscard]] bool rootIsTheParentsRoot(std::filesystem::path const& directory)
+{
+    auto up = std::filesystem::canonical(directory);
+    auto const root = up.root_path();
+    auto const parents = std::ranges::distance(up.relative_path());
+    for ([[maybe_unused]] auto const step: std::views::iota(std::ptrdiff_t { 0 }, parents))
+        up /= "..";
+    return std::filesystem::equivalent(root, up);
 }
 
 /// @p fixture's services with @p fileSystem in place of the in-memory one.
@@ -250,6 +266,14 @@ TEST_CASE("KeyDirectoryGuard.swapBetweenCheckAndOpen")
         .hostDirectory = root / "grant", .guestPath = "/g", .access = DirectoryAccess::ReadWrite });
     auto context = native.run(WasiContext::create(
         servicesOver(fixture, native.fileSystem()), std::move(grants), WasiLimits {}, &swapping));
+    // An unrelated directory is told by the mount table too, whose paths are read from `/`: where that is
+    // another root than the grant's, the guard cannot tell, and refuses.
+    if (!rootIsTheParentsRoot(root))
+    {
+        REQUIRE_FALSE(context.has_value());
+        CHECK(context.error().refusal == GrantRefusal::IdentityUnavailable);
+        SKIP("the emulator opens its prefix for /, so no grant can be told unrelated to the key directory");
+    }
     REQUIRE(context.has_value());
     REQUIRE((*context)->preopens().size() == 1);
     auto const& kept = (*context)->preopens().front().descriptor;

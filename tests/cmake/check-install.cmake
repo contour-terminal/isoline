@@ -10,7 +10,7 @@
 #         [-DGENERATOR_TOOLSET=<t>] [-DGENERATOR_IS_MULTI_CONFIG=ON|OFF] [-DMAKE_PROGRAM=<p>] [-DMT=<mt>] [-DAR=<ar>]
 #         [-DRANLIB=<ranlib>] [-DCONFIG=<config>]
 #         [-DEXPECT_IMPORT_STD=ON|OFF] [-DCORE_CPP_PREFIX=<prefix> | -DCORE_CPP_PACKAGES=<name>=<dir>|...]
-#         -DCORE_CPP_SOURCE_DIR=<core-cpp> -P tests/cmake/check-install.cmake
+#         [-DKEEP_PREFIX=ON|OFF] -DCORE_CPP_SOURCE_DIR=<core-cpp> -P tests/cmake/check-install.cmake
 #   cmake -DCORE_CPP_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<shared prefix>
 #         -DCORE_CPP_SOURCE_DIR=<core-cpp> [toolchain as above] -P tests/cmake/check-install.cmake
 #   cmake -DEXAMPLES_ONLY=ON -DBUILD_DIR=... -DSOURCE_DIR=... -DPREFIX=<a mode's moved prefix>
@@ -22,7 +22,7 @@
 # The third form builds examples/ against a prefix a mode already installed and moved (install-examples,
 # after the include-text mode, whose prefix has components core and text): configured with the consumer's
 # toolchain and the same isolation as step 7, it must build without a warning, and its tests must pass. It
-# changes nothing in PREFIX.
+# is PREFIX's last consumer, and once it passed removes it as a mode does its own.
 # MODE is a row of CONSUMER_SOURCE/ConsumerModes.cmake, which names what it installs and imports.
 # Every build it makes sits beside PREFIX, in PREFIX's parent directory (the registration puts it at
 # <build>/install-tests/<mode>/prefix). It takes these steps, and any step that fails prints its
@@ -60,6 +60,9 @@
 #         sources, in the build. Built by Clang, it must be there too.
 #      A mode that imports std where the consumer reports "import std unavailable: <reason>" exits 77
 #      (a skip), or fails where EXPECT_IMPORT_STD is ON: the lane says its toolchain has a std module.
+# A mode that passed, or skipped, removes what it made: in a debug build each holds 2 to 8 GB, and the modes
+# together filled a CI runner's disk. A failed one leaves everything, to look at. The moved prefix stays where a
+# later test or CI step consumes it: KEEP_PREFIX=ON, or ISOLINE_KEEP_INSTALL_PREFIXES in the environment.
 # Steps 6 and 7 search no package path but the moved prefix: no system or user package registry, no
 # system prefix, no environment path, so a core-cpp installed on the machine cannot stand in for its.
 
@@ -116,6 +119,14 @@ if(EXISTS "${coreCppBuildKeyFile}")
         file(REMOVE_RECURSE "${coreCppBuild}")
     endif()
 endif()
+
+## @brief Removes what a mode made and nothing consumes any more: its builds, and its prefix unless it is kept.
+function(check_install_discard)
+    file(REMOVE_RECURSE "${consumerBuild}" "${probeBuild}" "${probePrefix}")
+    if(NOT KEEP_PREFIX AND NOT "$ENV{ISOLINE_KEEP_INSTALL_PREFIXES}")
+        file(REMOVE_RECURSE "${movedPrefix}")
+    endif()
+endfunction()
 
 ## @brief Runs a command; fails the check with its output unless its exit status is 0.
 ## @param what What the command does, for the messages.
@@ -237,6 +248,8 @@ if(EXAMPLES_ONLY)
     check_install_step("running examples/" ignored
         "${CMAKE_CTEST_COMMAND}" --test-dir "${examplesBuild}" --output-on-failure --no-tests=error
         ${testConfigArgs})
+    file(REMOVE_RECURSE "${examplesBuild}")
+    check_install_discard()
     message(STATUS "check-install: passed (examples)")
     return()
 endif()
@@ -492,6 +505,8 @@ while(probes)
     endif()
     message(STATUS "check-install: the package probe '${what}': as expected")
 endwhile()
+# A whole copy of the prefix, which the consumer's build needs the room of.
+file(REMOVE_RECURSE "${probePrefix}")
 
 # --- 7. the consumer -------------------------------------------------------------------------------
 
@@ -517,6 +532,7 @@ if(importStdUnavailable)
                             "import std unavailable: ${importStdUnavailable}")
     endif()
     message(STATUS "check-install: skipped (mode ${MODE}): import std unavailable: ${importStdUnavailable}")
+    check_install_discard()
     cmake_language(EXIT 77)
 endif()
 
@@ -652,4 +668,5 @@ check_install_step("running tests/consumer" ignored
     "${CMAKE_CTEST_COMMAND}" --test-dir "${consumerBuild}" --output-on-failure --no-tests=error
     ${testConfigArgs})
 
+check_install_discard()
 message(STATUS "check-install: passed (mode ${MODE})")

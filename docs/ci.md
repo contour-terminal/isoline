@@ -18,18 +18,18 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | deferred | `ci:freebsd` | none |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
-| `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
+| `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | over 120 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
-| `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
+| `tsan` | Linux Clang TSan, twelve shards | over 180 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
-| `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39–95 min | full | `ci:modules` | none |
+| `modules` | C++ modules: Clang (four rows), GCC (three shards), MSVC | 39 to over 180 min | full | `ci:modules` | none |
 | `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |
-| `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | 46–82 min | full | `ci:qemu` | none |
-| `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11–80 min | full | `ci:hardening` | none |
+| `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | over 120 min | full | `ci:qemu` | none |
+| `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11 to over 180 min | full | `ci:hardening` | none |
 | `simd-sde` | x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories once x86-64 compiles them | not yet measured | full | `ci:simd-sde` | none |
-| `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
+| `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34 to over 120 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
-| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
+| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25 to over 120 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
 | `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
 | `emscripten` | the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node | not yet measured | full | `ci:emscripten` | `src/isoline/binary/*`, `cmake/Isoline*`, `CMakePresets.json` |
 | `system-core-cpp` | Isoline built offline against an installed core-cpp, and consumed from C++ and C | not yet measured | full | `ci:system-core-cpp` | `cmake/IsolineCoreCpp*`, `cmake/core-cpp-probe/*`, `cmake/IsolineDependencies.cmake`, `cmake/IsolineInstall.cmake`, `cmake/IsolinePicTwins.cmake`, `src/isoline/c/CMakeLists.txt`, `tests/c/CheckInstall.cmake`, `tests/cmake/check-install.cmake`, `scripts/system-core-cpp.sh` |
@@ -48,16 +48,31 @@ and the runners stay free for the other pull requests' runs.
     (`QUICK_SKIP_ENTRIES`); and the spec suite on debug code with its state compared at every instruction
     (`spec.debug-compare*`, `spec.debug-step-stress*`), of which it keeps a sample on one dispatch
     (`spec.debug-sample.*`). Every stop of the whole suite runs in the nightly differential run
-    (`spec.debug-nightly-*`).
-  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
-    lanes' rest and their race-free case, which the quick lane keeps whatever they cost
-    (`QUICK_KEEP_ENTRIES`).
+    (`spec.debug-nightly-*`). And two scans that compile the sources for minutes, `enum-tables-current` and
+    `c-api-require-reach`.
+  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except those the quick
+    lane keeps whatever they cost (`QUICK_KEEP_ENTRIES`): the threads lanes' rest and their race-free case, the
+    default goldens (`isoline_crosshost_test` and `isoline_crosshost_x64_test`, but not
+    `isoline_crosshost_test.linux`), and `install-core-cpp` and `install-examples`. Tests that share a fixture are
+    left out together, so either of those two would take every install test with it. The shard's log names each entry
+    left out for its cost.
 
   What remains takes about an eighth of the ASan suite's serial time: 46 minutes of 365.
 - **clang-tidy on unchanged code.** The quick lane builds, with clang-tidy, only the translation units
   the change can give a finding (`scripts/tidy-selection.py`): a changed source, or one including a
   changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
   unit.
+  - A whole tree is more than one hosted runner checks in a job. There the full lane, and a quick run whose change
+    selects as much, split the units over eight shards; a smaller selection takes a shard for each 190 of its sources
+    (`TIDY_SHARDS`, `TIDY_SOURCES_PER_SHARD` in `scripts/ci-plan.py`). Our own runners take the whole in one job, as an
+    ordinary build.
+  - A hosted runner checks a selection, split or not, through `scripts/hosted-build.sh` and three units at a time: four
+    at once all but filled its memory (run 52095919758).
+  - The plan counts the sources from their include graph. Each shard then takes its share of the objects the build
+    builds, by the same rule (`tidy-selection.py --shard`), and what those need first: the `isoline` tool, some 600 units,
+    where one needs a file the tool generates. An object of the build that no compile command makes fails the shard, so
+    that no unit is left to none.
+  - A run shows every finding, not the first alone. Shard 1 runs the C headers' check.
 - **Jobs.** The quick lane skips these jobs entirely:
   - Windows MSVC, x64 and ARM64 (the `windows` group, below), unless a label or a path rule enables it
   - GCC 14, debug and release (the `gcc` group, below), unless its label enables it
@@ -263,17 +278,31 @@ jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
 - **The shard jobs** download that tree into the same path and run their share of its tests
   (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
 
-Coverage's verdict is its report job (`linux-clang-coverage`, one per architecture): it checks the build and the shards,
-then restores the same tree, for the instrumented binaries llvm-cov reads, and merges the shards' profiles into the
-report and the ratchet.
+Coverage's verdict is its report job (`linux-clang-coverage`, one per architecture): it restores the same tree, for the
+instrumented binaries llvm-cov reads, merges the shards' profiles into the report and the ratchet, and then checks the
+build and the shards.
+- **A failed test does not hide the report.** Its shard still uploads its profile, and the report is written and uploaded
+  over the profiles there are. The verdict is red all the same, and a warning says that the report may be partial. A shard
+  cancelled at its limit has no profile.
+- **Two scans are left out** by the `clang-coverage` test preset: `enum-tables-current` and `c-api-require-reach` compile
+  the sources for minutes and run no binary of the build, so they cover no line. The full lane's ASan and
+  `linux-arm64-clang` jobs run both.
 
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
 configuration, and GCC has a debug and a release one. Coverage has an x86-64 and an arm64 configuration in either lane.
 
-**A hung transfer fails fast.** Every save and restore of the tree has `timeout-minutes: 30`. A save takes about
-8 minutes; without the bound, a hung upload once held a Windows build job for over an hour, and could have held it
-until the 6-hour job limit.
+**A hung transfer is cut, and a download repeated.**
+- **A save** has `timeout-minutes: 30`. It takes about 8; without the bound, a hung upload once held a Windows build job
+  for over an hour, and could have held it until the 6-hour job limit.
+- **A restore** downloads through `scripts/fetch-artifact.py`, in up to three attempts. Each ends after ten minutes, or
+  after one without a byte, and the next goes on from what has arrived. The whole is held to the digest GitHub recorded.
+  `actions/download-artifact` has no such limit: twice on 2026-12-27 it hung until the step's 30 minutes were over
+  (jobs 161038902086 and 161164530000). The step has 45 now, for three attempts and the unpacking.
+- **No tree at all**, after a failed build, fails the shard at once, and so does a token without the right. A rate limit
+  of the API is a failed attempt, told in GitHub's words. The next waits as long as GitHub asks, within the ten minutes.
+- The script asks GitHub's API with the job's token, so a job that restores a tree names `actions: read` in its
+  `permissions`. A fork's pull request may have it.
 
 **What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
 use more of the tree than their executables:
@@ -296,6 +325,54 @@ its interpreter by a path that holds the whole version (`…/Python/3.15.3/x64/p
 a runner image, two jobs of one run can get images with different ones: every test run by Python then ends as
 *Not Run* in the shard.
 
+**Room for a hosted build.** A GitHub-hosted Linux runner has 4 processors, 16 GB of memory and about 84 GB of free
+disk. One that runs out of memory or disk is shut down in the middle of a step: the job ends with exit 143 and "The runner
+has received a shutdown signal", or with "lost communication", and none of its later steps runs. Until 2026-12-26 this
+ended most of the full lane's builds. The test executables come up for linking together, at the build's end; the largest
+links take 7 to 8.4 GB each under ASan and in a GCC debug build, and Ninja ran four at once. These keep a build inside
+its runner:
+- **One link at a time.** `cmake/IsolineLinkPool.cmake` puts every link of a Linux build into a Ninja pool, sized by the
+  memory the build may use (`ISOLINE_LINK_MEMORY_MIB` a link): the machine's, or the cgroup's limit where that is
+  smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
+  every processor.
+- **`scripts/hosted-build.sh`** runs the build command of every job of `build.yml` whose Build step builds a whole Linux
+  tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
+  `cmake --build` `-- -k 0`, so that a failing build reports every error in one run and not the first alone. There it also
+  adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
+  container job mounts those under `/host`. A debug tree takes 51 GB, and a shard's tests write more. Elsewhere it only
+  runs the command.
+- **The build yields to the runner.** On a hosted runner the script runs the build at `nice` 10 and as the kernel's first
+  choice to kill (`oom_score_adj` 1000). It also puts it in a cgroup of its own, whose memory limit is 2 GiB below the
+  machine's. A build that outgrows its memory and the swap then loses a compiler or a linker, not its runner: the log has
+  the failed step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 and
+  GCC modules jobs have the priority and the kernel's choice alone.
+- **The hosted debug GCC builds link without debug information** (`-Wl,--strip-debug`, the workflow's
+  `HOSTED_GCC_LINK_FLAGS`): `linux-gcc-build`, `linux-gcc-cxx26` and `linux-gcc-modules`. GNU ld then leaves out the
+  objects' debug sections and skips their relocations. The objects keep theirs, so the compile cache's entries stay the
+  same, but a debugger or a backtrace finds no line numbers in these trees' executables.
+- **The hosted ASan builds link with lld** (`CMAKE_LINKER_TYPE=LLD`): `linux-clang-asan-build` and the ASan row of
+  `linux-clang-modules`. Their executables keep the debug information, for the line numbers of ASan's reports. With the
+  protection above in place, the x86-64 build still lost its runner after 89 minutes (run 52068090359, 2026-12-27). On
+  arm64, whose build passed, 4.9 GiB went to swap within a minute around the GNU ld link of `libisoline_c.so`, beside
+  three compiles. That memory was the cause on x86-64 is likely, not proven, and what lld saves is not measured yet. Our
+  runners keep their linker.
+
+The two points before that one are from 2026-12-27 as well. With the link pool and the swap in place, the `gcc-debug`
+build still lost its runner after 82 minutes ("lost communication", run 52049296094), and its log with it. That three
+compiles beside an 8.4 GB link starved the runner of memory is the likely cause, not a proven one.
+
+The script logs the memory, swap and disk left every 30 seconds, and `free` and `df` after the build, failed or not. It
+does so in the build's own step, because a runner that is shut down runs no other: read the last `[room]` lines first.
+
+**Room for the tests.** The two GCC container lanes, C++26 and modules, test in the tree they built, beside its objects.
+The modules lane's shard 2 filled its runner's disk that way, 34 minutes into its tests (run 52049296094, 2026-12-27).
+- **Their Test step runs through `scripts/hosted-build.sh --tests`.** It logs the same `[room]` lines, and changes nothing
+  about how the tests run. A runner whose disk is full is lost with its log, so the script stops the tests, as a failure,
+  when less than 2 GiB is left. After them it lists the largest directories of `out/`.
+- **An install test removes what it made** once it passed or skipped (`tests/cmake/check-install.cmake`). Each mode had
+  left its installed prefix, a copy of that and its consumer's build: 2 to 8 GB a mode in an MSVC debug build. A failed
+  one leaves them, to look at. `ISOLINE_KEEP_INSTALL_PREFIXES=1` in the environment keeps the installed prefixes.
+
 **A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
 finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under
 the check name the ruleset requires. A shard needs its job's whole build matrix, so in the full lane the x86-64 shards
@@ -304,6 +381,23 @@ wait for the arm64 build too.
 **Shard counts.** The quick lane's counts aim at about 20 minutes of tests a shard. On master's quick run of
 2026-12-10, the quick share took 49 minutes of tests under ASan, 41 under GCC debug, 54 under MSVC and 52 under Apple
 Clang. That makes three shards each. The full lane's counts are unchanged.
+
+**Four hours for the tests.** The shard jobs of ASan, GCC, macOS, MSVC and coverage have 240 minutes, and so have the jobs
+that build and test the same entries in one: `linux-arm64-clang`, `macos-hardened-jit` and `windows-cfg-cet`. Until
+2026-12-27 they had 120, which slow hosted runners reach:
+- 8 of 10 MSVC shards were cancelled with 10 to 40 entries left, all in the crosshost matrix (run 52049296094), and all 10
+  the night before.
+- `linux-arm64-clang` built for 112 minutes on a slow runner and was then cut (run 52065848169). An ordinary one took 63,
+  and 51 for its tests.
+
+The shard counts are still sized for 120 minutes: the limit is room for a slow runner, not for more tests.
+
+**Twice the slowest.** Hosted runners differ by a factor of about two in speed, so every other long job's limit is at least
+twice its slowest successful run, rounded up to a half hour, and at most 350 minutes, ten below GitHub's own. The times
+are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
+minutes, and is split into shards. The slowest of six took 170 minutes (job 161089088968), the slowest of
+eight, three units at a time, 167 (run 52146417035), so the job has the 350. The Documentation site was cancelled at 75,
+its tests passing until then. A job that nears its limit gets a new one by the same rule.
 
 ## Draft pull requests
 
@@ -416,12 +510,13 @@ for example `clang-asan-x64` or `gcc-debug`.
   (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
 - **An ASan build that does not finish** on master saves its store too, under the same two-hour rule, so that the
   next build starts from what it compiled:
-  - The Build step has a limit of its own, 100 of the job's 120 minutes. A build that reaches it fails, and the job
-    goes on to the save.
+  - The Build step has a limit of its own, 270 of the job's 300 minutes. A build that reaches it fails, and the job
+    goes on to the save. With few cache hits, a hosted runner's four CPUs made 1645 of 3100 steps in 100 minutes
+    (2026-12-26), so the whole build takes some three hours there.
   - The save runs in a cancelled job as well (`if: always()`), as when a newer push replaces the run. GitHub gives
     such steps five minutes.
-  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing. So the ASan build, like
-    the GCC one, adds 8 GB of swap on a hosted runner.
+  - A runner that GitHub shuts down (exit 143), as when its memory runs out, saves nothing: see "Room for a hosted
+    build" above.
 
   Before this, no ASan build of master saved its store from 2026-12-23 to 26: each was cancelled, ran into the job's
   limit or lost its runner, and the next one started from the same old store.
@@ -668,9 +763,12 @@ all of it when the other is idle. A nice value only orders processes within a cg
 laptop's fleet node stays at weight 20, on the terms agreed with the session working there; the GCC 14 node runs in
 `pace.slice` beside it, as fleet work rather than CI's.
 
-`CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of 1 to 2 GB each.
-Ten at a time in 12 GB held a slot at its cap for 40 minutes. There is no `MemoryHigh`, so a job that outgrows its
-slot is killed at once rather than throttled. The image builds on the slice's CPUs too.
+`CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of up to 8.4 GB
+each. Ten at a time in 12 GB held a slot at its cap for 40 minutes. The link pool (["Room for a hosted
+build"](#build-once-test-in-shards)) now holds a 14 GB slot to one link at a time. A slot's container runs in its unit's
+cgroup (`--cgroups=disabled`), where the cgroup's file need not show the slot's limit, so the supervisor passes it as
+`ISOLINE_MEMORY_LIMIT_BYTES`. There is no `MemoryHigh`, so a job that outgrows its slot is killed at once rather than
+throttled. The image builds on the slice's CPUs too.
 
 Tests run eight at a time. Those that measure time are kept out of that: the timing suite is `RUN_SERIAL`, and the
 `perf` label, which asserts wall-clock latency, runs in no preset.

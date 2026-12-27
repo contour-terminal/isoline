@@ -1341,6 +1341,87 @@ class WorkflowsTest(unittest.TestCase):
                     self.assertIn("      - name: Save the build tree\n        if: ${{ !matrix.testsInBuild }}\n",
                                   build["text"])
 
+    def test_aFailedCoverageTestHidesNoReport(self):
+        # docs/ci.md, "Build once, test in shards": the shard hands its profile on, the report is written, and the
+        # verdict is red by its last step.
+        def steps(job):
+            return re.split(r"\n      - (?:name: )?", workflowJobs("build.yml")[job]["text"])[1:]
+        shard = {step.split("\n", 1)[0]: step for step in steps("linux-clang-coverage-shard")}
+        for name in ("Merge the profiles", "Upload the profile"):
+            with self.subTest(step=name):
+                self.assertIn("\n        if: ${{ !cancelled() }}\n", shard[name])
+        report = steps("linux-clang-coverage")
+        self.assertTrue(report[-1].startswith("Check that the build and every shard passed\n"
+                                              "        if: ${{ !cancelled() }}\n"), report[-1])
+        self.assertNotIn("continue-on-error", "".join(report))
+        # The badge takes no partial report's totals.
+        totals = next(step for step in report if step.startswith("Upload the coverage totals\n"))
+        self.assertIn("needs.linux-clang-coverage-shard.result == 'success'", totals)
+
+    def test_coverageLeavesOutTheScansAlone(self):
+        presets = json.loads((SCRIPTS.parent / "CMakePresets.json").read_text(encoding="utf-8"))["testPresets"]
+        exclude = {preset["name"]: preset.get("filter", {}).get("exclude", {}) for preset in presets}
+        coverage, common = exclude["clang-coverage"], exclude["isoline-test-common"]
+        self.assertEqual(coverage["label"], common["label"])
+        for name, isLeftOut in (("enum-tables-current.0", True), ("enum-tables-current.merge", True),
+                                ("c-api-require-reach", True), ("c-api-require-reach-selftest", False),
+                                ("check-enum-tables-selftest", False), ("isoline_test.Calls", False)):
+            with self.subTest(name=name):
+                self.assertEqual(re.search(coverage["name"], name) is not None, isLeftOut)
+
+    def test_clangTidyTakesAShardForEachShareOfItsSources(self):
+        share, most = ciPlan.TIDY_SOURCES_PER_SHARD, ciPlan.TIDY_SHARDS
+        for sources, shards in ((0, 1), (1, 1), (share, 1), (share + 1, 2), (share * most, most), (99_999, most),
+                                (None, most)):
+            with self.subTest(sources=sources):
+                self.assertEqual(ciPlan.tidyRows(sources, False),
+                                 [{"shard": shard, "shards": shards} for shard in range(1, shards + 1)])
+                # Our runners take the whole in one job.
+                self.assertEqual(ciPlan.tidyRows(sources, True), [{"shard": 1, "shards": 1}])
+        # The full lane checks every unit, whatever the change selects; a quick run what it selects.
+        for lane, rows in (("full", most), ("quick", 1)):
+            result = ciPlan.plan("workflow_dispatch", "refs/heads/x", {}, lane, tidySources=3)
+            self.assertEqual(len(result["tidyRows"]), rows)
+            line = next(line for line in ciPlan.outputs(result).splitlines() if line.startswith("tidy_matrix="))
+            self.assertEqual(json.loads(line.partition("=")[2]),
+                             {"include": ciPlan.tidyRows(None if lane == "full" else 3, False)})
+        # A change of the flags is every unit.
+        files = ciPlan.tidySources("push", {}, lambda base, head: ["CMakePresets.json"], SCRIPTS.parent)
+        self.assertIsNone(files)
+
+    def test_clangTidysSourcesAreReadFromTheChange(self):
+        diffs = []
+        def diff(base, head):
+            diffs.append((base, head))
+            return ["src/isoline/binary/ByteReader.cpp", "docs/ci.md"]
+        self.assertEqual(ciPlan.tidySources("push", {}, diff, SCRIPTS.parent), 1)
+        group = {"merge_group": {"base_sha": "b", "head_sha": "h"}}
+        self.assertEqual(ciPlan.tidySources("merge_group", group, diff, SCRIPTS.parent), 1)
+        self.assertEqual(diffs, [("HEAD^1", "HEAD"), ("b", "h")])
+        # What cannot be read, or a checkout without the sources, is every unit.
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(ciPlan.tidySources("push", {}, failing, SCRIPTS.parent))
+            self.assertIsNone(ciPlan.tidySources("merge_group", {}, diff, SCRIPTS.parent))
+        self.assertIsNone(ciPlan.tidySources("push", {}, diff, SCRIPTS))
+
+    def test_clangTidysShardsLeaveNothingOut(self):
+        # docs/ci.md, "What the quick lane leaves out": the job runs the plan's rows, each its share, the C headers
+        # once, and the required verdict is red unless every row passed.
+        jobs = workflowJobs("build.yml")
+        tidy = jobs["linux-clang-tidy"]["text"]
+        self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.tidy_matrix) }}\n", tidy)
+        self.assertIn("fail-fast: false\n", tidy)
+        self.assertIn('--built built.txt --shard "$SHARD" --shards "$SHARDS" > tidy-targets.txt\n', tidy)
+        self.assertIn('ninja -C out/clang-asan -k 0 "${jobs[@]}" < out/clang-asan/tidy-targets.txt\n', tidy)
+        # Three units at a time on a hosted runner, however many rows: four run it out of memory.
+        self.assertIn('if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then room=(scripts/hosted-build.sh); jobs=(-j 3); '
+                      'fi\n', tidy)
+        self.assertIn("- name: Test the C headers under clang-tidy\n        if: matrix.shard == 1\n", tidy)
+        self.assertEqual(jobs["linux-clang-asan-result"]["name"], "Linux Clang (ASan + UBSan, clang-tidy)")
+        self.assertIn('test "$TIDY" = success', jobs["linux-clang-asan-result"]["text"])
+        # The plan reads the sources' include graph.
+        self.assertRegex(jobs["plan"]["text"], r"sparse-checkout: \|\n( +(scripts|src|tests|benchmarks)\n){4}")
+
     def test_thePlanJobPassesOnEveryOutput(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         plan = workflowJobs("build.yml")["plan"]["text"]
@@ -1372,21 +1453,108 @@ class WorkflowsTest(unittest.TestCase):
         build = re.search(r"\n        timeout-minutes: (\d+)\n", steps["Build"])
         self.assertIsNotNone(build, "the Build step has no limit of its own")
         self.assertLessEqual(int(build[1]), limit - 20)
+        # GitHub ends a hosted job at six hours.
+        self.assertLess(limit, 360)
         save = steps["Report and save the compile cache"]
         self.assertIn("\n        if: always()\n", save)
         # Whether it writes a store at all stays the plan's choice: master's runs alone (test_onlyMasterSavesACache).
         self.assertIn("\n          save: ${{ needs.plan.outputs.store_save != '' }}\n", save)
 
-    def test_theHeaviestHostedBuildsHaveSwap(self):
-        # A hosted runner whose memory runs out is shut down (exit 143), and its job saves nothing. Swap comes before
-        # the build, and on hosted runners alone.
-        for name in ("linux-clang-asan-build", "linux-gcc-build"):
+    def test_everyWholeTreeLinuxBuildHasRoomOnAHostedRunner(self):
+        # docs/ci.md, "Room for a hosted build": a hosted runner out of memory or disk is shut down (exit 143) and its
+        # job says nothing, so every job of build.yml whose Build step builds a whole tree does it through
+        # scripts/hosted-build.sh. codeql.yml is the exception: its tool cache is among what the script deletes.
+        light = {"emscripten-binary"}  # The module model alone.
+        wrapped = set()
+        for name, job in workflowJobs("build.yml").items():
+            # The jobs' ids say their system: a matrix's runner does not.
+            if not name.startswith("linux-"):
+                continue
+            for line in job["text"].splitlines():
+                build = re.search(r"cmake --build --preset (\S+)(.*)$", line)
+                if build is None or "--target" in build[2] or build[1] in light:
+                    continue
+                with self.subTest(job=name, line=line.strip()):
+                    self.assertIn("scripts/hosted-build.sh cmake --build", line)
+                    wrapped.add(name)
+        self.assertLessEqual({"linux-clang-asan-build", "linux-gcc-build", "linux-clang-tsan", "linux-clang-modules",
+                              "linux-gcc-modules", "linux-gcc-cxx26", "linux-clang-coverage-build"}, wrapped)
+
+    def test_theHostedDebugGccBuildsLinkWithoutDebugInformation(self):
+        # docs/ci.md, "Room for a hosted build". One definition, which linux-gcc-build leaves out on our runners.
+        workflow = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^.*--strip-debug.*$", workflow, re.M),
+                         ['  HOSTED_GCC_LINK_FLAGS: "-Wl,--strip-debug"'])
+        jobs = workflowJobs("build.yml")
+        self.assertIn("LINK_FLAGS: ${{ runner.environment == 'github-hosted' && env.HOSTED_GCC_LINK_FLAGS || '' }}\n",
+                      jobs["linux-gcc-build"]["text"])
+        for name, variable in (("linux-gcc-build", "LINK_FLAGS"), ("linux-gcc-cxx26", "HOSTED_GCC_LINK_FLAGS"),
+                               ("linux-gcc-modules", "HOSTED_GCC_LINK_FLAGS")):
+            for kind in ("EXE", "SHARED"):
+                with self.subTest(job=name, kind=kind):
+                    self.assertIn(f'-DCMAKE_{kind}_LINKER_FLAGS="${variable}"\n', jobs[name]["text"])
+
+    def test_theHostedAsanBuildsLinkWithLld(self):
+        # docs/ci.md, "Room for a hosted build". Our runners keep their linker.
+        jobs = workflowJobs("build.yml")
+        asan = jobs["linux-clang-asan-build"]["text"]
+        self.assertIn("LINKER_TYPE: ${{ runner.environment == 'github-hosted' && 'LLD' || 'DEFAULT' }}\n", asan)
+        self.assertIn('-DCMAKE_LINKER_TYPE="$LINKER_TYPE"\n', asan)
+        modules = jobs["linux-clang-modules"]["text"]
+        self.assertIn("- row: clang-22-asan\n            preset: clang-modules\n            linkerType: LLD\n", modules)
+        self.assertIn('''-DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" ''', modules)
+
+    def test_theContainerLanesRunEveryShardTheyCount(self):
+        # Their matrices are the workflow's own: a list shorter than its count would leave a share of the tests out.
+        for name in ("linux-gcc-cxx26", "linux-gcc-modules"):
             with self.subTest(job=name):
-                job = workflowJobs("build.yml")[name]["text"]
-                before = job[:job.index("\n      - name: Build\n")]
-                step = before[before.rindex("\n      - name: Swap for "):]
-                self.assertIn("\n        if: ${{ runner.environment == 'github-hosted' }}\n", step)
-                self.assertIn("sudo swapon /mnt/isoline.swap", step)
+                text = workflowJobs("build.yml")[name]["text"]
+                listed = json.loads(re.search(r"^        shard: (\[[\d, ]+\])$", text, re.M)[1])
+                counts = set(re.findall(r"^            shards: (\d+)$", text, re.M))
+                self.assertEqual(counts, {str(len(listed))})
+                self.assertEqual(listed, list(range(1, len(listed) + 1)))
+
+    def test_everyTsanShardIsCounted(self):
+        # The job counts its shards itself (strategy.job-total): the list is one to its length, without a gap.
+        text = workflowJobs("build.yml")["linux-clang-tsan"]["text"]
+        listed = json.loads(re.search(r"^        shard: (\[[\d, ]+\])$", text, re.M)[1])
+        self.assertEqual(listed, list(range(1, len(listed) + 1)))
+        self.assertIn("--shards ${{ strategy.job-total }}", text)
+
+    def test_everyJobThatRestoresATreeMayAndHasTheTime(self):
+        # docs/ci.md, "Build once, test in shards": scripts/fetch-artifact.py asks the API with the job's token, and its
+        # attempts and the unpacking fit the step, and the step its job.
+        restoring = {name: job["text"] for name, job in workflowJobs("build.yml").items()
+                     if "          step: restore\n          name: build-tree-" in job["text"]}
+        shards = {wiring.shards for wiring in ciPlan.BUILD_JOBS.values()}
+        self.assertEqual(set(restoring), shards | {"linux-clang-coverage"})
+        for name, text in restoring.items():
+            with self.subTest(job=name):
+                self.assertIn("\n    permissions:\n      contents: read\n      actions: read\n", text)
+                step = re.search(r"- name: Restore the build tree\n(?: +#.*\n)* +timeout-minutes: (\d+)\n", text)
+                self.assertEqual(int(step[1]), 45)
+                self.assertGreater(int(re.search(r"^    timeout-minutes: (\d+)$", text, re.M)[1]), 45)
+        action = (WORKFLOWS.parent / "actions" / "build-tree" / "action.yml").read_text(encoding="utf-8")
+        self.assertNotIn("uses: actions/download-artifact", action)
+        self.assertIn("scripts/fetch-artifact.py", action)
+
+    def test_theContainerLanesTestsWatchTheDisk(self):
+        # They test in the tree they built, beside its objects: a runner whose disk fills is lost with its log.
+        for name in ("linux-gcc-cxx26", "linux-gcc-modules"):
+            with self.subTest(job=name):
+                self.assertRegex(workflowJobs("build.yml")[name]["text"],
+                                 r"scripts/hosted-build\.sh --tests\n +ctest --preset .*--tests-from-file")
+
+    def test_aContainerBuildMountsWhatItsRunnerCanSpare(self):
+        # A container reaches the host's disk through a mount alone: the trees hosted-build.sh deletes under /host.
+        script = (SCRIPTS / "hosted-build.sh").read_text(encoding="utf-8")
+        spared = re.findall(r"^(?:unused=')?(/host/\w+)'?$", script, re.M)
+        self.assertEqual(len(spared), 4)
+        for name, job in workflowJobs("build.yml").items():
+            if "\n    container:" in job["text"] and "scripts/hosted-build.sh" in job["text"]:
+                for directory in spared:
+                    with self.subTest(job=name, directory=directory):
+                        self.assertRegex(job["text"], rf"\n        - /\S+:{directory}\n")
 
     def test_aDocsOnlyChangeRunsNoBuildOrTestJob(self):
         # Every job that compiles or tests asks after docs_only; the required verdicts are skipped (a skipped check

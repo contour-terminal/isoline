@@ -352,10 +352,14 @@ TEST_CASE("Tcp.socketCapHeldByStreams")
     // The streams go: so do the OS objects, and their places.
     accepts.clear();
     receives.clear();
-    world.turnFor(50ms);
-    auto const created = host.tcpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4);
-    REQUIRE(created.has_value());
-    CHECK(created->has_value());
+    auto isCreated = false;
+    world.turnUntil([&] {
+        auto const created = host.tcpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4);
+        REQUIRE(created.has_value());
+        isCreated = created->has_value();
+        return isCreated;
+    });
+    CHECK(isCreated);
 }
 
 TEST_CASE("Tcp.deniedConnect")
@@ -405,9 +409,14 @@ TEST_CASE("Tcp.listenerClosesAfterLastHandle")
     CHECK(world.connect(*first, witV4(127, 0, 0, 1, port)).has_value());
     // Then it drops the socket, the last handle: the listener closes.
     REQUIRE(world.await("drop-socket", { 0 }) == 0);
-    world.turnFor(10ms);
-    auto second = world.tcp();
-    CHECK(caseOf(world.connect(*second, witV4(127, 0, 0, 1, port))) == "connection-refused");
+    auto outcome = std::string {};
+    world.turnUntil([&] {
+        auto second = world.tcp();
+        auto const connected = world.connect(*second, witV4(127, 0, 0, 1, port));
+        outcome = connected ? "connected" : caseOf(connected);
+        return outcome == "connection-refused";
+    });
+    CHECK(outcome == "connection-refused");
 }
 
 TEST_CASE("TcpTransitionRows.complete")

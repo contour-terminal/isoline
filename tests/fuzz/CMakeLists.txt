@@ -49,6 +49,9 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # generates and validates them, 112 s, so two. mContourDrawsOnlyCompiledFeatures generates and validates its 5'000
 # modules through a fuzz-table row's selection: 65 s under x86-64 ASan alone (2026-12-11), which took the entry it
 # ran in past its 900 s on a loaded machine.
+# The last five took 363 s of the rest's in MSVC's debug build on x64 (2026-12-27: gcModulesValidate 102 s,
+# stressLaneEqualsPlain 101 s, alwaysValidates 57 s, compiledModeCompiles 52 s, forcesCollections 49 s), and Windows
+# ARM64 takes near three times as long: there the entry they ran in reached its 1800 s.
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
@@ -56,7 +59,12 @@ set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizesBeforeEverySink|600|5"
     "ModuleGenerator.canonicalizeCoversVectorLanes|600|2"
     "ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult|900|4"
-    "ModuleGenerator.mContourDrawsOnlyCompiledFeatures|600|1")
+    "ModuleGenerator.mContourDrawsOnlyCompiledFeatures|600|1"
+    "ModuleGenerator.gcModulesValidate|900|1"
+    "Differential.stressLaneEqualsPlain|900|1"
+    "ModuleGenerator.alwaysValidates|600|1"
+    "ModuleGenerator.compiledModeCompiles|600|1"
+    "ModuleGenerator.forcesCollections|600|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")

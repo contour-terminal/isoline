@@ -68,6 +68,7 @@ while true; do
     podman run --rm --replace -i --init --name "isoline-runner-$slot" --hostname "$name" \
       --cgroups=disabled --pull=never --shm-size="${SHM_SIZE:-2g}" \
       -e CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_PARALLEL:-}" \
+      -e ISOLINE_MEMORY_LIMIT_BYTES="${SLOT_MEMORY:+$((SLOT_MEMORY << 30))}" \
       -e ISOLINE_PACE_NODE="${PACE_NODE:-}" \
       -e ISOLINE_RUNNER_MACHINE="$RUNNER_NAME_PREFIX" \
       "$IMAGE"

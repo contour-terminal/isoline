@@ -7,7 +7,6 @@
 // being built; one a guest gives the host is HostStream::adopt() piped into the consumer.
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -334,72 +333,6 @@ auto streamError(detail::ComponentStoreContext& context, componentApi::Component
     return detail::endOfCall(context, error, nullptr);
 }
 
-/// Writes @p length of @p bytes into @p destination, a guest's read: in place where the host is
-/// little-endian, as the guest's bytes are, else through write(). A template, so that a big-endian host never
-/// instantiates the in-place branch, whose writeDirect() exists only for rows stored as the guest stores
-/// them.
-/// @return Null, or the error.
-template <typename Destination>
-isoline_error_t* writeGuestBytes(Destination& destination,
-                                 uint8_t const* bytes,
-                                 size_t length,
-                                 uint32_t* outWritten) noexcept
-{
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        // Into the guest's bytes in place: the guest's read buffer is the only copy.
-        *outWritten = destination.writeDirect([&](std::span<std::byte> into) {
-            auto const count = std::min(into.size(), length);
-            std::memcpy(into.data(), bytes, count);
-            return static_cast<uint32_t>(count);
-        });
-        return nullptr;
-    }
-    else
-    {
-        return detail::boundary(
-            [&]() -> isoline_error_t* {
-                auto written = destination.write(std::span { bytes, length });
-                if (!written)
-                    return invalid("the guest's read refused the bytes");
-                *outWritten = *written;
-                return nullptr;
-            },
-            outOfMemory);
-    }
-}
-
-/// Reads at most @p capacity bytes of @p source, a guest's write, into @p bytes: in place where the host is
-/// little-endian, else through read(); a template for the reason writeGuestBytes() is.
-/// @return Null, or the error.
-template <typename Source>
-isoline_error_t* readGuestBytes(Source& source, uint8_t* bytes, size_t capacity, uint32_t* outRead) noexcept
-{
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        // Out of the guest's bytes in place.
-        *outRead = source.readDirect([&](std::span<std::byte const> from) {
-            auto const count = std::min(from.size(), capacity);
-            std::memcpy(bytes, from.data(), count);
-            return static_cast<uint32_t>(count);
-        });
-        return nullptr;
-    }
-    else
-    {
-        return detail::boundary(
-            [&]() -> isoline_error_t* {
-                auto read = source.read(static_cast<uint32_t>(std::min<size_t>(capacity, UINT32_MAX)));
-                if (!read)
-                    return invalid("the guest's write refused the read");
-                std::memcpy(bytes, read->data(), read->size());
-                *outRead = static_cast<uint32_t>(read->size());
-                return nullptr;
-            },
-            outOfMemory);
-    }
-}
-
 } // namespace
 
 uint32_t ISOLINE_CALL
@@ -418,7 +351,15 @@ isoline_error_t* ISOLINE_CALL isoline_stream_destination_write(isoline_stream_de
     *outWritten = 0;
     if (length == 0)
         return nullptr;
-    return writeGuestBytes(*destination->destination, bytes, length, outWritten);
+    // Into the guest's bytes in place: the guest's read buffer is the only copy. A full one has no bytes,
+    // whose null data() memcpy() may not be given.
+    *outWritten = destination->destination->writeDirect([&](std::span<std::byte> into) {
+        auto const count = std::min(into.size(), length);
+        if (count != 0)
+            std::memcpy(into.data(), bytes, count);
+        return static_cast<uint32_t>(count);
+    });
+    return nullptr;
 }
 
 uint32_t ISOLINE_CALL isoline_stream_source_remaining(isoline_stream_source_t const* source) noexcept
@@ -436,7 +377,14 @@ isoline_error_t* ISOLINE_CALL isoline_stream_source_read(isoline_stream_source_t
     *outRead = 0;
     if (capacity == 0)
         return nullptr;
-    return readGuestBytes(*source->source, bytes, capacity, outRead);
+    // Out of the guest's bytes in place, of which a write read whole has none left (as above).
+    *outRead = source->source->readDirect([&](std::span<std::byte const> from) {
+        auto const count = std::min(from.size(), capacity);
+        if (count != 0)
+            std::memcpy(bytes, from.data(), count);
+        return static_cast<uint32_t>(count);
+    });
+    return nullptr;
 }
 
 isoline_stream_waker_t* ISOLINE_CALL isoline_stream_waker_copy(isoline_stream_waker_t const* waker) noexcept

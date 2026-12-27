@@ -2379,8 +2379,7 @@ TEST_CASE("Store.nextStoreOfTheEngineReadsZeroDispatchRows", "[api]")
 {
     // An ended compiled store's dispatch rows go to its engine's next store (Engine::dispatchRowPool()): that
     // store, made after the first one ran code through them, reads every row its predecessor bound as zero.
-    if (!isoline::api::hostFrameRule())
-        SKIP("no compiled backend on this host");
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const engine = Engine { compiledStoreConfig() };
     auto builder = ModuleBuilder {};
     builder.type(FuncType {}).function(0, {}, {}).function(0, {}, {}).exportFunction("f", 0);

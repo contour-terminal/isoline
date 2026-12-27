@@ -67,7 +67,7 @@ def lane(claim, job, *patterns):
 
 
 def buildStep(preset):
-    return rf"^        run: cmake --build --preset {preset}$"
+    return rf"^        run: (?:scripts/hosted-build\.sh )?cmake --build --preset {preset}$"
 
 
 # The build step of a matrix job, its preset a matrix column.
@@ -179,7 +179,7 @@ BADGES = (
                     *planned("GCC 14", "linux-gcc-build", "gcc", GCC_DEBUG_ROW,
                              r'^          -DCMAKE_CXX_COMPILER="g\+\+-\$GCC_VERSION"$',
                              buildStep(r"\$\{\{ matrix\.preset \}\}")),
-                    *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
+                    *lane("GCC 15", "linux-gcc-modules", r"^      image: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),
                     *lane("GCC 16", "linux-gcc-cxx26", r"^      image: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),

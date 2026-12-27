@@ -65,13 +65,22 @@ QUICK_SKIP_EXECUTABLES = re.compile(
 QUICK_MAX_SECONDS = 90.0
 #  - QUICK_SKIP_ENTRIES: entries, by their whole name, that are differential runs inside an executable that is
 #    not: the threads lanes' T1 parts, 1'000 programs compared on every engine (60 s each under ASan), and the spec
-#    suite on debug code with every state compared, whose sample of every 64th (spec.debug-sample.*) it keeps.
+#    suite on debug code with every state compared, whose sample of every 64th (spec.debug-sample.*) it keeps. And
+#    two scans that compile the sources for minutes: the enum-first tables', split into parts that each cost less than
+#    QUICK_MAX_SECONDS, seven minutes in all, and the C API's precondition scan, ten.
 #  - QUICK_KEEP_ENTRIES: entries kept whatever their measured cost, which QUICK_MAX_SECONDS would otherwise leave
 #    out: the threads lanes' rest (the generator's shapes and the lanes' own cases) and
-#    raceFreeModeIsScheduleIndependent, which the quick lane ran whole before T1 was split off (P21b Task 20).
+#    raceFreeModeIsScheduleIndependent, which the quick lane ran whole before T1 was split off (P21b Task 20). The
+#    default goldens of both backends, whose further CPU tiers are isoline_crosshost_matrix, left out above; but not
+#    isoline_crosshost_test.linux, which the ASan lane has left out for its cost before. And the two install
+#    tests that cost more on Windows, install-core-cpp and install-examples: either would take every install test with
+#    it, as they share a fixture.
 QUICK_SKIP_ENTRIES = re.compile(
-    r"^(isoline_threads_lanes_test\.t1|spec\.debug-(compare|step)(-stress)?)\.")
-QUICK_KEEP_ENTRIES = re.compile(r"^isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?$")
+    r"^((isoline_threads_lanes_test\.t1|spec\.debug-(compare|step)(-stress)?|enum-tables-current)\."
+    r"|c-api-require-reach$)")
+QUICK_KEEP_ENTRIES = re.compile(
+    r"^(isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?|install-(core-cpp|examples)"
+    r"|isoline_crosshost_(x64_)?test(\.(apple|windows|systemv))?)$")
 
 LANES = ("full", "quick")
 
@@ -155,11 +164,16 @@ def partition(names, times, shards, groups=()):
     return [(load[shard], [name for name in names if owner[name] == shard]) for shard in range(shards)]
 
 
+def isQuickSkippedByName(name):
+    """Whether the quick lane leaves out the entry @p name by its executable or its own name."""
+    executable = name.split(".", 1)[0]
+    return QUICK_SKIP_EXECUTABLES.search(executable) is not None or QUICK_SKIP_ENTRIES.search(name) is not None
+
+
 def isQuickSkipped(name, times):
     """Whether the quick lane leaves out the entry @p name: by its executable or its own name, or by its measured
     cost unless it is one the lane keeps whatever it costs."""
-    executable = name.split(".", 1)[0]
-    if QUICK_SKIP_EXECUTABLES.search(executable) is not None or QUICK_SKIP_ENTRIES.search(name) is not None:
+    if isQuickSkippedByName(name):
         return True
     return QUICK_KEEP_ENTRIES.search(name) is None and times.get(name, 0.0) > QUICK_MAX_SECONDS
 
@@ -229,6 +243,11 @@ def main(argv=None):
         print(f"quick lane: {len(leftOut)} tests left out, "
               f"{sum(table.get(name, DEFAULT_SECONDS) for name in leftOut) / 60:.1f} min measured "
               f"(the full lane runs them)", file=sys.stderr)
+        # By name, those no rule names: a table's new measurement can cost the lane a test without a word otherwise.
+        for name in leftOut:
+            if not isQuickSkippedByName(name):
+                print(f"quick lane: left out for its cost, or its fixture group's: {name} "
+                      f"({table.get(name, DEFAULT_SECONDS):g} s)", file=sys.stderr)
         if not names:
             raise SystemExit("the quick lane selects no tests")
     shards = partition(names, table, args.shards, groups)

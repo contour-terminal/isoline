@@ -1646,8 +1646,8 @@ end the host keeps pending counts as outstanding, so a sync call waits for its w
 deadlock.
 
 **Destination and Source.** `write(elements)` lowers the first `remaining()` of them into the guest and returns how
-many it took; the producer keeps the rest. `read(count)` lifts up to `count` elements. For an integer `T` (on a
-little-endian host) whose guest element type is the same, the guest's bytes of the `remaining()` elements are in place too, little-endian as the guest stores them:
+many it took; the producer keeps the rest. `read(count)` lifts up to `count` elements. For an integer `T` (one
+wider than a byte on a little-endian host only) whose guest element type is the same, the guest's bytes of the `remaining()` elements are in place too, little-endian as the guest stores them:
 `writeDirect(fill)` and `readDirect(take)` hand them to a callable, which answers how many elements it wrote or
 read. They are valid during that call only, and cannot go stale in it: guest code may grow and move its memory,
 so the store may not be entered while the callable runs, a contract violation that ends the process.

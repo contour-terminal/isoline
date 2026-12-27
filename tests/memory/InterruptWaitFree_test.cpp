@@ -10,7 +10,6 @@
 
 using isoline::runtime::Interrupter;
 using isoline::runtime::InterruptState;
-using isoline::runtime::ParkWakeTable;
 
 namespace
 {
@@ -46,7 +45,7 @@ TEST_CASE("Interrupter.interruptIsWaitFree", "[threading]")
     }
     for (auto const& factory: isoline::runtime::hostParkWakeFactories())
     {
-        DYNAMIC_SECTION(ParkWakeTable[static_cast<std::size_t>(factory.wake)].name)
+        DYNAMIC_SECTION(isoline::runtime::ParkWakeTable[static_cast<std::size_t>(factory.wake)].name)
         {
             auto const environment = isoline::runtime::SystemWaitEnvironment::create(
                 factory.wake, isoline::runtime::DefaultParkSpin);

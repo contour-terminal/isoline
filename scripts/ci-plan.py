@@ -55,6 +55,7 @@ Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 """
 
 import fnmatch
+import importlib.util
 import json
 import os
 import pathlib
@@ -118,7 +119,8 @@ BUILD_JOBS = {
     "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result", group="gcc"),
     "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result", group="windows"),
     "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
-    # The coverage report is the verdict: it checks the build and the shards first, then merges their profiles.
+    # The coverage report is the verdict: it merges the shards' profiles, and
+    # checks the build and the shards last, so that a failed test does not hide the report.
     "coverage": BuildJobs("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage",
                           group="coverage"),
 }
@@ -262,6 +264,26 @@ RUNNER_JOBS = {
     "docs": "ubuntu-24.04",
 }
 
+# linux-clang-tidy's shards on hosted runners. A whole tree is about 2'500 units, more than one runner checks in a job:
+# it was cancelled at 120 minutes in every run looked at (52014877666, 52076121084). Six shards, four units at a time,
+# took 47, 87, 104, 113 and 170 minutes in run 52095919758, and one lost its runner after 108. Units of 3 GiB each had
+# left the runner 1.6 GiB, so a shard checks three at a time now, which takes up to a third longer. A share is not all a
+# shard compiles: where a unit needs a file the isoline tool generates, the tool's some 600 units come first. Eight such
+# shards took 79 to 167 minutes in run 52146417035, of the job's 350. A change that selects fewer units
+# (scripts/tidy-selection.py) takes a shard for each TIDY_SOURCES_PER_SHARD of its sources, an eighth of the tree's; our
+# runners take the whole in one job.
+TIDY_SHARDS = 8
+TIDY_SOURCES_PER_SHARD = 190
+
+
+def tidyRows(sources, selfHosted):
+    """linux-clang-tidy's matrix rows, `{shard, shards}`: for @p sources to check, None for every one, on our runners
+    when @p selfHosted."""
+    shards = TIDY_SHARDS if sources is None else min(TIDY_SHARDS, max(1, -(-sources // TIDY_SOURCES_PER_SHARD)))
+    shards = 1 if selfHosted else shards
+    return [{"shard": shard, "shards": shards} for shard in range(1, shards + 1)]
+
+
 # The light jobs: seconds to minutes each, needing neither our compile cache nor our toolchains, so they run on a
 # hosted runner in every run, trusted or not (issue #214). On ours they queued for hours behind the hour-long builds
 # of the one desktop runner, and a whole run waited on its plan (2026-12-11, 2026-12-22/23). Each job's runs-on names
@@ -392,13 +414,13 @@ GROUPS = (
     # Built once per architecture and tested in shards (BUILD_JOBS["coverage"]).
     Group("coverage", "full", "ci:coverage",
           ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
-          "Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet", "56–86 min",
+          "Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet", "over 120 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",
           paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt")),
     Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
-          "Linux Clang TSan, eight shards", "70–96 min"),
+          "Linux Clang TSan, twelve shards", "over 180 min"),
     # GCC 14, built once per preset and tested in shards (BUILD_JOBS["gcc"]): in the quick lane's three debug shards of
     # the quick share when its label enables it; in the full lane the debug and the release build's whole suites. No
     # path rule (the owner's decision of 2026-12-16): a change is compiled with GCC locally before it merges
@@ -407,14 +429,14 @@ GROUPS = (
           "Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane",
           "15–48 min"),
     Group("modules", "full", "ci:modules", ("linux-clang-modules", "linux-gcc-modules", "windows-msvc-modules"),
-          "C++ modules: Clang (four rows), GCC (two shards), MSVC", "39–95 min"),
+          "C++ modules: Clang (four rows), GCC (three shards), MSVC", "39 to over 180 min"),
     Group("cxx26", "full", "ci:cxx26", ("linux-gcc-cxx26",),
           "GCC 16 C++26 reflection and contracts, six shards", "56–92 min"),
     Group("qemu", "full", "ci:qemu", ("linux-arm64-qemu-smoke", "linux-gcc-s390x-qemu"),
-          "arm64 cross under qemu (cortex-a53), s390x big-endian under qemu", "46–82 min"),
+          "arm64 cross under qemu (cortex-a53), s390x big-endian under qemu", "over 120 min"),
     Group("hardening", "full", "ci:hardening",
           ("linux-shadow-stack", "linux-clang-libcxx-hardened", "windows-cfg-cet"),
-          "CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT", "11–80 min"),
+          "CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT", "11 to over 180 min"),
     # x86-64's SIMD tiers under Intel SDE (P5b D27): the schedule and a dispatch run it, a pull request only through
     # its label or ci:full, never through a path rule (D29, the owner's ruling of 2026-12-08: not on every pull
     # request; a red night blocks the next merge that touches compiler/x86_64/). scripts/simd-tiers-sde.py holds
@@ -423,7 +445,7 @@ GROUPS = (
           "x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories "
           "once x86-64 compiles them", "not yet measured"),
     Group("linux-arm64", "full", "ci:linux-arm64", ("linux-arm64-clang", "linux-clang-release-perf-arm64"),
-          "Linux arm64 Clang, release interrupt latency (arm64)", "34–59 min"),
+          "Linux arm64 Clang, release interrupt latency (arm64)", "34 to over 120 min"),
     Group("macos", "full", "ci:macos", ("macos-hardened-jit", "macos-x86_64-compile"),
           "macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile", "5–89 min"),
     # Windows MSVC, built once per architecture and tested in shards (BUILD_JOBS["msvc"]): x64 in the quick lane's
@@ -434,7 +456,7 @@ GROUPS = (
     # scripts) is not one.
     Group("windows", "full", "ci:windows", ("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
           "Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane",
-          "25–88 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "cmake")
+          "25 to over 120 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "cmake")
                                    for name in ("Windows", "windows", "Win32", "win32", "Msvc", "msvc", "MSVC"))
           # Another core-cpp, whose Windows backends change with it.
           + ("scripts/msvc-*", "cmake/IsolineCoreCppPin.cmake")),
@@ -729,7 +751,7 @@ def runDocChecks(root, run=subprocess.run):
 
 
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups="", repository="",
-         selfHostedSwitch="", switches=None):
+         selfHostedSwitch="", switches=None, tidySources=0):
     """The plan of a run: {lane, jobsLane, groups, publish, storeSave, docsOnly, matrices, warnings, notes}.
     @p groupLabels
     are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
@@ -743,7 +765,8 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     @p selfHostedSwitch, the Linux switch, is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours.
     @p switches holds every kind's switch by its variable's name (PLATFORMS), the Linux one defaulting to
     @p selfHostedSwitch; a sharded job takes SELF_HOSTED_MATRICES' rows where its kind's switch is on in a trusted
-    run, unless the run saves a store."""
+    run, unless the run saves a store. @p tidySources is how many sources the change makes clang-tidy check, None for
+    every one, as the full lane does whatever it says (tidyRows)."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
@@ -774,6 +797,7 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
                 and all(isDocumentation(path) for path in changedFiles))
     return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "storeSave": storeSave,
             "docsOnly": docsOnly, "selfHosted": selfHosted, "runners": runners, "matrices": matrices,
+            "tidyRows": tidyRows(None if jobsLane == "full" else tidySources, selfHosted),
             "warnings": warnings, "notes": notes}
 
 
@@ -781,7 +805,8 @@ def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
     jobs), groups (a JSON array of the enabled groups' names), publish, store_save (the minutes of STORE_SAVES, empty
     when the run saves no store), docs_only, self_hosted, runners (RUNNER_JOBS' runs-on, a JSON object), sharded (a
-    JSON array of the sharded jobs with a shard job to run: a row that tests in its build job is none), and per
+    JSON array of the sharded jobs with a shard job to run: a row that tests in its build job is none), tidy_matrix
+    (tidyRows), and per
     sharded job its shards' <job>_matrix and its builds' <job>_build_matrix (an underscore: an expression reads it as
     needs.plan.outputs.<job>_matrix)."""
     def compact(value):
@@ -794,7 +819,8 @@ def outputs(result):
              f"self_hosted={'true' if result['selfHosted'] else 'false'}", f"runners={compact(result['runners'])}"]
     shards = {job: [row for row in matrix["include"] if not row.get("testsInBuild")]
               for job, matrix in result["matrices"].items()}
-    lines.append(f"sharded={compact([job for job, rows in shards.items() if rows])}")
+    lines += [f"sharded={compact([job for job, rows in shards.items() if rows])}",
+              f"tidy_matrix={compact({'include': result['tidyRows']})}"]
     for job, matrix in result["matrices"].items():
         builds = {"include": buildRows(matrix["include"])}
         lines += [f"{job}_matrix={compact({'include': shards[job]})}", f"{job}_build_matrix={compact(builds)}"]
@@ -889,6 +915,24 @@ def githubPullsOfCommit(sha):
         return json.load(response)
 
 
+def tidySources(eventName, event, diff, root):
+    """How many sources of the checkout at @p root the run's change makes clang-tidy check, None for every one, and
+    where that cannot be told: the job's own selection (its step "Select the translation units"), before there is a
+    build tree. A merge group's change is read as changedFiles() does, any other run's as its commit's against the
+    first parent."""
+    try:
+        changed = (changedFiles(eventName, event, diff) if eventName == "merge_group" else diff("HEAD^1", "HEAD"))
+        script = pathlib.Path(__file__).resolve().parent / "tidy-selection.py"
+        spec = importlib.util.spec_from_file_location("tidySelection", script)
+        selection = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(selection)
+        files = selection.firstPartyFiles(root)
+        return selection.affectedUnits(set(changed), files) if files and changed is not None else None
+    except Exception as error:  # Unread, clang-tidy takes the whole tree's shards.
+        print(f"clang-tidy's sources: {error!r}", file=sys.stderr)
+        return None
+
+
 def gitChangedFiles(base, head):
     """The files changed from @p base to @p head in the checkout. Without rename detection: it would fetch the blobs
     a partial clone leaves out, and a rename lists both of its paths anyway."""
@@ -933,14 +977,15 @@ def main(arguments):
     result = plan(eventName, os.environ.get("GITHUB_REF", ""), event, os.environ.get("ISOLINE_CI_LANE", ""),
                   groupLabels, changedFiles(eventName, event, gitChangedFiles), os.environ.get("ISOLINE_CI_GROUPS", ""),
                   os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get(SELF_HOSTED_SWITCH, ""),
-                  {platform.switch: os.environ.get(platform.switch, "") for platform in PLATFORMS.values()})
+                  {platform.switch: os.environ.get(platform.switch, "") for platform in PLATFORMS.values()},
+                  tidySources(eventName, event, gitChangedFiles, pathlib.Path(__file__).resolve().parent.parent))
     # Workflow commands on stderr: stdout is GITHUB_OUTPUT's.
     for warning in result["warnings"]:
         print(f"::warning title=ci-plan::{warning}", file=sys.stderr)
     for note in result["notes"]:
         print(f"note: {note}", file=sys.stderr)
     print(f"lane {result['lane']}, groups {', '.join(result['groups']) or 'none'}, publish {result['publish']}, "
-          f"runners {'ours' if result['selfHosted'] else 'hosted'}",
+          f"runners {'ours' if result['selfHosted'] else 'hosted'}, clang-tidy shards {len(result['tidyRows'])}",
           file=sys.stderr)
     sys.stdout.write(outputs(result))
     return 0

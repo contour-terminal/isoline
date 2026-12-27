@@ -334,9 +334,9 @@ Latencies interruptLatencies(Engine& engine, isoline::api::Module const& module,
     auto result =
         Latencies { .sorted = {}, .missed = 0, .collection = collectionDuration(engine, module, shape) };
     auto random = std::mt19937_64 { Catch::getSeed() };
-    auto delay = std::uniform_int_distribution<int64_t> {
-        0, std::max(int64_t { 1 }, (result.collection.count() * 9) / 10)
-    };
+    auto delay =
+        std::uniform_int_distribution<int64_t> { 0,
+                                                 std::max<int64_t>(1, (result.collection.count() * 9) / 10) };
     result.sorted.reserve(shape.interrupts);
     while (result.sorted.size() < shape.interrupts)
     {

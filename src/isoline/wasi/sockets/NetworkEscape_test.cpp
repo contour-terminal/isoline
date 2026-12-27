@@ -458,7 +458,8 @@ TEST_CASE("NetworkEscape.rebindingToLiveAlias")
     auto const connected =
         escape.world.loop.blockOn((*outside)->connect(endpointV4(127, 0, 0, 2, probe.port)));
     CHECK(connected.has_value());
-    escape.world.turnFor(ProbeWindow);
+    escape.world.turnUntil([&] { return *probe.accepts != 0; });
+    escape.world.turnFor(ProbeWindow); // a second one would show
     CHECK(*probe.accepts == 1);
 #else
     SKIP("127.0.0.2 is a loopback address on Linux and Windows only; macOS and FreeBSD configure 127.0.0.1 "
@@ -515,7 +516,8 @@ TEST_CASE("NetworkEscape.implicitBindRows")
               auto const probe = TcpProbe { escape.world.loop };
               auto socket = escape.tcp();
               CHECK(escape.world.connect(*socket, witV4(127, 0, 0, 1, probe.port)).has_value());
-              escape.world.turnFor(ProbeWindow);
+              escape.world.turnUntil([&] { return *probe.accepts != 0; });
+              escape.world.turnFor(ProbeWindow); // a second one would show
               CHECK(*probe.accepts == 1);
           } },
         { "udp-socket.connect",
@@ -525,7 +527,8 @@ TEST_CASE("NetworkEscape.implicitBindRows")
               auto call = escape.world.call();
               CHECK(answerOf(socket->connect(call, witV4(127, 0, 0, 1, probe.port))).has_value());
               CHECK(escape.send(*socket, { 'x' }, std::nullopt).has_value());
-              escape.world.turnFor(ProbeWindow);
+              escape.world.turnUntil([&] { return *probe.datagrams != 0; });
+              escape.world.turnFor(ProbeWindow); // a second one would show
               CHECK(*probe.datagrams == 1);
           } },
         { "udp-socket.send",
@@ -533,7 +536,8 @@ TEST_CASE("NetworkEscape.implicitBindRows")
               auto const probe = UdpProbe { escape.world.loop };
               auto socket = escape.udp();
               CHECK(escape.send(*socket, { 'x' }, witV4(127, 0, 0, 1, probe.port)).has_value());
-              escape.world.turnFor(ProbeWindow);
+              escape.world.turnUntil([&] { return *probe.datagrams != 0; });
+              escape.world.turnFor(ProbeWindow); // a second one would show
               CHECK(*probe.datagrams == 1);
           } },
         { "tcp-socket.listen",
