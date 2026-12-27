@@ -786,12 +786,15 @@ namespace detail
         std::span<uint8_t const> memory;
         /// What an Apply node's kernel computes; none for evaluate(), which refuses Apply.
         KernelEvaluator kernels = nullptr;
-        std::vector<std::optional<BitVector>> computed = std::vector<std::optional<BitVector>>(nodes.size());
+        /// Each node's value once computed, one slot per node. Sized where the evaluation is made, not by a
+        /// default member initializer reading nodes: MSVC's constant evaluation leaves such a vector empty in
+        /// an aggregate's designated initialization (C2131 at its first index).
+        std::vector<std::optional<BitVector>> computed;
 
         /// @return The value of node @p index, computed the first time it is reached.
         [[nodiscard]] constexpr BitVector at(uint16_t index)
         {
-            Require(index < nodes.size());
+            Require(index < nodes.size() && computed.size() == nodes.size());
             auto& value = computed[index];
             if (!value.has_value())
                 value = computedAt(index);
@@ -967,8 +970,11 @@ namespace detail
                                            std::span<BitVector const> variables,
                                            std::span<uint8_t const> memory)
 {
-    auto evaluation =
-        detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory, .kernels = nullptr };
+    auto evaluation = detail::Evaluation { .nodes = nodes,
+                                           .variables = variables,
+                                           .memory = memory,
+                                           .kernels = nullptr,
+                                           .computed = std::vector<std::optional<BitVector>>(nodes.size()) };
     return evaluation.at(root);
 }
 
@@ -987,8 +993,11 @@ namespace detail
                                                 KernelEvaluator kernels)
 {
     Require(kernels != nullptr);
-    auto evaluation =
-        detail::Evaluation { .nodes = nodes, .variables = variables, .memory = memory, .kernels = kernels };
+    auto evaluation = detail::Evaluation { .nodes = nodes,
+                                           .variables = variables,
+                                           .memory = memory,
+                                           .kernels = kernels,
+                                           .computed = std::vector<std::optional<BitVector>>(nodes.size()) };
     return evaluation.at(root);
 }
 
@@ -1141,9 +1150,12 @@ constexpr void applyEffects(std::span<MeaningNode const> nodes,
     };
     auto writes = std::vector<Write>();
     {
-        auto evaluation = detail::Evaluation {
-            .nodes = nodes, .variables = variables, .memory = memory, .kernels = nullptr
-        };
+        auto evaluation =
+            detail::Evaluation { .nodes = nodes,
+                                 .variables = variables,
+                                 .memory = memory,
+                                 .kernels = nullptr,
+                                 .computed = std::vector<std::optional<BitVector>>(nodes.size()) };
         for (auto const& effect: effects)
         {
             auto const address = evaluation.at(effect.address);
