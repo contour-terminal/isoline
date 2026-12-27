@@ -63,10 +63,11 @@ and the runners stay free for the other pull requests' runs.
   changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
   unit.
   - A whole tree is more than one hosted runner checks in a job. There the full lane, and a quick run whose change
-    selects as much, split the units over eight shards, each checking three at a time, as four at once all but filled a
-    runner's memory (run 52095919758); a smaller selection takes a shard for each 190 of its sources
+    selects as much, split the units over eight shards; a smaller selection takes a shard for each 190 of its sources
     (`TIDY_SHARDS`, `TIDY_SOURCES_PER_SHARD` in `scripts/ci-plan.py`). Our own runners take the whole in one job, as an
     ordinary build.
+  - A hosted runner checks a selection, split or not, through `scripts/hosted-build.sh` and three units at a time: four
+    at once all but filled its memory (run 52095919758).
   - The plan counts the sources from their include graph. Each shard then takes its share of the objects the build
     builds, by the same rule (`tidy-selection.py --shard`), and what those need first: the `isoline` tool, some 600 units,
     where one needs a file the tool generates. An object of the build that no compile command makes fails the shard, so
