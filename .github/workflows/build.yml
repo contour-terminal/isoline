@@ -185,10 +185,11 @@ jobs:
   linux-clang-asan-build:
     name: Linux Clang (ASan + UBSan, build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    # Four and a half of the six hours GitHub gives a hosted job: a build without cache hits is some three hours on its
+    # Five of the six hours GitHub gives a hosted job: a build without cache hits is some three hours on its
     # four CPUs (the Build step, below), and the links come at its end, about 15 minutes of them on an arm64 runner
     # (run 51949037852). Nothing but the shards and the verdict waits for it, and a newer push cancels it.
-    timeout-minutes: 270
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 300
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -237,7 +238,7 @@ jobs:
         # 100 minutes, run 51979381469 had made 1645 of its 3100 steps, 6 % of its compiles hits: 190 for them all at
         # that speed, and a quarter more for a slower runner. The 30 minutes left cover what comes before (about 2)
         # and after (the tree's upload about 8, the store's 1).
-        timeout-minutes: 240
+        timeout-minutes: 270
         run: scripts/hosted-build.sh cmake --build --preset clang-asan
       # The stack constants' measurements (F7: EntryOverheadBytes, the stub budget, NestedInvocationBytes),
       # printed: ctest shows a passing case's output to no one, and the reports read them per architecture.
@@ -375,7 +376,8 @@ jobs:
   linux-clang-tidy:
     name: Linux Clang (clang-tidy)
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-clang-tidy'] || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 240
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
     steps:
@@ -476,7 +478,8 @@ jobs:
     runs-on: ubuntu-24.04
     # In run 52049296094 (2026-12-27) the uncached build took 131 minutes, and 180 cancelled the job 48 minutes into the
     # tests, 1902 of 9354 done. The night before, 95 minutes and 70 of tests passed.
-    timeout-minutes: 270
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -516,7 +519,7 @@ jobs:
   # 258 minutes of tests serially in run 47235346180 (2026-12-04), where five shards ran 46 to 61 minutes of
   # them after a build of 22 to 42 and the slowest took 103 minutes in all. Sized as the ASan shards are (half
   # again a shard's tests within 45 % of the cap): eight shards, about 33 minutes of tests each.
-  # The cap is five and a half hours, half an hour below GitHub's own: in run 52049296094 (2026-12-27) the uncached
+  # The cap is ten minutes below GitHub's own: in run 52049296094 (2026-12-27) the uncached
   # builds took 95 to 133 minutes, two were not done after 179, and three hours cancelled the others 42 to 84 minutes
   # into their tests, 88 to 135 of about 125 to 149 done. More shards would each pay that build again.
   linux-clang-tsan:
@@ -524,7 +527,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'tsan')
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -579,7 +583,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # A cold debug build had compiled for 83 minutes when its links began (run 51949037852), and they take about 15
     # more; the tree's upload comes after them.
-    timeout-minutes: 150
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 240
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'gcc')
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -735,8 +740,6 @@ jobs:
   # after a build of 22 to 31, and gcc-cxx26-modules 97, its two shards 41 and 60 after 22 and 37, 100 minutes
   # in all. Sized as the ASan shards are (half again a shard's tests within 45 % of the cap): three shards
   # each, about 33 minutes of tests apiece.
-  # The cap is three hours: in run 49559944301 (2026-12-15) the build took 64 to 68 minutes, and the cap of two
-  # hours cancelled four shards within their last 60 entries.
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
@@ -945,14 +948,15 @@ jobs:
   # shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
   # The ratchet is x86-64's (coverage-baseline.txt); the arm64 rows' report covers the files only arm64
   # builds (its CPU feature probes), which coverage-baseline-arm64.txt ratchets, and is uploaded for merging.
-  # The caps are four hours each. In run 52049296094 (2026-12-27) the builds took 136 and 128 minutes (146 the night
-  # before), and two hours cancelled 4 of the 12 shards in their tests: no profile, so no report at all.
+  # In run 52049296094 (2026-12-27) the builds took 136 and 128 minutes (146 the night before), and the shards' then two
+  # hours cancelled 4 of the 12 shards in their tests: no profile, so no report at all.
   linux-clang-coverage-build:
     name: Linux Clang (coverage, build)${{ matrix.suffix }}
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 240
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["coverage"], one per architecture of the shards'): x86-64 and arm64.
@@ -1154,7 +1158,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1182,7 +1187,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'system-core-cpp')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1206,7 +1212,8 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1238,7 +1245,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1408,8 +1416,8 @@ jobs:
       runner: ${{ matrix.arch.runner }}
       trees: ${{ matrix.part.trees }}
       seconds: 300
-      # 90: a cold compile cache's build took 28 of 60 minutes on #448 (2026-12-21), and warm runs take 40 to 52.
-      timeout-minutes: 90
+      # docs/ci.md, "Twice the slowest": a run took 57 minutes, and on #448 a cold cache's build 28 of them.
+      timeout-minutes: 120
 
   # The AVX-512 tiers of the shared bulk kernels (runtime/SharedCopyX86_64Tiers.cpp) under Intel SDE, which
   # emulates them on a runner without AVX-512: whether a hosted runner has it is luck, and a case of a tier the
@@ -1426,7 +1434,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1557,7 +1566,8 @@ jobs:
     runs-on: ubuntu-24.04
     # In run 52049296094 (2026-12-27) the uncached build took 98 minutes, and 120 cancelled the job 21 minutes into
     # the tests, 871 of 1022 done, the long differential ones among the rest.
-    timeout-minutes: 240
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
@@ -1601,7 +1611,8 @@ jobs:
   macos-clang-build:
     name: macOS Apple Clang (build)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     env:
       # 516 spec.compiled.* tests are registered on 2026-12-04; a host that stopped running compiled code
       # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
@@ -1964,9 +1975,10 @@ jobs:
   windows-msvc-build:
     name: Windows MSVC (build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    # 180: on #448 (2026-12-21) the build took 110 of 120 minutes on a cold compile cache, and the cap cancelled
-    # the build tree's save, so the shards ran with no build.
-    timeout-minutes: 180
+    # On #448 (2026-12-21) the build took 110 of then 120 minutes on a cold compile cache, and the cap cancelled the
+    # build tree's save, so the shards ran with no build.
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 330
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'windows')
     # The store's save deletes its earlier entries (.github/actions/pace).
@@ -2643,7 +2655,8 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: plan
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['docs'] || 'ubuntu-24.04' }}
-    timeout-minutes: 75
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 150
     env:
       TOOLS_CACHE: .cache/isoline-tools
     steps:

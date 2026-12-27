@@ -373,6 +373,12 @@ that build and test the same entries in one: `linux-arm64-clang`, `macos-hardene
 
 The shard counts are still sized for 120 minutes: the limit is room for a slow runner, not for more tests.
 
+**Twice the slowest.** Hosted runners differ by a factor of about two in speed, so every other long job's limit is at least
+twice its slowest successful run, rounded up to a half hour, and at most 350 minutes, ten below GitHub's own. The times
+are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
+minutes, and has twice that. The Documentation site was cancelled at 75, its tests passing until then. A job that nears its
+limit gets a new one by the same rule.
+
 ## Draft pull requests
 
 Build, CI full and the arm64 benchmark run nothing on a draft. The plan job is skipped there, and with it every
@@ -484,7 +490,7 @@ for example `clang-asan-x64` or `gcc-debug`.
   (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
 - **An ASan build that does not finish** on master saves its store too, under the same two-hour rule, so that the
   next build starts from what it compiled:
-  - The Build step has a limit of its own, 240 of the job's 270 minutes. A build that reaches it fails, and the job
+  - The Build step has a limit of its own, 270 of the job's 300 minutes. A build that reaches it fails, and the job
     goes on to the save. With few cache hits, a hosted runner's four CPUs made 1645 of 3100 steps in 100 minutes
     (2026-12-26), so the whole build takes some three hours there.
   - The save runs in a cancelled job as well (`if: always()`), as when a newer push replaces the run. GitHub gives
