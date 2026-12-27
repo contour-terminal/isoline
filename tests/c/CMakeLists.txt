@@ -166,6 +166,10 @@ foreach(program IN LISTS isolineCTestPrograms)
         set_tests_properties(c_api.${name} PROPERTIES LABELS "${labels}" TIMEOUT 120)
     endif()
 endforeach()
+# Under ThreadSanitizer, whose runtime holds the signal back (signal_test.c says why).
+if(TEST c_api.signal)
+    set_tests_properties(c_api.signal PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # The upstream wasm-c-api examples, run against goldens derived from their source (label c-api), and the bindings
 # of the C API in other languages (label bindings).
