@@ -75,7 +75,7 @@ std::expected<void, runtime::Abrupt> ReentryContext::invoke(runtime::FuncAddr fu
 
 bool ReentryContext::pinThrown(runtime::ExnAddr exception)
 {
-    ISOLINE_PRECONDITION(_state != nullptr);
+    Require(_state != nullptr);
     auto& store = *_store;
     if (!_checked)
         _checked.emplace(store, *_stack);
