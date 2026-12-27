@@ -1039,13 +1039,14 @@ if(Python3_Interpreter_FOUND)
     # (407 s whole on CI's 4-vCPU ASan runner), so they split into isolineEnumTablesParts ctest entries
     # enum-tables-current.<part>, each dumping its share of the units into the cache, and
     # enum-tables-current.merge, the whole check over the cached results (a header's table is indexed in
-    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py).
+    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py). Eight parts:
+    # with four, a part took 240 to 600 s on hosted runners and two ran into the timeout (run 52049296094).
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
        AND CMAKE_EXPORT_COMPILE_COMMANDS)
         set(isolineEnumTablesCommand "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
             --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json" --clang "${CMAKE_CXX_COMPILER}"
             --jobs 4 --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
-        set(isolineEnumTablesParts 4)
+        set(isolineEnumTablesParts 8)
         math(EXPR isolineLastEnumTablesPart "${isolineEnumTablesParts} - 1")
         foreach(part RANGE ${isolineLastEnumTablesPart})
             add_test(NAME enum-tables-current.${part}

@@ -12,11 +12,9 @@
 181.97 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 154.43 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 108.57 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-80.17 enum-tables-current.3
 73.87 isoline_lowering_bounds_test
 73.08 isoline_fuzz_test
 64.04 isoline_differential_test.rest
-63.10 enum-tables-current.0
 62.27 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
 62.27 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Production
 61.72 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
@@ -25,7 +23,6 @@
 56.94 isoline_benchmark_javascript_test.2
 56.94 isoline_benchmark_javascript_test.3
 56.60 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
-54.62 enum-tables-current.2
 # Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
 # 2026-12-06, its whole time shared out evenly.
 10.84 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
@@ -36,7 +33,6 @@
 52.87 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
 49.55 isoline_test_memory
 49.02 isoline_timing
-47.84 enum-tables-current.1
 45.34 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
 45.02 isoline_hostile.manyTinyFunctionsStayWithinTheArtifactCap
 44.88 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
@@ -405,3 +401,13 @@
 8.63 isoline_crosshost_matrix.x64-spectre-off
 8.63 isoline_crosshost_matrix.x64-polls
 8.63 isoline_crosshost_matrix.x64-windows-zen5
+# Estimated, not measured: enum-tables-current split into 8 parts instead of 4 on 2026-12-27, the four's time
+# shared out evenly.
+30.72 enum-tables-current.0
+30.72 enum-tables-current.1
+30.72 enum-tables-current.2
+30.72 enum-tables-current.3
+30.72 enum-tables-current.4
+30.72 enum-tables-current.5
+30.72 enum-tables-current.6
+30.72 enum-tables-current.7

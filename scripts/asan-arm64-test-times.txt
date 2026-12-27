@@ -113,7 +113,6 @@
 116.66 isoline_differential_test_memory
 113.47 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 109.29 isoline_test.LinearScan
-107.15 enum-tables-current.3
 105.45 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 105.04 isoline_crosshost_test.windows
 104.16 isoline_hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Deterministic
@@ -123,18 +122,15 @@
 92.96 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 89.43 isoline_test.Arm64Encoder
 86.94 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_rounding
-84.33 enum-tables-current.0
 83.59 isoline_test.Simd
 82.53 isoline_test.Arm64Target
 76.84 isoline_crosshost_test.linux
-73.00 enum-tables-current.2
 71.93 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop.Deterministic
 71.93 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop.Production
 71.88 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop.Deterministic
 71.88 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop.Production
 70.06 isoline_test.Optimization
 65.34 isoline_test.BranchLayout
-63.95 enum-tables-current.1
 62.49 isoline_test.Arm64EncodingSamples
 61.31 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call
 61.13 spec.wasm3.core.return_call
@@ -752,3 +748,13 @@
 95.02 isoline_crosshost_matrix.arm64-polls
 64.15 isoline_crosshost_matrix.x64-windows-zen5
 95.02 isoline_crosshost_matrix.arm64-windows-lse
+# Estimated, not measured: enum-tables-current split into 8 parts instead of 4 on 2026-12-27, the four's time
+# shared out evenly.
+41.05 enum-tables-current.0
+41.05 enum-tables-current.1
+41.05 enum-tables-current.2
+41.05 enum-tables-current.3
+41.05 enum-tables-current.4
+41.05 enum-tables-current.5
+41.05 enum-tables-current.6
+41.05 enum-tables-current.7
