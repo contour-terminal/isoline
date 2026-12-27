@@ -111,7 +111,6 @@ Outcome callGuest(Path path,
                   uint32_t argument,
                   std::optional<uint32_t> secondArgument = std::nullopt)
 {
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     config.store.maxSteps = setting.maxSteps;
@@ -207,6 +206,7 @@ void checkAgreement(Host host,
 
 TEST_CASE("TypedHostLeaf.agreesWithTheGenericPathAtEveryStepLimit", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const unlimited = callGuest(Path::Typed, Host {}, Setting {}, "run", 5);
     CHECK(unlimited.value == 5U);
     auto const limit = GENERATE(range(uint64_t { 0 }, uint64_t { 40 }));
@@ -216,6 +216,7 @@ TEST_CASE("TypedHostLeaf.agreesWithTheGenericPathAtEveryStepLimit", "[typed-host
 
 TEST_CASE("TypedHostLeaf.agreesWithTheGenericPathAtEveryStackValueLimit", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const limit = GENERATE(range(uint64_t { 0 }, uint64_t { 12 }));
     CAPTURE(limit);
     checkAgreement(Host {}, Setting { .maxStackValues = limit }, "run", 5);
@@ -223,6 +224,7 @@ TEST_CASE("TypedHostLeaf.agreesWithTheGenericPathAtEveryStackValueLimit", "[type
 
 TEST_CASE("TypedHostLeaf.aHostTrapLeavesTheStoreUsable", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const typed = callGuest(Path::Typed, Host { .trapAt = 3 }, Setting {}, "run", 5, 2);
     CHECK(typed.value == 2U);
     auto const once = callGuest(Path::Typed, Host { .trapAt = 3 }, Setting {}, "run", 5);
@@ -232,6 +234,7 @@ TEST_CASE("TypedHostLeaf.aHostTrapLeavesTheStoreUsable", "[typed-host]")
 
 TEST_CASE("TypedHostLeaf.anInterruptDuringTheHostTrapsAtHostReturn", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const typed = callGuest(Path::Typed, Host { .interruptAt = 2 }, Setting {}, "run", 5);
     CHECK(typed.trap == TrapCode::Interrupted);
     checkAgreement(Host { .interruptAt = 2 }, Setting {}, "run", 5);
@@ -239,6 +242,7 @@ TEST_CASE("TypedHostLeaf.anInterruptDuringTheHostTrapsAtHostReturn", "[typed-hos
 
 TEST_CASE("TypedHostLeaf.anObservedStorePollsOutOfLine", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const typed = callGuest(Path::Typed, Host {}, Setting { .observed = true }, "run", 3);
     CHECK(std::ranges::count(typed.polls, isoline::runtime::PollSite::HostReturn) == 3);
     checkAgreement(Host {}, Setting { .observed = true }, "run", 3);
@@ -247,6 +251,7 @@ TEST_CASE("TypedHostLeaf.anObservedStorePollsOutOfLine", "[typed-host]")
 
 TEST_CASE("TypedHostLeaf.callIndirectAndReturnCallReachIt", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const exportName =
         GENERATE(std::string_view { "once" }, std::string_view { "indirect" }, std::string_view { "tail" });
     CAPTURE(exportName);
@@ -332,7 +337,6 @@ std::string wideGuest()
 /// Calls @p exportName of the wide guest, its import made @p path's way.
 std::tuple<int64_t, double, isoline::api::V128, uint32_t> callWide(Path path, std::string_view exportName)
 {
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -426,6 +430,7 @@ std::tuple<int64_t, double, isoline::api::V128, uint32_t> callWide(Path path, st
 
 TEST_CASE("TypedHostLeaf.aWideSignaturesWordsPassTheRegistersAndItsResultsComeBack", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto const exportName =
         GENERATE(std::string_view { "once" }, std::string_view { "indirect" }, std::string_view { "tail" });
     CAPTURE(exportName);
@@ -463,7 +468,6 @@ struct VectorMix
 /// Calls the ten-vector guest's once, its import made @p path's way.
 V128 callVectors(Path path)
 {
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -525,6 +529,7 @@ V128 callVectors(Path path)
 
 TEST_CASE("TypedHostLeaf.vectorsPastTheHostsRegistersPassOnTheStack", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     // Ten V128 arguments: the internal convention and System V both pass the first eight in xmm0 to xmm7, and
     // the rest on the stack, where the host adapter stores each whole for the thunk, which takes it natively
     // (two words each where the host passes vectors by reference). Each comes back at its own position.
@@ -578,7 +583,6 @@ struct VectorOutcome
 /// interrupting the store first per @p interrupts, and ending per @p ending.
 VectorOutcome callVector(Path path, Interrupts interrupts, Ending ending)
 {
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
@@ -639,6 +643,7 @@ VectorOutcome callVector(Path path, Interrupts interrupts, Ending ending)
 
 TEST_CASE("TypedHostLeaf.aVectorResultTakesTheHostReturnPollsSlowPath", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     // The V128 waits in v0/xmm0 around PollSlow, and the status is read again after it: a returned vector and
     // an abrupt end alike take the interrupt's trap, as through the generic path.
     auto const interrupts = GENERATE(Interrupts::No, Interrupts::Yes);
@@ -654,9 +659,9 @@ TEST_CASE("TypedHostLeaf.aVectorResultTakesTheHostReturnPollsSlowPath", "[typed-
 
 TEST_CASE("TypedHostLeaf.aThrownExceptionIsAResultMismatch", "[typed-host]")
 {
+    isoline::api::testing::skipUnlessCompiledCodeRuns();
     // A leaf takes no HostContext, so no exception of the store is its to throw: whatever it names, its
     // Thrown is a HostFailure{ResultMismatch}, which no handler catches.
-    isoline::api::testing::skipUnlessCompiledCodeRuns();
     auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
     config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
     auto const engine = isoline::api::Engine { config };
