@@ -2074,9 +2074,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
-    # clang-22-asan's build, uncached, had compiled for 86 minutes when its links began (run 51949037852); they take
-    # about 15 more, and its tests come after them.
-    timeout-minutes: 180
+    # In run 52049296094 (2026-12-27) 180 minutes cancelled two rows: clang-floor, after 130 of uncached build, 47 into
+    # its tests with 1900 of 9348 done, and clang-22-libc++-install, whose build was not done after 178.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
