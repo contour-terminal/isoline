@@ -1511,6 +1511,13 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertEqual(counts, {str(len(listed))})
                 self.assertEqual(listed, list(range(1, len(listed) + 1)))
 
+    def test_everyTsanShardIsCounted(self):
+        # The job counts its shards itself (strategy.job-total): the list is one to its length, without a gap.
+        text = workflowJobs("build.yml")["linux-clang-tsan"]["text"]
+        listed = json.loads(re.search(r"^        shard: (\[[\d, ]+\])$", text, re.M)[1])
+        self.assertEqual(listed, list(range(1, len(listed) + 1)))
+        self.assertIn("--shards ${{ strategy.job-total }}", text)
+
     def test_theContainerLanesTestsWatchTheDisk(self):
         # They test in the tree they built, beside its objects: a runner whose disk fills is lost with its log.
         for name in ("linux-gcc-cxx26", "linux-gcc-modules"):

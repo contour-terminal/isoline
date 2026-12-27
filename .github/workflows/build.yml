@@ -545,11 +545,11 @@ jobs:
 
   # Sharded as the ASan job is, by measured cost (scripts/tsan-test-times.txt): the unit label under TSan took
   # 258 minutes of tests serially in run 47235346180 (2026-12-04), where five shards ran 46 to 61 minutes of
-  # them after a build of 22 to 42 and the slowest took 103 minutes in all. Sized as the ASan shards are (half
-  # again a shard's tests within 45 % of the cap): eight shards, about 33 minutes of tests each.
-  # The cap is ten minutes below GitHub's own: in run 52049296094 (2026-12-27) the uncached
-  # builds took 95 to 133 minutes, two were not done after 179, and three hours cancelled the others 42 to 84 minutes
-  # into their tests, 88 to 135 of about 125 to 149 done. More shards would each pay that build again.
+  # them after a build of 22 to 42 and the slowest took 103 minutes in all.
+  # Twelve shards since 2026-12-27, about 89 minutes of tests each by the table, where eight had 133. In run 52068090359
+  # the uncached builds took 86 to 187 minutes, and one shard's 132 and 197 of tests, ten entries short of the end, met
+  # the job's limit. The slowest build with tests on a runner 1.5 times slower than the table's is now 320 minutes. The
+  # cap is ten minutes below GitHub's own. Every shard pays the build again.
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
@@ -560,7 +560,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data

@@ -78,6 +78,7 @@
 71.60 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_switch.Production
 70.63 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_switch.Production
 68.01 isoline_symbols_oracle_test
+68.00 isoline_symbols_fuzzer.replay
 67.52 isoline_wasi_test
 66.11 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop.Production
 65.54 isoline_hostile.fiftyThousandExnrefLocalsAcrossCalls
@@ -129,6 +130,7 @@
 21.07 isoline_differential_test.spec-seeds.3
 19.33 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_argument
 19.21 isoline_differential_test.spec-compiled.1
+19.00 object-bytes-deterministic
 18.23 isoline_hostile.eachWeightClassStaysWithinItsWeight.br_table_label
 18.18 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.br_table_label
 17.94 isoline_test.TypeCanon

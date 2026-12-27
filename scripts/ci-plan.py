@@ -419,7 +419,7 @@ GROUPS = (
           "fuzz smoke, x86-64 and arm64", "41–60 min",
           paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt")),
     Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
-          "Linux Clang TSan, eight shards", "over 180 min"),
+          "Linux Clang TSan, twelve shards", "over 180 min"),
     # GCC 14, built once per preset and tested in shards (BUILD_JOBS["gcc"]): in the quick lane's three debug shards of
     # the quick share when its label enables it; in the full lane the debug and the release build's whole suites. No
     # path rule (the owner's decision of 2026-12-16): a change is compiled with GCC locally before it merges
