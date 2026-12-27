@@ -2145,7 +2145,8 @@ jobs:
     runs-on: ubuntu-24.04
     # In run 52049296094 (2026-12-27) 180 minutes cancelled two rows: clang-floor, after 130 of uncached build, 47 into
     # its tests with 1900 of 9348 done, and clang-22-libc++-install, whose build was not done after 178.
-    timeout-minutes: 300
+    # clang-22-asan ended at 292 of 300 in run 52068090359: 193 minutes of build with GNU ld, and 98 of tests.
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -2343,7 +2344,8 @@ jobs:
     runs-on: ubuntu-24.04
     # In run 52049296094 (2026-12-27) shard 1's uncached build took 80 minutes, and 180 cancelled the job 99 minutes
     # into its tests, 4587 of 4665 done. The night before was no faster: 73 minutes, and cut after 107.
-    timeout-minutes: 300
+    # Shard 1 was still running at 288 of 300 minutes in run 52068090359, shard 2 at 234.
+    timeout-minutes: 350
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
     # tag's multi-arch index; its Python is externally managed, so the tools come as release archives.
     container:
