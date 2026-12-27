@@ -15,8 +15,8 @@ set -u
 [ $# -gt 0 ] || { echo "usage: scripts/hosted-build.sh <command> [<argument>...]" >&2; exit 2; }
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exec "$@"
 
-# The preinstalled trees no job of ours uses, about 18 GB, one per line. A container job reaches those its `volumes`
-# mount under /host.
+# The preinstalled trees no job running this script uses (codeql.yml does, so does not run it), about 18 GB, one a line.
+# A container job reaches those its `volumes` mount under /host.
 unused='/usr/share/dotnet
 /usr/local/lib/android
 /opt/ghc

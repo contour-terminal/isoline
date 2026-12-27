@@ -1381,7 +1381,8 @@ class WorkflowsTest(unittest.TestCase):
 
     def test_everyWholeTreeLinuxBuildHasRoomOnAHostedRunner(self):
         # docs/ci.md, "Room for a hosted build": a hosted runner out of memory or disk is shut down (exit 143) and its
-        # job says nothing, so every job that builds a whole tree does it through scripts/hosted-build.sh.
+        # job says nothing, so every job of build.yml whose Build step builds a whole tree does it through
+        # scripts/hosted-build.sh. codeql.yml is the exception: its tool cache is among what the script deletes.
         light = {"emscripten-binary"}  # The module model alone.
         wrapped = set()
         for name, job in workflowJobs("build.yml").items():
