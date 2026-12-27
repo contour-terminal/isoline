@@ -748,15 +748,21 @@ template <std::size_t N, typename Build>
         .effects = machine::builtEffectsOf(terms.effects),
         .order = terms.order,
     };
+    // Each flag engaged or empty once, never reset: resetting an engaged std::optional ends its value's
+    // lifetime, and Clang 19.1 (the modules lane's floor) refuses to copy one so left in a constant
+    // expression (libstdc++'s _M_value "not initialized"), as each row's constant does.
     if (terms.flags.has_value())
-        built.flags = { terms.flags->carry.index,
-                        terms.flags->zero.index,
-                        terms.flags->sign.index,
-                        terms.flags->overflow.index,
-                        terms.flags->parity.transform([](auto const& term) { return term.index; }) };
-    for (auto const flag: std::views::iota(std::size_t { 0 }, built.flags.size()))
-        if ((terms.undefinedFlags & (1U << flag)) != 0)
-            built.flags[flag] = std::nullopt;
+    {
+        auto const stated = [&](std::size_t flag, std::optional<uint16_t> node) {
+            return (terms.undefinedFlags & (1U << flag)) != 0 ? std::optional<uint16_t> {} : node;
+        };
+        built.flags = { stated(0, terms.flags->carry.index),
+                        stated(1, terms.flags->zero.index),
+                        stated(2, terms.flags->sign.index),
+                        stated(3, terms.flags->overflow.index),
+                        stated(4,
+                               terms.flags->parity.transform([](auto const& term) { return term.index; })) };
+    }
     return built;
 }
 
