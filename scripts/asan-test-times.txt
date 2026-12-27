@@ -812,3 +812,6 @@
 126.18 isoline_fuzz_test.ModuleGenerator.forcesCollections
 # Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
 26.97 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi
+# Estimated, not measured, on 2026-12-27: the C API's precondition scan, from arm64's 602 s and the coverage
+# lanes' ratio of x86-64 to arm64, 0.95.
+570.00 c-api-require-reach
