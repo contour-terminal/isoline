@@ -733,7 +733,7 @@ namespace detail
     template <ExpansionStepSource Source, std::size_t Position, typename Walk>
     ISOLINE_ALWAYS_INLINE inline void compiledAt(Walk& walk, ExpansionFacts facts)
     {
-        constexpr auto const& Current = Source::steps()[Position];
+        [[maybe_unused]] constexpr auto const& Current = Source::steps()[Position];
         if constexpr (Current.kind != ExpansionStepKind::ForEach)
             compiledStep<Source, Position>(walk, facts, std::nullopt);
         else
@@ -813,7 +813,7 @@ void compiledSection(Trait const& trait, Sink& sink, DeferredSection<Label> cons
                 // enclosing function in this lambda's constant expressions (C2672 on compiledRun's
                 // arguments).
                 constexpr auto Position = detail::ExpansionPositionsOf<Source>[Index];
-                constexpr auto const& Current = Source::steps()[Position];
+                [[maybe_unused]] constexpr auto const& Current = Source::steps()[Position];
                 if constexpr (Current.kind == ExpansionStepKind::Defer)
                     if (!found && section.entry == Current.label)
                     {
