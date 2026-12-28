@@ -35,7 +35,14 @@
 69.99 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Production
 69.09 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
 67.48 isoline_test.Arm64Simd
-66.56 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+3.90 isoline_test_memory.Bulk.granulesMatchReference.0
+3.90 isoline_test_memory.Bulk.granulesMatchReference.1
+3.90 isoline_test_memory.Bulk.granulesMatchReference.2
+25.89 isoline_test_memory.Exceptions.collectionPollsLikeReference
+25.23 isoline_test_memory.Exceptions.hostileShapesStayLinear
+3.73 isoline_test_memory
 64.14 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1
 63.95 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.5
 63.89 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.0

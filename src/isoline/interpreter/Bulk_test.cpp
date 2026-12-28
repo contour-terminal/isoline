@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -18,6 +20,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
@@ -253,13 +256,22 @@ TEST_CASE("Bulk.granulesMatchReference", "[memory]")
     // within one memory, poll at every one of their 1'024 granules, as the reference does. Interrupted at
     // the k-th granule poll, each leaves the k - 1 granules before it written: the fill the first, the copy
     // the last, which a model of their own confirms; and leaves exactly the reference's memory.
-    // Memory-bound, so tagged [memory]: it runs apart, under the hard cap of the isoline_test_memory row; at
+    // Memory-bound, so tagged [memory]: it runs apart, under the hard cap of the isoline_test_memory rows; at
     // most three 64 MiB memories are live at once.
     // Each in memory 0 of i32 addresses (the memory-0 twins), of i64 addresses, and in memory 1 (the generic
-    // operations, by index): their granule loops are not one.
+    // operations, by index): their granule loops are not one. The memories are dealt round-robin into
+    // ISOLINE_TEST_PARTS parts and this run takes part ISOLINE_TEST_PART, every memory when they are unset:
+    // CMake runs the parts as the entries isoline_test_memory.Bulk.granulesMatchReference.<part>
+    // (isolineMemoryTestCases).
+    auto const parts = isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PARTS", 1);
+    auto const part = isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PART", 0);
+    REQUIRE(part < parts);
+    REQUIRE(parts <= LargeMemories.size());
     auto const engine = interpreterOfEachDispatch();
-    for (auto const& memory: LargeMemories)
+    for (auto const [memoryIndex, memory]: core::views::enumerate(LargeMemories))
     {
+        if (static_cast<uint64_t>(memoryIndex) % parts != part)
+            continue;
         INFO(memory.name);
         for (auto const operation: { Large::Fill, Large::Copy })
         {

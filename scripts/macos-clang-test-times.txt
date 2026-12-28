@@ -3,7 +3,14 @@
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 # Estimated, not measured: the spec shards balanced by measured cost on 2026-12-04 (spec-interpreters into
 # 6 parts, spec-guard and spec-arm64 into 8), each shard's total shared out evenly over its parts.
-283.22 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time, what gcc-debug's entry
+# takes shared out by an MSVC debug build's shares, the rest by the bytes each case has a vector construct.
+79.00 isoline_test_memory.Bulk.granulesMatchReference.0
+79.00 isoline_test_memory.Bulk.granulesMatchReference.1
+79.00 isoline_test_memory.Bulk.granulesMatchReference.2
+12.20 isoline_test_memory.Exceptions.collectionPollsLikeReference
+11.90 isoline_test_memory.Exceptions.hostileShapesStayLinear
+22.12 isoline_test_memory
 144.33 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 141.87 isoline_differential_test.rest
 64.08 isoline_fuzz_test

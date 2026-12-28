@@ -441,7 +441,14 @@
 106.30 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Deterministic
 103.92 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
 101.11 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Production
-100.46 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+5.89 isoline_test_memory.Bulk.granulesMatchReference.0
+5.89 isoline_test_memory.Bulk.granulesMatchReference.1
+5.89 isoline_test_memory.Bulk.granulesMatchReference.2
+39.08 isoline_test_memory.Exceptions.collectionPollsLikeReference
+38.07 isoline_test_memory.Exceptions.hostileShapesStayLinear
+5.63 isoline_test_memory
 91.84 install-examples
 90.49 isoline_test.Arm64Simd
 87.80 isoline_lowering_bounds_test

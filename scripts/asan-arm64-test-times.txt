@@ -79,7 +79,14 @@
 232.44 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
 232.44 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 224.85 isoline_differential_test.guard
-213.13 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+12.50 isoline_test_memory.Bulk.granulesMatchReference.0
+12.50 isoline_test_memory.Bulk.granulesMatchReference.1
+12.50 isoline_test_memory.Bulk.granulesMatchReference.2
+82.91 isoline_test_memory.Exceptions.collectionPollsLikeReference
+80.78 isoline_test_memory.Exceptions.hostileShapesStayLinear
+11.94 isoline_test_memory
 210.29 isoline_component_test.2
 208.71 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
 203.18 isoline_benchmark_javascript_test.0

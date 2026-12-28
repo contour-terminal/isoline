@@ -85,7 +85,14 @@
 95.75 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_operation
 95.40 isoline_hostile.everyVectorOpcodeStaysWithinItsWeight.AVX-512
 95.08 isoline_hostile.everyVectorOpcodeStaysWithinItsWeight.AVX-512_full
-92.65 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+5.44 isoline_test_memory.Bulk.granulesMatchReference.0
+5.44 isoline_test_memory.Bulk.granulesMatchReference.1
+5.44 isoline_test_memory.Bulk.granulesMatchReference.2
+36.04 isoline_test_memory.Exceptions.collectionPollsLikeReference
+35.11 isoline_test_memory.Exceptions.hostileShapesStayLinear
+5.19 isoline_test_memory
 92.46 isoline_hostile.everyVectorOpcodeStaysWithinItsWeight.AVX2
 90.95 wasi-suite-cli
 87.58 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2

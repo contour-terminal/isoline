@@ -44,7 +44,14 @@
 35.96 isoline_fuzz_test.ModuleGenerator.canonicalizeLeavesNoNaNPayloads
 31.98 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
 31.54 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
-31.29 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+1.84 isoline_test_memory.Bulk.granulesMatchReference.0
+1.84 isoline_test_memory.Bulk.granulesMatchReference.1
+1.84 isoline_test_memory.Bulk.granulesMatchReference.2
+12.17 isoline_test_memory.Exceptions.collectionPollsLikeReference
+11.86 isoline_test_memory.Exceptions.hostileShapesStayLinear
+1.75 isoline_test_memory
 31.22 isoline_component_test.2
 26.73 isoline_hostile.arm64.largestBrTable
 26.65 isoline_differential_test.rest

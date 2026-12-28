@@ -16,7 +16,14 @@
 396.79 isoline_test.X86_64Simd
 374.77 isoline_hostile.everyVectorOpcodeStaysWithinItsWeight.SSE4.1
 371.86 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
-366.88 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+21.52 isoline_test_memory.Bulk.granulesMatchReference.0
+21.52 isoline_test_memory.Bulk.granulesMatchReference.1
+21.52 isoline_test_memory.Bulk.granulesMatchReference.2
+142.72 isoline_test_memory.Exceptions.collectionPollsLikeReference
+139.05 isoline_test_memory.Exceptions.hostileShapesStayLinear
+20.55 isoline_test_memory
 366.48 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.0
 359.66 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1
 338.96 isoline_test.Hostile

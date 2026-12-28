@@ -44,7 +44,14 @@
 198.90 isoline_hostile.manyTinyFunctionsStayWithinTheArtifactCap
 193.16 isoline_fuzz_test_guardpages.out-of-bounds.3
 192.64 isoline_fuzz_test_guardpages.out-of-bounds.1
-190.19 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+11.16 isoline_test_memory.Bulk.granulesMatchReference.0
+11.16 isoline_test_memory.Bulk.granulesMatchReference.1
+11.16 isoline_test_memory.Bulk.granulesMatchReference.2
+73.98 isoline_test_memory.Exceptions.collectionPollsLikeReference
+72.08 isoline_test_memory.Exceptions.hostileShapesStayLinear
+10.65 isoline_test_memory
 176.05 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.2
 176.03 isoline_fuzz_test_guardpages.out-of-bounds.2
 175.09 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
