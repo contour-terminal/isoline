@@ -23,6 +23,7 @@
 #include <isoline/compiler/intermediate/testing/OperationMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/interpreter/LittleEndian.hpp>
 #include <isoline/runtime/AtomicKernels.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/GcHeapView.hpp>
@@ -66,6 +67,24 @@ struct alignas(16) Image
 {
     std::array<uint8_t, 64> bytes {};
 };
+
+/// Writes the low @p count bytes of @p value, at most 8, at the start of @p bytes, little-endian on every
+/// host: as linear memory is, and as a meaning's loads and writes have the runtime's records, whose fields
+/// compiled code accesses on little-endian hosts alone.
+void putLittleEndian(std::span<uint8_t> bytes, uint64_t value, std::size_t count)
+{
+    auto encoded = std::array<std::byte, sizeof(uint64_t)> {};
+    isoline::interpreter::storeLittleEndian<uint64_t>(encoded, value);
+    std::ranges::copy(std::span(encoded).first(count), std::as_writable_bytes(bytes.first(count)).begin());
+}
+
+/// The integer of the first @p count bytes of @p bytes, at most 8, as putLittleEndian() writes them.
+uint64_t littleEndianOf(std::span<uint8_t const> bytes, std::size_t count)
+{
+    auto encoded = std::array<std::byte, sizeof(uint64_t)> {};
+    std::ranges::copy(std::as_bytes(bytes.first(count)), encoded.begin());
+    return isoline::interpreter::loadLittleEndian<uint64_t>(encoded);
+}
 
 /// The address the atomic cases access, within an Image.
 constexpr auto AccessAddress = uint64_t { 16 };
@@ -156,14 +175,14 @@ Operation operationOf(AtomicOperation operation)
     }
 }
 
-/// An image whose bytes at AccessAddress hold @p value and whose others a pattern, so that a write past its
-/// width shows.
+/// An image whose bytes at AccessAddress hold @p value, little-endian, and whose others a pattern, so that a
+/// write past its width shows.
 Image imageHolding(uint64_t value, unsigned bytes)
 {
     auto image = Image {};
     for (auto const index: std::views::iota(std::size_t { 0 }, image.bytes.size()))
         image.bytes[index] = static_cast<uint8_t>(0xA5U ^ index);
-    std::memcpy(image.bytes.data() + AccessAddress, &value, bytes);
+    putLittleEndian(std::span(image.bytes).subspan(AccessAddress), value, bytes);
     return image;
 }
 
@@ -244,7 +263,9 @@ namespace
 {
 
 /// A memory image of the runtime's records (#540): 8 KiB, 16-byte aligned, every record at an offset of its
-/// own so that a meaning's address arithmetic reaches it there, the others a pattern.
+/// own so that a meaning's address arithmetic reaches it there, the others a pattern. Its fields are
+/// little-endian on every host, as compiled code finds them: the runtime's own records are in the host's
+/// order, so a case takes the values the runtime computes (wordOf(), encodeValue()'s words), never its bytes.
 struct alignas(16) Records
 {
     std::array<uint8_t, 8192> bytes {};
@@ -255,18 +276,16 @@ struct alignas(16) Records
             bytes[index] = static_cast<uint8_t>(0x5AU ^ index);
     }
 
-    /// Writes the low @p count bytes of @p value at @p offset.
+    /// Writes the low @p count bytes of @p value at @p offset, little-endian.
     void put(std::size_t offset, uint64_t value, std::size_t count = 8)
     {
-        std::memcpy(bytes.data() + offset, &value, count);
+        putLittleEndian(std::span(bytes).subspan(offset), value, count);
     }
 
-    /// The @p count bytes at @p offset.
+    /// The little-endian integer of the @p count bytes at @p offset.
     [[nodiscard]] uint64_t get(std::size_t offset, std::size_t count = 8) const
     {
-        auto value = uint64_t { 0 };
-        std::memcpy(&value, bytes.data() + offset, count);
-        return value;
+        return littleEndianOf(std::span(bytes).subspan(offset), count);
     }
 };
 
@@ -907,10 +926,9 @@ TEST_CASE("OperationMeanings.vectorAccessesAgreeWithTheirLanes")
         image.bytes[index] = static_cast<uint8_t>(0x80U + (index * 7U));
     auto const* const at = image.bytes.data() + AccessAddress;
     auto const vectorOf = [](std::array<uint8_t, 16> const& bytes) {
-        auto vector = BitVector { .width = 128 };
-        std::memcpy(&vector.low, bytes.data(), 8);
-        std::memcpy(&vector.high, bytes.data() + 8, 8);
-        return vector;
+        return BitVector { .low = littleEndianOf(bytes, 8),
+                           .high = littleEndianOf(std::span(bytes).subspan(8), 8),
+                           .width = 128 };
     };
 
     SECTION("load_vector: the bytes, a splat, the low lane zero-extended or eight bytes' lanes widened")
