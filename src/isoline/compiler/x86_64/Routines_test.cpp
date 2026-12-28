@@ -237,3 +237,37 @@ TEST_CASE("X86_64Routines.everyRoutineEmitsTheOldBytes")
         CHECK(text.second == old.text);
     }
 }
+
+TEST_CASE("X86_64Routines.entryAdapterTouchesAFrameOfAPage")
+{
+    // The call into the function pushes its return address below the adapter's frame: a frame of exactly a
+    // page puts it past the page below the caller's, so the new rsp is touched first (test [rsp], rsp). A
+    // smaller frame stays within reach, and a larger one's pages are touched by its loop.
+    auto const target = x64::X64Target::create(machine::TargetDescription {
+        .architecture = machine::Architecture::X64, .abi = OperatingSystemAbi::SystemV });
+    REQUIRE(target.has_value());
+    constexpr auto Allocates = std::string_view { "4881ec" };
+    constexpr auto AllocatesAPage = std::string_view { "4881ec00100000" };
+    constexpr auto TouchesBottom = std::string_view { "48852424" };
+    auto framesOfAPage = 0;
+    // Around the 510 words of stack arguments that make the frame a page with the two words it keeps.
+    for (auto const count: std::views::iota(500U, 530U))
+    {
+        INFO(count);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto buffer = machine::CodeBuffer { memory };
+        auto const type = binary::FuncType { .params = std::vector(count, binary::ValueType { binary::I64 }),
+                                             .results = {} };
+        REQUIRE(target->emitEntryAdapter(type, buffer).has_value());
+        // From its first sub rsp on, the frame's: what the callee popped is taken back by another.
+        auto const text = textOf(buffer);
+        auto const allocation = text.find(Allocates);
+        REQUIRE(allocation != std::string::npos);
+        auto const fromAllocation = std::string_view { text }.substr(allocation);
+        auto const isAPage = fromAllocation.starts_with(AllocatesAPage);
+        framesOfAPage += isAPage ? 1 : 0;
+        CHECK(fromAllocation.starts_with(std::format("{}{}", AllocatesAPage, TouchesBottom)) == isAPage);
+        CHECK(text.contains(TouchesBottom) == isAPage);
+    }
+    CHECK(framesOfAPage > 0);
+}

@@ -1082,6 +1082,34 @@ TEST_CASE("BranchLayout.relaxesOutOfLineBranchesPastTheirReach")
     CHECK(unrelaxed.error().code == CompileErrorCode::BranchOutOfRange);
 }
 
+TEST_CASE("BranchLayout.aStubsLongChainFallsBackToAllRelaxed")
+{
+    // A stub's far branches relax to a fixed point as a function's branches do. After one within its reach,
+    // a chain: the last branch is out of reach by one instruction, and each one before it once the next is
+    // relaxed. Three take three passes, and the near one stays short; twenty have no fixed point within
+    // MaximumRelaxationPasses, so every one is relaxed, the near one too.
+    auto const formsOf = [](int64_t count) {
+        auto paths = std::vector<FarPath> { { .mnemonic = Mnemonic::Tbz, .words = 0 } };
+        for (auto const index: std::views::iota(int64_t { 0 }, count))
+            paths.push_back(
+                { .mnemonic = Mnemonic::Tbz, .words = index == 0 ? (TestReach / 4) - (2 * count) + 1 : 2 });
+        auto lowering = FarPaths { std::move(paths) };
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const forms = isoline::compiler::arm64::layoutStubBranches(
+            [&](isoline::compiler::arm64::IAssembler& assembler, isoline::compiler::arm64::LocalLabel entry) {
+                assembler.bind(entry);
+                lowering.prologue(assembler);
+                lowering.finish(assembler);
+            },
+            memory);
+        return std::vector<BranchForm>(forms.begin(), forms.end());
+    };
+    CHECK(
+        formsOf(3)
+        == std::vector { BranchForm::Short, BranchForm::Relaxed, BranchForm::Relaxed, BranchForm::Relaxed });
+    CHECK(formsOf(20) == std::vector<BranchForm>(21, BranchForm::Relaxed));
+}
+
 TEST_CASE("BranchLayout.relaxedFarBranchesBranchWhereTheShortOneWould")
 {
     // A far branch's relaxed form is the inverse over a b to the same label, for every relaxable row: the
@@ -1254,6 +1282,18 @@ TEST_CASE("Contract.BranchLayout.farBranchWithoutAForm", "[.contract]")
     std::ignore = isoline::compiler::arm64::emitFunctionWith(
         function.function, order, {}, {}, sizing, nullptr, function.memory, &lowering);
     FAIL("SURVIVED: a far branch past its layout's forms");
+}
+
+TEST_CASE("BranchLayout.recordsTakeNoBytes")
+{
+    // What an emission records of a frame is no code: the sizing pass's offset stays.
+    auto sizing = isoline::compiler::arm64::SizingAssembler {};
+    sizing.emitCode(std::array { std::byte { 1 }, std::byte { 2 }, std::byte { 3 }, std::byte { 4 } });
+    REQUIRE(sizing.offset() == 4);
+    sizing.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    sizing.recordUnwind(isoline::compiler::UnwindOperation::AllocateSmall, 0, 16);
+    sizing.recordReturnAddress(0);
+    CHECK(sizing.offset() == 4);
 }
 
 TEST_CASE("Contract.BranchLayout.farFormWithoutABranch", "[.contract]")

@@ -26,6 +26,7 @@ using isoline::compiler::machine::EffectTerms;
 using isoline::compiler::machine::evaluate;
 using isoline::compiler::machine::Meaning;
 using isoline::compiler::machine::MeaningBuilder;
+using isoline::compiler::machine::MeaningOp;
 using isoline::compiler::machine::testing::evaluateWithKernels;
 using isoline::compiler::machine::testing::smtLibDeclarationsOf;
 using isoline::compiler::machine::testing::smtLibMemoryOf;
@@ -539,7 +540,6 @@ TEST_CASE("Meaning.applyIsRefusedByConstexprEvaluate")
     // evaluate() interprets every operation but Apply: a meaning applying a kernel is no constant expression,
     // and a kernel applied to an operand of another width does not build.
     using isoline::compiler::machine::evaluateInterprets;
-    using isoline::compiler::machine::MeaningOp;
     STATIC_CHECK_FALSE(evaluateInterprets(MeaningOp::Apply));
     STATIC_CHECK(evaluateInterprets(MeaningOp::Add));
     STATIC_CHECK(IsConstantExpression<EvaluatedSum>);
@@ -764,7 +764,6 @@ TEST_CASE("Meaning.callIsUninterpreted")
     // A call (#541's E19) names its callee and how many operands it reads; neither evaluator interprets it,
     // and the SMT-LIB printer states it as an uninterpreted function of its callee and widths, declared once.
     using isoline::compiler::machine::evaluateInterprets;
-    using isoline::compiler::machine::MeaningOp;
     STATIC_CHECK_FALSE(evaluateInterprets(MeaningOp::Call));
     STATIC_CHECK_FALSE(IsConstantExpression<EvaluatedCall>);
     constexpr auto const& Node = Called.nodes[Called.root];
@@ -794,4 +793,99 @@ TEST_CASE("Meaning.callReadsUpToSevenOperands")
     CHECK(smtLibDeclarationsOf(CalledWithSeven.nodes, CalledWithSeven.root)
           == "(declare-fun isoline.call9.8.9.10.11.12.13.14.32 ((_ BitVec 8) (_ BitVec 9) (_ BitVec 10) "
              "(_ BitVec 11) (_ BitVec 12) (_ BitVec 13) (_ BitVec 14)) (_ BitVec 32))\n");
+}
+
+TEST_CASE("Meaning.zeroCountsAreTheirBitLadders")
+{
+    // clz and ctz of a byte are the ladders over its bits, its width of a zero.
+    auto leading = MeaningBuilder<64> {};
+    auto trailing = MeaningBuilder<64> {};
+    auto const clz = leading.finish(meaning::leadingZeros(leading.variable(0, 8)));
+    auto const ctz = trailing.finish(meaning::trailingZeros(trailing.variable(0, 8)));
+    for (auto const value: std::views::iota(0U, 256U))
+    {
+        INFO(value);
+        auto const variables = std::array { bits(value, 8) };
+        auto const byte = static_cast<uint8_t>(value);
+        CHECK(valueOf(clz, variables) == bits(static_cast<uint64_t>(std::countl_zero(byte)), 8));
+        CHECK(valueOf(ctz, variables) == bits(static_cast<uint64_t>(std::countr_zero(byte)), 8));
+    }
+}
+
+TEST_CASE("Meaning.callsHoldEveryOperand")
+{
+    // A call's node keeps its callee, its width and each operand's node, whatever their number.
+    auto builder = MeaningBuilder<8> {};
+    auto const called = builder.finish(meaning::call(9,
+                                                     32,
+                                                     builder.variable(0, 8),
+                                                     builder.variable(1, 9),
+                                                     builder.variable(2, 10),
+                                                     builder.variable(3, 11),
+                                                     builder.variable(4, 12)));
+    auto const& node = called.nodes[called.root];
+    CHECK(node.op == MeaningOp::Call);
+    CHECK(node.width == 32);
+    CHECK((node.literal & 0xFF) == 9);
+    REQUIRE(isoline::compiler::machine::operandCountOf(node) == 5);
+    auto const operands = isoline::compiler::machine::operandsOf(node);
+    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { 5 }))
+    {
+        INFO(position);
+        CHECK(called.nodes[operands[position]].op == MeaningOp::Variable);
+        CHECK(called.nodes[operands[position]].literal == position);
+    }
+}
+
+TEST_CASE("Meaning.operandsAreCountedByTheOperation")
+{
+    using isoline::compiler::machine::MeaningNode;
+    using isoline::compiler::machine::operandCountOf;
+    for (auto const op: { MeaningOp::Variable, MeaningOp::Constant })
+        CHECK(operandCountOf(MeaningNode { .op = op, .width = 32 }) == 0);
+    for (auto const op: { MeaningOp::Not,
+                          MeaningOp::Extract,
+                          MeaningOp::ZeroExtend,
+                          MeaningOp::SignExtend,
+                          MeaningOp::Load })
+        CHECK(operandCountOf(MeaningNode { .op = op, .width = 32 }) == 1);
+    CHECK(operandCountOf(MeaningNode { .op = MeaningOp::Add, .width = 32 }) == 2);
+    CHECK(operandCountOf(MeaningNode { .op = MeaningOp::IfThenElse, .width = 32 }) == 3);
+}
+
+TEST_CASE("Meaning.fusedMultiplyAddsTakeThreeOperands")
+{
+    auto builder = MeaningBuilder<4> {};
+    auto const built = builder.finish(meaning::apply(NumericKernel::F32x4FusedMultiplyAdd,
+                                                     builder.variable(0, 128),
+                                                     builder.variable(1, 128),
+                                                     builder.variable(2, 128)));
+    auto const splat = [](float value) {
+        auto const lane = uint64_t { std::bit_cast<uint32_t>(value) };
+        return bits(lane | (lane << 32U), 128, lane | (lane << 32U));
+    };
+    auto const variables = std::array { splat(2.0F), splat(3.0F), splat(4.0F) };
+    CHECK(evaluateWithKernels(built.nodes, built.root, variables) == splat(10.0F));
+}
+
+TEST_CASE("Meaning.shiftsPastTheWidestValueAreZero")
+{
+    auto left = MeaningBuilder<3> {};
+    auto right = MeaningBuilder<3> {};
+    auto const shl = left.finish(meaning::shl(left.variable(0, 128), left.variable(1, 128)));
+    auto const lshr = right.finish(meaning::lshr(right.variable(0, 128), right.variable(1, 128)));
+    auto const all = bits(~uint64_t { 0 }, 128, ~uint64_t { 0 });
+    CHECK(valueOf(shl, std::array { all, bits(127, 128) }) == bits(0, 128, uint64_t { 1 } << 63U));
+    CHECK(valueOf(lshr, std::array { all, bits(127, 128) }) == bits(1, 128));
+    for (auto const count: { uint64_t { 128 }, uint64_t { 200 } })
+    {
+        CHECK(valueOf(shl, std::array { all, bits(count, 128) }) == bits(0, 128));
+        CHECK(valueOf(lshr, std::array { all, bits(count, 128) }) == bits(0, 128));
+    }
+    // An arithmetic shift by 0 fills no bit: its fill is all ones shifted by the whole width.
+    auto signedRight = MeaningBuilder<3> {};
+    auto const ashr =
+        signedRight.finish(meaning::ashr(signedRight.variable(0, 128), signedRight.variable(1, 128)));
+    auto const negative = bits(5, 128, uint64_t { 1 } << 63U);
+    CHECK(valueOf(ashr, std::array { negative, bits(0, 128) }) == negative);
 }

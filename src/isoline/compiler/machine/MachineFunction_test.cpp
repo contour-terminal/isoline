@@ -150,6 +150,26 @@ TEST_CASE("MachineFunction.vectorConstantsAreKeptOnce")
     CHECK(function.vectorConstants()[table.slot].high == 0x0403'0302'0302'0201);
 }
 
+TEST_CASE("MachineFunction.registerConstantsAreNotedInAnyOrder")
+{
+    // The notes are numbered as they are made, whatever the order of their registers, and a register without
+    // a note has none, below the last noted one or past it.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const early = function.createVirtualRegister(RegisterClass::General);
+    auto const between = function.createVirtualRegister(RegisterClass::General);
+    auto const late = function.createVirtualRegister(RegisterClass::General);
+    auto const past = function.createVirtualRegister(RegisterClass::General);
+    function.noteRegisterConstant(late, 7);
+    function.noteRegisterConstant(early, 9);
+    CHECK(function.registerConstantOf(late) == 0U);
+    CHECK(function.registerConstantOf(early) == 1U);
+    CHECK(function.registerConstantOf(between) == std::nullopt);
+    CHECK(function.registerConstantOf(past) == std::nullopt);
+    CHECK(function.registerConstants()[0] == 7);
+    CHECK(function.registerConstants()[1] == 9);
+}
+
 TEST_CASE("MachineFunction.registerSets")
 {
     auto const rbx = PhysicalRegister { .registerClass = RegisterClass::General, .number = 3 };

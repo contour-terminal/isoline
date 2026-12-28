@@ -479,6 +479,9 @@ constexpr auto RowContext = uint64_t { 0x8888'0000 };
 /// The rsp a simulated sequence starts at.
 constexpr auto StackPointer = uint64_t { 0x10'0000 };
 
+/// The bytes of spill slots a simulated frame has.
+constexpr auto SpillBytes = uint64_t { 40 };
+
 /// One tail-call sequence to simulate.
 struct TailCase
 {
@@ -489,6 +492,7 @@ struct TailCase
     uint32_t outgoing = 0; ///< The callee's.
     std::size_t saved = 0; ///< How many callee-saved registers the frame pushed.
     ContextReload reload = ContextReload::None;
+    uint64_t spill = SpillBytes; ///< The bytes of its frame's spill slots.
 };
 
 /// The machine state a simulation runs on: the General registers and the words of memory written or set.
@@ -538,9 +542,6 @@ struct EncodedTail
 /// The callee-saved registers a simulated frame pushes, in push order.
 constexpr auto SavedOrder = std::to_array({ x64::Gpr::Rbx, x64::Gpr::R12, x64::Gpr::R13 });
 
-/// The bytes of spill slots a simulated frame has.
-constexpr auto SpillBytes = uint64_t { 40 };
-
 /// The rest of the frame a simulated sequence starts from: its context register, and the row it reads.
 constexpr auto Context = uint64_t { 0xc0'0000 };
 constexpr auto Row = uint64_t { 0x9'0000 };
@@ -558,12 +559,12 @@ constexpr auto Row = uint64_t { 0x9'0000 };
     auto const contextBytes = isoline::compiler::machine::contextSlotBytesOf(tail.reload);
     auto const outgoing = uint64_t { tail.outgoing } * 2;
     auto const above = (8 * tail.saved) + contextBytes + 16;
-    auto const total = (outgoing + SpillBytes + above + 15) / 16 * 16;
+    auto const total = (outgoing + tail.spill + above + 15) / 16 * 16;
     auto const frame = FrameLayout { .totalBytes = total,
                                      .calleeSaved = saved,
                                      .outgoingBytes = outgoing,
                                      .spillOffset = outgoing,
-                                     .spillBytes = SpillBytes,
+                                     .spillBytes = tail.spill,
                                      .contextSlotBytes = contextBytes };
     auto const direct = tail.pseudo == x64::Pseudo::TailCallDirect;
     auto const arguments = x64::WasmInternalConvention.integerArguments.size()
@@ -800,6 +801,23 @@ using Called = std::expected<std::vector<Value>, Abrupt>;
 }
 
 } // namespace
+
+TEST_CASE("X86_64TailCall.hostPathLeavesAFramePastInt32Max")
+{
+    // A host function's path returns from the frame as the epilogue does (HostTailBody): an add gives a
+    // frame back up to INT32_MAX, past it lea rsp, [rbp - 16], the two registers it pushed; then pop r12,
+    // pop rbx, pop rbp, ret.
+    constexpr auto Lea = std::to_array<uint8_t>({ 0x48, 0x8D, 0x65, 0xF0, 0x41, 0x5C, 0x5B, 0x5D, 0xC3 });
+    auto tail = TailCase { .name = "through a row",
+                           .pseudo = x64::Pseudo::TailCallDispatched,
+                           .jump = x64::TailJump::Register,
+                           .saved = 2 };
+    auto const added = encodeTail(tail).code;
+    CHECK(std::ranges::search(added, Lea).empty());
+    tail.spill = uint64_t { 3 } << 30U;
+    auto const loaded = encodeTail(tail).code;
+    CHECK_FALSE(std::ranges::search(loaded, Lea).empty());
+}
 
 TEST_CASE("X86_64TailCall.hostImportCallsThenReturns")
 {

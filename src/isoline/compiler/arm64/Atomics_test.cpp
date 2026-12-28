@@ -41,6 +41,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/ExpansionRows.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
@@ -1493,4 +1494,26 @@ TEST_CASE("Contract.Arm64Atomics.operationFormsOfACompareExchange", "[.contract]
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = arm64::atomicOperationForms(AtomicOperation::CompareExchange);
     FAIL("SURVIVED: the read-modify-write forms of a compare-exchange");
+}
+
+TEST_CASE("Arm64Expansion.exclusiveLoopRowsHoldTheirSteps")
+{
+    // Every exclusive loop's steps hold one ldaxr, then one stlxr, then the branch that tries again where the
+    // store failed.
+    for (auto const& row: arm64::ExclusiveLoopTable)
+    {
+        INFO(std::to_underlying(row.pseudo));
+        using isoline::compiler::machine::ExpansionAccess;
+        using isoline::compiler::machine::ExpansionStep;
+        using isoline::compiler::machine::ExpansionStepKind;
+        auto const steps = row.used();
+        CHECK(std::ranges::count(steps, ExpansionAccess::LoadExclusive, &ExpansionStep::access) == 1);
+        CHECK(std::ranges::count(steps, ExpansionAccess::StoreExclusive, &ExpansionStep::access) == 1);
+        auto const load = std::ranges::find(steps, ExpansionAccess::LoadExclusive, &ExpansionStep::access);
+        auto const store =
+            std::ranges::find(load, steps.end(), ExpansionAccess::StoreExclusive, &ExpansionStep::access);
+        REQUIRE(store != steps.end());
+        CHECK(std::ranges::find(store, steps.end(), ExpansionStepKind::BranchTo, &ExpansionStep::kind)
+              != steps.end());
+    }
 }

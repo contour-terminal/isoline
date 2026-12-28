@@ -1060,3 +1060,34 @@ TEST_CASE("X86_64Expansion.compiledBodiesEmitWhatTheInterpreterDoes")
     }(std::make_index_sequence<x64::HardeningTable.size()> {});
     CHECK(failingTables.empty());
 }
+
+TEST_CASE("X86_64Expansion.rowsDeferNoSectionBeforeTheFrame")
+{
+    // What lies before the frame is the frame's own: finish() places an instruction's sections in the body,
+    // or after the exits.
+    for (auto const& row: x64::ExpansionRowTable)
+        for (auto const& step: row.used())
+        {
+            INFO(std::to_underlying(row.pseudo));
+            CHECK((step.kind != machine::ExpansionStepKind::Defer
+                   || step.order != machine::DeferredOrder::Last));
+        }
+}
+
+TEST_CASE("X86_64Expansion.codeRowsEmitTheirBytes")
+{
+    // A sequence of bytes a row holds is emitted as it is, of the architecture whose code table it comes
+    // from.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = machine::CodeBuffer { memory };
+    auto assembler = x64::Assembler { buffer, {}, nullptr };
+    struct NoTrait
+    {
+    };
+    auto const trait = NoTrait {};
+    auto sink = x64::ExpansionSink { assembler, trait };
+    CHECK(sink.architecture() == machine::Architecture::X64);
+    constexpr auto Code = std::array { std::byte { 0xF3 }, std::byte { 0x90 }, std::byte { 0xC3 } };
+    sink.emitCode(Code);
+    CHECK(std::ranges::equal(std::as_bytes(buffer.bytes()), Code));
+}

@@ -269,7 +269,8 @@ endfunction()
 ## core-cpp provides it, core::testing_dialogs: on Windows a failed assertion, std::abort() or a crash
 ## then reports to stderr and ends the process, instead of opening a dialog (the Debug CRT's abort
 ## dialog, Windows Error Reporting) that waits for a click and holds the run until its timeout. A test
-## executable is also one of the binaries the coverage report reads (cmake/IsolineCoverage.cmake).
+## executable is also one of the binaries the coverage report reads (cmake/IsolineCoverage.cmake), and in a
+## coverage build its STATIC_CHECKs run with it.
 function(isoline_apply_target_policy target)
     cmake_parse_arguments(PARSE_ARGV 1 arg "TEST" "" "")
     set(cxxWarnings ${ISOLINE_CXX_WARNINGS})
@@ -277,6 +278,12 @@ function(isoline_apply_target_policy target)
         list(APPEND cxxWarnings ${ISOLINE_TEST_COMPILE_OPTIONS})
         if(TARGET core::testing_dialogs)
             target_link_libraries(${target} PRIVATE core::testing_dialogs)
+        endif()
+        # A coverage build evaluates STATIC_CHECK and STATIC_REQUIRE as the test runs, as CHECK and REQUIRE: the
+        # same assertions, whose constexpr functions the report counts only so. Every other build keeps them
+        # static_asserts.
+        if(ISOLINE_COVERAGE)
+            target_compile_definitions(${target} PRIVATE CATCH_CONFIG_RUNTIME_STATIC_REQUIRE)
         endif()
     endif()
     # The languages its sources are written in: C for a .c source, C++ for every other.
