@@ -652,3 +652,69 @@ TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")
         CHECK_FALSE(small.typeNamed(second, std::format("Missing{}", index)).has_value());
     CHECK(small.keptBytes() <= 10'000);
 }
+
+TEST_CASE("Names.unusualTypes", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const point = made.add(Tag::StructureType, { named("Point"), number(At::ByteSize, 8) });
+    auto const toArray = made.add(Tag::PtrToMemberType,
+                                  { ofType(made.array(integer, { 3 })), refers(At::ContainingType, point) });
+    // A member function whose object is of no type.
+    auto const anything = made.add(Tag::PointerType, {});
+    auto const method = made.begin(Tag::SubroutineType, {});
+    made.add(Tag::FormalParameter, { ofType(anything), flag(At::Artificial) });
+    made.end();
+    auto const toMethod =
+        made.add(Tag::PtrToMemberType, { ofType(method), refers(At::ContainingType, point) });
+    auto const nothing = made.add(Tag::Typedef, { named("Nothing") });
+    auto const nameless = made.add(Tag::Variable, { ofType(integer) });
+    for (auto const letter: { 'a', 'b', 'c' })
+        made.begin(Tag::Namespace, { named(std::string(9'000, letter)) });
+    auto const deep = made.add(Tag::StructureType, { named("Deep"), number(At::ByteSize, 1) });
+    auto const info = made.open();
+
+    CHECK(typeName(info, toArray) == "int (Point::*)[3]");
+    CHECK(typeName(info, toMethod) == "void (Point::*)()");
+    auto names = Names {};
+    CHECK(names.variableName(info.entryAt(nameless).value()).empty());
+    CHECK(names.typeNamed(info.units().front(), "Nothing").transform(&dwarf::Entry::offset) == nothing);
+    // A name of more than 16 KiB loses what it is in, from the outside.
+    auto const longest = typeName(info, deep);
+    CHECK(longest.starts_with("...::b"));
+    CHECK(longest.ends_with("c::Deep"));
+}
+
+TEST_CASE("Names.aNodeOfATypeWithTooManyParts", "[symbols]")
+{
+    // Which of two types of one name is meant is told by the user's own arguments. Of a type with more
+    // entries than are looked at that is not known: then none is taken, for it may be the wrong one.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const list = [&](std::string_view name, uint32_t functions) {
+        auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("T"), ofType(integer) });
+        auto const function = made.add(Tag::Subprogram, {});
+        auto& section = made.builder().section(dwarf::SectionId::Info);
+        auto const code = std::vector<std::byte> { section.view().begin() + function, section.view().end() };
+        for ([[maybe_unused]] auto const each: std::views::iota(0U, functions))
+            for (auto const byte: code)
+                section.u8(std::to_integer<uint8_t>(byte));
+        made.end();
+        return type;
+    };
+    auto const small = list("Small<int>", 10);
+    auto const large = list("Large<int>", 70'000);
+    auto const node = made.begin(Tag::StructureType, { named("Node<int>"), number(At::ByteSize, 4) });
+    made.add(Tag::TemplateTypeParameter, { named("T"), ofType(integer) });
+    made.end();
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    CHECK(names.typeNamed(unit, "Node<int>", info.entryAt(small).value()).transform(&dwarf::Entry::offset)
+          == node);
+    CHECK_FALSE(names.typeNamed(unit, "Node<int>", info.entryAt(large).value()).has_value());
+    // The same of the type looked for: only one who does not ask what it is made of finds it.
+    CHECK_FALSE(names.typeNamed(unit, "Large<int>", info.entryAt(small).value()).has_value());
+    CHECK(names.typeNamed(unit, "Large<int>").transform(&dwarf::Entry::offset) == large);
+}

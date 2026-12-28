@@ -709,7 +709,7 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
     {
         auto const type = unit.entryAt(place);
         if (!type.has_value())
-            return std::nullopt;
+            return std::nullopt; // uncovered(read-before)
         if (user.has_value())
         {
             auto const types = argumentTypesOf(*type, Beginning::ArgumentsAndMembers);
@@ -815,7 +815,7 @@ std::vector<uint32_t> Names::search(dwarf::Unit const& unit, UnitIndex const& in
     {
         auto const type = unit.entryAt(place);
         if (!type.has_value())
-            continue;
+            continue; // uncovered(read-before)
         auto const own = nameOf(*type);
         if (!own.starts_with(last) || (own.size() > last.size() && own[last.size()] != '<'))
             continue;

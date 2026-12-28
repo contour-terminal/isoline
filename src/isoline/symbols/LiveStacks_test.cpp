@@ -166,6 +166,42 @@ TEST_CASE("LiveStacks.atATrap")
     CHECK(stops == 1);
 }
 
+TEST_CASE("LiveStacks.inABranchThatNeverReturns")
+{
+    /// A guest, and what its variable on the stack shows there.
+    struct Row
+    {
+        std::string_view guest;
+        std::string_view shown;
+        std::string_view explanation; ///< What it says of the reason, if it is not available.
+    };
+    // Optimised code computes another value in the local that had the frame's address.
+    auto const rows = std::vector<Row> {
+        { .guest = "frames-o0-v5", .shown = "{\u2026}", .explanation = "" },
+        { .guest = "frames-o2-v5", .shown = "not available", .explanation = "stack frame" },
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.guest);
+        auto live = LiveGuest { row.guest, api::bestDispatch(), { .traps = debug::StopOnTrap::Yes } };
+        auto stops = 0;
+        live.onStopped = [&](debug::PausedGuest& paused) {
+            ++stops;
+            auto physical = PausedGuestStack { paused, live.module() };
+            auto const frames = live.symbols().stack(physical);
+            REQUIRE(frames.size() == 2);
+            CHECK(textsOf(frames).back() == "checked: fail(one * two, one - two);");
+            auto const buffer = variableOf(live, physical, frames.back(), "buffer");
+            REQUIRE(buffer.has_value());
+            CHECK(buffer->text() == row.shown);
+            CHECK(buffer->explanation().contains(row.explanation));
+            return debug::Resume {};
+        };
+        CHECK_FALSE(live.call("checked", { 7 }).has_value());
+        CHECK(stops == 1);
+    }
+}
+
 TEST_CASE("LiveStacks.whereTheStackIsUsedUp")
 {
     // A recursion without an end, which a person finds by looking at its stack.

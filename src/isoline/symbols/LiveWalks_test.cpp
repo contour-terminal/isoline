@@ -91,12 +91,15 @@ struct Entered
 };
 
 constexpr auto EnteredFunctions = std::to_array<Entered>({
-    { "blocks", "run inABlock first second inARow put inALoop behindCalls nothing" },
+    { "blocks",
+      "run inABlock first second inARow put inALoop behindCalls nothing behindAPiece "
+      "Filled keep unrolled link mark obtain note" },
     { "catching", "run guarded leave" },
     { "computed",
       "run scaled scaledMore widenedHalf shiftedSign shiftedTwice largeQuotient smallQuotient oddRemainder "
       "inBounds beyond signedQuotient signedRemainder signedLess unsignedLess wideSignedQuotient "
       "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
+    { "frames", "run aligned keep grown checked next" },
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
     { "kinds", "run sumOfBlocks countOf sumOfTree" },
     // Of the library, what the compiler makes itself is described all the same.

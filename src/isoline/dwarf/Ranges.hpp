@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -53,5 +54,35 @@ struct AddressRange
 ///         list cannot be read up to there.
 [[nodiscard]] Expected<std::optional<std::span<std::byte const>>> expressionAt(Attribute const& location,
                                                                                uint64_t pc);
+
+/// A location expression, and where it holds.
+struct LocationAt
+{
+    std::span<std::byte const> expression {}; ///< The expression, which evaluate() takes.
+    /// The code that the list's entry gives it for; nothing for an expression without a list and for a list's
+    /// default, which hold wherever no other does.
+    std::optional<AddressRange> range {};
+};
+
+/// As expressionAt(), and tells for which code it is.
+/// @param location An attribute such as DW_AT_location.
+/// @param pc The address.
+/// @return What holds there; nothing, or why it cannot be read, as expressionAt().
+[[nodiscard]] Expected<std::optional<LocationAt>> locationAt(Attribute const& location, uint64_t pc);
+
+/// Whether a walk goes on.
+enum class Walk : uint8_t
+{
+    Stop,
+    GoOn,
+};
+
+/// Goes through what a location attribute gives: each entry of a list, in its order, or the one expression.
+/// Entries without code, and those that a linker dropped, are left out (rangesOf()).
+/// @param location An attribute such as DW_AT_location.
+/// @param visitor Gets each, and says whether to go on.
+/// @return Nothing, also where the visitor ended it; or why the rest cannot be read.
+[[nodiscard]] Expected<void> visitLocations(Attribute const& location,
+                                            std::function<Walk(LocationAt const&)> const& visitor);
 
 } // namespace isoline::dwarf

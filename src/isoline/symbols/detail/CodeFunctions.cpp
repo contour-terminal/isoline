@@ -413,12 +413,9 @@ std::optional<CodeFunctions::FunctionEntry> CodeFunctions::bestEntry(uint32_t fu
     return best;
 }
 
-std::string CodeFunctions::nameOf(FunctionEntry const& entry, ReadMeter const& meter)
+std::string CodeFunctions::nameOf(dwarf::Entry const& entry, ReadMeter const& meter)
 {
-    auto const found = _info->entryAt(entry.entry);
-    if (!found.has_value())
-        return {};
-    return meter.left() > 0 ? _names->functionName(*found) : Names::shortName(*found);
+    return meter.left() > 0 ? _names->functionName(entry) : Names::shortName(entry);
 }
 
 std::string CodeFunctions::nameOf(uint32_t function, Room const& room, ReadMeter const& meter)
@@ -427,9 +424,11 @@ std::string CodeFunctions::nameOf(uint32_t function, Room const& room, ReadMeter
         return known->name;
     if (!_map->bodyOf(function).has_value())
         return {};
-    auto const entry = bestEntry(function, {}, room, meter);
-    auto name = entry.has_value() ? nameOf(*entry, meter) : std::string {};
-    return name.empty() ? nameInModule(function, *_map) : name;
+    if (auto const described = bestEntry(function, {}, room, meter); described.has_value())
+        if (auto const entry = _info->entryAt(described->entry); entry.has_value())
+            if (auto name = nameOf(*entry, meter); !name.empty())
+                return name;
+    return nameInModule(function, *_map);
 }
 
 std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
@@ -453,7 +452,7 @@ std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
     if (described.has_value())
         if (auto const entry = _info->entryAt(described->entry); entry.has_value())
         {
-            result->name = nameOf(*described, meter);
+            result->name = nameOf(*entry, meter);
             // The parts of another compilation lie elsewhere.
             if (described->match == Match::Whole)
             {

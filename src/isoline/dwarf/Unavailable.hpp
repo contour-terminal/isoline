@@ -33,6 +33,9 @@ enum class Reason : uint8_t
     /// The paused program does not give what is needed: memory (Unavailable::error), or a local, an operand
     /// or a register that is not there.
     NotReadable,
+    /// The variable is counted from the function's frame base, which is gone. A caller of evaluate() that
+    /// finds that out gives it as the frame base.
+    FrameBaseLost,
     /// An operator, a type or a unit that the reader does not know or follow.
     Unsupported,
     /// The debug information is damaged.
@@ -56,6 +59,7 @@ inline constexpr auto ReasonTable = std::to_array<ReasonRow>({
     { .reason = Reason::OptimizedAway, .message = "optimized away" },
     { .reason = Reason::Uncertain, .message = "the debug information does not tell enough" },
     { .reason = Reason::NotReadable, .message = "not readable in the paused program" },
+    { .reason = Reason::FrameBaseLost, .message = "the address of the function's stack frame is lost" },
     { .reason = Reason::Unsupported, .message = "described in a way that is not supported" },
     { .reason = Reason::Malformed, .message = "the debug information is damaged" },
     { .reason = Reason::LimitReached, .message = "too costly to find" },

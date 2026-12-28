@@ -200,7 +200,7 @@ class FunctionIndex::Builder
             auto row = _rows[index];
             auto const entry = unit.entryAt(row.entry);
             if (!entry.has_value())
-                continue;
+                continue; // uncovered(read-before)
             auto const declaration = declarationOf(*entry);
             auto const known = std::ranges::lower_bound(_named, declaration.offset(), {}, &Named::entry);
             if (known != _named.end() && known->entry == declaration.offset())

@@ -194,7 +194,7 @@ Type DwarfValue::subjectType() const
     return type;
 }
 
-std::expected<DwarfValue::Subject, std::string_view> DwarfValue::subject() const
+std::expected<DwarfValue::Subject, DwarfValue::Nowhere> DwarfValue::subject() const
 {
     auto result = Subject { .type = _type, .place = _place, .bits = _bits.value_or(_type.bits) };
     for ([[maybe_unused]] auto const step: std::views::iota(0, MostReferences))
@@ -210,13 +210,13 @@ std::expected<DwarfValue::Subject, std::string_view> DwarfValue::subject() const
         }
         auto const address = result.place.read(_context->guest, result.bits);
         if (!address.has_value())
-            return std::unexpected { textOf(address.error()) };
+            return std::unexpected { Nowhere { .why = address.error() } };
         // C++ has no such reference, but a program with a fault does.
         if (address->isZero())
-            return std::unexpected { NullText };
+            return std::unexpected { Nowhere {} };
         result = { .type = target, .place = Place::at(address->low), .bits = target.bits };
     }
-    return std::unexpected { textOf(Missing::NotAvailable) };
+    return std::unexpected { Nowhere { .why = Missing::NotAvailable } };
 }
 
 std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t characterSize) const
@@ -229,9 +229,8 @@ std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t charact
     while (bytes.size() < wanted && !isAtEnd)
     {
         auto const before = bytes.size();
-        if (before > std::numeric_limits<uint64_t>::max() - address)
-            return std::nullopt;
         bytes.resize(before + Chunk);
+        // No overflow: all chunks before this one were read whole, and none is read behind the last address.
         auto const read = readUpTo(_context->guest, address + before, std::span { bytes }.subspan(before));
         bytes.resize(before + (read / characterSize * characterSize));
         for (auto const unit: std::views::iota(before / characterSize, bytes.size() / characterSize))
@@ -308,7 +307,7 @@ std::string DwarfValue::text()
 {
     auto const found = subject();
     if (!found.has_value())
-        return std::string { found.error() };
+        return std::string { found.error().why.transform(textOf).value_or(NullText) };
     auto notAvailable = std::string { textOf(Missing::NotAvailable) };
     auto const& type = found->type;
     switch (type.kind)
@@ -376,14 +375,12 @@ TypedChildren DwarfValue::typedChildren(uint64_t first, uint32_t count)
 {
     auto result = TypedChildren {};
     beginPage();
+    auto const found = subject();
     auto const total = childCount().value_or(0);
-    if (first >= total)
+    if (!found.has_value() || first >= total)
         return result;
     auto const end = first + std::min<uint64_t>({ count, PageSize, total - first });
     result.end = end < total ? WalkEnd::PageFull : WalkEnd::Complete;
-    auto const found = subject();
-    if (!found.has_value())
-        return result;
     result.values.reserve(static_cast<std::size_t>(end - first));
     auto const& type = found->type;
     auto const targetType = _context->types.targetOf(type);
@@ -517,7 +514,9 @@ std::expected<void, SymbolError> DwarfValue::write(std::string_view text)
 {
     auto const found = subject();
     if (!found.has_value())
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+        return std::unexpected { SymbolError {
+            .code = SymbolErrorCode::NotWritable,
+            .detail = std::string { found.error().why.transform(explanationOf).value_or("") } } };
     // A reference to a function counts as a pointer to it, but refers to the same one for good.
     if (found->type.kind == TypeKind::Pointer && found->type.actual->tag() != Tag::PointerType)
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
@@ -697,7 +696,7 @@ std::expected<void, Missing> DwarfValue::probe()
 {
     auto const found = subject();
     if (!found.has_value())
-        return std::unexpected { Missing::NotAvailable };
+        return std::unexpected { found.error().why.value_or(Missing::NotAvailable) };
     return found->place.probe(_context->guest, found->type.bytes.value_or(1));
 }
 

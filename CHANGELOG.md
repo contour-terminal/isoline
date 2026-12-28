@@ -22,6 +22,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   bodies, files and standard streams took some 48 bytes of host memory for each byte of a chunk, and far more time.
   `Destination::writeDirect()` and `Source::readDirect()` are offered there for `uint8_t` and `int8_t`.
 
+### Fixed
+
+- **The debugger no longer shows overwritten values of optimised code**
+  ([debug-symbols.md](docs/debug-symbols.md)). A variable whose place may hold another value by now is `not available`,
+  with the reason, and not shown with that other value.
+
 ## 1.0.0-beta.1 — 2026-12-25
 
 The first public pre-release of Isoline, a WebAssembly runtime written in C++23. It runs WebAssembly 3.0, garbage
