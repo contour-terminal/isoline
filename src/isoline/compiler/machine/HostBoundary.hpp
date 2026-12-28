@@ -77,7 +77,7 @@ namespace detail
 enum class HostCellForm : uint8_t
 {
     LowWord,        ///< Its bits in the first word, zero-extended, and 0 in the second: a number.
-    ReferenceWords, ///< Its RefWord split: {kind | heap.kind << 8, address} (refWordToCell()).
+    ReferenceWords, ///< Its RefWord split: {kind | heap.kind << 8, address}.
     /// Its 128 bits, the low 64 in the first word and the high 64 in the second (runtime::V128::lanes): a
     /// v128, one 16-byte move on a little-endian host (P5b Decision D4). Stubs stay word-only: a stub that
     /// takes a v128 takes its two words, and one that returns it a struct of two.

@@ -853,10 +853,11 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
 - `compiler/intermediate/KnownBits.cpp`: `KnownBitsTable`, keyed by Operation, a subset in its order: the integer operations whose known bits follow from their operands', read by the file's knownBitsOf() alone
+- `compiler/intermediate/Function.cpp`: `MayHaveSafepoint`, indexed by Operation, computed at compile time from SafepointCallTable and the immediate schemas; the fast refusal of the file's safepointOf() alone
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
-- `compiler/x86_64/Lowering.cpp`: `CopyMemoryTable`, keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits
-- `compiler/x86_64/Lowering.cpp`: `FillMemoryTable`, keyed by Pseudo, its two memory.fill pseudo-instructions; its rows name the fill and the helper only the file's fillMemory() emits
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
+- `compiler/x86_64/StepInterpreter.cpp`: `CompiledStepRows`, function pointers to the file's compiled rows, which instantiate its anonymous StepRun: emitStepRow() alone reads it
+- `compiler/arm64/StepInterpreter.cpp`: `CompiledStepRows`, function pointers to the file's compiled rows and comparison flags, which instantiate its anonymous StepEmission: emitStepRow() alone reads it
 - `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
 - `compiler/optimization/LoopConstants.cpp`: `LoopConstantTable`, keyed by Operation, a subset in its order: what the loop-constant pass moves and in which round; read by the file's loopConstantRoundOf() alone
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows
@@ -864,6 +865,16 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
+- `compiler/x86_64/Selector.cpp`: `FormChoiceTable`, keyed by StepRowId, the step rows whose forms the instruction chooses: each one's FormChoice, which only the selector's formChoiceOf() reads
+- `compiler/x86_64/Selector.cpp`: `StepRowPreludes`, keyed by StepRowId, the step rows the selector emits other rows before (#541's L9: the array checks; L4: what a call passes), which only its preludesOf() reads
+- `compiler/x86_64/Selector.cpp`: `StepChoiceTable`, keyed by StepRowId, the step rows an instruction may choose another from (#541's L5: a return_call of an import), which only the selector's chosenStepRowOf() reads
+- `compiler/x86_64/Selector.cpp`: `PreludeIndices`, indexed by StepRowId, each step row's index in StepRowPreludes (#541's L4), which only the selector's preludesOf() reads
+- `compiler/x86_64/Selector.cpp`: `indices`, the lambda's working copy that becomes PreludeIndices
+- `compiler/x86_64/Selector.cpp`: `StubChoiceTable`, keyed by StubRowId, the first stub row of each run an instruction chooses from (StubRows.def's GC rows): its StubChoice, which only the selector reads
+- `compiler/x86_64/Selector.cpp`: `MemoryCheckOperations`, a set of Operation, searched by it, no row struct: the memory checks whose immediates the step selection's offset facts read
+- `compiler/x86_64/Selector.cpp`: `OffsetOperations`, keyed by Operation, the operations one of whose immediates is an access's static offset, which only the step selection's offset facts read
+- `compiler/x86_64/Selector.cpp`: `AddressOperations`, a set of Operation, searched by it, no row struct: the operations whose operand 0 may be a folded guarded address, which only the step selection's AddressFolded reads
+- `compiler/x86_64/Selector.cpp`: `TypeValues`, keyed by Operation, the operations whose type immediates give their rows' steps a value of the module's types; read by the step selection's typeValueOf() alone
 - `compiler/x86_64/Selector.cpp`: `created`, not a table: emitVectorSequence()'s registers of one sequence, per SequenceSlot, created as its steps first name them
 - `compiler/x86_64/Selector.cpp`: `constants`, not a table: emitVectorSequence()'s and operandConstantsOf()'s V128 constants of one sequence, per SequenceSlot, the module pool's memory operands of its steps
 - `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
@@ -880,6 +891,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/Compiler.cpp`: `CalleeTypeOfOpcode`, each opcode's CalleeType indexed by Opcode for lookup, derived from OpcodeTable and WeightClassOfOpcode by a lambda; read by the file's callArgumentsOf() alone
 - `compiler/Compiler.cpp`: `callees`, the lambda's working copy that becomes CalleeTypeOfOpcode
 - `compiler/optimization/FoldingTable.hpp`: `index`, the working copy of a consteval spread that becomes FoldingRowIndex
+- `compiler/x86_64/ExpansionRows.hpp`: `index`, the working copy of a constexpr spread that becomes ExpansionRowIndex
 - `compiler/x86_64/Encoder.cpp`: `ImmediateFieldBytes`, indexed by Immediate, no row struct; the field widths only the file's encoder writes
 - `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/x86_64/Instructions.hpp`: `table`, the working copy of a consteval spread that becomes MnemonicConstraintTable
@@ -896,16 +908,19 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/EncodingSamples.cpp`: `BareImmediateFields`, a set of Field, searched by it, no row struct: the lane fields llvm-mc spells without a #, which only the file's intended texts render
 - `compiler/arm64/EncodingSamples.cpp`: `VectorImmediateSpellingTable`, indexed by VectorImmediateForm; how llvm-mc spells each form, which only the file's intended texts render
 - `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
-- `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
 - `compiler/arm64/LoweringAtomics.cpp`: `ExclusiveRoleTable`, keyed by Mnemonic, a subset: the rows an exclusive pair admits, which only the file's pair check (verifyExclusivePairs()) reads
 - `compiler/arm64/LoweringFrame.cpp`: `SaveFormTable`, keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits
 - `compiler/arm64/LoweringMemory.cpp`: `SubjectTrapCodes`, a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index
 - `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value
-- `compiler/arm64/Selector.cpp`: `CountFormTable`, indexed by OperandWidth; its rows name the bit-count forms only the selector emits
 - `compiler/arm64/Selector.cpp`: `ZeroTestFormTable`, indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits
-- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel, fcsel or bsl only the selector emits
+- `compiler/arm64/Selector.cpp`: `StubChoiceTable`, keyed by StubRowId, the first stub row of each run an instruction chooses from (StubRows.def's GC rows): its StubChoice, which only the selector reads
+- `compiler/arm64/Selector.cpp`: `StepChoiceTable`, keyed by StepRowId, the first step row of each run an instruction chooses from: its StepChoice, which only the selector reads
+- `compiler/arm64/Selector.cpp`: `TypeFactsTable`, indexed by the IR Type of an instruction's result; its rows hold the facts a select of it gives its step row, which only the selector reads
+- `compiler/arm64/Selector.cpp`: `selected`, not a table: the step selection's values of one instruction's address, per SelectedValue, local to its walk
 - `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
 - `compiler/arm64/Selector.cpp`: `SplatOperandTable`, keyed by Operation, the products a splat folds into as fmul by lane 0; read by the selector's SplatOperand match alone
+- `compiler/arm64/Selector.cpp`: `StepRowPreludes`, keyed by StepRowId, the step rows the selector emits another row before (#541's L9: a memory check's shares, an array's check), which only its preludesOf() reads
+- `compiler/arm64/Selector.cpp`: `ContextEntryImmediates`, keyed by Operation, the operations whose context entry (Fact::ContextEntryInScaledReach) an immediate other than 0 indexes; read by the selector's entryFactsOf() alone
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
@@ -949,6 +964,16 @@ and one that deletes a registered table's row, which must fail.
 - `wit/Resolver.cpp`: `MapKeyKinds`, a set of TypeKind, not a table by enumerator: the kinds a map's key may be, read by the resolver's map check alone
 - `wit/generator/main.cpp`: `WriteFailureRows`, keyed by the tool's WriteFailure; what each failure to write the generated files is reported as, read by the tool's describe() alone
 - `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
+- `compiler/arm64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
+- `compiler/x86_64/ExpansionRows.hpp`: `index`, ExpansionRowIndex's build-time lambda local, indexed by Pseudo; its static_assert checks the rows it indexes
+- `compiler/arm64/Selector.cpp`: `PredicatesOf`, indexed by StepRowId, the FactPredicates each step row's facts need (#541), which only the selector's factsOf() reads
+- `compiler/arm64/Selector.cpp`: `masks`, the lambda's working copy that becomes PredicatesOf
+- `compiler/x86_64/Selector.cpp`: `FormChoices`, indexed by StepRowId, each step row's FormChoiceTable choice (#541), which only the selector's formChoiceOf() reads
+- `compiler/x86_64/Selector.cpp`: `choices`, the lambda's working copy that becomes FormChoices
+- `compiler/intermediate/Guards.hpp`: `rows`, RowsByOperation's build-time lambda local, indexed by Operation: each operation's first row in a guard table, which guardRowOf() and guardedUseOf() read
+- `compiler/intermediate/Verifier.hpp`: `rules`, CountdownRules' build-time lambda local, indexed by Operation: each operation's CountdownRule, which countdownRuleOf() reads
+- `compiler/arm64/LoweringFrame.cpp`: `SectionPseudos`, a list of Pseudo values, not indexed by them: the cases of the file's emitSection(), which its static_assert holds to the rows that defer a section
+- `compiler/x86_64/Lowering.cpp`: `SectionPseudos`, a list of Pseudo values, not indexed by them: the cases of the file's emitSection(), which its static_assert holds to the rows that defer a section
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

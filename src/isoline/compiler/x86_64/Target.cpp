@@ -240,7 +240,11 @@ std::expected<void, CompileError> X64Target::encode(machine::MachineFunction con
                                                     machine::CodeBuffer& buffer,
                                                     intermediate::IInterruption const& interruption) const
 {
-    auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
+    // The function's own arena, as selection and register allocation use it and as arm64's encode does: it
+    // sizes its chunks and blocks the same with every standard library (FunctionArenaSizes), which its
+    // compile weights are measured against. A std::pmr pool over it would not: libc++'s takes at least 16
+    // blocks a chunk, 1 MiB for the 64 KiB list of paths a run of bulk memory operations defers.
+    auto& memory = function.memory();
     return encodeFunction(function,
                           frame,
                           conventions(),

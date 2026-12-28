@@ -5,7 +5,7 @@
 // pattern, requires, cost, emitter}, grouped by root operation in Operation order and tried in table order
 // (P5 Decision "Instruction selection: table-driven maximal munch", P6 Decision "Instruction selection"). A
 // row applies when the target has every CPU feature it requires and its pattern matches the instruction's
-// operands; its emitter is data: an EmitterKind and the forms, condition and parameter it is given,
+// operands; its emitter is data: an EmitterKind and the forms and parameter it is given,
 // interpreted by the selector, so that rows of one shape (every three-register operation, every comparison)
 // share one emitter. Every operation with rows has a baseline row (no feature, pattern Any) last among them,
 // which every other row falls back to.
@@ -38,16 +38,17 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
-#include <isoline/compiler/arm64/AtomicInstructions.hpp>
-#include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/ShufflePatterns.hpp>
-#include <isoline/compiler/arm64/VectorSequences.hpp>
+#include <isoline/compiler/arm64/StepRows.hpp>
+#include <isoline/compiler/arm64/StubRows.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
@@ -110,6 +111,146 @@ enum class Pattern : uint8_t
 /// The last Pattern enumerator.
 inline constexpr auto LastPattern = Pattern::NarrowI64Operand;
 
+/// The most nodes a pattern's guarantee builds: a logical immediate's, which counts a 64-bit value's bits.
+inline constexpr auto PatternGuaranteeNodes = std::size_t { 320 };
+
+/// What a pattern guarantees of the operands of an instruction it matches (#536), as a 1-bit meaning:
+/// variable k is operand k's value, as the operation's meaning reads it
+/// (intermediate::operationVariableOf(k)).
+using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
+
+/// What @p pattern guarantees of the operands of an instruction it matches, as far as a meaning over their
+/// values states it: RhsArithmeticImmediate's constant, sign-extended, or its negation, is a 12-bit
+/// immediate, shifted by 12 or not; RhsLogicalImmediate's is a bit mask a logical instruction encodes,
+/// nonzero, not all ones, and of a run of ones, rotated, in each element of 2, 4, …, the width bits that
+/// repeats it; RhsNonZeroConstant's divisor is nonzero; ZeroSecondHigh's fourth operand is 0.
+/// @param pattern The pattern.
+/// @param type The instruction's type, the width its constant is read at.
+/// @return The guarantee; none for a pattern that guarantees nothing of its operands' values.
+[[nodiscard]] constexpr std::optional<PatternGuarantee> guaranteeOf(Pattern pattern, intermediate::Type type)
+{
+    namespace meaning = machine::meaning;
+    auto build = machine::MeaningBuilder<PatternGuaranteeNodes> {};
+    auto const width = type == intermediate::Type::I32 ? uint8_t { 32 } : uint8_t { 64 };
+    auto const constant = [&](uint64_t value, uint8_t bits) {
+        return build.constant(value, bits);
+    };
+    switch (pattern)
+    {
+        case Pattern::RhsArithmeticImmediate: {
+            auto const value = meaning::signExtend(build.variable(1, width), 64);
+            auto const isImmediate12 = [&](auto magnitude) {
+                auto const unshifted = meaning::bitAnd(magnitude, constant(~uint64_t { 0xFFF }, 64));
+                auto const shifted = meaning::bitAnd(magnitude, constant(~uint64_t { 0xFF'F000 }, 64));
+                return meaning::bitOr(meaning::equal(unshifted, constant(0, 64)),
+                                      meaning::equal(shifted, constant(0, 64)));
+            };
+            return build.finish(
+                meaning::bitOr(isImmediate12(value), isImmediate12(meaning::sub(constant(0, 64), value))));
+        }
+        case Pattern::RhsLogicalImmediate: {
+            // A value that repeats with period e has a run of ones in each element of e bits exactly where it
+            // changes from bit to bit (rotated by one) twice per element, and not where it does more often.
+            auto const value = build.variable(1, width);
+            auto const changes =
+                meaning::setBits(meaning::bitXor(value, meaning::rotr(value, constant(1, width))));
+            auto encodes = constant(0, 1);
+            for (auto const element:
+                 std::array<uint8_t, 6> { 2, 4, 8, 16, 32, 64 }
+                     | std::views::filter([width](uint8_t bits) { return bits <= width; }))
+            {
+                auto const repeats = meaning::equal(value, meaning::rotr(value, constant(element, width)));
+                auto const oneRun = meaning::equal(changes, constant(2U * width / element, width));
+                encodes = meaning::bitOr(encodes, meaning::bitAnd(repeats, oneRun));
+            }
+            return build.finish(encodes);
+        }
+        case Pattern::RhsNonZeroConstant: {
+            auto const divisor = build.variable(1, width);
+            return build.finish(meaning::bitNot(meaning::equal(divisor, constant(0, width))));
+        }
+        case Pattern::ZeroSecondHigh:
+            return build.finish(meaning::equal(build.variable(3, 64), constant(0, 64)));
+        default: return std::nullopt;
+    }
+}
+
+/// The most nodes a shuffle pattern's guarantee builds: an insert of a byte's, which compares each lane.
+inline constexpr auto ShuffleGuaranteeNodes = std::size_t { 224 };
+
+/// What a shuffle pattern's row guarantees of a shuffle it matches (#537), as a 1-bit meaning: variable 0 is
+/// its sixteen lane indices, index i in byte i (the shuffle's ShuffleLane immediates, as its meaning reads
+/// them).
+using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
+
+/// What @p pattern's row (ShufflePatterns.def) guarantees of the lane indices of a shuffle it matches,
+/// exactly: where it holds the row matches. A row of no parameter is one of its index vectors for the operand
+/// orders (ShufflePatterns.hpp's generator); a dup's every lane its first, a whole lane; an ext's consecutive
+/// indices; an insert's one operand's own indices but in exactly one lane, a whole lane of either operand;
+/// tbl of one register's of one operand; tbl of two every shuffle.
+/// @param pattern The row.
+/// @return Its guarantee.
+[[nodiscard]] constexpr ShuffleGuarantee shuffleGuaranteeOf(ShufflePattern pattern)
+{
+    namespace meaning = machine::meaning;
+    auto const& row = ShufflePatternTable[std::to_underlying(pattern)];
+    auto build = machine::MeaningBuilder<ShuffleGuaranteeNodes> {};
+    auto const indices = build.variable(0, 128);
+    auto const size = unsigned { row.laneBytes };
+    switch (row.shape)
+    {
+        case ShuffleShape::Dup: {
+            // Lane 0's indices copied to every lane: a multiplier of one 1 per lane, whose products stay in
+            // their lanes.
+            auto repeat = std::array<uint64_t, 2> {};
+            for (auto const lane: std::views::iota(0U, 16U / size))
+                repeat[(lane * size) / 8] |= uint64_t { 1 } << (8U * ((lane * size) % 8U));
+            auto const first = meaning::bitAnd(
+                indices,
+                meaning::constant128(
+                    build, size == 8 ? ~uint64_t { 0 } : (uint64_t { 1 } << (8U * size)) - 1U, 0));
+            auto const copied = meaning::mul(first, meaning::constant128(build, repeat[0], repeat[1]));
+            return build.finish(
+                meaning::bitAnd(meaning::isWholeLanes(indices, size), meaning::equal(indices, copied)));
+        }
+        case ShuffleShape::Ext: return build.finish(meaning::isConsecutive(indices));
+        case ShuffleShape::Insert: {
+            auto holds = build.constant(0, 1);
+            for (auto const operand: { uint8_t { 0 }, uint8_t { 1 } })
+            {
+                auto const own = meaning::bitOr(
+                    meaning::byteRamp(build), meaning::everyByte(build, static_cast<uint8_t>(16U * operand)));
+                auto const differs = meaning::gatheredLanes(
+                    meaning::bitXor(indices, own), static_cast<uint8_t>(8U * size), [](auto lane) {
+                        return meaning::bitNot(meaning::equal(lane, meaning::constantLike(lane, 0)));
+                    });
+                auto const one = meaning::constantLike(differs, 1);
+                auto const exactlyOne = meaning::bitAnd(
+                    meaning::bitNot(meaning::equal(differs, meaning::constantLike(differs, 0))),
+                    meaning::equal(meaning::bitAnd(differs, meaning::sub(differs, one)),
+                                   meaning::constantLike(differs, 0)));
+                holds = meaning::bitOr(holds, exactlyOne);
+            }
+            return build.finish(meaning::bitAnd(holds, meaning::isWholeLanes(indices, size)));
+        }
+        case ShuffleShape::TableOne: return build.finish(meaning::isOneOperand(indices));
+        case ShuffleShape::TableTwo: return build.finish(build.constant(1, 1));
+        default: break;
+    }
+    auto candidates = std::array<std::array<uint64_t, 2>, 4> {};
+    auto count = std::size_t { 0 };
+    for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
+        for (auto const second: { uint8_t { 0 }, uint8_t { 1 } })
+            if (auto const lanes = detail::lanesOf(row, first, second, 0))
+            {
+                auto candidate = std::array<uint64_t, 2> {};
+                for (auto const byte: std::views::iota(0U, 16U))
+                    candidate[byte / 8] |= uint64_t { (*lanes)[byte] } << (8U * (byte % 8U));
+                candidates[count++] = candidate;
+            }
+    return build.finish(meaning::isOneOf(indices, candidates, count));
+}
+
 /// The I32 operations every row of which writes a W register (Selection.def), so that their result's
 /// upper half is zero: Arm's rule that a write to a W register zeroes bits 63:32 of its X register. A memory
 /// check of an index they define takes its register as the index zero-extended (isZeroExtendedI32()). Each
@@ -134,180 +275,19 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,             ///< Emits nothing: a removed instruction.
-    SameRegister,        ///< Emits nothing: the result is its operand's register, which already holds it.
-    Constant,            ///< An integer constant: MoveConstant, synthesized at its width.
-    FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
-    CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
-    CompareImmediate,    ///< subs of an immediate (form), or adds of its negation (alternate); cset.
-    Compare,             ///< subs of two registers (form), then cset of condition.
-    FloatCompare,        ///< fcmp (form), then cset of condition.
-    Unary,               ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
-    UnaryPair,           ///< Two of them through a temporary: form, then alternate (rbit, clz).
-    PopulationCount,     ///< fmov into a vector (form), cnt v.8b, addv b, fmov back.
-    Binary,              ///< Three registers: form.
-    ArithmeticImmediate, ///< A register and an immediate: form, or alternate for the negated value.
-    LogicalImmediate,    ///< A register and a bit mask: form.
-    ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
-    MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
-    Multiply,            ///< madd (form) with the zero register as its addend.
-    CarryChain,          ///< adds or subs (form) of the low halves, adc or sbc (alternate) of the high.
-    WideProduct,         ///< madd (form) of the zero register, then umulh or smulh (alternate).
-    ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
-    RotateLeft,          ///< The amount negated, then a rotate right (form).
-    RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
-                         ///< parameter's direction (rotl by k is ror by (width − k) mod width).
-    Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
-    Extend,              ///< A bitfield move (form) of bits 0 … parameter.
-    Divide,    ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
-    Remainder, ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
-    /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
-    /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
-    DivideByConstant,
-    TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
-    CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
-    CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
-    Select,             ///< A comparison of the condition with #0, then a conditional select by type.
-    CompareSelect,      ///< The folded comparison's flags, then a conditional select by type.
-    LoadContext,        ///< A context value: the step countdown, memory 0's base or bound.
-    StoreContext,       ///< The step countdown stored.
-    TrapCountdown,      ///< The step countdown stored for the block's trap sites after it: on arm64, before
-                        ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
-    CountdownPastEntry, ///< The countdown less one, or 0: subs #1, then csel hs of it and the countdown.
-    /// The interrupt flag's address, loaded from the execution state.
-    InterruptFlagAddress,
-    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
-    PollCountdown,    ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
-    PollStored,       ///< Pseudo::PollStored.
-    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
-    EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.
-    EntryCharge,      ///< The frame's charge, run by the prologue: Pseudo::Entry's.
-    LeaveFrame,       ///< The depth and the stack values given back.
-    Call,             ///< A direct call (Pseudo::CallDirect).
-    CallImport,       ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
-    CallStub,         ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
-    TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
-    CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
-    GuardAddress,     ///< guardAddress().
-    InBoundsAddress,  ///< inBoundsAddress().
-    GuardPageAddress, ///< The guard-page addresses: never emitted, the target row withholding them.
-    Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
-    Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
-    MemoryBase,       ///< A memory's base through the instance's views.
-    MemoryBound,      ///< A memory's size in bytes through the instance's views.
-    CheckTable,       ///< checkTable() on the table's view.
-    LoadTableElement, ///< loadRef().
-    StoreTableElement,      ///< storeRef().
-    TableSize,              ///< A table's size through its view.
-    LoadTableRow,           ///< loadTableRow(): a table slot's dispatch row.
-    LoadDispatchType,       ///< A dispatch row's TypeId.
-    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch rows.
-    TypeId,                 ///< A module type's TypeId.
-    RefNull,                ///< A null Ref's word.
-    RefFunc,                ///< A function's Ref word, from its address.
-    RefIsNull,              ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
-    LoadGlobal,             ///< A global's cell read.
-    StoreGlobal,            ///< A global's cell written.
-    CallIndirect,           ///< A call through loadTableRow's or checkFunctionReference's row
-                            ///< (Pseudo::CallDispatched).
-    CheckAlignment,         ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
-    AtomicLoad,             ///< atomicLoad(): ldar.
-    AtomicStore,            ///< atomicStore(): stlr.
-    /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.
-    AtomicReadModifyWrite,
-    /// atomicCompareExchange() by the parameter's AtomicInstructions: casal, or the LL/SC loop.
-    AtomicCompareExchange,
-    Fence,            ///< dmb ish (form).
-    SharedMemorySize, ///< A shared memory's length, ldar of its view's bytes.
-    /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
-    /// cell.
-    CaughtValue,
-    SwappedBinary, ///< Three registers, the operands exchanged: form (cmgt b, a for a.lt_s).
-    /// The other operand and lane 0 of the folded splat's scalar (SplatOperand): form (fmul by element).
-    ByLaneZero,
-    /// The folded shuffle's source's high half widened (form: ushll2, sshll2), then converted (alternate)
-    /// (HighHalfOperand).
-    HighHalf,
-    /// A vector shift by a constant count (RhsShiftImmediate): form (shl, sshr or ushr) by the count masked
-    /// to the lane's bits, the parameter; a count of 0 the alternate (shl #0, a copy), as sshr and ushr
-    /// encode 1 … lane bits alone.
-    VectorShiftImmediate,
-    /// A vector sequence (VectorSequences.def), the parameter its VectorSequence.
-    VectorSequence,
-    /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
-    /// CanonicalizeNanDoubles sequence.
-    CanonicalizeNanVector,
-    VectorLoad,  ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
-                 ///< extension.
-    LaneLoad,    ///< loadLane: the vector copied, then ld1 of one lane at the address.
-    LaneStore,   ///< storeLane: st1 of one lane at the address.
-    ExtractLane, ///< extractLane: umov, smov, or mov of a float lane, by its size, extension and type.
-    ReplaceLane, ///< replaceLane: the vector copied, then ins of the scalar into its lane.
-    Shuffle,     ///< i8x16.shuffle by ShufflePatternTable's cheapest match (P5b Decision D12).
-    /// v128.const: a vector modified immediate (movi, mvni, fmov) where both halves are one it writes (P5b
-    /// Decision D11), else Pseudo::LoadVectorConstant from the module's pool.
-    VectorConstant,
-    // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
-    HeapBase,        ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
-    LoadField,       ///< loadField: an object's heap-bound check (D12), then the field's load.
-    StoreField,      ///< storeField: an object's heap-bound check (D12), then the field's store.
-    ArrayLength,     ///< arrayLength: the header's heap-bound check, then the length's load.
-    CheckArrayIndex, ///< checkArrayIndex: the index against the length, clamped, the element's bound check.
-    TestCast,        ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
-    /// allocateStruct and allocateArray: the operands to the host scratch, then the AllocateObject stub.
-    AllocateObject,
-    /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
-    ReserveObject,
-    BulkArray, ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
-    /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
-    CopyArrayInline,
-    RefEq,       ///< ref.eq: both words compared but for their views' bytes.
-    RefI31,      ///< ref.i31: the low 31 bits moved into the address, the I31 kind beside them.
-    I31Get,      ///< i31.get: the address shifted down, sign-extended from bit 30 for i31.get_s.
-    ConvertView, ///< convertView: the word's view byte rewritten, a null's to its hierarchy's bottom.
-    // The control group, which starts here, branches; every kind before it computes a value.
-    Jump,           ///< b (form), its arguments the edge's.
-    Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
-    BitTestBranch,  ///< tbnz or tbz of the folded bit, b to the second target.
-    ZeroTestBranch, ///< cbz or cbnz of the folded comparison's operand, b to the second target.
-    CompareBranch,  ///< The folded comparison's flags, b.cond to the first target, b to the second.
-    Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
-    Return,         ///< The results to their registers or the result area, then Pseudo::Return.
-    Trap,           ///< Pseudo::Trap of its code.
-    /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,
-    /// Pseudo::TailCallDispatched through the import's dispatch row.
-    TailCall,
-    /// A return_call_indirect or return_call_ref through loadTableRow's or checkFunctionReference's row:
-    /// Pseudo::TailCallDispatched.
-    TailCallIndirect,
-    /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then
-    /// Pseudo::ThrowExit.
-    Throw,
-    /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
-    ThrowReference,
+    Nothing, ///< Emits nothing: a removed instruction.
+    /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
+    /// (StepInterpreter.hpp).
+    Steps,
+    Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     /// An operation arm64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row has it since P20b Task 24 lowered garbage
     /// collection; checkModule() refuses a module of an operation no target lowers first, so only a
     /// selection that skipped it would meet one.
     Unlowered,
-};
-
-/// The direction a ShiftImmediate or RotateImmediate row shifts in: its parameter.
-enum class ShiftDirection : uint8_t
-{
-    Left,  ///< lsl (the bitfield move's ubfiz form), or rotl.
-    Right, ///< lsr or asr (the bitfield move's ubfx or sbfx form), or rotr.
-};
-
-/// How a Load or Store row addresses memory: its parameter.
-enum class AccessAddress : uint8_t
-{
-    Unscaled,       ///< [pointer, #−bias]: ldur, stur.
-    RegisterOffset, ///< [base, index]: the address an unclamped checkMemory of offset 0 left to it.
-    /// A guard-page address's (IndexedAddress): the form its offset takes (indexedAccess()), which no row
-    /// can know, since a guard-page address is no value of the IR but the guard's address, its offset the
-    /// guard's.
-    GuardPage,
+    /// A runtime stub's call as data (StubRows.def, #528's E6): its parameter is the StubRowId, whose words
+    /// the selector passes to the stub as CallStub's.
+    StubCall,
 };
 
 /// The Emitter column: what interprets a row, and the data it is given.
@@ -316,9 +296,10 @@ struct Emission
     EmitterKind kind = EmitterKind::Nothing; ///< The emitter.
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
-    ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
-                           ///< DivisionResult, an AccessAddress, an AtomicInstructions or a lane's bits.
+    uint16_t parameter = 0;                  ///< A StepRowId (past 255 rows: #540), or the kind's own.
+    uint8_t lanes = 0; ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
+    /// Where a Steps row's forms come from, by the instruction's immediates, if not `form` and `alternate`.
+    FormTable forms = FormTable::None;
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -353,90 +334,105 @@ namespace emitters
         return Emission { .kind = kind, .form = form };
     }
 
-    /// An emitter of @p kind with the forms @p form and @p alternate.
-    constexpr Emission pair(EmitterKind kind, Mnemonic form, Mnemonic alternate) noexcept
+    /// The stub call of StubRows.def's row @p row.
+    constexpr Emission stubCall(StubRowId row) noexcept
     {
-        return Emission { .kind = kind, .form = form, .alternate = alternate };
+        return Emission { .kind = EmitterKind::StubCall, .parameter = std::to_underlying(row) };
     }
 
-    /// An emitter of comparison @p kind of @p form (and @p alternate for a negated immediate) whose result is
-    /// 1 on @p condition.
-    constexpr Emission compare(EmitterKind kind,
-                               Mnemonic form,
-                               Mnemonic alternate,
-                               ConditionCode condition) noexcept
+    /// i8x16.shuffle by ShufflePatternTable's cheapest row (selectShuffle()), each shape the row of
+    /// StepRows.def its ShuffleShapeTable row names, in the pattern's form (#537).
+    constexpr Emission shufflePattern() noexcept
     {
-        return Emission { .kind = kind, .form = form, .alternate = alternate, .condition = condition };
+        return Emission { .kind = EmitterKind::Shuffle };
     }
 
-    /// A ShiftImmediate of bitfield move @p form, shifting in @p direction.
-    constexpr Emission shiftImmediate(Mnemonic form, ShiftDirection direction) noexcept
+    /// The steps of @p row (StepRows.def).
+    constexpr Emission steps(StepRowId row) noexcept
     {
-        return Emission { .kind = EmitterKind::ShiftImmediate,
+        return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row) };
+    }
+
+    /// The steps of the shared row @p row (StepRows.def, #528's E2), its row form @p form and its row
+    /// alternate @p alternate (machine::rowForm(), rowAlternate()), in lanes of @p lanes bits (a vector
+    /// shift's: ImmediateTransform::LaneAmount, Fact::CountIsZero).
+    constexpr Emission steps(StepRowId row,
+                             Mnemonic form,
+                             Mnemonic alternate = Mnemonic::Brk,
+                             uint8_t lanes = 0) noexcept
+    {
+        return Emission { .kind = EmitterKind::Steps,
                           .form = form,
-                          .parameter = static_cast<uint8_t>(direction) };
+                          .alternate = alternate,
+                          .parameter = std::to_underlying(row),
+                          .lanes = lanes };
     }
 
-    /// A RotateImmediate of extract @p form, rotating in @p direction.
-    constexpr Emission rotateImmediate(Mnemonic form, ShiftDirection direction) noexcept
+    /// The steps of the row @p row, its row forms out of @p table by the instruction's immediates
+    /// (tableFormsOf()).
+    constexpr Emission steps(StepRowId row, FormTable table) noexcept
     {
-        return Emission { .kind = EmitterKind::RotateImmediate,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(direction) };
+        return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row), .forms = table };
     }
 
-    /// An Extend of bitfield move @p form, of bits 0 … @p topBit.
-    constexpr Emission extend(Mnemonic form, uint8_t topBit) noexcept
-    {
-        return Emission { .kind = EmitterKind::Extend, .form = form, .parameter = topBit };
-    }
-
-    /// A Divide by @p form (sdiv or udiv), checking @p overflow.
-    constexpr Emission divide(Mnemonic form, DivisionOverflow overflow) noexcept
-    {
-        return Emission { .kind = EmitterKind::Divide,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(overflow) };
-    }
-
-    /// A DivideByConstant computing @p result.
-    constexpr Emission divideByConstant(DivisionResult result) noexcept
-    {
-        return Emission { .kind = EmitterKind::DivideByConstant, .parameter = static_cast<uint8_t>(result) };
-    }
-
-    /// A SwappedBinary of @p form.
-    constexpr Emission swapped(Mnemonic form) noexcept
-    {
-        return Emission { .kind = EmitterKind::SwappedBinary, .form = form };
-    }
-
-    /// A VectorShiftImmediate of @p form, or of @p zero for a count of 0, in lanes of @p laneBits.
-    constexpr Emission vectorShiftImmediate(Mnemonic form, Mnemonic zero, uint8_t laneBits) noexcept
-    {
-        return Emission {
-            .kind = EmitterKind::VectorShiftImmediate, .form = form, .alternate = zero, .parameter = laneBits
-        };
-    }
-
-    /// The vector sequence @p sequence.
-    constexpr Emission sequence(VectorSequence sequence) noexcept
-    {
-        return Emission { .kind = EmitterKind::VectorSequence, .parameter = std::to_underlying(sequence) };
-    }
-
-    /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
-    constexpr Emission atomic(EmitterKind kind, AtomicInstructions instructions) noexcept
-    {
-        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(instructions) };
-    }
-
-    /// A memory access of @p kind (Load or Store), addressed as @p address says.
-    constexpr Emission access(EmitterKind kind, AccessAddress address) noexcept
-    {
-        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(address) };
-    }
 } // namespace emitters
+
+/// The form an Instruction step @p step of a Steps row emits for the selection row of @p emitter: its own, or
+/// the selection row's where it names a row form (machine::resolveRowForm()).
+[[nodiscard]] constexpr Mnemonic formOf(machine::Step const& step, Emission const& emitter) noexcept
+{
+    return machine::resolveRowForm(step.form, emitter.form, emitter.alternate);
+}
+
+/// @return Whether @p emitter leaves its result a guard-page address (IndexedAddress) that its accesses read:
+/// a
+///         row of steps that binds one (bindsAddress()).
+[[nodiscard]] constexpr bool leavesGuardPageAddress(Emission const& emitter) noexcept
+{
+    return emitter.kind == EmitterKind::Steps && bindsAddress(static_cast<StepRowId>(emitter.parameter));
+}
+
+/// What a branch, a trap or a select may fold of a comparison row: the flags it sets.
+enum class Comparison : uint8_t
+{
+    None,      ///< No comparison: nothing folds.
+    Integer,   ///< An integer comparison: a row of steps ending in its cset (comparisonConditionOf()).
+    Float,     ///< A float comparison: such a row whose flags are fcmp's (comparesFloats()).
+    RefIsNull, ///< ref.is_null: tst of the kind byte.
+};
+
+/// @return Which comparison @p emitter emits, if any.
+[[nodiscard]] constexpr Comparison comparisonOf(Emission const& emitter) noexcept
+{
+    switch (emitter.kind)
+    {
+        case EmitterKind::Steps: {
+            auto const row = static_cast<StepRowId>(emitter.parameter);
+            if (!comparisonConditionOf(row))
+                return Comparison::None;
+            // ref.is_null's row is a comparison of its kind byte's test, which a branch or a trap folds and a
+            // select does not.
+            if (row == StepRowId::RefIsNull)
+                return Comparison::RefIsNull;
+            return comparesFloats(row) ? Comparison::Float : Comparison::Integer;
+        }
+        default: return Comparison::None;
+    }
+}
+
+/// @return The condition under which the comparison @p emitter emits is 1: its steps'
+/// (comparisonConditionOf()), or ref.is_null's eq (its kind byte 0); none for any other emitter.
+[[nodiscard]] constexpr std::optional<ConditionCode> conditionOf(Emission const& emitter) noexcept
+{
+    switch (comparisonOf(emitter))
+    {
+        case Comparison::Integer:
+        case Comparison::Float: return comparisonConditionOf(static_cast<StepRowId>(emitter.parameter));
+        case Comparison::RefIsNull: return ConditionCode::Equal;
+        case Comparison::None: break;
+    }
+    return std::nullopt;
+}
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
 namespace requirements
@@ -500,9 +496,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using namespace emitters;                                                \
                        using enum EmitterKind;                                                  \
                        using enum ConditionCode;                                                \
-                       using enum ShiftDirection;                                               \
-                       using enum DivisionOverflow;                                             \
-                       using enum AtomicInstructions;                                           \
                        return rowEmitter;                                                       \
                    }() },
 #include <isoline/compiler/arm64/Selection.def>
@@ -596,16 +589,22 @@ inline constexpr auto AlwaysWWrittenI32Operations = std::to_array<intermediate::
     intermediate::Operation::I32WrapI64,
 });
 
-static_assert(std::ranges::all_of(SelectionTable,
-                                  [](SelectionRow const& row) {
-                                      return row.root != intermediate::Operation::I32WrapI64
-                                             || (row.emitter.kind == EmitterKind::Move
-                                                 && row.emitter.form == Mnemonic::OrrW)
-                                             || (row.pattern == Pattern::NarrowI64Operand
-                                                 && row.emitter.kind == EmitterKind::SameRegister);
-                                  }),
-              "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move, or keep an operand "
-              "known below 2^32 in its register");
+static_assert(
+    std::ranges::all_of(SelectionTable,
+                        [](SelectionRow const& row) {
+                            if (row.root != intermediate::Operation::I32WrapI64)
+                                return true;
+                            if (row.emitter.kind != EmitterKind::Steps)
+                                return false;
+                            auto const& first =
+                                stepRow(static_cast<StepRowId>(row.emitter.parameter)).used().front();
+                            return (first.kind == machine::StepKind::Instruction
+                                    && first.form == std::to_underlying(Mnemonic::OrrW))
+                                   || (row.pattern == Pattern::NarrowI64Operand
+                                       && first.kind == machine::StepKind::Bind);
+                        }),
+    "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move, or keep an operand "
+    "known below 2^32 in its register");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics

@@ -101,11 +101,6 @@ namespace
 
 } // namespace
 
-OpcodeInfo const& opcodeInfo(Opcode opcode) noexcept
-{
-    return OpcodeTable[static_cast<std::size_t>(opcode)];
-}
-
 std::optional<Opcode> lookupOpcode(uint8_t prefix, uint32_t code) noexcept
 {
     auto const row = std::ranges::find_if(

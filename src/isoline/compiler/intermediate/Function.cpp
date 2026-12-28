@@ -25,6 +25,23 @@ namespace
     /// The room a block's parameters get when they first need any.
     constexpr auto InitialParameterCapacity = uint32_t { 4 };
 
+    /// Per Operation, at its index, whether an instruction of it may have a safepoint's fields
+    /// (ImmediateLayout::safepointAt()): a call of SafepointCallTable, after its own immediates, or an
+    /// operation whose own schema names ImmediateField::Roots. safepointOf() runs per instruction, several
+    /// times (#541): most are of neither, which one load then answers.
+    constexpr auto MayHaveSafepoint = [] {
+        auto may = std::array<bool, OperationCount> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, OperationCount))
+        {
+            auto const operation = static_cast<Operation>(index);
+            may[index] =
+                mayCarrySafepoint(operation)
+                || std::ranges::contains(immediateSchemaRow(operationRow(operation).immediates).fixed,
+                                         ImmediateField::Roots);
+        }
+        return may;
+    }();
+
     /// @p size as a pool index, which every pool keeps below 2^32 (Require).
     [[nodiscard]] uint32_t poolIndex(std::size_t size) noexcept
     {
@@ -179,6 +196,8 @@ std::pmr::vector<BlockId> Function::successors(BlockId block) const
 
 std::optional<Safepoint> Function::safepointOf(Instruction const& instruction) const noexcept
 {
+    if (!MayHaveSafepoint[std::to_underlying(instruction.operation)])
+        return std::nullopt;
     auto const values = immediates(instruction.immediates);
     auto const layout = immediateLayoutOf(instruction.operation, values.size());
     auto const at = layout.safepointAt();

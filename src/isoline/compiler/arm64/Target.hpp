@@ -25,6 +25,19 @@
 namespace isoline::compiler::arm64
 {
 
+/// The routines the arm64 target generates outside a function body (#541's E23), each emitted once per module
+/// or per signature by an ITarget member: each a row of Routines.def (machine/Routines.hpp's RoutineRow).
+enum class RoutineKind : uint8_t
+{
+    EntryTrampoline, ///< The module's entry trampoline, up to its return (emitEntryTrampoline()).
+    /// The module's trap exit, which every trap site and failed stub jumps to: the unwinding path back to the
+    /// trampoline's frame, its shadow stack unwound (emitEntryTrampoline()).
+    TrapExit,
+    EntryAdapter, ///< The entry adapter of a signature (emitEntryAdapter()).
+    TypedEntry,   ///< The typed entry of a signature (emitTypedEntry()).
+    HostAdapter,  ///< The typed leaf host adapter of a signature (emitHostAdapter()).
+};
+
 /// The most bytes of code one arm64 module spans: what b and bl reach (±128 MiB), from its first byte to its
 /// last (P6 Decision "Branch ranges").
 inline constexpr auto Arm64CodeLimit = uint64_t { 128 } << 20;
@@ -132,12 +145,12 @@ class Arm64Target final: public machine::ITarget
     /// @return The bytes.
     [[nodiscard]] static uint64_t entryAdapterFrameBytes(binary::FuncType const& type);
 
-    /// The module's entry trampoline and its trap exit (Trampoline.cpp), by TrampolineEntryRows and
-    /// TrapExitRows: the OS row's call-target placement (hardeningFor()), isb, the frame record, x19–x28 and
-    /// d8–d15 saved in pairs, x28 and x27 from x0 and x1, sp recorded as ExecutionState::entryStackPointer,
-    /// the adapter called through x2; the trap exit resets sp from entryStackPointer, so that both ways out
-    /// restore from the same layout and return through the row's placement before a return, with sp what the
-    /// entry signed against.
+    /// The module's entry trampoline and its trap exit (Trampoline.cpp), by their rows of Routines.def: the
+    /// OS row's call-target placement (hardeningFor()), isb, the frame record, x19–x28 and d8–d15 saved in
+    /// pairs, x28 and x27 from x0 and x1, sp recorded as ExecutionState::entryStackPointer, the adapter
+    /// called through x2; the trap exit resets sp from entryStackPointer, so that both ways out restore from
+    /// the same layout and return through the row's placement before a return, with sp what the entry signed
+    /// against.
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
 
     void emitTypedEntry(binary::FuncType const& type,

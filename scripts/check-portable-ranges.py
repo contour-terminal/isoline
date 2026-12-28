@@ -26,6 +26,14 @@ DispatchRows_test.cpp, fixed in #475; P17a's c/Cache_test.cpp). The replacement 
 std::ranges::iota, the algorithm, is missing from Apple's libc++ too (compiler/registerallocation/SpillSlots.cpp);
 the adaptor std::views::iota is there, and a copy of it replaces the algorithm (clang-tidy refuses std::iota).
 
+The fourth rule: `if constexpr (requires ...)` inside a lambda's body. MSVC 19.52 evaluated such a check false
+although the type had the member (x86-64's FrameTrait::role() in the expansion interpreter's lambdas, 12-26), so
+every Windows golden aborted; fix e26191b14 replaced six of them. The fix is a named concept:
+`template <typename T> concept GivesRoles = requires(T const& t) { t.role(); };`, then
+`if constexpr (GivesRoles<Trait>)`. A lambda's body is the braces after a lambda introducer (`[...]`, not an
+attribute's `[[`, a subscript's or a structured binding's), its template parameters, parameters, specifiers and
+trailing return type; the check holds anywhere in it, a nested lambda's body included.
+
 Usage:
   check-portable-ranges.py [--root <dir>] [path...]   (default: src/, tests/, examples/, benchmarks/ under the root)
 """
@@ -168,6 +176,104 @@ def nameFindingsIn(text, path):
     return findings
 
 
+# A requires-expression as the condition of an `if constexpr`.
+ConstexprRequires = re.compile(r"\bif\s+constexpr\s*\(\s*!?\s*requires\b")
+# What may follow a lambda introducer's `]`: its template parameters, its parameters, its body, a specifier or a
+# trailing return type.
+AfterIntroducer = re.compile(r"\s*(?:[<({]|->|(?:mutable|constexpr|consteval|noexcept|static)\b)")
+
+
+def codeOf(text):
+    """@p text with its comments removed and its string and character literals emptied (raw strings and digit
+    separators understood), its newlines kept, so that braces and brackets in prose or text are no code."""
+    code = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            index = length if end < 0 else end
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            end = length if end < 0 else end + 2
+            code.append("\n" * text.count("\n", index, end))
+            index = end
+            continue
+        if char == '"' and index > 0 and text[index - 1] == "R":
+            open_ = text.find("(", index)
+            delimiter = text[index + 1:open_]
+            end = text.find(")" + delimiter + '"', open_)
+            end = length if end < 0 else end + len(delimiter) + 2
+            code.append('""' + "\n" * text.count("\n", index, end))
+            index = end
+            continue
+        if char in "\"'":
+            if char == "'" and index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_"):
+                start = index - 1
+                while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_."):
+                    start -= 1
+                if text[start].isdigit():
+                    index += 1  # a digit separator
+                    continue
+            end = index + 1
+            while end < length and text[end] != char and text[end] != "\n":
+                end += 2 if text[end] == "\\" else 1
+            code.append(char * 2)
+            index = end + 1
+            continue
+        code.append(char)
+        index += 1
+    return "".join(code)
+
+
+def lambdaBodiesIn(code):
+    """The spans (start, end) of the lambda bodies in @p code (codeOf()), each from its `{` to its `}`."""
+    closers = {}
+    stack = []
+    for index, char in enumerate(code):
+        if char in "([{":
+            stack.append(index)
+        elif char in ")]}" and stack:
+            closers[stack.pop()] = index
+    bodies = []
+    for index in (match.start() for match in re.finditer(r"\[", code)):
+        if code.startswith("[[", index) or index not in closers:
+            continue
+        before = index - 1
+        while before >= 0 and code[before].isspace():
+            before -= 1
+        if before >= 0 and (code[before].isalnum() or code[before] in "_)]"):
+            continue  # a subscript, a declarator's bound, `delete[]`, `operator[]` or a structured binding
+        position = closers[index] + 1
+        if not AfterIntroducer.match(code, position):
+            continue
+        while position < len(code) and code[position] not in "{;":
+            if code[position] in "(<[" and position in closers:
+                position = closers[position]
+            elif code[position] in ")]}":
+                break  # the introducer was a bracket in an expression
+            position += 1
+        if position < len(code) and code[position] == "{" and position in closers:
+            bodies.append((position, closers[position]))
+    return bodies
+
+
+def lambdaRequiresFindingsIn(text, path):
+    """The `if constexpr (requires ...)` checks in @p text of the file @p path that lie in a lambda's body, which
+    MSVC 19.52 mis-evaluates: (path, line number)."""
+    if not ConstexprRequires.search(text):
+        return []
+    code = codeOf(text)
+    bodies = lambdaBodiesIn(code)
+    findings = []
+    for match in ConstexprRequires.finditer(code):
+        if any(start < match.start() < end for start, end in bodies):
+            findings.append((path, code.count("\n", 0, match.start()) + 1))
+    return findings
+
+
 def sourcesUnder(root, paths):
     """The first-party C++ sources: @p paths, or src/, tests/, examples/ and benchmarks/ under @p root; never
     vendor/ or a build tree."""
@@ -190,11 +296,13 @@ def main(argv):
     findings = []
     pointerFindings = []
     nameFindings = []
+    lambdaFindings = []
     for path in sourcesUnder(root, arguments.paths):
         text = path.read_text(encoding="utf-8", errors="replace")
         findings += findingsIn(text, path)
         pointerFindings += pointerFindingsIn(text, path)
         nameFindings += nameFindingsIn(text, path)
+        lambdaFindings += lambdaRequiresFindingsIn(text, path)
 
     def shown(path):
         return path.relative_to(root) if path.is_relative_to(root) else path
@@ -206,8 +314,13 @@ def main(argv):
               f"std::array iterator is no raw pointer: C3535/C2440): write auto const {name} = ...")
     for path, number, name, where, instead in nameFindings:
         print(f"{shown(path)}:{number}: std::{name} is missing in {where}: {instead}")
-    if findings or pointerFindings or nameFindings:
-        print(f"check-portable-ranges: {len(findings) + len(pointerFindings) + len(nameFindings)} finding(s)")
+    for path, number in lambdaFindings:
+        print(f"{shown(path)}:{number}: if constexpr (requires ...) in a lambda's body, which MSVC 19.52 "
+              f"mis-evaluates: test a named concept instead (template <typename T> concept C = requires ...; "
+              f"if constexpr (C<T>))")
+    count = len(findings) + len(pointerFindings) + len(nameFindings) + len(lambdaFindings)
+    if count:
+        print(f"check-portable-ranges: {count} finding(s)")
         return 1
     return 0
 

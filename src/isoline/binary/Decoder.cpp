@@ -418,6 +418,9 @@ namespace
         /// The first feature of @p required, in FeatureTable order, that the decoder's set lacks.
         [[nodiscard]] std::optional<Feature> firstMissingFeature(FeatureSet required) const noexcept
         {
+            // What every instruction of an enabled proposal takes: one test, not a walk of FeatureTable.
+            if (_features.includes(required))
+                return std::nullopt;
             auto const missing = std::ranges::find_if(FeatureTable, [&](FeatureRow const& row) {
                 return required.has(row.feature) && !_features.has(row.feature);
             });

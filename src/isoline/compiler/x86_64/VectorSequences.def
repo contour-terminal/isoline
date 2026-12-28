@@ -19,7 +19,7 @@
 // precision exceptions suppressed): 8 nearest, 9 floor, 10 ceil, 11 trunc.
 //
 // The float semantics are Wasm's lane by lane (P5b Decision D13); a NaN a sequence makes may be any NaN, which
-// canonicalizeNanVector makes the canonical one in Deterministic mode.
+// canonicalizeNanVector (StepRows.def's CanonicalizeNanVector) makes the canonical one in Deterministic mode.
 //
 // The file has no include guard; each includer defines ISOLINE_X86_64_VECTOR_SEQUENCE.
 //
@@ -351,15 +351,6 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedBytesGfni,
     shiftMatrix(V0, ByteShift::RightUnsigned), step(Vgf2p8affineqbRRRI, { Res, Op0, V0, imm(0) }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedBytesGfni,
     shiftMatrix(V0, ByteShift::RightSigned), step(Vgf2p8affineqbRRRI, { Res, Op0, V0, imm(0) }))
-
-// canonicalizeNanVector (P5b Decision D13): every unordered lane replaced by the canonical NaN of its width
-// (positive, quiet, the payload's top bit alone), every other lane kept.
-ISOLINE_X86_64_VECTOR_SEQUENCE(CanonicalizeNanSingles,
-    step(CmppsRRI, { V0, Op0, Op0, imm(3) }), splat32(V1, 0x7FC0'0000), step(AndpsRR, { V2, V0, V1 }),
-    step(AndnpsRR, { V3, V0, Op0 }), step(OrpsRR, { Res, V2, V3 }))
-ISOLINE_X86_64_VECTOR_SEQUENCE(CanonicalizeNanDoubles,
-    step(CmppdRRI, { V0, Op0, Op0, imm(3) }), splat64(V1, 0x7FF8'0000'0000'0000), step(AndpsRR, { V2, V0, V1 }),
-    step(AndnpsRR, { V3, V0, Op0 }), step(OrpsRR, { Res, V2, V3 }))
 
 // Integer SIMD (P5b Task 21).
 

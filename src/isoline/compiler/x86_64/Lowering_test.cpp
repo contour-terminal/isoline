@@ -42,11 +42,13 @@
 #include <isoline/compiler/testing/DispatchSamples.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Disassembler.hpp>
+#include <isoline/compiler/x86_64/ExpansionRows.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/StepGuards.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -85,7 +87,6 @@ using isoline::compiler::translation::testing::ModuleBuilder;
 using isoline::compiler::x86_64::Assembler;
 using isoline::compiler::x86_64::CallConventions;
 using isoline::compiler::x86_64::ConditionFlags;
-using isoline::compiler::x86_64::FloatWidth;
 using isoline::compiler::x86_64::FunctionEmitter;
 using isoline::compiler::x86_64::IntegerWidth;
 using isoline::compiler::x86_64::Mnemonic;
@@ -1125,24 +1126,6 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
         std::function<void(Writer const&)> write;
         Names shape;
     };
-    // A Ref conversion's emit and registers over a Writer.
-    auto const refEmit = [](Writer const& w) {
-        return [&w](Mnemonic mnemonic,
-                    std::initializer_list<isoline::compiler::machine::MachineOperand> operands) {
-            w.emit(mnemonic, operands);
-        };
-    };
-    auto const refRegister = [](Writer const& w, std::array<VirtualRegister, 3> const& registers) {
-        return [&w, registers](x64::RefRegister which, isoline::compiler::machine::OperandRole role) {
-            auto const reg = registers[static_cast<std::size_t>(which)];
-            switch (role)
-            {
-                case isoline::compiler::machine::OperandRole::Def: return w.def(reg);
-                case isoline::compiler::machine::OperandRole::UseDef: return w.useDef(reg);
-                default: return w.use(reg);
-            }
-        };
-    };
     auto const general = [](Writer const& w) {
         return w.general();
     };
@@ -1151,7 +1134,13 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
     };
     auto const cases = std::vector<Case> {
         { "floatMin (single)",
-          [&](Writer const& w) { std::ignore = x64::floatMin(w, FloatWidth::Single, vector(w), vector(w)); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::floatResultOf(w,
+                                                        x64::StepRowId::FloatMinMax32,
+                                                        std::array { vector(w), vector(w) },
+                                                        Mnemonic::MinssRR,
+                                                        Mnemonic::OrpsRR);
+          },
           { "MovapsRR",
             "MinssRR",
             "MovapsRR",
@@ -1165,7 +1154,13 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc32RR",
             "MovdXR" } },
         { "floatMax (double)",
-          [&](Writer const& w) { std::ignore = x64::floatMax(w, FloatWidth::Double, vector(w), vector(w)); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::floatResultOf(w,
+                                                        x64::StepRowId::FloatMinMax64,
+                                                        std::array { vector(w), vector(w) },
+                                                        Mnemonic::MaxsdRR,
+                                                        Mnemonic::AndpsRR);
+          },
           { "MovapsRR",
             "MaxsdRR",
             "MovapsRR",
@@ -1178,52 +1173,9 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "UcomisdRR",
             "Cmovcc64RR",
             "MovqXR" } },
-        { "nearestSse41",
-          [&](Writer const& w) {
-              std::ignore = x64::nearestSse41(w, FloatWidth::Single, x64::RoundingMode::Nearest, vector(w));
-          },
-          { "RoundssRRI" } },
-        { "nearestBaseline (System V)",
-          [&](Writer const& w) {
-              std::ignore = x64::nearestBaseline(w,
-                                                 systemV(),
-                                                 FloatWidth::Double,
-                                                 isoline::compiler::FloatRoundOperation::F64Nearest,
-                                                 vector(w));
-          },
-          { "MovqRX",
-            "Mov32RI",
-            "Mov64RR",
-            "Mov64RR",
-            "call-stub",
-            "Test64RR",
-            "trap-if-pending",
-            "MovqXR" } },
-        { "nearestBaseline (Microsoft x64: the bits on the stack, the result through a hidden pointer)",
-          [&](Writer const& w) {
-              std::ignore = x64::nearestBaseline(w,
-                                                 CallConventions { .internal = x64::WasmInternalConvention,
-                                                                   .host = x64::Windows64Convention,
-                                                                   .floats = x64::AllocatableFloat },
-                                                 FloatWidth::Double,
-                                                 isoline::compiler::FloatRoundOperation::F64Nearest,
-                                                 vector(w));
-          },
-          { "MovqRX",
-            "Mov32RI",
-            "Mov64RR",
-            "Mov64RR",
-            "Mov64MR",
-            "Lea64RM",
-            "call-stub",
-            "Mov64RM",
-            "Mov64RM",
-            "Test64RR",
-            "trap-if-pending",
-            "MovqXR" } },
         { "truncToI32Checked (single, signed)",
           [&](Writer const& w) {
-              std::ignore = x64::truncToI32Checked(w, FloatWidth::Single, x64::Signedness::Signed, vector(w));
+              std::ignore = x64::testing::resultOf(w, x64::StepRowId::TruncI32F32S, std::array { vector(w) });
           },
           { "UcomissRR",
             "trap-if",
@@ -1237,12 +1189,18 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "trap-if",
             "Cvttss2si32" } },
         { "truncSatF64ToU64",
-          [&](Writer const& w) { std::ignore = x64::truncSatF64ToU64(w, vector(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::TruncSatI64F64U, std::array { vector(w) });
+          },
           { "Mov64RI", "MovqXR",    "Cvttsd2si64", "MovapsRR",   "SubsdRR",   "Cvttsd2si64", "Mov64RI",
             "Xor64RR", "UcomisdRR", "Cmovcc64RR",  "Mov64RI",    "MovqXR",    "Mov64RI32",   "Mov32RI",
             "Mov32RI", "MovqXR",    "UcomisdRR",   "Cmovcc64RR", "UcomisdRR", "Cmovcc64RR" } },
         { "convertU64ToF32",
-          [&](Writer const& w) { std::ignore = x64::convertU64ToF32(w, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::floatResultOf(w, x64::StepRowId::ConvertU64To32, std::array { general(w) });
+          },
           { "Mov64RR",
             "Shr64RI8",
             "Mov64RR",
@@ -1257,7 +1215,10 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc32RR",
             "MovdXR" } },
         { "popcntBaseline (32)",
-          [&](Writer const& w) { std::ignore = x64::popcntBaseline(w, IntegerWidth::Bits32, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::PopcntBaseline32, std::array { general(w) });
+          },
           { "Mov32RR",
             "Shr32RI8",
             "And32RI",
@@ -1275,14 +1236,21 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Imul32RRI",
             "Shr32RI8" } },
         { "clzBaseline (32)",
-          [&](Writer const& w) { std::ignore = x64::clzBaseline(w, IntegerWidth::Bits32, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::ClzBaseline32, std::array { general(w) });
+          },
           { "Mov32RI", "Bsr32RR", "Cmovcc32RR", "Xor32RI8" } },
         { "ctzBaseline (64)",
-          [&](Writer const& w) { std::ignore = x64::ctzBaseline(w, IntegerWidth::Bits64, general(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::resultOf(w, x64::StepRowId::CtzBaseline64, std::array { general(w) });
+          },
           { "Mov32RI", "Bsf64RR", "Cmovcc64RR" } },
         { "divSigned (32)",
           [&](Writer const& w) {
-              std::ignore = x64::divSigned(w, IntegerWidth::Bits32, general(w), general(w));
+              std::ignore = x64::testing::resultOf(
+                  w, x64::StepRowId::DivSigned32, std::array { general(w), general(w) });
           },
           { "Test32RR",
             "trap-if",
@@ -1297,7 +1265,8 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Idiv32R" } },
         { "remSigned (64): a divisor of -1 replaced by 1 before idiv, which never faults",
           [&](Writer const& w) {
-              std::ignore = x64::remSigned(w, IntegerWidth::Bits64, general(w), general(w));
+              std::ignore = x64::testing::resultOf(
+                  w, x64::StepRowId::RemSigned64, std::array { general(w), general(w) });
           },
           { "Test64RR",
             "trap-if",
@@ -1309,11 +1278,14 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cqo",
             "Idiv64R" } },
         { "canonicalizeNan (single)",
-          [&](Writer const& w) { std::ignore = x64::canonicalizeNan(w, FloatWidth::Single, vector(w)); },
+          [&](Writer const& w) {
+              std::ignore =
+                  x64::testing::floatResultOf(w, x64::StepRowId::CanonicalizeNan, std::array { vector(w) });
+          },
           { "MovdRX", "Mov32RI", "UcomissRR", "Cmovcc32RR", "MovdXR" } },
         { "checkMemory32 (Enabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory32(
+              std::ignore = x64::testing::checkMemory32(
                   w,
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
@@ -1321,23 +1293,24 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov32RR", "Lea64RM", "Lea64RM", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
         { "checkMemory32 (Disabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory32(w,
-                                               x64::MemoryCheck { .index = general(w),
-                                                                  .base = general(w),
-                                                                  .bound = general(w),
-                                                                  .offset = 8,
-                                                                  .size = 4,
-                                                                  .spectre = SpectreGuard::Disabled });
+              std::ignore =
+                  x64::testing::checkMemory32(w,
+                                              x64::MemoryCheck { .index = general(w),
+                                                                 .base = general(w),
+                                                                 .bound = general(w),
+                                                                 .offset = 8,
+                                                                 .size = 4,
+                                                                 .spectre = SpectreGuard::Disabled });
           },
           { "Mov32RR", "Lea64RM", "Lea64RM", "Cmp64RR", "trap-if" } },
         { "checkMemory32 of an offset past INT32_MAX: mov imm and add, never a lea",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory32(w,
-                                               x64::MemoryCheck { .index = general(w),
-                                                                  .base = general(w),
-                                                                  .bound = general(w),
-                                                                  .offset = 0x8000'0000U,
-                                                                  .size = 4 });
+              std::ignore = x64::testing::checkMemory32(w,
+                                                        x64::MemoryCheck { .index = general(w),
+                                                                           .base = general(w),
+                                                                           .bound = general(w),
+                                                                           .offset = 0x8000'0000U,
+                                                                           .size = 4 });
           },
           { "Mov32RR",
             "Mov64RR",
@@ -1352,7 +1325,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc64RM" } },
         { "checkMemory64 (Enabled): the carry folded into the one compare",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemory64(
+              std::ignore = x64::testing::checkMemory64(
                   w,
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
@@ -1367,7 +1340,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc64RM" } },
         { "checkMemoryIndex32 (Enabled): the index clamped",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemoryIndex32(
+              std::ignore = x64::testing::checkMemoryIndex32(
                   w,
                   x64::MemoryCheck {
                       .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
@@ -1375,18 +1348,20 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov32RR", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
         { "checkMemoryIndex32 (Disabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkMemoryIndex32(w,
-                                                    x64::MemoryCheck { .index = general(w),
-                                                                       .base = general(w),
-                                                                       .bound = general(w),
-                                                                       .offset = 8,
-                                                                       .size = 4,
-                                                                       .spectre = SpectreGuard::Disabled });
+              std::ignore =
+                  x64::testing::checkMemoryIndex32(w,
+                                                   x64::MemoryCheck { .index = general(w),
+                                                                      .base = general(w),
+                                                                      .bound = general(w),
+                                                                      .offset = 8,
+                                                                      .size = 4,
+                                                                      .spectre = SpectreGuard::Disabled });
           },
           { "Mov32RR", "Cmp64RR", "trap-if" } },
         { "clampAddress32: the dominating guard's selected index, no instruction of its own",
           [&](Writer const& w) {
-              std::ignore = x64::clampAddress32(
+              std::ignore = x64::testing::clampAddress32(
+                  w,
                   x64::GuardedAddress { .base = general(w), .index = general(w), .displacement = 4 },
                   general(w),
                   8);
@@ -1394,34 +1369,40 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           {} },
         { "unguardedAddress32: the zero-extended index, the address folded into the access",
           [&](Writer const& w) {
-              std::ignore = x64::unguardedAddress32(
+              std::ignore = x64::testing::unguardedAddress32(
                   w, x64::MemoryCheck { .index = general(w), .base = general(w), .offset = 8, .size = 4 });
           },
           { "Mov32RR" } },
         { "guardAddress (Enabled)",
-          [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Enabled); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::guardAddress(w, general(w), 4, SpectreGuard::Enabled);
+          },
           { "Lea64RM", "Test64RR", "Cmovcc64RR" } },
         { "guardAddress (Disabled)",
-          [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Disabled); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::guardAddress(w, general(w), 4, SpectreGuard::Disabled);
+          },
           { "Lea64RM" } },
         { "inBoundsAddress",
-          [&](Writer const& w) { std::ignore = x64::inBoundsAddress(w, general(w), 0x7FFF'FFFF); },
+          [&](Writer const& w) { std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x7FFF'FFFF); },
           { "Lea64RM" } },
         { "inBoundsAddress of an offset past INT32_MAX (ledger carry from T8)",
-          [&](Writer const& w) { std::ignore = x64::inBoundsAddress(w, general(w), 0x8000'0000U); },
+          [&](Writer const& w) { std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x8000'0000U); },
           { "Mov64RR", "Mov32RI", "Add64RR" } },
         { "inBoundsAddress of an offset past 2^32",
-          [&](Writer const& w) { std::ignore = x64::inBoundsAddress(w, general(w), 0x1'0000'0010U); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x1'0000'0010U);
+          },
           { "Mov64RR", "Mov64RI", "Add64RR" } },
         { "checkTable (UndefinedElement, Enabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkTable(w,
-                                            x64::TableCheck { .index = general(w),
-                                                              .indexType = Type::I32,
-                                                              .view = general(w),
-                                                              .code = TrapCode::UndefinedElement });
+              std::ignore = x64::testing::checkTable(
+                  w,
+                  x64::testing::TableCheck {
+                      .index = general(w), .indexType = Type::I32, .code = TrapCode::UndefinedElement });
           },
-          { "Mov32RR",
+          { "Mov64RM",
+            "Mov32RR",
             "Mov64RM",
             "Mov64RR",
             "Shl64RI8",
@@ -1431,125 +1412,61 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc64RM" } },
         { "checkTable (OutOfBoundsTableAccess): no subject",
           [&](Writer const& w) {
-              std::ignore = x64::checkTable(w,
-                                            x64::TableCheck { .index = general(w),
-                                                              .indexType = Type::I64,
-                                                              .view = general(w),
-                                                              .code = TrapCode::OutOfBoundsTableAccess });
+              std::ignore = x64::testing::checkTable(
+                  w,
+                  x64::testing::TableCheck { .index = general(w),
+                                             .indexType = Type::I64,
+                                             .code = TrapCode::OutOfBoundsTableAccess });
           },
-          { "Mov64RM", "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RM", "trap-if", "Cmovcc64RM" } },
+          { "Mov64RM", "Mov64RM", "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RM", "trap-if", "Cmovcc64RM" } },
         { "loadTableRow: the slot's row, its null test naming the index",
           [&](Writer const& w) {
-              std::ignore = x64::loadTableRow(w,
-                                              x64::TableRowLoad { .slot = general(w),
-                                                                  .index = general(w),
-                                                                  .rowOffset = 8,
-                                                                  .code = TrapCode::UninitializedElement });
+              std::ignore = x64::testing::loadTableRow(
+                  w,
+                  x64::testing::TableRowLoad { .slot = general(w),
+                                               .index = general(w),
+                                               .rowOffset = 8,
+                                               .code = TrapCode::UninitializedElement });
           },
           { "Mov64RM", "Test64RR", "trap-if-subject" } },
         { "checkFunctionReference (Enabled): the null test, the row of the address clamped against the "
           "capacity",
           [&](Writer const& w) {
-              std::ignore = x64::checkFunctionReference(
+              std::ignore = x64::testing::checkFunctionReference(
                   w,
-                  x64::FunctionReferenceCheck { .reference = general(w),
-                                                .rows = general(w),
-                                                .code = TrapCode::NullFunctionReference,
-                                                .spectre = SpectreGuard::Enabled });
+                  x64::testing::FunctionReferenceCheck { .reference = general(w),
+                                                         .code = TrapCode::NullFunctionReference,
+                                                         .spectre = SpectreGuard::Enabled });
           },
-          { "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM", "Cmp32RM", "Cmovcc64RM" } },
-        { "checkFunctionReference (Disabled)",
-          [&](Writer const& w) {
-              std::ignore = x64::checkFunctionReference(
-                  w,
-                  x64::FunctionReferenceCheck { .reference = general(w),
-                                                .rows = general(w),
-                                                .code = TrapCode::NullFunctionReference,
-                                                .spectre = SpectreGuard::Disabled });
-          },
-          { "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
-        { "checkFunctionReference (Disabled) of a reference proved not null: no test, no trap",
-          [&](Writer const& w) {
-              std::ignore = x64::checkFunctionReference(
-                  w,
-                  x64::FunctionReferenceCheck { .reference = general(w),
-                                                .rows = general(w),
-                                                .code = TrapCode::NullFunctionReference,
-                                                .spectre = SpectreGuard::Disabled,
-                                                .nullness =
-                                                    isoline::compiler::intermediate::Nullness::NonNull });
-          },
-          { "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
-        { "loadRef: the slot's word, one load",
-          [&](Writer const& w) {
-              std::ignore = x64::loadRef(w, general(w), x64::RefSlotOffsets { .word = 0, .row = 8 });
-          },
-          { "Mov64RM" } },
-        { "storeRef: the word, then its row clamped, kept for a function's kind (Enabled)",
-          [&](Writer const& w) {
-              x64::storeRef(w,
-                            x64::RefStore { .pointer = general(w),
-                                            .word = general(w),
-                                            .rows = general(w),
-                                            .offsets = x64::RefSlotOffsets { .word = 0, .row = 8 },
-                                            .spectre = SpectreGuard::Enabled });
-          },
-          { "Mov64MR",
+          { "Mov64RM",
+            "Test8RR",
+            "trap-if",
             "Mov64RR",
             "Shr64RI8",
             "Lea64RM",
             "Lea64RM",
             "Cmp32RM",
-            "Cmovcc64RM",
-            "Movzx32R8",
-            "Cmp32RI8",
-            "Cmovcc64RM",
-            "Mov64MR" } },
-        { "storeRef (Disabled)",
+            "Cmovcc64RM" } },
+        { "checkFunctionReference (Disabled)",
           [&](Writer const& w) {
-              x64::storeRef(w,
-                            x64::RefStore { .pointer = general(w),
-                                            .word = general(w),
-                                            .rows = general(w),
-                                            .offsets = x64::RefSlotOffsets { .word = 0, .row = 8 },
-                                            .spectre = SpectreGuard::Disabled });
+              std::ignore = x64::testing::checkFunctionReference(
+                  w,
+                  x64::testing::FunctionReferenceCheck { .reference = general(w),
+                                                         .code = TrapCode::NullFunctionReference,
+                                                         .spectre = SpectreGuard::Disabled });
           },
-          { "Mov64MR",
-            "Mov64RR",
-            "Shr64RI8",
-            "Lea64RM",
-            "Lea64RM",
-            "Movzx32R8",
-            "Cmp32RI8",
-            "Cmovcc64RM",
-            "Mov64MR" } },
-        { "chargeFrame",
-          [&](Writer const& w) { x64::chargeFrame(w, 5); },
-          { "Sub32MI8", "trap-if", "Sub64MI8", "trap-if" } },
-        { "releaseFrame", [&](Writer const& w) { x64::releaseFrame(w, 5); }, { "Add32MI8", "Add64MI8" } },
-        { "refWordFromCell",
+          { "Mov64RM", "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
+        { "checkFunctionReference (Disabled) of a reference proved not null: no test, no trap",
           [&](Writer const& w) {
-              auto const registers = std::array { general(w), general(w), general(w) };
-              x64::refWordFromCell(
-                  refEmit(w), refRegister(w, registers), w.at(registers[0]), w.at(registers[0], 8));
+              std::ignore = x64::testing::checkFunctionReference(
+                  w,
+                  x64::testing::FunctionReferenceCheck {
+                      .reference = general(w),
+                      .code = TrapCode::NullFunctionReference,
+                      .spectre = SpectreGuard::Disabled,
+                      .nullness = isoline::compiler::intermediate::Nullness::NonNull });
           },
-          { "Movzx32M16", "Mov32RM", "Shl64RI8", "Or64RR" } },
-        { "refWordToCell",
-          [&](Writer const& w) {
-              auto const registers = std::array { general(w), general(w), general(w) };
-              x64::refWordToCell(
-                  refEmit(w), refRegister(w, registers), w.at(registers[0]), w.at(registers[0], 8));
-          },
-          { "Movzx32R16", "Mov64MR", "Mov64RR", "Shr64RI8", "Mov64MR" } },
-        { "chargeFrame past INT32_MAX",
-          [&](Writer const& w) { x64::chargeFrame(w, uint64_t { 1 } << 33U); },
-          { "Sub32MI8", "trap-if", "Mov64RI", "Sub64MR", "trap-if" } },
-        { "chargeFrame past an 8-bit immediate",
-          [&](Writer const& w) { x64::chargeFrame(w, 128); },
-          { "Sub32MI8", "trap-if", "Sub64MI", "trap-if" } },
-        { "releaseFrame past INT32_MAX",
-          [&](Writer const& w) { x64::releaseFrame(w, uint64_t { 1 } << 33U); },
-          { "Add32MI8", "Mov64RI", "Add64MR" } },
+          { "Mov64RM", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
     };
     for (auto const& entry: cases)
     {
@@ -1574,13 +1491,16 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
     }
     SECTION("trap sites write pending in one store, after the countdown a site names")
     {
-        auto harness = EncodeHarness {};
-        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt, std::nullopt);
-        x64::trapSite(
-            harness.emitter, TrapCode::UndefinedElement, x64::physical(x64::Gpr::Rcx), std::nullopt);
-        x64::trapSite(harness.emitter, TrapCode::Unreachable, std::nullopt, x64::physical(x64::Gpr::Rdx));
-        CHECK(harness.names()
-              == Names { "Mov32MI", "Jmp", "Mov32MI", "Mov64MR", "Jmp", "Mov64MR", "Mov32MI", "Jmp" });
+        // The shared trap site is steps (TrapSiteBody, #541's L1): the countdown stored only where the site
+        // names it, then pending in one 32-bit store, then on to the trap exit. A subject's site is
+        // TrapIfSubject's section (X86_64Expansion.trapSubjectEmitsTheOldBytes).
+        constexpr auto const& Body = x64::TrapSiteBody;
+        STATIC_CHECK(Body.size() == 3);
+        STATIC_CHECK(Body[0].form == std::to_underlying(x64::Mnemonic::Mov64MR));
+        STATIC_CHECK(Body[0].when.contains(isoline::compiler::machine::ExpansionFact::CountdownOperand));
+        STATIC_CHECK(Body[1].form == std::to_underlying(x64::Mnemonic::Mov32MI));
+        STATIC_CHECK(Body[1].when.empty());
+        STATIC_CHECK(Body[2].form == std::to_underlying(x64::Mnemonic::Jmp));
     }
 }
 
@@ -1607,8 +1527,9 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                                                       .offset = edge.offset,
                                                       .size = edge.size,
                                                       .spectre = spectre };
-                auto const address = edge.indexType == Type::I32 ? x64::checkMemory32(scratch.writer, check)
-                                                                 : x64::checkMemory64(scratch.writer, check);
+                auto const address = edge.indexType == Type::I32
+                                         ? x64::testing::checkMemory32(scratch.writer, check)
+                                         : x64::testing::checkMemory64(scratch.writer, check);
                 auto const evaluation = evaluate(scratch.function,
                                                  scratch.block,
                                                  { { std::to_underlying(index), edge.index },
@@ -1649,17 +1570,18 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                     // clampAddress takes the selected index of a dominating checkMemoryIndex of the same
                     // index at another offset, which traps where it would have.
                     auto const address =
-                        clamp ? x64::clampAddress32(
-                                    x64::checkMemoryIndex32(scratch.writer,
-                                                            x64::MemoryCheck { .index = index,
-                                                                               .base = base,
-                                                                               .bound = bound,
-                                                                               .offset = 0,
-                                                                               .size = 1,
-                                                                               .spectre = spectre }),
+                        clamp ? x64::testing::clampAddress32(
+                                    scratch.writer,
+                                    x64::testing::checkMemoryIndex32(scratch.writer,
+                                                                     x64::MemoryCheck { .index = index,
+                                                                                        .base = base,
+                                                                                        .bound = bound,
+                                                                                        .offset = 0,
+                                                                                        .size = 1,
+                                                                                        .spectre = spectre }),
                                     base,
                                     edge.offset)
-                              : x64::checkMemoryIndex32(scratch.writer, check);
+                              : x64::testing::checkMemoryIndex32(scratch.writer, check);
                     auto const evaluation = evaluate(scratch.function,
                                                      scratch.block,
                                                      { { std::to_underlying(index), edge.index },
@@ -1688,7 +1610,8 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
             {
                 auto scratch = Scratch {};
                 auto const input = scratch.writer.general();
-                auto const moved = x64::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled);
+                auto const moved =
+                    x64::testing::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled);
                 auto const evaluation =
                     evaluate(scratch.function, scratch.block, { { std::to_underlying(input), address } });
                 CHECK(evaluation.misunderstood == 0);
@@ -1705,14 +1628,15 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 INFO("index " << edge.index << " size " << edge.size);
                 auto scratch = Scratch {};
                 auto const index = scratch.writer.general();
-                auto const view = scratch.writer.general();
-                auto const pointer = x64::checkTable(
+                auto const pointer = x64::testing::checkTable(
                     scratch.writer,
-                    x64::TableCheck {
-                        .index = index, .indexType = edge.indexType, .view = view, .code = code });
-                // The view's two fields, read through it: the size by the cmp itself.
+                    x64::testing::TableCheck { .index = index, .indexType = edge.indexType, .code = code });
+                // Table 0's view, from the instance context, then its two fields, read through it: the size
+                // by the cmp itself.
                 auto const read = [&](uint64_t at, uint32_t bytes) -> uint64_t {
                     REQUIRE(bytes == 8);
+                    if (at == x64::testing::TableViewAt)
+                        return View;
                     if (at
                         == View + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Data).offset)
                         return Data;
@@ -1723,10 +1647,7 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                     return edge.size;
                 };
                 auto const evaluation = evaluate(
-                    scratch.function,
-                    scratch.block,
-                    { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
-                    read);
+                    scratch.function, scratch.block, { { std::to_underlying(index), edge.index } }, read);
                 CHECK(evaluation.misunderstood == 0);
                 if (edge.outcome == EdgeOutcome::Traps)
                 {
@@ -1763,12 +1684,12 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 auto scratch = Scratch {};
                 auto const slot = scratch.writer.general();
                 auto const index = scratch.writer.general();
-                auto const loaded =
-                    x64::loadTableRow(scratch.writer,
-                                      x64::TableRowLoad { .slot = slot,
-                                                          .index = index,
-                                                          .rowOffset = RowOffset,
-                                                          .code = TrapCode::UninitializedElement });
+                auto const loaded = x64::testing::loadTableRow(
+                    scratch.writer,
+                    x64::testing::TableRowLoad { .slot = slot,
+                                                 .index = index,
+                                                 .rowOffset = RowOffset,
+                                                 .code = TrapCode::UninitializedElement });
                 auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
                     REQUIRE(address == slotAt + RowOffset);
                     REQUIRE(bytes == 8);
@@ -1812,7 +1733,7 @@ TEST_CASE("Lowering.inBoundsAddressTakesWideOffsets")
     auto const index = scratch.writer.general();
     auto const base = scratch.writer.general();
     auto const bound = scratch.writer.general();
-    auto const address = x64::checkMemory32(
+    auto const address = x64::testing::checkMemory32(
         scratch.writer,
         x64::MemoryCheck { .index = index, .base = base, .bound = bound, .offset = 0xFFFF'FFF0U, .size = 4 });
     auto const evaluation = evaluate(scratch.function,
@@ -1903,8 +1824,8 @@ TEST_CASE("Lowering.indexClampStaysWithinTheMinimum")
                                                           .size = shape.size,
                                                           .clamp = MemoryClamp::Index };
                     auto const checked = shape.indexType == Type::I32
-                                             ? x64::checkMemory32(scratch.writer, check)
-                                             : x64::checkMemory64(scratch.writer, check);
+                                             ? x64::testing::checkMemory32(scratch.writer, check)
+                                             : x64::testing::checkMemory64(scratch.writer, check);
                     auto const address = delta == 0 ? checked : x64::movedOn(checked, delta);
                     auto const evaluation = evaluate(scratch.function,
                                                      scratch.block,
@@ -1941,13 +1862,13 @@ TEST_CASE("Lowering.indexClampFoldsThePointer")
     auto const base = scratch.writer.general();
     auto const bound = scratch.writer.general();
     for (auto const offset: { uint64_t { 8 }, uint64_t { 12 } })
-        std::ignore = x64::checkMemory32(scratch.writer,
-                                         x64::MemoryCheck { .index = index,
-                                                            .base = base,
-                                                            .bound = bound,
-                                                            .offset = offset,
-                                                            .size = 4,
-                                                            .clamp = MemoryClamp::Index });
+        std::ignore = x64::testing::checkMemory32(scratch.writer,
+                                                  x64::MemoryCheck { .index = index,
+                                                                     .base = base,
+                                                                     .bound = bound,
+                                                                     .offset = offset,
+                                                                     .size = 4,
+                                                                     .clamp = MemoryClamp::Index });
     auto const names = namesOf(scratch.function, scratch.block);
     INFO(joined(names));
     CHECK(names
@@ -2614,7 +2535,7 @@ TEST_CASE("Lowering.foldedOffsetIsNeverNegative")
     auto scratch = Scratch {};
     auto const index = scratch.writer.general();
     auto const base = scratch.writer.general();
-    auto const address = x64::unguardedAddress32(
+    auto const address = x64::testing::unguardedAddress32(
         scratch.writer, x64::MemoryCheck { .index = index, .base = base, .offset = 0x7FFF'FFF8, .size = 8 });
     auto const evaluation = evaluate(
         scratch.function,
@@ -2630,11 +2551,11 @@ TEST_CASE("Contract.Lowering.foldedOffsetFitsADisplacement", "[.contract]")
     // An offset of 2^31 would be a negative displacement: no guard holds it, and the lowering refuses it.
     isoline::runtime::testing::endAtContractViolation();
     auto scratch = Scratch {};
-    std::ignore = x64::unguardedAddress32(scratch.writer,
-                                          x64::MemoryCheck { .index = scratch.writer.general(),
-                                                             .base = scratch.writer.general(),
-                                                             .offset = 0x8000'0000U,
-                                                             .size = 1 });
+    std::ignore = x64::testing::unguardedAddress32(scratch.writer,
+                                                   x64::MemoryCheck { .index = scratch.writer.general(),
+                                                                      .base = scratch.writer.general(),
+                                                                      .offset = 0x8000'0000U,
+                                                                      .size = 1 });
     FAIL("SURVIVED");
 }
 
@@ -2665,23 +2586,21 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
                                 << static_cast<int>(nullness));
                 auto scratch = Scratch {};
                 auto const reference = scratch.writer.general();
-                auto const rows = scratch.writer.general();
-                auto const pointer = x64::checkFunctionReference(
+                auto const pointer = x64::testing::checkFunctionReference(
                     scratch.writer,
-                    x64::FunctionReferenceCheck { .reference = reference,
-                                                  .rows = rows,
-                                                  .code = TrapCode::NullFunctionReference,
-                                                  .spectre = spectre,
-                                                  .nullness = nullness });
+                    x64::testing::FunctionReferenceCheck { .reference = reference,
+                                                           .code = TrapCode::NullFunctionReference,
+                                                           .spectre = spectre,
+                                                           .nullness = nullness });
+                // The store's rows, from the execution state, then their capacity.
                 auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+                    if (at == x64::testing::DispatchRowsAt)
+                        return Rows;
                     REQUIRE(at == capacityAt);
                     return edge.capacity;
                 };
-                auto const evaluation =
-                    evaluate(scratch.function,
-                             scratch.block,
-                             { { std::to_underlying(reference), word }, { std::to_underlying(rows), Rows } },
-                             read);
+                auto const evaluation = evaluate(
+                    scratch.function, scratch.block, { { std::to_underlying(reference), word } }, read);
                 CHECK(evaluation.misunderstood == 0);
                 CHECK_FALSE(evaluation.subject.has_value());
                 if (isNull)

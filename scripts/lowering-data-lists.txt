@@ -1,0 +1,15 @@
+# #528's five lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
+# C++, the rows whose operation has no meaning, the Derive step providers that emit code, the pseudo-instructions
+# whose expansion is still C++, and the routines generated outside a function body still emitted by C++ (#541).
+# Each line is <target>:<name>. A name leaves a list in the change that converts it, and none joins one: the lists
+# only shrink, and #528 is done when they are empty.
+
+[emitter]
+
+[meaning]
+
+[provider]
+
+[expansion]
+
+[routine]

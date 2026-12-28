@@ -102,8 +102,12 @@ EXIT_TOOL_ERROR = 2
 # 9530043d, likewise): 2'478'293'707 B; with P5b Tasks 23b and 23c's remaining rows and #303's SIMD compile weights
 # (on tree 7fd781c8, likewise): 2'697'868'858 B; on master of 2026-12-18 (likewise): 2'790'003'778 B. From then on
 # measured compacted (compactDumpLine, #409), which strips the indentation that was 70 % of those bytes: on master of
-# 2026-12-18, 831'685'298 B.
-DUMP_SIZE_LIMIT_BYTES = 1024 * 1024 * 1024
+# 2026-12-18, 831'685'298 B. With #528's lowering as data (2026-12-26, Clang 22.1.8 on macOS): 2'534'823'848 B while
+# the operations' and the targets' meanings were in the header set, the unit tests' oracle that no source of the
+# library includes, now under testing/ and out of it; without them 1'048'841'381 B, of which the selection, expansion,
+# step and routine rows of both targets are the growth since 2026-12-18. At the end of stage 7, the rows compiled
+# (#541, 2026-12-26, Clang 22.1.8 on macOS): 1'068'172'625 B. The ceiling leaves a quarter of that for growth.
+DUMP_SIZE_LIMIT_BYTES = 1280 * 1024 * 1024
 
 # The last components that make a namespace internal wherever it is.
 ALWAYS_INTERNAL_LEAVES = ("testing", "detail")

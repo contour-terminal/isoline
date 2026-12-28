@@ -382,7 +382,11 @@ static_assert(OpcodeCount == 570,
 /// What the table knows about @p opcode.
 /// @param opcode The instruction to describe.
 /// @return Its row of OpcodeTable.
-[[nodiscard]] OpcodeInfo const& opcodeInfo(Opcode opcode) noexcept;
+/// Inline: the decoder, the validator and the compiler's checks read it for every instruction.
+[[nodiscard]] constexpr OpcodeInfo const& opcodeInfo(Opcode opcode) noexcept
+{
+    return OpcodeTable[static_cast<std::size_t>(opcode)];
+}
 
 /// The instruction a binary encoding names, in constant time.
 /// @param prefix NoPrefix for a single-byte opcode, or the prefix byte read before @p code.

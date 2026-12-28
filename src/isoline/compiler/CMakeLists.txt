@@ -11,6 +11,11 @@
 # and (arm64/) arm64's register file, conventions, frame rule and immediates.
 # Its sources take the target policy's floating-point contraction row (cmake/IsolinePedantic.cmake), so
 # that constant folding is exact.
+# The meanings of the operations and of each target's instructions (intermediate/OperationMeanings*.def,
+# x86_64/Meanings.def, arm64/Meanings.def, and the testing/ headers that build them: OperationMeanings.hpp,
+# FloatMeaning.hpp and each target's) are the unit tests' oracle: no source of the library includes them, so
+# they are in no header set. They are not installed, and lie outside the module's surface, whose export lint
+# would otherwise dump their constexpr builders: 1.49 of the 2.53 GB of its AST dump (#541).
 target_sources(isoline_core
     PRIVATE
         CodeDump.cpp
@@ -59,10 +64,10 @@ target_sources(isoline_core
         x86_64/Encoder.cpp
         x86_64/InstructionText.cpp
         x86_64/Lowering.cpp
-        x86_64/LoweringAggregates.cpp
         x86_64/LoweringAtomics.cpp
         x86_64/LoweringVector.cpp
         x86_64/Selector.cpp
+        x86_64/StepInterpreter.cpp
         x86_64/Target.cpp
         x86_64/Trampoline.cpp
     PUBLIC FILE_SET HEADERS
@@ -107,22 +112,32 @@ target_sources(isoline_core
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
+            machine/CompiledSteps.hpp
             machine/ContextReload.hpp
+            machine/Contracts.hpp
             machine/ConstantDivision.hpp
             machine/Disassembly.hpp
+            machine/ExpansionInterpreter.hpp
+            machine/ExpansionSteps.hpp
             machine/FaultSiteLocation.hpp
             machine/FoldRules.hpp
             machine/FrameRule.hpp
+            machine/Frames.hpp
             machine/HostAdapterTable.hpp
             machine/HostBoundary.hpp
             machine/Linearize.hpp
             machine/Liveness.hpp
             machine/MachineFunction.hpp
             machine/MachineVerifier.hpp
+            machine/LaneMeanings.hpp
+            machine/Meaning.hpp
             machine/RegisterRoles.hpp
             machine/Registers.hpp
+            machine/Routines.hpp
             machine/ShadowStack.hpp
             machine/ShadowStackSamples.hpp
+            machine/Steps.hpp
+            machine/StubCalls.hpp
             machine/Target.hpp
             machine/VectorConstantPool.hpp
             machine/TargetTable.hpp
@@ -147,17 +162,29 @@ target_sources(isoline_core
             x86_64/Encoder.hpp
             x86_64/Encodings.def
             x86_64/EncodingSamples.hpp
+            x86_64/ExpansionRows.def
+            x86_64/ExpansionRows.hpp
+            x86_64/FrameRows.def
+            x86_64/FrameRows.hpp
             x86_64/Instructions.hpp
             x86_64/InstructionText.hpp
             x86_64/Lowering.hpp
             x86_64/LoweringVector.hpp
+            x86_64/PseudoContracts.def
             x86_64/Registers.hpp
             x86_64/RelaxedChoices.hpp
+            x86_64/Routines.def
+            x86_64/Routines.hpp
             x86_64/Selection.def
             x86_64/Selector.hpp
             x86_64/ShufflePatterns.def
             x86_64/ShufflePatterns.hpp
             x86_64/SlotCopies.hpp
+            x86_64/StepInterpreter.hpp
+            x86_64/StepProviders.def
+            x86_64/StepRows.def
+            x86_64/StubRows.def
+            x86_64/StubRows.hpp
             WindowsUnwind.hpp
             x86_64/Target.hpp
             x86_64/VectorChoices.def

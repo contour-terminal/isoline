@@ -49,11 +49,11 @@
   - `[[nodiscard]] constexpr BitVector evaluate(std::span<MeaningNode const> nodes, uint16_t root, std::span<BitVector const> variables)`
   - `[[nodiscard]] std::string smtLibOf(std::span<MeaningNode const> nodes, uint16_t root)` in `machine::testing`
 
-- [ ] **Step 1: Write the failing tests** — `Meaning.addWrapsAt32Bits` (`evaluate(add(var0:32, var1:32))` on `0xFFFF'FFFF, 1` is `0`), `Meaning.shiftsMaskTheirCount` is not the meaning's job (Shl of 33 at width 32 gives 0, as SMT-LIB's `bvshl`), `Meaning.extractAndConcatRoundTrip`, `Meaning.signedLessIsTwosComplement` (`0x8000'0000 <s 0` is 1), `Meaning.ifThenElseSelects`, `Meaning.evaluatesAtBuildTime` (a `static_assert` on `evaluate`), `Meaning.printsSmtLib` (`(bvadd v0 v1)` for the add, `(ite (= v0 #x00000000) v1 v2)` for an ite), `Meaning.widthMismatchIsRefusedAtBuildTime` (a builder of `add(32-bit, 64-bit)` is not a constant expression: tested through a `requires` probe).
-- [ ] **Step 2: Run** `out/rel/src/isoline/isoline_test "Meaning.*"` — Expected: FAIL to compile (no `Meaning.hpp`).
-- [ ] **Step 3: Implement** `Meaning.hpp` (header-only, `constexpr`) and `SmtLib.cpp` (a recursive printer naming variables `v<slot>`, constants as `#x` of their width, `Load` as `(select mem addr)` per byte).
-- [ ] **Step 4: Run** the same command — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(compiler): meanings as bit-vector expressions, with a constexpr evaluator and an SMT-LIB printer (#535)`
+- [x] **Step 1: Write the failing tests** — `Meaning.addWrapsAt32Bits` (`evaluate(add(var0:32, var1:32))` on `0xFFFF'FFFF, 1` is `0`), `Meaning.shiftsMaskTheirCount` is not the meaning's job (Shl of 33 at width 32 gives 0, as SMT-LIB's `bvshl`), `Meaning.extractAndConcatRoundTrip`, `Meaning.signedLessIsTwosComplement` (`0x8000'0000 <s 0` is 1), `Meaning.ifThenElseSelects`, `Meaning.evaluatesAtBuildTime` (a `static_assert` on `evaluate`), `Meaning.printsSmtLib` (`(bvadd v0 v1)` for the add, `(ite (= v0 #x00000000) v1 v2)` for an ite), `Meaning.widthMismatchIsRefusedAtBuildTime` (a builder of `add(32-bit, 64-bit)` is not a constant expression: tested through a `requires` probe).
+- [x] **Step 2: Run** `out/rel/src/isoline/isoline_test "Meaning.*"` — Expected: FAIL to compile (no `Meaning.hpp`).
+- [x] **Step 3: Implement** `Meaning.hpp` (header-only, `constexpr`) and `SmtLib.cpp` (a recursive printer naming variables `v<slot>`, constants as `#x` of their width, `Load` as `(select mem addr)` per byte).
+- [x] **Step 4: Run** the same command — Expected: PASS.
+- [x] **Step 5: Commit** `feat(compiler): meanings as bit-vector expressions, with a constexpr evaluator and an SMT-LIB printer (#535)`
 
 ### Task 2: The step form and its well-formedness
 
@@ -73,11 +73,11 @@
   - `[[nodiscard]] constexpr bool appliesUnder(Step const& step, Facts facts) noexcept`
   - `[[nodiscard]] constexpr WellFormedness isWellFormed(std::span<Step const> steps) noexcept` returning `enum class WellFormedness : uint8_t { Ok, ReadBeforeDefined, DefinedTwice, NeverApplies, ResultUndefined }`, checked under every combination of the facts the steps name.
 
-- [ ] **Step 1: Write the failing tests** — `Steps.wellFormedRowIsOk`, `Steps.readBeforeDefinedIsRefused`, `Steps.definedTwiceUnderOneFactIsRefused` (two defining steps of `General0`, one `when SpectreGuard`, one `unless` nothing), `Steps.slotDefinedUnderAFactAndReadWithoutItIsRefused`, `Steps.stepThatNeverAppliesIsRefused` (`when OffsetIsZero unless OffsetIsZero`), `Steps.resultMustBeDefinedUnderEveryFactCombination`; each also as a `static_assert` so the checks run at build time.
-- [ ] **Step 2: Run** `isoline_test "Steps.*"` — Expected: FAIL to compile.
-- [ ] **Step 3: Implement** `Steps.hpp`: `isWellFormed()` enumerates the 2^k masks of the k facts named (k ≤ 4 in every row of stage 2; refuse k > 6 as `TooManyFacts` to bound constexpr work) and walks the steps with a defined-slot bitset per mask.
-- [ ] **Step 4: Run** — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(compiler): one step form for every lowering, checked at build time under every combination of its facts (#535)`
+- [x] **Step 1: Write the failing tests** — `Steps.wellFormedRowIsOk`, `Steps.readBeforeDefinedIsRefused`, `Steps.definedTwiceUnderOneFactIsRefused` (two defining steps of `General0`, one `when SpectreGuard`, one `unless` nothing), `Steps.slotDefinedUnderAFactAndReadWithoutItIsRefused`, `Steps.stepThatNeverAppliesIsRefused` (`when OffsetIsZero unless OffsetIsZero`), `Steps.resultMustBeDefinedUnderEveryFactCombination`; each also as a `static_assert` so the checks run at build time.
+- [x] **Step 2: Run** `isoline_test "Steps.*"` — Expected: FAIL to compile.
+- [x] **Step 3: Implement** `Steps.hpp`: `isWellFormed()` enumerates the 2^k masks of the k facts named (k ≤ 4 in every row of stage 2; refuse k > 6 as `TooManyFacts` to bound constexpr work) and walks the steps with a defined-slot bitset per mask.
+- [x] **Step 4: Run** — Expected: PASS.
+- [x] **Step 5: Commit** `feat(compiler): one step form for every lowering, checked at build time under every combination of its facts (#535)`
 
 ### Task 3: Meanings of the three proof rows' operations
 
@@ -92,11 +92,11 @@
   - `[[nodiscard]] constexpr std::optional<OperationMeaning> meaningOf(Operation operation) noexcept`
   - Rows for `I32Add`, `I8x16Ne` (a 128-bit meaning: per-byte `Equal`, negated, widened to 0xFF), `CheckMemoryIndex` (result and `trapsWhen` computed from `guardMemoryIndex()`'s definition, by building the same expression its body computes; the test proves them equal).
 
-- [ ] **Step 1: Write the failing tests** — `OperationMeanings.i32AddAgreesWithNumerics` (for every pair of a 64-value edge set: 0, 1, -1, INT32_MIN, INT32_MAX, powers of two ± 1: `evaluate` equals `numerics::` i32 add), `OperationMeanings.i8x16NeAgreesWithLanes` (32 vectors from `numerics/SimdLanes.hpp`), `OperationMeanings.checkMemoryIndexAgreesWithGuards` (index, bound pairs at the edges: the meaning's trap condition is `!guardMemoryIndex(...).has_value()` and its result `*guardMemoryIndex(...)` otherwise).
-- [ ] **Step 2: Run** `isoline_test "OperationMeanings.*"` — Expected: FAIL to compile.
-- [ ] **Step 3: Implement** the three rows in the `.def` with the builders.
-- [ ] **Step 4: Run** — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(compiler): the meanings of i32.add, i8x16.ne and the memory-index guard (#535)`
+- [x] **Step 1: Write the failing tests** — `OperationMeanings.i32AddAgreesWithNumerics` (for every pair of a 64-value edge set: 0, 1, -1, INT32_MIN, INT32_MAX, powers of two ± 1: `evaluate` equals `numerics::` i32 add), `OperationMeanings.i8x16NeAgreesWithLanes` (32 vectors from `numerics/SimdLanes.hpp`), `OperationMeanings.checkMemoryIndexAgreesWithGuards` (index, bound pairs at the edges: the meaning's trap condition is `!guardMemoryIndex(...).has_value()` and its result `*guardMemoryIndex(...)` otherwise).
+- [x] **Step 2: Run** `isoline_test "OperationMeanings.*"` — Expected: FAIL to compile.
+- [x] **Step 3: Implement** the three rows in the `.def` with the builders.
+- [x] **Step 4: Run** — Expected: PASS.
+- [x] **Step 5: Commit** `feat(compiler): the meanings of i32.add, i8x16.ne and the memory-index guard (#535)`
 
 ### Task 4: x86-64's interpreter and the three rows
 
@@ -114,11 +114,11 @@
   - `void emitSteps(Writer const& writer, std::span<machine::Step const> steps, Facts facts, std::span<machine::VirtualRegister const> operands, StepBindings& bindings)`
   - Derive providers: `ZeroExtended` (calls the existing `zeroExtended()`), `BoundLess`
 
-- [ ] **Step 1: Write the failing tests** — `X86_64Steps.rowsAreWellFormed` (`static_assert` over `StepRows.def`), `X86_64Steps.i32AddEmitsTheOldLea` (the converted row's `MachineFunction` for `(i32.add a b)` equals the instructions the deleted emitter produced: `lea r32,[a+b]`, by printing both with `CodeDump` and comparing text), `X86_64Steps.checkMemoryIndexUnderEveryFact` (Spectre on/off × high half zero/unknown: the four machine functions equal the old emitter's), `X86_64Steps.checkMemoryCopyOrLeaByOffset` (offset 0 gives `mov r64`, offset 16 gives `lea`, offset `0x8000'0000` takes the mov/add path), `X86_64Steps.factsAreReadBeforeTheFirstStep` (Review Focus 1), `X86_64Steps.trapTableIsUnchanged` (Review Focus 4).
-- [ ] **Step 2: Run** `isoline_test "X86_64Steps.*"` — Expected: FAIL to compile. Record the old emitters' dumps into the test as expected text first, from the tree before the change (`git stash`, run a small dumper case, paste).
-- [ ] **Step 3: Implement** the interpreter (a range-for over the steps that apply under `facts`, mapping each `StepOperand` to `writer.def/use/useDef/early/at/indexed/clampZero`, `Trap` steps through `writer.emitTrap`), the three rows, the dispatch; delete the replaced C++.
-- [ ] **Step 4: Run** `isoline_test "X86_64Steps.*"` and `ctest --test-dir out/rel -L goldens -j8` — Expected: PASS, every golden unchanged.
-- [ ] **Step 5: Commit** `refactor(x86-64): i32.add, the memory-index guard and the 32-bit memory check as steps (#535)`
+- [x] **Step 1: Write the failing tests** — `X86_64Steps.rowsAreWellFormed` (`static_assert` over `StepRows.def`), `X86_64Steps.i32AddEmitsTheOldLea` (the converted row's `MachineFunction` for `(i32.add a b)` equals the instructions the deleted emitter produced: `lea r32,[a+b]`, by printing both with `CodeDump` and comparing text), `X86_64Steps.checkMemoryIndexUnderEveryFact` (Spectre on/off × high half zero/unknown: the four machine functions equal the old emitter's), `X86_64Steps.checkMemoryCopyOrLeaByOffset` (offset 0 gives `mov r64`, offset 16 gives `lea`, offset `0x8000'0000` takes the mov/add path), `X86_64Steps.factsAreReadBeforeTheFirstStep` (Review Focus 1), `X86_64Steps.trapTableIsUnchanged` (Review Focus 4).
+- [x] **Step 2: Run** `isoline_test "X86_64Steps.*"` — Expected: FAIL to compile. Record the old emitters' dumps into the test as expected text first, from the tree before the change (`git stash`, run a small dumper case, paste).
+- [x] **Step 3: Implement** the interpreter (a range-for over the steps that apply under `facts`, mapping each `StepOperand` to `writer.def/use/useDef/early/at/indexed/clampZero`, `Trap` steps through `writer.emitTrap`), the three rows, the dispatch; delete the replaced C++.
+- [x] **Step 4: Run** `isoline_test "X86_64Steps.*"` and `ctest --test-dir out/rel -L goldens -j8` — Expected: PASS, every golden unchanged.
+- [x] **Step 5: Commit** `refactor(x86-64): i32.add, the memory-index guard and the 32-bit memory check as steps (#535)`
 
 ### Task 5: arm64's interpreter and the three rows
 
@@ -132,11 +132,11 @@
 - Consumes: Tasks 1–2; the same `emitSteps` signature as Task 4 over arm64's `Writer` (`arm64/Lowering.hpp`), so the two interpreters differ only in their operand mapping.
 - Produces: `Derive` provider `WidenedFor`; facts `SpeculationBarrier` and `AddressFolded` read from arm64's selection.
 
-- [ ] **Step 1: Write the failing tests** — `Arm64Steps.rowsAreWellFormed`, `Arm64Steps.i32AddEmitsTheOldAdd`, `Arm64Steps.checkMemoryIndexUnderEveryFact` (Spectre on/off × barrier after clamp or not), `Arm64Steps.i8x16NeSequenceHasItsMeaning` (the composed instruction meanings of `NotEqualBytes` equal `meaningOf(I8x16Ne)` on the 32 vectors of Task 3; the same for x86-64's legacy, VEX and AVX-512 sequences, here or in Task 4).
-- [ ] **Step 2: Run** `isoline_test "Arm64Steps.*"` — Expected: FAIL to compile.
-- [ ] **Step 3: Implement** as Task 4; arm64 keeps its slots in a `std::array` (not today's `pmr::map`), creating each register at its defining step.
-- [ ] **Step 4: Run** `isoline_test "Arm64Steps.*"` and `ctest -L goldens -j8` — Expected: PASS, every golden unchanged.
-- [ ] **Step 5: Commit** `refactor(arm64): i32.add and the memory-index guard as steps; i8x16.ne's sequences have a meaning (#535)`
+- [x] **Step 1: Write the failing tests** — `Arm64Steps.rowsAreWellFormed`, `Arm64Steps.i32AddEmitsTheOldAdd`, `Arm64Steps.checkMemoryIndexUnderEveryFact` (Spectre on/off × barrier after clamp or not), `Arm64Steps.i8x16NeSequenceHasItsMeaning` (the composed instruction meanings of `NotEqualBytes` equal `meaningOf(I8x16Ne)` on the 32 vectors of Task 3; the same for x86-64's legacy, VEX and AVX-512 sequences, here or in Task 4).
+- [x] **Step 2: Run** `isoline_test "Arm64Steps.*"` — Expected: FAIL to compile.
+- [x] **Step 3: Implement** as Task 4; arm64 keeps its slots in a `std::array` (not today's `pmr::map`), creating each register at its defining step.
+- [x] **Step 4: Run** `isoline_test "Arm64Steps.*"` and `ctest -L goldens -j8` — Expected: PASS, every golden unchanged.
+- [x] **Step 5: Commit** `refactor(arm64): i32.add and the memory-index guard as steps; i8x16.ne's sequences have a meaning (#535)`
 
 ### Task 6: The lint, and the form in the docs
 
@@ -147,18 +147,18 @@
 **Interfaces:**
 - Produces: `lowering-data-lists.txt` with two sections, `[emitter]` and `[meaning]`, one `<target>:<RowName>` per line, sorted.
 
-- [ ] **Step 1: Write the failing tests** — `test_aRowThatJoinsAListIsRefused`, `test_aRowThatLeftAListMustBeRemovedFromIt`, `test_listsMatchTheTables` (over small fixture `.def` texts).
-- [ ] **Step 2: Run** `python3 -I scripts/check-lowering-data_test.py` — Expected: FAIL (no script).
-- [ ] **Step 3: Implement** the script (parses `ISOLINE_SELECTION(` and `ISOLINE_ARM64_SELECTION(` rows; a row is in `[emitter]` while its emitter is `special(`, `sequence(` or a C++ shape not yet `steps(`; in `[meaning]` while its root operation has no row in `OperationMeanings.def`); generate the initial file from today's tables.
-- [ ] **Step 4: Run** the selftest and `ctest --test-dir out/rel -R lowering-data` — Expected: PASS.
-- [ ] **Step 5: Commit** `test(lint): rows that still name a C++ emitter, and rows without a meaning, may only shrink (#535)`
+- [x] **Step 1: Write the failing tests** — `test_aRowThatJoinsAListIsRefused`, `test_aRowThatLeftAListMustBeRemovedFromIt`, `test_listsMatchTheTables` (over small fixture `.def` texts).
+- [x] **Step 2: Run** `python3 -I scripts/check-lowering-data_test.py` — Expected: FAIL (no script).
+- [x] **Step 3: Implement** the script (parses `ISOLINE_SELECTION(` and `ISOLINE_ARM64_SELECTION(` rows; a row is in `[emitter]` while its emitter is `special(`, `sequence(` or a C++ shape not yet `steps(`; in `[meaning]` while its root operation has no row in `OperationMeanings.def`); generate the initial file from today's tables.
+- [x] **Step 4: Run** the selftest and `ctest --test-dir out/rel -R lowering-data` — Expected: PASS.
+- [x] **Step 5: Commit** `test(lint): rows that still name a C++ emitter, and rows without a meaning, may only shrink (#535)`
 
 ### Task 7: Stage 1's gate
 
-- [ ] **Step 1:** Build release; run `ctest -L goldens -j8` — Expected: all pass, `git status tests/determinism` clean.
-- [ ] **Step 2:** Interleave five runs each of the old and new `isoline_test "[.perf]" -c Hostile.compileTimeOf16MiBModule` and `…SimdSmithModule` (old = the stage 0 branch's build) — Expected: medians within 2 %, arena peak not above the baseline. Record both in `docs/compiler.md`.
-- [ ] **Step 3:** Run the x86-64 build under Rosetta (memory `x86-checks-from-arm64-mac`) for `X86_64Steps.*` and the x64 goldens, or ask the desktop on-demand session for one run — Expected: PASS.
-- [ ] **Step 4: Commit** the measurements; tick #535's tasks in a signed comment.
+- [x] **Step 1:** Build release; run `ctest -L goldens -j8` — Expected: all pass, `git status tests/determinism` clean.
+- [x] **Step 2:** Interleave five runs each of the old and new `isoline_test "[.perf]" -c Hostile.compileTimeOf16MiBModule` and `…SimdSmithModule` (old = the stage 0 branch's build) — Expected: medians within 2 %, arena peak not above the baseline. Record both in `docs/compiler.md`.
+- [x] **Step 3:** Run the x86-64 build under Rosetta (memory `x86-checks-from-arm64-mac`) for `X86_64Steps.*` and the x64 goldens, or ask the desktop on-demand session for one run — Expected: PASS.
+- [x] **Step 4: Commit** the measurements; tick #535's tasks in a signed comment.
 
 ---
 
@@ -170,11 +170,11 @@
 
 **Interfaces:** Produces rows for every i32 and i64 operation of `Operations.def`: arithmetic, comparisons, shifts and rotates (count masked by the operation, as Wasm does), extensions, `clz`/`ctz`/`popcnt` (as an `IfThenElse` ladder over `Extract`s), `div`/`rem` with `trapsWhen` (zero divisor; signed overflow for `div_s`), and the wide arithmetic (`i64.add128`, `sub128`, `mul_wide_s/u`).
 
-- [ ] **Step 1: Test** `OperationMeanings.everyIntegerOperationAgreesWithNumerics`: a table of (operation, `numerics::` function) rows, evaluated on the 64-value edge set squared (and its trap set); plus `everyIntegerOperationHasAMeaning` iterating `Operations.def`'s integer rows.
-- [ ] **Step 2: Run** — Expected: FAIL (missing rows).
-- [ ] **Step 3: Implement** the rows.
-- [ ] **Step 4: Run** — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(compiler): the meaning of every integer operation, checked against numerics (#536)`
+- [x] **Step 1: Test** `OperationMeanings.everyIntegerOperationAgreesWithNumerics`: a table of (operation, `numerics::` function) rows, evaluated on the 64-value edge set squared (and its trap set); plus `everyIntegerOperationHasAMeaning` iterating `Operations.def`'s integer rows.
+- [x] **Step 2: Run** — Expected: FAIL (missing rows).
+- [x] **Step 3: Implement** the rows.
+- [x] **Step 4: Run** — Expected: PASS.
+- [x] **Step 5: Commit** `feat(compiler): the meaning of every integer operation, checked against numerics (#536)`
 
 ### Task 9: The integer instructions' meanings, checked against executed code
 
@@ -182,18 +182,18 @@
 
 **Interfaces:** Produces meanings, results and flags, for every mnemonic an integer or guard row emits (the lint's later `[meaning]` check lists the mnemonics a converted row uses and requires each to have one).
 
-- [ ] **Step 1: Test** `X86_64Meanings.agreeWithTheCpu` and `Arm64Meanings.agreeWithTheCpu`: per mnemonic, 256 inputs from the edge set, executed and evaluated, results and flags equal.
-- [ ] **Step 2: Run** — Expected: FAIL. Run x86-64's under Rosetta or on the desktop session.
-- [ ] **Step 3: Implement** the meanings.
-- [ ] **Step 4: Run** — Expected: PASS on both architectures.
-- [ ] **Step 5: Commit** `test(compiler): the integer instructions' meanings agree with the CPU, results and flags (#536)`
+- [x] **Step 1: Test** `X86_64Meanings.agreeWithTheCpu` and `Arm64Meanings.agreeWithTheCpu`: per mnemonic, 256 inputs from the edge set, executed and evaluated, results and flags equal.
+- [x] **Step 2: Run** — Expected: FAIL. Run x86-64's under Rosetta or on the desktop session.
+- [x] **Step 3: Implement** the meanings.
+- [x] **Step 4: Run** — Expected: PASS on both architectures.
+- [x] **Step 5: Commit** `test(compiler): the integer instructions' meanings agree with the CPU, results and flags (#536)`
 
 ### Task 10: What each pattern guarantees
 
 **Files:** Modify both `Selector.hpp` (a `constexpr` `guaranteeOf(Pattern)` returning a meaning predicate over the operands); Test `machine/Steps_test.cpp` or each target's `Selector_test.cpp`.
 
-- [ ] **Step 1: Test** `X86_64Selector.patternGuaranteesHold` and the arm64 twin: for every pattern with a guarantee (`RhsNonZeroConst` → `rhs != 0`, `RhsConst32` → `rhs` fits a signed 32-bit, `HighRhsConst8`, the arm64 immediate patterns → encodable), random IR instructions that match satisfy it, and one that does not match violates it.
-- [ ] **Steps 2–5:** run (FAIL), implement, run (PASS), commit `feat(compiler): what each selection pattern guarantees of its operands (#536)`.
+- [x] **Step 1: Test** `X86_64Selector.patternGuaranteesHold` and the arm64 twin: for every pattern with a guarantee (`RhsNonZeroConst` → `rhs != 0`, `RhsConst32` → `rhs` fits a signed 32-bit, `HighRhsConst8`, the arm64 immediate patterns → encodable), random IR instructions that match satisfy it, and one that does not match violates it.
+- [x] **Steps 2–5:** run (FAIL), implement, run (PASS), commit `feat(compiler): what each selection pattern guarantees of its operands (#536)`.
 
 ### Task 11: x86-64's integer rows as steps
 
@@ -201,18 +201,18 @@
 
 Rows: the `lea` forms (`AddImmediate`, `AddOfAddImmediate`, `AddRegisters` (done), `ScaledAdd`), `Constant`, `Select`, `CompareSelect`, the `compare*`/`testZero`/`carryChain*`/`of(…)` integer shapes, `Div`/`Rem` signed and unsigned with their traps, the two `…Const` division forms (`machine/ConstantDivision.hpp` stays the computation; its result enters as an `InstructionImmediate` transform), and `Clz`/`Ctz`/`Popcnt` without LZCNT, BMI1 or POPCNT.
 
-- [ ] **Step 1: Test** per converted family, `X86_64Steps.<family>EmitsTheOldCode`, recorded from the tree before the change as in Task 4.
-- [ ] **Step 2: Run** — Expected: FAIL.
-- [ ] **Step 3: Implement**, family by family, each ending with `ctest -L goldens -j8` green before the next.
-- [ ] **Step 4: Run** the lint — Expected: the `[emitter]` list lost every converted x86-64 integer row.
-- [ ] **Step 5: Commit** one commit per family: `refactor(x86-64): <family> as steps (#536)`.
+- [x] **Step 1: Test** per converted family, `X86_64Steps.<family>EmitsTheOldCode`, recorded from the tree before the change as in Task 4.
+- [x] **Step 2: Run** — Expected: FAIL.
+- [x] **Step 3: Implement**, family by family, each ending with `ctest -L goldens -j8` green before the next.
+- [x] **Step 4: Run** the lint — Expected: the `[emitter]` list lost every converted x86-64 integer row.
+- [x] **Step 5: Commit** one commit per family: `refactor(x86-64): <family> as steps (#536)`.
 
 ### Task 12: x86-64's guards as steps
 
 **Files:** As Task 11. Rows: `CheckMemory` (both widths, `checkMemory64`'s saturation), `GuardAddress` (with the index-clamped shortcut as a fact), `ClampAddress`, `InBoundsAddress`, `UnguardedAddress`, `CheckTable`, `LoadTableRow` (`TrapIfSubject`), `CheckFunctionReference`, `CheckArrayIndex` (the 16-byte element's `shl 4` under a fact), `CheckAlignment`; meanings from `Guards.hpp` (Task 3's pattern).
 
-- [ ] **Step 1: Test** `X86_64Steps.<guard>EmitsTheOldCode` under every fact combination, and `X86_64Steps.<guard>ClampIsTheTrapCondition` (Review Focus 5: evaluate the clamp's `cmov` condition and the trap's on the edge set; equal).
-- [ ] **Steps 2–5:** as Task 11; commits `refactor(x86-64): <guard> as steps (#536)`.
+- [x] **Step 1: Test** `X86_64Steps.<guard>EmitsTheOldCode` under every fact combination, and `X86_64Steps.<guard>ClampIsTheTrapCondition` (Review Focus 5: evaluate the clamp's `cmov` condition and the trap's on the edge set; equal).
+- [x] **Steps 2–5:** as Task 11; commits `refactor(x86-64): <guard> as steps (#536)`.
 
 ### Task 13: arm64's integer rows as steps
 
@@ -224,8 +224,8 @@ As Task 12 for arm64: `CheckMemory` (three forms by `IndexClamp`, `endIsAWordAdd
 
 ### Task 15: The gate and the pull request
 
-- [ ] **Step 1:** The lint: no integer or guard row in either list.
-- [ ] **Step 2:** `ctest -L goldens -j8` on arm64 (here) and x86-64 (Rosetta or the desktop session): all pass, no golden changed.
-- [ ] **Step 3:** Compile time and arena peak, interleaved as Task 7: within 2 %; else switch the hot rows to approach 3 of the design (pre-expanded variants) and measure again.
-- [ ] **Step 4:** Final whole-branch review by a fresh reviewer; fix pass.
-- [ ] **Step 5:** One pull request, `Closes #535`, `Closes #536`, on top of stage 0's merge, labelled `ci:full`, naming the goldens it ran and its compile time against the baseline.
+- [x] **Step 1:** The lint: no integer or guard row in either list.
+- [x] **Step 2:** `ctest -L goldens -j8` on arm64 (here) and x86-64 (Rosetta or the desktop session): all pass, no golden changed.
+- [x] **Step 3:** Compile time and arena peak, interleaved as Task 7: within 2 %; else switch the hot rows to approach 3 of the design (pre-expanded variants) and measure again.
+- [x] **Step 4:** Final whole-branch review by a fresh reviewer; fix pass.
+- [x] **Step 5:** One pull request, `Closes #535`, `Closes #536`, on top of stage 0's merge, labelled `ci:full`, naming the goldens it ran and its compile time against the baseline.

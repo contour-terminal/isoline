@@ -13,7 +13,8 @@
 // and the field it goes into its role (a destination written, a source read, a load's transfer register
 // written and a store's read); a memory slot is a Use of its base. A register list (tbl's table of two) is
 // fixed to RegisterListBase, and each register after its first is an operand of its own after the explicit
-// ones, which the word names through the first. A pseudo-instruction's are its PseudoTable row's.
+// ones, which the word names through the first. A pseudo-instruction's are derived from its contract
+// (PseudoContracts.def, #541's E18).
 
 #include <algorithm>
 #include <array>
@@ -25,9 +26,11 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 
@@ -36,7 +39,7 @@ namespace isoline::compiler::arm64
 
 /// arm64's pseudo-instructions, each expanded into encoding rows (Expansion.hpp, and the frame, poll and call
 /// sequences of Lowering.hpp). Their operands, by position, are documented per enumerator; their constraints
-/// are PseudoTable's.
+/// are derived from their PseudoContracts.def rows (PseudoConstraints).
 enum class Pseudo : uint8_t
 {
     /// A General Def, then the constant (an Immediate, its bits), then its OperandWidth (an Immediate): the
@@ -359,73 +362,6 @@ struct CallLayout
     [[nodiscard]] constexpr std::size_t size() const noexcept { return clobber() + 1 + results; }
 };
 
-namespace detail
-{
-    /// A row at a position that is not read: an Immediate's or a label's.
-    inline constexpr auto NotRead = machine::OperandConstraint {};
-
-    /// An operand of @p role in @p registerClass.
-    constexpr machine::OperandConstraint ofClass(machine::OperandRole role,
-                                                 machine::RegisterClass registerClass) noexcept
-    {
-        return machine::OperandConstraint { .role = role, .registerClass = registerClass };
-    }
-
-    /// A General operand of @p role.
-    constexpr machine::OperandConstraint general(machine::OperandRole role) noexcept
-    {
-        return ofClass(role, machine::RegisterClass::General);
-    }
-
-    /// A memory operand, its registers read: an access a pseudo-instruction's expansion makes.
-    inline constexpr auto MemoryRow =
-        machine::OperandConstraint { .role = machine::OperandRole::Use,
-                                     .registerClass = machine::RegisterClass::General,
-                                     .memory = machine::AllowsMemory::Yes };
-
-    /// An operand of @p role fixed to @p reg.
-    constexpr machine::OperandConstraint fixedTo(machine::OperandRole role,
-                                                 machine::PhysicalRegister reg) noexcept
-    {
-        return machine::OperandConstraint { .role = role,
-                                            .registerClass = reg.registerClass,
-                                            .fixed = reg.number };
-    }
-
-    /// The row of a call's clobber position: it takes a ClobberOperand.
-    inline constexpr auto ClobberRow = machine::OperandConstraint { .role = machine::OperandRole::Clobber };
-
-    /// The rows of a call laid out by @p layout: @p lead, a fixed Use per argument register of @p row
-    /// (General, then Float when the layout has room for them), x8 when the layout has its position, the
-    /// clobber row, then a fixed Def per result register of @p row (General, then Float when the layout has
-    /// room for them).
-    template <std::size_t Count, std::size_t Lead>
-    constexpr std::array<machine::OperandConstraint, Count> callRows(
-        CallLayout layout,
-        std::array<machine::OperandConstraint, Lead> const& lead,
-        machine::ConventionRow const& arguments) noexcept
-    {
-        auto rows = std::array<machine::OperandConstraint, Count> {};
-        auto next = std::size_t { 0 };
-        for (auto const& constraint: lead)
-            rows[next++] = constraint;
-        for (auto const reg: arguments.integerArguments)
-            if (next < layout.pointer())
-                rows[next++] = fixedTo(machine::OperandRole::Use, reg);
-        for (auto const reg: arguments.floatArguments)
-            if (next < layout.pointer())
-                rows[next++] = fixedTo(machine::OperandRole::Use, reg);
-        if (layout.resultPointer != 0)
-            rows[next++] = fixedTo(machine::OperandRole::Use, *arguments.resultAreaPointer);
-        rows[next++] = ClobberRow;
-        for (auto const files: { arguments.integerResults, arguments.floatResults })
-            for (auto const reg: files)
-                if (next < layout.size())
-                    rows[next++] = fixedTo(machine::OperandRole::Def, reg);
-        return rows;
-    }
-} // namespace detail
-
 /// The position of @p reg among @p row's result registers (General, then Float); none when it is not one.
 [[nodiscard]] constexpr std::optional<std::size_t> resultIndexOf(machine::ConventionRow const& row,
                                                                  machine::PhysicalRegister reg) noexcept
@@ -454,8 +390,9 @@ inline constexpr auto DispatchRowRegister = physical(GeneralRegister::X9);
 /// (FunctionDispatch::address), and passes it to CallHost in.
 inline constexpr auto DispatchAddressRegister = physical(GeneralRegister::X10);
 
-/// The pseudo-instructions' operand rows: arm64's internal and host conventions are one AAPCS64 register
-/// file, so a Wasm call and a stub clobber the same registers; a poll clobbers none (Safepoint).
+/// The pseudo-instructions' conventions and call layouts: arm64's internal and host conventions are one
+/// AAPCS64 register file, so a Wasm call and a stub clobber the same registers; a poll clobbers none
+/// (Safepoint).
 namespace pseudoRows
 {
     inline constexpr auto& Internal = ConventionRows[0];  ///< WasmInternal.
@@ -506,151 +443,98 @@ namespace pseudoRows
     /// PollStored's: its site, the Safepoint's clobbers.
     inline constexpr auto PollStoredLayout = CallLayout { .lead = 1 };
 
-    using machine::OperandRole;
-    inline constexpr auto MoveConstant = std::to_array({ detail::general(OperandRole::Def) });
-    inline constexpr auto AllocateStack = std::to_array({ detail::NotRead });
-    inline constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
-    inline constexpr auto LoadIncomingGeneral =
-        std::to_array({ detail::general(OperandRole::Def), detail::NotRead });
-    inline constexpr auto LoadIncomingFloat =
-        std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float), detail::NotRead });
-    inline constexpr auto LoadVectorConstant =
-        std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float),
-                        detail::NotRead,
-                        detail::NotRead });
-    inline constexpr auto Poll = detail::callRows<PollLayout.size()>(
-        PollLayout,
-        std::array {
-            detail::general(OperandRole::UseDef), detail::general(OperandRole::Use), detail::NotRead },
-        Safepoint);
-    inline constexpr auto PollCountdown = detail::callRows<PollCountdownLayout.size()>(
-        PollCountdownLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Safepoint);
-    inline constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
-        PollStoredLayout, std::array { detail::NotRead }, Safepoint);
-    // A trap site's last row: the step countdown its trap path stores, when the selection named one
-    // (Writer::trapsStore()); a site without it has the row's operands but that one.
-    inline constexpr auto TrapIf =
-        std::to_array({ detail::NotRead, detail::NotRead, detail::general(OperandRole::Use) });
-    inline constexpr auto TrapIfSubject = std::to_array({ detail::NotRead,
-                                                          detail::NotRead,
-                                                          detail::general(OperandRole::Use),
-                                                          detail::general(OperandRole::Use) });
-    inline constexpr auto TrapIfPending = std::to_array({ detail::general(OperandRole::Use) });
-    inline constexpr auto TrapIfZero = std::to_array({ detail::general(OperandRole::Use),
-                                                       detail::NotRead,
-                                                       detail::NotRead,
-                                                       detail::general(OperandRole::Use) });
-    inline constexpr auto TrapIfZeroSubject = std::to_array({ detail::general(OperandRole::Use),
-                                                              detail::NotRead,
-                                                              detail::general(OperandRole::Use),
-                                                              detail::general(OperandRole::Use) });
-    inline constexpr auto Trap = std::to_array({ detail::NotRead, detail::general(OperandRole::Use) });
-    /// The index, then the count, the guard and the labels, none of which is read.
-    inline constexpr auto Switch = std::to_array({ detail::general(OperandRole::Use), detail::NotRead });
-    inline constexpr auto Return = std::to_array({
-        detail::fixedTo(OperandRole::Use, Internal.integerResults[0]),
-        detail::fixedTo(OperandRole::Use, Internal.integerResults[1]),
-        detail::fixedTo(OperandRole::Use, Internal.floatResults[0]),
-        detail::fixedTo(OperandRole::Use, Internal.floatResults[1]),
-    });
-    inline constexpr auto CallDirect =
-        detail::callRows<DirectLayout.size()>(DirectLayout, std::array { detail::NotRead }, Internal);
-    inline constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
-        DispatchedLayout, std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister) }, Internal);
-    inline constexpr auto CallStub =
-        detail::callRows<StubLayout.size()>(StubLayout, std::array { detail::NotRead }, Host);
-    inline constexpr auto RestoreInstanceContext = std::to_array({ detail::general(OperandRole::Use) });
-    // A tail call's rows end in one that is not read: its trailing Immediates (the stack arguments' bytes,
-    // a dispatched one's types) follow the clobber set, whose row takes nothing else.
-    inline constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size() + 1>(
-        TailDirectLayout,
-        std::array { detail::NotRead,
-                     detail::NotRead,
-                     detail::NotRead,
-                     detail::fixedTo(OperandRole::Use, TailCountdown) },
-        Internal);
-    inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
-        TailDispatchedLayout,
-        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
-                     detail::NotRead,
-                     detail::fixedTo(OperandRole::Use, TailCountdown) },
-        Internal);
-    inline constexpr auto ThrowExit =
-        std::to_array({ detail::fixedTo(OperandRole::Use, Host.integerResults[0]) });
-    // The loop writes its result before it reads its operands again, on a retry: Early, so that it shares
-    // no register with them.
-    inline constexpr auto ExclusiveReadModifyWrite = std::to_array({ detail::general(OperandRole::Early),
-                                                                     detail::general(OperandRole::Use),
-                                                                     detail::general(OperandRole::Use),
-                                                                     detail::NotRead,
-                                                                     detail::NotRead,
-                                                                     detail::MemoryRow });
-    inline constexpr auto ExclusiveCompareExchange = std::to_array({ detail::general(OperandRole::Early),
-                                                                     detail::general(OperandRole::Use),
-                                                                     detail::general(OperandRole::Use),
-                                                                     detail::general(OperandRole::Use),
-                                                                     detail::NotRead,
-                                                                     detail::MemoryRow });
 } // namespace pseudoRows
+
+/// Every pseudo-instruction's contract (#541's E18), PseudoContracts.def's rows, in Pseudo order.
+inline constexpr auto PseudoContractTable = [] {
+    using namespace machine::contract;
+    using enum machine::OperandRole;
+    using enum machine::RegisterClass;
+    using enum machine::RegisterFiles;
+    using enum machine::ContractRecord;
+    using enum RuntimeStub;
+    constexpr auto InternalRow = machine::conventionOf(pseudoRows::Internal);
+    constexpr auto SafepointRow = machine::conventionOf(pseudoRows::Safepoint);
+    constexpr auto HostRow = machine::HostConvention;
+    return std::to_array<machine::PseudoContract>({
+#define ISOLINE_ARM64_PSEUDO_CONTRACT(Name, Operands, Clobbers, Stubs, Traps, Countdown, Stack, Records) \
+    machine::PseudoContract { .operands = { ISOLINE_CONTRACT_LIST Operands },                            \
+                              .clobbers = (Clobbers),                                                    \
+                              .stubs = (Stubs),                                                          \
+                              .traps = machine::ContractTraps::Traps,                                    \
+                              .countdown = machine::ContractCountdown::Countdown,                        \
+                              .stack = machine::ContractStack::Stack,                                    \
+                              .records = { ISOLINE_CONTRACT_LIST Records } },
+#include <isoline/compiler/arm64/PseudoContracts.def>
+#undef ISOLINE_ARM64_PSEUDO_CONTRACT
+    });
+}();
+
+/// The Pseudo each row of PseudoContracts.def names, in its order.
+inline constexpr auto PseudoContractNames = std::to_array<Pseudo>({
+#define ISOLINE_ARM64_PSEUDO_CONTRACT(Name, ...) Pseudo::Name,
+#include <isoline/compiler/arm64/PseudoContracts.def>
+#undef ISOLINE_ARM64_PSEUDO_CONTRACT
+});
+
+static_assert(machine::namesEveryEnumeratorInOrder(PseudoContractNames, PseudoCount),
+              "PseudoContracts.def must hold one row per Pseudo, in its order");
+static_assert(std::ranges::all_of(PseudoContractTable,
+                                  [](machine::PseudoContract const& contract) {
+                                      return machine::isWellFormed(contract);
+                                  }),
+              "every row of PseudoContracts.def must be well formed");
+
+/// Every pseudo-instruction's constraints, derived from its contract under the host convention, AAPCS64, the
+/// one of every arm64 ABI.
+using PseudoConstraints = machine::DerivedConstraints<PseudoContractTable, pseudoRows::Host>;
 
 /// One pseudo-instruction: its name and what it asks of its operands.
 struct PseudoRow
 {
-    Pseudo pseudo;                                           ///< The pseudo-instruction; equal to its index.
-    std::string_view name;                                   ///< Its name.
-    std::span<machine::OperandConstraint const> constraints; ///< Its operands' constraints, by position; a
-                                                             ///< variadic tail (a switch's labels, a
-                                                             ///< dispatched call's types) takes the last.
+    Pseudo pseudo;         ///< The pseudo-instruction; equal to its index.
+    std::string_view name; ///< Its name.
+    /// Its operands' constraints, by position, derived from its contract (PseudoConstraints); a variadic tail
+    /// (a switch's labels, a dispatched call's types) takes the last.
+    std::span<machine::OperandConstraint const> constraints {};
 };
 
 /// Every pseudo-instruction, in Pseudo order.
-inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
-    { .pseudo = Pseudo::MoveConstant, .name = "MoveConstant", .constraints = pseudoRows::MoveConstant },
-    { .pseudo = Pseudo::AllocateStack, .name = "AllocateStack", .constraints = pseudoRows::AllocateStack },
-    { .pseudo = Pseudo::Entry, .name = "Entry", .constraints = pseudoRows::Entry },
-    { .pseudo = Pseudo::LoadIncomingGeneral,
-      .name = "LoadIncomingGeneral",
-      .constraints = pseudoRows::LoadIncomingGeneral },
-    { .pseudo = Pseudo::LoadIncomingFloat,
-      .name = "LoadIncomingFloat",
-      .constraints = pseudoRows::LoadIncomingFloat },
-    { .pseudo = Pseudo::LoadIncomingVector,
-      .name = "LoadIncomingVector",
-      .constraints = pseudoRows::LoadIncomingFloat },
-    { .pseudo = Pseudo::LoadVectorConstant,
-      .name = "LoadVectorConstant",
-      .constraints = pseudoRows::LoadVectorConstant },
-    { .pseudo = Pseudo::Poll, .name = "Poll", .constraints = pseudoRows::Poll },
-    { .pseudo = Pseudo::PollCountdown, .name = "PollCountdown", .constraints = pseudoRows::PollCountdown },
-    { .pseudo = Pseudo::PollStored, .name = "PollStored", .constraints = pseudoRows::PollStored },
-    { .pseudo = Pseudo::TrapIf, .name = "TrapIf", .constraints = pseudoRows::TrapIf },
-    { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject", .constraints = pseudoRows::TrapIfSubject },
-    { .pseudo = Pseudo::TrapIfPending, .name = "TrapIfPending", .constraints = pseudoRows::TrapIfPending },
-    { .pseudo = Pseudo::TrapIfZero, .name = "TrapIfZero", .constraints = pseudoRows::TrapIfZero },
-    { .pseudo = Pseudo::TrapIfZeroSubject,
-      .name = "TrapIfZeroSubject",
-      .constraints = pseudoRows::TrapIfZeroSubject },
-    { .pseudo = Pseudo::Trap, .name = "Trap", .constraints = pseudoRows::Trap },
-    { .pseudo = Pseudo::Switch, .name = "Switch", .constraints = pseudoRows::Switch },
-    { .pseudo = Pseudo::Return, .name = "Return", .constraints = pseudoRows::Return },
-    { .pseudo = Pseudo::CallDirect, .name = "CallDirect", .constraints = pseudoRows::CallDirect },
-    { .pseudo = Pseudo::CallDispatched, .name = "CallDispatched", .constraints = pseudoRows::CallDispatched },
-    { .pseudo = Pseudo::CallStub, .name = "CallStub", .constraints = pseudoRows::CallStub },
-    { .pseudo = Pseudo::RestoreInstanceContext,
-      .name = "RestoreInstanceContext",
-      .constraints = pseudoRows::RestoreInstanceContext },
-    { .pseudo = Pseudo::ExclusiveReadModifyWrite,
-      .name = "ExclusiveReadModifyWrite",
-      .constraints = pseudoRows::ExclusiveReadModifyWrite },
-    { .pseudo = Pseudo::ExclusiveCompareExchange,
-      .name = "ExclusiveCompareExchange",
-      .constraints = pseudoRows::ExclusiveCompareExchange },
-    { .pseudo = Pseudo::TailCallDirect, .name = "TailCallDirect", .constraints = pseudoRows::TailCallDirect },
-    { .pseudo = Pseudo::TailCallDispatched,
-      .name = "TailCallDispatched",
-      .constraints = pseudoRows::TailCallDispatched },
-    { .pseudo = Pseudo::ThrowExit, .name = "ThrowExit", .constraints = pseudoRows::ThrowExit },
-});
+inline constexpr auto PseudoTable = [] {
+    auto table = std::to_array<PseudoRow>({
+        { .pseudo = Pseudo::MoveConstant, .name = "MoveConstant" },
+        { .pseudo = Pseudo::AllocateStack, .name = "AllocateStack" },
+        { .pseudo = Pseudo::Entry, .name = "Entry" },
+        { .pseudo = Pseudo::LoadIncomingGeneral, .name = "LoadIncomingGeneral" },
+        { .pseudo = Pseudo::LoadIncomingFloat, .name = "LoadIncomingFloat" },
+        { .pseudo = Pseudo::LoadIncomingVector, .name = "LoadIncomingVector" },
+        { .pseudo = Pseudo::LoadVectorConstant, .name = "LoadVectorConstant" },
+        { .pseudo = Pseudo::Poll, .name = "Poll" },
+        { .pseudo = Pseudo::PollCountdown, .name = "PollCountdown" },
+        { .pseudo = Pseudo::PollStored, .name = "PollStored" },
+        { .pseudo = Pseudo::TrapIf, .name = "TrapIf" },
+        { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject" },
+        { .pseudo = Pseudo::TrapIfPending, .name = "TrapIfPending" },
+        { .pseudo = Pseudo::TrapIfZero, .name = "TrapIfZero" },
+        { .pseudo = Pseudo::TrapIfZeroSubject, .name = "TrapIfZeroSubject" },
+        { .pseudo = Pseudo::Trap, .name = "Trap" },
+        { .pseudo = Pseudo::Switch, .name = "Switch" },
+        { .pseudo = Pseudo::Return, .name = "Return" },
+        { .pseudo = Pseudo::CallDirect, .name = "CallDirect" },
+        { .pseudo = Pseudo::CallDispatched, .name = "CallDispatched" },
+        { .pseudo = Pseudo::CallStub, .name = "CallStub" },
+        { .pseudo = Pseudo::RestoreInstanceContext, .name = "RestoreInstanceContext" },
+        { .pseudo = Pseudo::ExclusiveReadModifyWrite, .name = "ExclusiveReadModifyWrite" },
+        { .pseudo = Pseudo::ExclusiveCompareExchange, .name = "ExclusiveCompareExchange" },
+        { .pseudo = Pseudo::TailCallDirect, .name = "TailCallDirect" },
+        { .pseudo = Pseudo::TailCallDispatched, .name = "TailCallDispatched" },
+        { .pseudo = Pseudo::ThrowExit, .name = "ThrowExit" },
+    });
+    // Each row's constraints, its contract's (the rows are in Pseudo order, checked below).
+    for (auto const index: std::views::iota(std::size_t { 0 }, table.size()))
+        table[index].constraints = PseudoConstraints::Table[index];
+    return table;
+}();
 
 static_assert(
     [] {

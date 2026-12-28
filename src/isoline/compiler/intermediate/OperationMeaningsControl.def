@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Stage 7 of #528 (#541): the meanings of control flow, traps, polls, calls and frames.
+// Included by OperationMeanings.def, whose macros and conventions its rows follow; a file of its own per stage, so
+// that the stages' rows grow apart. Each row is its own constexpr variable (OperationMeanings.hpp's detail), so
+// that the build's constexpr budget holds per row, not per file.
+//
+// The file has no include guard; it is included only by OperationMeanings.def.
+
+// The stub-call rows (#540, #541's E19): each operation's result, or where it has none its meaning's root, the
+// uninterpreted call of its stub (MeaningOp::Call) over the arguments the stub is passed besides its operands,
+// which cross the host scratch (P20b D18) and which the call reads there; what else it does is its contract's.
+// A variadic operation's values cross that scratch too, and no fixed variable names them: its contract says
+// CallOperands::Omitted, so that no verifier takes its call for all that decides it. An operation of a fixed operand
+// list states every operand in its call (CallOperands::Stated, which statesItsContract() checks).
+
+// allocate_struct(fields...) [type_index]: the new struct's Ref word, the AllocateObject stub's, of its type
+// (struct.new, or struct.new_default where it takes no operands). It polls at PollSite::Allocation, charging its
+// steps, may trap (an Abrupt left pending), writes the heap and may collect.
+ISOLINE_CONTRACT_OPERATION_MEANING(AllocateStruct,
+    contractOf(RuntimeStub::AllocateObject, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                              ContractEffect::Traps, ContractEffect::Collects }, CallOperands::Omitted),
+    4, ([](auto& build) {
+    return operationTerms(
+        callOf(RuntimeStub::AllocateObject, 64, build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
+// allocate_array(operands...) [type_index, source, segment]: the new array's Ref word, the AllocateObject stub's,
+// of its source (an ArraySource, which chooses the array.new form), its type and its segment (or array.new_fixed's
+// count), as allocate_struct's.
+ISOLINE_CONTRACT_OPERATION_MEANING(AllocateArray,
+    contractOf(RuntimeStub::AllocateObject, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                              ContractEffect::Traps, ContractEffect::Collects }, CallOperands::Omitted),
+    8, ([](auto& build) {
+    return operationTerms(callOf(RuntimeStub::AllocateObject, 64,
+                                 build.variable(operationVariableOf(ImmediateField::ArraySource), 64),
+                                 build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                 build.variable(operationVariableOf(ImmediateField::Segment), 64)));
+}))
+
+// bulk_array(operands...) [bulk, type_index, source]: array.fill, array.copy, array.init_data or array.init_elem,
+// the BulkArray stub of its kind (a BulkArrayKind), type and source. No result: the call is its meaning's root. It
+// polls at PollSite::BulkGranule, may trap and writes the heap, but never collects.
+ISOLINE_CONTRACT_OPERATION_MEANING(BulkArray,
+    contractOf(RuntimeStub::BulkArray, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                         ContractEffect::Traps }, CallOperands::Omitted),
+    8, ([](auto& build) {
+    return transitionTerms(callOf(RuntimeStub::BulkArray, 64,
+                                  build.variable(operationVariableOf(ImmediateField::BulkArray), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                  build.variable(operationVariableOf(ImmediateField::Source), 64)));
+}))
+
+// copy_array_inline(base, destination, destination_offset, source, source_offset, count) [type_index]: 1 where it
+// copied, else 0, through the CopyElements stub between its checks (Operations.def), which no term states yet: the
+// call of CopyElements over every operand and the type index, which gives the elements' size: what decides the
+// addresses and the bytes it passes the stub. Where it copies, it charges the granule's step and writes the
+// destination's elements; each array's check against the heap's bound traps (HeapCorrupted); it never collects.
+ISOLINE_CONTRACT_OPERATION_MEANING(CopyArrayInline,
+    contractOf(RuntimeStub::CopyElements, { ContractEffect::ClobbersMemory, ContractEffect::Countdown,
+                                            ContractEffect::Traps }, CallOperands::Stated),
+    8, ([](auto& build) {
+    return operationTerms(callOf(RuntimeStub::CopyElements, 32,
+                                 build.variable(operationVariableOf(0), 64),
+                                 build.variable(operationVariableOf(1), 64),
+                                 build.variable(operationVariableOf(2), 32),
+                                 build.variable(operationVariableOf(3), 64),
+                                 build.variable(operationVariableOf(4), 32),
+                                 build.variable(operationVariableOf(5), 32),
+                                 build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
+// The calls (#541's L4): each is a contract meaning whose callee no fixed stub is but what its operands and
+// immediates name (CalleeKind): its call reads that identity first (CalleeKindTable). Its arguments and results
+// cross the callee's convention, a variadic list no fixed variable names: its contract says CallOperands::Omitted,
+// and its meaning's root is the call (transitionTerms()), its results the callee's. A callee runs any code: it may
+// write memory, charge the countdown, trap, collect (a call is a safepoint) and throw (CallEffects).
+// call(arguments...) [function]: the module's function its `function` index names.
+ISOLINE_CONTRACT_OPERATION_MEANING(Call, contractOf(CalleeKind::Function, CallEffects, CallOperands::Omitted),
+    2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Function, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// call_import(arguments...) [function]: the imported function its `function` index names, a host's or another
+// instance's.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallImport,
+    contractOf(CalleeKind::Import, CallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Import, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// call_indirect(row, arguments...) [type_index, table]: the function of the dispatch row its first operand is,
+// which loadTableRow returned of its table and checked against its type.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallIndirect,
+    contractOf(CalleeKind::Table, CallEffects, CallOperands::Omitted), 4, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Table, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                  build.variable(operationVariableOf(ImmediateField::Table), 64)));
+}))
+
+// call_reference(row, arguments...) [type_index]: the function of the dispatch row its first operand is, which
+// checkFunctionReference returned of its reference.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallReference,
+    contractOf(CalleeKind::Reference, CallEffects, CallOperands::Omitted), 3, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Reference, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
+// call_stub(operands...) [stub]: the runtime stub its `stub` immediate names, on its RuntimeStub row's operands,
+// its results the stub's status and value. Whichever stub it is, the stub may do what any call may: the bulk
+// stubs charge their granules and write memory, the allocations collect, the throws throw.
+ISOLINE_CONTRACT_OPERATION_MEANING(CallStub,
+    contractOf(CalleeKind::StubFromImmediate, CallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::StubFromImmediate, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Stub), 64)));
+}))
+
+// The tail calls (#541's L5), terminators that leave their function by their call: each is its call's contract
+// meaning, the callee its operands and immediates name (CalleeKind), its results the callee's, which it returns to
+// its function's caller, and no code of its function runs after it (ContractEffect::LeavesFunction): a lowering
+// that calls and falls through, as its call's does, computes something else. The frame it leaves is leave_frame's,
+// before it (every check first), or, where its target moves that give-back into it (arm64's
+// LeaveFrameIntoTailCall, OperationContext::ReleaseIntoTailCall), its own or its callee's tail entry's, a write
+// ClobbersMemory covers. What the callee may do is a call's (TailCallEffects).
+// return_call(arguments...) [function]: the module's function its `function` index names.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCall,
+    contractOf(CalleeKind::Function, TailCallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Function, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// return_call_import(arguments...) [function]: the imported function its `function` index names, as call_import's.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallImport,
+    contractOf(CalleeKind::Import, TailCallEffects, CallOperands::Omitted), 2, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Import, 64,
+                                  build.variable(operationVariableOf(ImmediateField::Function), 64)));
+}))
+
+// return_call_indirect(row, arguments...) [type_index, table]: the function of the dispatch row its first operand
+// is, which loadTableRow returned of its table and checked against its type.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallIndirect,
+    contractOf(CalleeKind::Table, TailCallEffects, CallOperands::Omitted), 4, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Table, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64),
+                                  build.variable(operationVariableOf(ImmediateField::Table), 64)));
+}))
+
+// return_call_reference(row, arguments...) [type_index]: the function of the dispatch row its first operand is,
+// which checkFunctionReference returned of its reference.
+ISOLINE_CONTRACT_OPERATION_MEANING(ReturnCallReference,
+    contractOf(CalleeKind::Reference, TailCallEffects, CallOperands::Omitted), 3, ([](auto& build) {
+    return transitionTerms(callOf(CalleeKind::Reference, 64,
+                                  build.variable(operationVariableOf(0U), 64),
+                                  build.variable(operationVariableOf(ImmediateField::TypeIndex), 64)));
+}))
+
+// The exceptions (#541's L6, P5b Decision D15). A throw is a terminator that leaves by its stub's call, which makes
+// the exception, or takes the one its operand is, and unwinds to the handler that catches it: a contract meaning
+// whose root is that call; the stub never returns StubSucceeded. It writes the host scratch's cells and the exception
+// it makes (ClobbersMemory), traps where no handler catches it or its exnref is null (Traps), and unwinds (Throws).
+// throw(values...) [tag]: the Throw stub of its tag; its values cross the host scratch's cells, one each, a variadic
+// list no fixed variable names (CallOperands::Omitted). The exception it makes takes a slot of the store's arena,
+// which may collect to make room (Store::addException(): a stress safepoint, or a full arena's collection), a
+// moving one, over the compiled frames its recorded exit frame starts the walk at (Collects).
+ISOLINE_CONTRACT_OPERATION_MEANING(Throw,
+    contractOf(RuntimeStub::Throw, { ContractEffect::ClobbersMemory, ContractEffect::Traps, ContractEffect::Collects,
+                                     ContractEffect::Throws },
+               CallOperands::Omitted),
+    2, ([](auto& build) {
+    return transitionTerms(callOf(RuntimeStub::Throw, 64, build.variable(operationVariableOf(ImmediateField::Tag), 64)));
+}))
+
+// throw_ref(exnref): the ThrowReference stub of its exnref, its one operand (CallOperands::Stated). It makes no
+// exception, so it allocates nothing and never collects: its exit frame is recorded for the unwinder's walk alone.
+ISOLINE_CONTRACT_OPERATION_MEANING(ThrowReference,
+    contractOf(RuntimeStub::ThrowReference, { ContractEffect::ClobbersMemory, ContractEffect::Traps,
+                                              ContractEffect::Throws }, CallOperands::Stated),
+    2, ([](auto& build) {
+    return transitionTerms(callOf(RuntimeStub::ThrowReference, 64, build.variable(operationVariableOf(0), 64)));
+}))
+
+// caught_value [cell, type]: a landing pad's value of the exception it caught, from the ExecutionState::hostScratch
+// cell its `cell` immediate names, where the unwinder wrote it: as load_global reads a global's cell, a value at its
+// type's width in word 0, zero-extended, a Ref split in both words, its kind and view (16 bits) in word 0 and its
+// address (32 bits) in word 1.
+ISOLINE_OPERATION_MEANING(CaughtValue, 96, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const cells = wordAt(state, layoutOf(ExecutionStateField::HostScratch).offset);
+    auto const cell = meaning::add(cells, meaning::mul(build.variable(operationVariableOf(ImmediateField::Cell), 64),
+                                                       build.constant(sizeof(runtime::RawValue), 64)));
+    auto const type = build.variable(operationVariableOf(ImmediateField::Type), 8);
+    auto const refWord = meaning::bitOr(
+        meaning::zeroExtend(meaning::load(cell, 2), 64),
+        meaning::shl(meaning::zeroExtend(fieldAt(cell, 8, 4), 64), build.constant(RefWordAddressShift, 64)));
+    auto value = meaning::zeroExtend(refWord, 128);
+    for (auto const& row: TypeTable)
+        if (row.type != intermediate::Type::Ref)
+            value = meaning::ifThenElse(meaning::equal(type, build.constant(std::to_underlying(row.type), 8)),
+                                        meaning::zeroExtend(meaning::load(cell, row.bytes), 128), value);
+    return operationTerms(value);
+}))
+
+// Control flow and traps (#541's L1). A terminator's meaning is which of its successors it takes, where it
+// takes more than one; its edges' arguments are moves the edges make, no terms of its own.
+
+// removed: what compact() drops, nothing (no instruction is selected for it).
+ISOLINE_OPERATION_MEANING(Removed, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// jump(arguments...) [target, count]: on to its one successor, computing nothing.
+ISOLINE_OPERATION_MEANING(Jump, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// branch(condition, arguments...) [targets...]: 1 where its I32 condition is non-zero, when it takes its first
+// target, else 0, its second.
+ISOLINE_OPERATION_MEANING(Branch, 4, ([](auto& build) {
+    return operationTerms(meaning::bitNot(isZero(build.variable(operationVariableOf(0), 32))));
+}))
+
+// switch(index, arguments...) [targets...]: which successor it takes past its fallback: its I32 index where the
+// index is below the number of its other targets (OperationContext::SwitchTargets), else that number, the
+// fallback's, which the lowering's bound check or clamp decides.
+ISOLINE_OPERATION_MEANING(Switch, 8, ([](auto& build) {
+    auto const index = build.variable(operationVariableOf(0), 32);
+    auto const targets = build.variable(operationVariableOf(OperationContext::SwitchTargets), 32);
+    return operationTerms(meaning::ifThenElse(meaning::unsignedLess(index, targets), index, targets));
+}))
+
+// trap [trap]: traps with its `trap` code, always.
+ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(Trap, 1, ([](auto& build) {
+    return resultlessTerms(build.constant(1, 1));
+}))
+
+// trap_if(condition) [trap]: traps with its `trap` code where its I32 condition is non-zero.
+ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(TrapIf, 4, ([](auto& build) {
+    return resultlessTerms(meaning::bitNot(isZero(build.variable(operationVariableOf(0), 32))));
+}))
+
+// The frame's charge (#541's L3) is what its function's frame accounting (OperationContext::FrameAccounting) and its
+// target's choice of where to give it back (OperationContext::ReleaseIntoTailCall) make it: each row below states
+// what every pattern of it computes, so that a verifier binds those two variables per selected row, by no name.
+// A write that gives nothing back stores what the count holds, which no reader tells from no write.
+
+// leave_frame [frame_cost]: gives back what its function's enter_frame charged, the call depth's one and the
+// frame's stack values (ExecutionStateField::CallDepthLeft, StackValuesLeft), which no add carries past, where
+// the frame is charged (FrameAccounting::Charged) and the give-back is its own. Nothing where the frame is only
+// checked (FrameAccounting::CheckedOnly): its enter_frame gave the charge back already (LeaveCheckedFrame, which
+// emits nothing on both targets). Nothing where its target moves the give-back into the tail call right after
+// it (ReleaseIntoTailCall: arm64's LeaveFrameIntoTailCall, which emits nothing): that tail call's contract
+// states the write (ClobbersMemory).
+ISOLINE_OPERATION_MEANING(LeaveFrame, 32, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const depth = meaning::add(state, build.constant(layoutOf(ExecutionStateField::CallDepthLeft).offset, 64));
+    auto const values =
+        meaning::add(state, build.constant(layoutOf(ExecutionStateField::StackValuesLeft).offset, 64));
+    auto const charged =
+        meaning::equal(build.variable(operationVariableOf(OperationContext::FrameAccounting), 8),
+                       build.constant(std::to_underlying(FrameAccounting::Charged), 8));
+    auto const givesBack = meaning::bitAnd(
+        charged, meaning::bitNot(build.variable(operationVariableOf(OperationContext::ReleaseIntoTailCall), 1)));
+    auto const depthLeft = meaning::load(depth, 4);
+    auto const valuesLeft = meaning::load(values, 8);
+    auto terms = noTerms(build);
+    terms = withEffect(terms,
+                       meaning::store(depth, meaning::ifThenElse(givesBack,
+                                                                 meaning::add(depthLeft, build.constant(1, 32)),
+                                                                 depthLeft)));
+    return withEffect(
+        terms,
+        meaning::store(values,
+                       meaning::ifThenElse(givesBack,
+                                           meaning::add(valuesLeft,
+                                                        build.variable(operationVariableOf(ImmediateField::FrameCost), 64)),
+                                           valuesLeft)));
+}))
+
+// enter_frame [frame_cost]: checks its function's frame, the call depth's one and the frame's stack values
+// (ExecutionStateField::CallDepthLeft, StackValuesLeft), and traps with CallStackExhausted where either has too
+// few left, a sub that borrows. Where the frame is charged (FrameAccounting::Charged) it keeps the charge, both
+// counts less it, until its leave_frame gives it back; where it is only checked (CheckedOnly) the counts are as
+// they were after it. Where it traps, its lowering may have written either count (TrapWrites::ResetByTrapExit):
+// x86-64's EnterFrame subs the depth in memory before its first check and the stack values before its second,
+// and gives a frame only checked both back after them; arm64's writes nothing before its checks. The trap exit
+// sets both counts back to the invocation's own, so no reader sees what it wrote.
+ISOLINE_TRAPPING_OPERATION_MEANING(EnterFrame, 40, CallStackExhausted, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const depth = meaning::add(state, build.constant(layoutOf(ExecutionStateField::CallDepthLeft).offset, 64));
+    auto const values =
+        meaning::add(state, build.constant(layoutOf(ExecutionStateField::StackValuesLeft).offset, 64));
+    auto const depthLeft = meaning::load(depth, 4);
+    auto const valuesLeft = meaning::load(values, 8);
+    auto const cost = build.variable(operationVariableOf(ImmediateField::FrameCost), 64);
+    auto const charged =
+        meaning::equal(build.variable(operationVariableOf(OperationContext::FrameAccounting), 8),
+                       build.constant(std::to_underlying(FrameAccounting::Charged), 8));
+    auto terms = resultlessTerms(meaning::bitOr(meaning::unsignedLess(depthLeft, build.constant(1, 32)),
+                                                meaning::unsignedLess(valuesLeft, cost)));
+    terms.trapWrites = TrapWrites::ResetByTrapExit;
+    terms = withEffect(terms,
+                       meaning::store(depth, meaning::ifThenElse(charged,
+                                                                 meaning::sub(depthLeft, build.constant(1, 32)),
+                                                                 depthLeft)));
+    return withEffect(terms,
+                      meaning::store(values, meaning::ifThenElse(charged, meaning::sub(valuesLeft, cost), valuesLeft)));
+}))
+
+// return(values...): the function's results, its values in order, each where the internal convention returns it
+// (a result register, or past them the caller's area); it computes nothing of its own.
+ISOLINE_OPERATION_MEANING(Return, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// Context values and polls (#541's L2). A poll's slow path, the PollSlow stub its site's interrupt or a spent
+// countdown enters, is a runtime transition no term states: its meaning is what the fast path computes.
+
+// load_context [field]: the step countdown, from the execution state (ExecutionStateField::StepsLeft); memory 0's
+// base or bound, through its view, which the instance context holds for good (InstanceContextField::Memory0).
+ISOLINE_OPERATION_MEANING(LoadContext, 24, ([](auto& build) {
+    auto const field = build.variable(operationVariableOf(ImmediateField::Field), 64);
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const context = build.variable(operationVariableOf(OperationContext::InstanceContext), 64);
+    auto const view = wordAt(context, layoutOf(InstanceContextField::Memory0).offset);
+    auto const isField = [&](ContextValue value) {
+        return meaning::equal(field, build.constant(std::to_underlying(value), 64));
+    };
+    return operationTerms(meaning::ifThenElse(
+        isField(ContextValue::StepCountdown),
+        wordAt(state, layoutOf(ExecutionStateField::StepsLeft).offset),
+        meaning::ifThenElse(isField(ContextValue::Memory0Base),
+                            wordAt(view, layoutOf(MemoryViewField::Base).offset),
+                            wordAt(view, layoutOf(MemoryViewField::Bytes).offset))));
+}))
+
+// store_context(countdown) [field]: the step countdown into the execution state, the one field it stores.
+ISOLINE_OPERATION_MEANING(StoreContext, 8, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    return withEffect(noTerms(build),
+                      meaning::store(meaning::add(state, build.constant(layoutOf(ExecutionStateField::StepsLeft).offset, 64)),
+                                     build.variable(operationVariableOf(0), 64)));
+}))
+
+// trap_countdown(countdown): names the countdown to the block's trap sites after it, which store it as they trap;
+// it computes and writes nothing itself.
+ISOLINE_OPERATION_MEANING(TrapCountdown, 1, ([](auto& build) {
+    return noTerms(build);
+}))
+
+// countdown_past_entry(countdown): one less, or 0 where it was 0, an observed store lending none.
+ISOLINE_OPERATION_MEANING(CountdownPastEntry, 8, ([](auto& build) {
+    auto const countdown = build.variable(operationVariableOf(0), 64);
+    return operationTerms(meaning::ifThenElse(isZero(countdown), countdown,
+                                              meaning::sub(countdown, build.constant(1, 64))));
+}))
+
+// interrupt_flag_address: the interrupt flag's address (ExecutionStateField::InterruptFlag), the same for the
+// whole of an execution.
+ISOLINE_OPERATION_MEANING(InterruptFlagAddress, 4, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    return operationTerms(wordAt(state, layoutOf(ExecutionStateField::InterruptFlag).offset));
+}))
+
+// poll(countdown, flag) [site] and poll_countdown(countdown) [site]: the countdown less the step its site charges
+// (none where its PollSiteTable row charges nothing: an atomic one), where it neither runs out nor finds the flag
+// raised, which its slow path handles.
+ISOLINE_OPERATION_MEANING(Poll, 64, ([](auto& build) {
+    return operationTerms(polledCountdown(build, build.variable(operationVariableOf(0), 64)));
+}))
+
+ISOLINE_OPERATION_MEANING(PollCountdown, 64, ([](auto& build) {
+    return operationTerms(polledCountdown(build, build.variable(operationVariableOf(0), 64)));
+}))
+
+// poll_stored [site]: poll's on the countdown the execution state holds, written back there.
+ISOLINE_OPERATION_MEANING(PollStored, 72, ([](auto& build) {
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const steps = meaning::add(state, build.constant(layoutOf(ExecutionStateField::StepsLeft).offset, 64));
+    return withEffect(noTerms(build), meaning::store(steps, polledCountdown(build, meaning::load(steps, 8))));
+}))

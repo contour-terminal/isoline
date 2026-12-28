@@ -134,12 +134,17 @@ namespace
         return CoreValueKind::F64;
     }
 
+    /// Whether a value of @p T is a number with its bits (a named concept, not `if constexpr (requires ...)`
+    /// in the lambda that visits it, which MSVC 19.52 mis-evaluates).
+    template <typename T>
+    concept HasBits = requires(T const& value) { value.bits; };
+
     /// The bits of a core value of one of the four number types (checked).
     [[nodiscard]] uint64_t bitsOf(isoline::api::Value const& value)
     {
         return std::visit(
             [](auto const& number) -> uint64_t {
-                if constexpr (requires { number.bits; })
+                if constexpr (HasBits<decltype(number)>)
                     return number.bits;
                 else
                 // uncovered-begin(unreachable)

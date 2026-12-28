@@ -758,7 +758,7 @@ that makes it. A sequence that needs one names k1 (k2 for a second) as row-inter
 reads it (`isWellFormed()`), and no other row names an opmask register (`X86_64Simd.kRegistersAreRowScratch`).
 
 **arm64** (Tasks 25 and 26). Every operation NEON computes in one instruction is one `Selection.def` row of that
-instruction; the others are rows of `arm64/VectorSequences.def`, step tables the selector interprets as x86-64's
+instruction; the others are vector sequences, rows of `arm64/StepRows.def` the step interpreter emits
 (`ne`, `bitselect`, `any_true`/`all_true`, `bitmask`, the narrowings, shifts by a register count, `i64x2.mul`, the
 dot products, `pmin`/`pmax`, the f64 conversions and `canonicalize_nan_vector`). Float `min`/`max` are `fmin`/`fmax`
 (correct with AH = 0, D13). Memory takes `ldur q`/`s`/`d`, `ld1r` and `ld1`/`st1` of a lane at the clamped
@@ -770,6 +770,9 @@ against the sixteen lane indices; the cheapest match wins and a tie goes to the 
 `zip2`, `uzp1`/`uzp2`, `trn1`/`trn2` at each lane width, `ext`, the `rev`s, `ins` of a word, halfword or byte, and
 `tbl` of one register; `tbl` of two registers takes the fixed pair v30/v31 (`RegisterListBase`), both operands
 moved there, and matches every shuffle, so every shuffle selects (`Arm64Simd.shufflePatternsMatchTheKernel`).
+Both targets emit the chosen row as data (#537): x86-64 by its shape's sequence template or step row, arm64 by its
+shape's row of `arm64/StepRows.def` (`ShuffleShapeTable`) in the pattern's form, of the match's operands and
+immediates (its parameter, and `tbl`'s indices as a pool constant).
 
 **Constant pools** (D11). Zero is `pxor`/`movi`, all ones `pcmpeqd`/`mvni`, and on arm64 any value a vector
 modified immediate writes is one `movi`/`mvni`/`fmov` (`arm64/VectorModifiedImmediates.def`, generated and checked
@@ -910,7 +913,7 @@ their records kept; `Discarded` is `SiteFrame::Physical` with `SiteRecords::Empt
 A `Discarded` site is a host tail call's out-of-line `CallHost` (D7). A tail call to a host import releases its
 Wasm frame before its terminator, as the reference does, then calls the host from inside the native frame it kept
 (arm64 with x8 pushed 16 bytes below the body; x86-64 with the forwarded result pointer in its outgoing area,
-`tailHostCallPath()`), and returns its results by the canonical epilogue. That `CallHost`'s return address names
+`HostTailBody`), and returns its results by the canonical epilogue. That `CallHost`'s return address names
 a frame that is native only: it has no labels, no frame item, no second release, its enclosing `try_table` does
 not catch, and it has no roots; the walk pops it physically and reads nothing of it, so the `sp` below its body is
 never resumed to. `buildExceptionTables()` drops whatever records its function wrote for it, and the loader holds
@@ -1461,7 +1464,8 @@ load before it, takes a bounds check of its own, where loads from one address sh
 share, and the class's weight. Every lowering sequence of the selector (`x86_64::Sequence`) names the probe that
 measures it (`Hostile.everyLoweringSequenceHasAWeightProbe`, complete by a `static_assert`), so a sequence added
 without one fails the build rather than reserving as Plain unmeasured, and the probe it names selects it
-(`Hostile.everyWeightProbeReachesItsSequences`); the bit counts' sequences outweighed Plain, so they are a class
+(`Hostile.everyWeightProbeReachesItsSequences`), as it selects the step rows (#528) of the sequences that became
+steps, each named with its sequence's probe in `StepRowProbes`; the bit counts' sequences outweighed Plain, so they are a class
 of their own. An opcode's class is its `CompileWeightOpcodes` row, or else its immediate's
 (`CompileWeightImmediates`): a load or a store is a memory access, a numeric, local, global, branch or constant
 Plain; an opcode the compiler compiles whose immediate names a function, a table, a segment, a memory, a type or a
@@ -1512,6 +1516,261 @@ fills it: one allocation of 4 bytes an entry, no growth and no sort): 7 bytes pe
 2026-11-29; 14 while the table grew by doubling), within the charge, which keeps the 21 bytes measured on the
 doubling table's 14 with half again of headroom. The function's whole allocation stays within its bound and the charge;
 under the default budget it is refused `BudgetExceeded` in its liveness.
+
+## Lowering as data
+
+A row of either target's `Selection.def` says what it emits, as data, and what that computes (#528,
+[docs/design/528-lowering-as-data.md](design/528-lowering-as-data.md)), so that a solver can check it (#531) and a new
+target or instruction form is a matter of rows.
+
+- **Steps** (`machine/Steps.hpp`). A converted row names `steps(Name)`, whose row in the target's `StepRows.def`
+  lists its steps in order: instructions, traps, constants, derived operands and the address a guard binds. Each
+  step applies under the **facts** it names (`when`, `unless`), which the selector computes once per instruction
+  before the first step: the offset is zero or fits a displacement, its end fits, the Spectre guard, the
+  speculation barrier, the index clamp, a known-zero high half, a folded address. A `Facts` set holds 128 facts in
+  two words (#541's E12), a row's steps name at most 8 of them. CPU features stay in the row's `requirement`,
+  decided when the row is chosen.
+- **Slots** name the values: the instruction's operands and result, temporaries of each register class, an
+  immediate of the instruction, a condition, a memory operand made of slots, the function's zero. A register is
+  created at the step that defines it, so the order of virtual registers is the handwritten code's.
+- **Derived operands** keep the memos the handwritten code kept: `ZeroExtended` (the block's zero-extending copy),
+  `BoundLess`. Their providers are C++, so each target's `StepProviders.def` is a table of them, each marked
+  `EmitsNothing` or `EmitsCode` (`machine::ProviderEffect`) with what it defines; the table, not an enumerator's
+  place, classifies a provider. Since #541's L9 none emits code: a provider names the register a memo keeps where
+  a fact says the block made it (`ZeroExtensionKnown`, `LimitKnown`, `ArrayChecked`, `WideningKnown`), and the
+  row's own steps make it where not, which the provider of Use operands, or the selector after the row, then keeps.
+  What would make a row name too many facts goes in a row the selector emits before it (`StepRowPreludes`:
+  x86-64's `ArrayCheck`, arm64's `ArrayCheck` and `MemoryCheckShares`), which makes the memo's value first.
+- **Bounded loops.** A `ForEach` step opens a body, closed by `EndForEach`, that runs once per iteration of a source
+  the target names (x86-64's SSE2 shuffle: the eight words of the lane immediate), at most its bound. Each iteration
+  has facts of its own (`IterationFacts`, which only a body may test), its index (`Slot::Iteration`) and immediates
+  strided by it (`Slot::IterationImmediate`). A register the body defines is the iteration's own; one value may be
+  carried through the iterations (the carry takes the body's `next` register at the end of an iteration that
+  defines it), and one defined before the loop may be rewritten in place (`UseDef`). A `ForEach` emits nothing and
+  is no provider.
+- **Shuffles** (#537). Each target's `ShufflePatterns.def` matches a shuffle's sixteen lane indices against its rows;
+  the match's shape picks, by the target's `ShuffleShapeTable`, the `StepRows.def` row that emits it (arm64's `tbl`
+  rows also name the table indices they load), so a shuffle is a row of data, and
+  `shufflePatternGuaranteesHold` checks each row's shape predicate.
+- **Stub calls** (#528's E6). `stubCall(Name)` names a row of the target's `StubRows.def`: the runtime stub, the
+  words it passes (the operation's code, operands, immediates, constants; a v128 operand by halves, a float by its
+  bits) and what it gives (a value, a v128 joined from two halves, a float's bits): x86-64's rounding without
+  SSE4.1, its fused multiply-add without FMA and its swizzle without SSSE3.
+- **Edges, spreads, stub calls and entry operands** (#541's E14 to E17). A terminator's row names its successors'
+  labels (`Slot::Edge`, one; `Slot::EdgeList`, every one from the first named on) and a list's length
+  (`Slot::SpreadCount`, a switch's count of targets); a `Spread` operand (its `SpreadRule`: arguments, results,
+  trailing types, edges) becomes one operand per element, in order, and a `ForEach` over a spread
+  (`forEachOperand()`) runs once per element, its body checked once since every iteration begins as the first. A
+  `SetEdges` step gives a block no successors (a trap's). A `StubCall` step calls a runtime stub under the host
+  convention, through the target's call rows (`CallStub`'s; x86-64's `callStub()` and arm64's `emitCall()` are
+  gone), its words registers and its last operand, if it defines one, the stub's
+  value: the only register it defines. An `EntryOperand` step writes an immediate into an operand of the function's
+  `Entry` pseudo-instruction (the FunctionEntry poll's). `Jump`, `Switch` and `PollStoredAtEntry` are such rows on
+  both targets, and the inline `array.copy` (`CopyArrayInline`) one of a stub call on both. An arm64 row holds up
+  to `machine::MaxSteps` (64) steps, as a cast's (`TestCast`, 60) and that copy's (51) need.
+  An arm64 call or return is a sequence of such rows over its lists (`CallSpreads`, #541's L4; `StepRowPreludes`,
+  `postludesOf()`): a `ForEach` over `WasmArguments` stores those on the stack, the call's pseudo-instruction takes
+  the same list spread to one operand per register position of its `CallLayout` (0 where nothing is passed), and a
+  `ForEach` over `Results` loads those in memory. A tail call (#541's L5) is one too, of the same argument list, with
+  its frame's release as a spread of its own (`TailRelease`): the frame's cost, the callee's, and the live step
+  countdown, which `LoadTailCountdown` loads first where only the execution state holds it.
+  A throw (`Throw`, #541's L6) loops over its `Payload`, each value stored to its 16-byte cell of the host scratch, and
+  ends in the stub's call, its landing pads as the block's successors (the `ExceptionEdges` provider) and `ThrowExit`; a
+  `CaughtValue` is the same loop over the one cell it reads.
+- **Contracts** (#541's E18). Every pseudo-instruction has a row of its target's `PseudoContracts.def`
+  (`machine/Contracts.hpp`): its operands by position (single operands, or runs a convention spells: its argument
+  registers, its result area's pointer, its result registers; and a call's clobber position), the registers it
+  clobbers (a convention's caller-saved set), the stubs it calls, how it traps, what it does with the step
+  countdown and the stack, and the records its expansion makes (fault sites, safepoints, exception sites, return
+  addresses, unwind steps). The allocator's and the verifier's operand constraints are derived from it per host
+  convention at build time (`constraintsOf()`, `DerivedConstraints`): a pseudo's constraints are no table of
+  their own. `Contracts.recordsMatchTheEmitter` holds the records to what the encoders make.
+- **Contract meanings** (#541's E19). An operation whose effect is a call or a runtime transition states its
+  meaning with `ISOLINE_CONTRACT_OPERATION_MEANING(Name, Contract, Nodes, Build)`: its result (or, without one,
+  its meaning's root) is the uninterpreted call of its contract's callee (`MeaningOp::Call`) over its arguments,
+  and what it writes, charges, traps with and collects is its contract's effects (`OperationContract`), not
+  terms of its own. `AllocateStruct`, `AllocateArray`, `BulkArray` and `CopyArrayInline` are such rows. So are
+  the calls (#541's L4), whose callee no fixed stub is but what their operands name (`CalleeKind`: a function, an
+  import, a table's row, a reference's row, the stub `call_stub`'s immediate names), which the call reads first
+  (`CalleeKindTable`); their arguments are variadic (`CallOperands::Omitted`) and their effects any call's
+  (`CallEffects`: memory, countdown, traps, collections, throws). The tail calls (#541's L5), terminators, state
+  the same of the callee they leave by, and that they leave their function by it (`TailCallEffects`,
+  `ContractEffect::LeavesFunction`: a lowering that calls and falls through is refused,
+  `*Contracts.tailCallRowsLeaveTheFunction`): `return_call`'s a module's function, `return_call_import`'s an import (as
+  `call_import`'s, one uninterpreted callee), `return_call_indirect`'s a table's row, `return_call_reference`'s a
+  reference's row. So do the throws (#541's L6), terminators that leave by their stub's call: `throw`'s the `Throw`
+  stub of its tag, its values through the host scratch (`CallOperands::Omitted`), `throw_ref`'s the
+  `ThrowReference` stub of its exnref; each may write memory, trap and throw, and `throw` may collect (its
+  exception takes a slot of the store's arena, `Store::addException()`), `throw_ref` never. A landing pad's
+  `caught_value` is no call: its value is the host-scratch cell its immediate names.
+- **Frame meanings** (#541's L3). `enter_frame` and `leave_frame` state what every pattern of their rows computes,
+  over two variables a verifier binds per selected row (`OperationContext::FrameAccounting`, the function's
+  `FrameAccounting`, and `ReleaseIntoTailCall`): a frame charged keeps its charge until `leave_frame` gives it
+  back; one only checked leaves the counts as they were (`LeaveCheckedFrame` emits nothing), and so does a
+  `leave_frame` whose give-back arm64 moves into the tail call after it (`LeaveFrameIntoTailCall`). Where
+  `enter_frame` traps it may have written the counts (`TrapWrites::ResetByTrapExit`: x86-64 subs them in memory
+  before its checks), which the trap exit sets back to the invocation's own; every other operation writes nothing
+  where it traps.
+- **Post-allocation steps** (#528's E8, grown by #541's E20; `machine/ExpansionSteps.hpp`). A pseudo-instruction
+  the allocator sees as one instruction expands into a row of its target's `ExpansionRows.def`: instructions over
+  its allocated operands (six named, and a variadic tail's by position), role registers (`ExpansionRole`: the
+  execution state, the instance context, the countdown, the stack and frame pointers, the link register, scratch
+  registers, a stub's arguments, results), frame quantities and execution-state fields that C++ computes
+  (`FrameQuantity`), physical registers, immediates and table forms its operands choose, and up to sixteen local
+  labels, in at most `machine::MaxExpansionSteps` (96) steps. A step may hold only under expansion facts (`ExpansionFact`, a 128-bit space of its
+  own: `when`, `unless`), and `ForEach`/`EndForEach` repeat a body over a list (`ExpansionIteration`: saved and
+  kept registers, stack argument and tail words, parameters, result cells), checked once since every iteration
+  begins as the first. `isWellFormedExpansion()` refuses at build time memory inside an exclusive pair, a label
+  bound twice, inside a loop or under other facts than its branches, and a loop nested, unclosed or under facts.
+  Each target expands a row through a template over a trait class (`machine/ExpansionInterpreter.hpp`) that says
+  what the slots are for the pseudo at hand, and a sink of the target's assembler: compiled at build time
+  (`expandCompiled()`, below), or interpreted by `expandSteps(assembler, steps, trait)` through the shared walk
+  `interpretExpansion()`, the reference both are held to. #541's E21 adds what a body places out of line and
+  what it records: `Defer`/`EndDefer` open a section, emitted after the body where its `DeferredOrder` says (with
+  the body's paths, after its exits, or last) and entered at its local label, its way back `FunctionLabel::Resume`;
+  a branch may name a function label (`FunctionLabel`: a trap site, the pending and unwound exits, a block, the
+  jump table, the trap exit); `Record` makes a record where it stands (`ExpansionRecord`: return address, fault
+  site, safepoint, exception site, unwind step, frame), which its pseudo's contract must name; `StubCall` calls a
+  runtime stub as `callStubNow()` does; `EmitCode` emits a code row of `ShadowStackTable` (`ExpansionCode`). Memory
+  operands compose a role's register with a displacement: an execution-state field (`StateAddress`, `StateField`,
+  the runtime layout's offset) or a frame quantity (`FrameAddress`). A section names of its body's labels only its
+  own entry, and is checked with it. #541's E22 gives frames (`machine/Frames.hpp`: `FrameRow` per OS ABI, its
+  prologue, body entry, epilogue and tail leave; `HardeningRow` at a target's sites under facts) and routines
+  (`machine/Routines.hpp`: `RoutineRow` per `RoutineKind`) the same form. A table operand (`TableOperand`) is a
+  memory or constant operand the trait makes of the pseudo's registers (a jump table's entry and address). Rows so
+  far: arm64's exclusive loops and subject traps (`TrapIfSubject`, `TrapIfZeroSubject`), switch (`Switch`, its
+  barrier and a count of two instructions as facts, the count's instructions table forms), traps (`Trap`,
+  `TrapIf`, `TrapIfZero`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site
+  charges a step a fact, the slow path a section keeping the registers the host call clobbers in pairs, `ForEach`
+  over the kept General registers and then the Float ones, a pair's second register its `Element`'s part 1, the
+  Float ones one q each where the function holds vectors, `KeepsVectors`, around a `StubCall` of PollSlow), and its
+  frames (#541's L3, `arm64/FrameRows.def`): one `FrameRow` per OS ABI, the prologue (the frame's record, the
+  `CallTarget` site's `paciasp` or `bti c` spliced in from its `HardeningRow`s, the entry poll, its slow path a
+  `Last` section in a range of its own, and the charge or check of the call depth and the stack values), what a
+  tail entry repeats of it (`bodyEntry`: the native stack check, the frame record, the saves, the body with its
+  probe, the context slot) and the epilogue, `Return`'s row; `Entry`'s row is empty, and `LoadIncoming*`,
+  `LoadVectorConstant`, `RestoreInstanceContext`, `MoveConstant` and `AllocateStack` are rows. A list's elements may
+  have facts of their own (a trait's `elementFacts()`: a save of two registers, `PairedElement`, of the Float file,
+  `FloatElement`); a number no immediate holds is a list of its parts (`CostParts`, `FrameParts`, `AllocationParts`,
+  `ProbePageParts`, `PoppedParts`, `ConstantParts`: its immediates, or the `movk`s past the first instruction that
+  makes it); a `Bind` of a function label says where a tail entry goes on in the prologue (`PastSigning`, `NativeCheck`). The
+  hardening rows are held to `Hardening.hpp`'s policy tables at build time; and its calls (#541's L4): `CallDirect`,
+  `CallDispatched` and `CallStub`, a dispatched one's host path a shared body (`HostCallBody`: the typed leaf branch,
+  `ForEach` over the `Parameters` to their cells, CallHost with the call's return address as its exit, `ExitAddress`,
+  and the `ResultCells` back), a routine's length rather than a row's; and its tail calls (#541's L5): `TailCallDirect`
+  and `TailCallDispatched`, whose facts say what becomes of the frame's release (`LeavesRelease` to the callee's tail
+  entry, `ReleasesFrame` here) and whether stack arguments move (`MovesArguments`, by `ForEach` over the `TailWords`,
+  `CoversFrame`), an address made of a base and an offset a list's element (`TailMoveEnds`, `EntryStack`,
+  `CalleeStack`), and the two paths of a dispatched one shared bodies: `HostTailBody`, `HostCallBody`'s call with the
+  function's own epilogue after it, and `UntailedRowBody`; the tail entries they go to are `TailEntryTable`'s
+  (`FrameRows.def`), one per `machine::TailEntryKind` and `TailEntryShape` (whether the release and the function's charge
+  are one, and how the frame is accounted for), each filtered at build time to the steps such a function emits, since
+  every function has all four; and an exception's way (#541's L6): `ThrowExit`, and of `FrameRows.def` the unwound exit
+  every stub that may unwind branches to (`ResumeSequence`, the shadow stack's pop its `ResumePop` hardening), what a
+  landing pad opens with (`LandingPadSequence`: its hardening, the context from its slot) and the pending exit; and the
+  stub calls (`CallStub`'s rows; `emitCall()` is gone); its generated routines (#541's L8,
+  `arm64/Routines.def`: the entry trampoline, the trap exit, an entry adapter, a typed entry and a host adapter) are
+  each a list of named sequences, a frame's (`CallTargetSequence`, `AllocationSteps`) among them, joined at build time;
+  `Trampoline.cpp` computes only what their loops ask for, an element at a time, a host adapter's arguments one ordered
+  list of moves (`RegisterMoves`); x86-64's atomic loop
+  (`AtomicLoop`), subject trap (`TrapIfSubject`), branches (`Branch`, `CompareBranch`, `FloatCompareBranch`, the
+  edge that falls through and flags already set as facts), switch (`Switch`, its guard as facts) and traps (`Trap`,
+  `TrapIf`, `TrapIfPending`) and polls (`Poll`, `PollCountdown`, `PollStored`: whether the site charges a step a
+  fact, the borrow undone and the slow path two sections with the body's paths, the slow path keeping the registers
+  the host call clobbers by `ForEach` over the kept Float and General registers, each at its slot, `ElementAddress`,
+  around a `StubCall` of PollSlow), and its frames (#541's L3, `x86_64/FrameRows.def`): one `FrameRow` per OS ABI,
+  the prologue (the frame's record, the FunctionEntry site's `endbr64` spliced in from its `HardeningRow`, push and
+  set of the frame pointer each with its unwind step, the entry poll, the charge or check of the call depth and the
+  stack values, the native stack check, each step a fact of the function's `Entry` and frame), what it runs past
+  the checks (`bodyEntry`: the saves by `ForEach` over `SavedRegisters` and the allocation with its probe), and the
+  epilogue, `Return`'s row (the pops by `ForEach` over `RestoredRegisters`); the pre-frame range and the entry
+  poll's slow path are the prologue's `Last` sections, which go back past the poll to a `BindResume` step, and a
+  branch to a section's entry may stand under facts of its own (the Defer binds it under none). CET's other sites
+  are hardening rows too: a landing pad's `endbr64` and the resume sequence's shadow-stack pop. `Entry`'s row is
+  empty; `LoadIncoming*`, `RestoreInstanceContext` and `LoadVectorConstant` (its idioms as facts) are rows; and its
+  calls (#541's L4): `CallDirect` (a `Call` of the `Callee` function label), `CallDispatched` and `CallStub`, whose
+  rows take the popped stack arguments back and reload r14 as facts say, and a dispatched call's host path is its
+  own `HostCallBody` (the typed leaf branch, `ForEach` over the `Parameters` to their cells by `HostCellTable`, a
+  `StubCall` of CallHost and the `ResultCells` back); and its tail calls (#541's L5): `TailCallDirect` and
+  `TailCallDispatched` restore the saves by `ForEach` over `SavedRegisters` and move the stack arguments by
+  `ForEach` over `TailWords`; where the two areas differ in size the frame link moves in an `AfterExits` section,
+  the first of a function opening its link-only range by `Record` steps (`OpensLinkRange`); then the frame row's
+  `tailLeave` (lea rsp, [rbp], pop rbp and the jump). A dispatched one's host path is `HostTailBody`, the host
+  call from the frame not yet left, then the epilogue, `Return`'s steps as one macro; and an exception's way (#541's
+  L6): `ThrowExit`, and of `FrameRows.def` the `LandingPadSequence` and the `ResumeSequence`; and the stub calls,
+  through the call rows (`CallStub`'s; `callStub()` is gone). Each target's traps branch to its shared trap site, a
+  body of its own (`TrapSiteBody`).
+- **Compiled rows** (#541's stage 7). The rows are data; what runs per instruction is that data compiled at build
+  time, each step a constant of a template's instantiation, so that its kind, its facts, its operands' slots and a
+  `ForEach`'s extent cost nothing at run time. The interpreters stay, as the reference every compiled walk is held
+  to.
+  - A step row: each target's `CompiledStepRows` holds, at its `StepRowId`'s index, the compiled function of every
+    row of `StepRows.def`, generated from the `.def` by its row macro (x86-64's `compiledSteps<rowSteps::NameSteps>`,
+    over `machine/CompiledSteps.hpp`'s `WalkedStepsOf` and `ArraySteps`; arm64's per `StepRowPart`, a folded
+    comparison's flags apart). The selector calls `emitStepRow()`, which sets up the row's run once and calls that
+    function; `emitSteps()` interprets the same steps.
+  - An expansion row: `expandCompiled<Source>(assembler, trait)` walks the body a `machine::ExpansionStepSource`
+    gives, `machine::compiledExpansion()` at its heart, and `expandCompiledSection<Source>()` one of its deferred
+    sections (`machine::compiledSection()`, the section chosen at run time among the body's `Defer`s). The sources
+    are a pseudo's row (`ExpansionRowSteps<P>`), a constexpr array (`machine::ExpansionArraySteps<Array>`) and a
+    row of a table (`machine::TableRowSteps<Table, Row>`: a hardening's, a tail entry's, an exclusive loop's). A
+    call site whose pseudo or row is known only at run time names its candidates: `expandRow<P...>()` and
+    `expandRowSection<P...>()` instantiate one walk per pseudo and take the one that matches, and
+    `machine::visitIndexed<Count>()` one per row of a table, its index a template argument.
+  - The routines (`Routines.def`: the trampolines, adapters and typed entries) go through the compiled path too:
+    arm64's by `expandCompiled<machine::ExpansionArraySteps<routineRows::KindRoutine>>`, x86-64's by
+    `expandCompiled<machine::TableRowSteps<RoutineTable, Row>>` with the row chosen at run time
+    (`Trampoline.cpp`). Each target's `*Routines.everyRoutineEmitsTheOldBytes` holds them to their record.
+  - The equivalence tests hold each compiled walk to the interpreter's, emission for emission:
+    `X86_64Steps.compiledRowsEmitWhatTheInterpreterDoes` and `.everyCompiledRowEmitsWhatTheInterpreterDoes` (every
+    step row under every combination of the facts it names that can hold, past 2^10 of them a sample, but the rows
+    only their selection gives forms, listed by name), `Arm64Steps.compiledRowsEmitWhatTheInterpreterDoes` (every
+    row and part), and `X86_64Expansion`'s and `Arm64Expansion.compiledBodiesEmitWhatTheInterpreterDoes` (every
+    expansion row, frame sequence, hardening row, tail entry and exclusive loop, and each section of each).
+  - A new step row is compiled with no more than its row in `StepRows.def`: the `.def` generates its entry of
+    `CompiledStepRows`. A new expansion row is compiled where its pseudo is expanded: give the call site its
+    `expandCompiled<ExpansionRowSteps<P>>()` call, or add the pseudo to its `expandRow<...>()` candidates (and, if it
+    defers a section, to `emitSection()`'s, which a `static_assert` over the rows' `Defer`s enforces); a new body or
+    table is a source of its own. Then add it to its target's equivalence test.
+- **Well-formedness** is checked at build time, under every combination of the facts a row names: each slot is
+  defined once before it is read, and each operand's role is its form's. A loop's body is checked under every
+  combination of its iteration's facts and the instruction's: every iteration begins as the first does, so one
+  walk per combination checks them all. Its sets of slots (`SlotSet`) hold 128 slots (#541's E13); each target's
+  check of its rows runs in parts, each within the constexpr budget.
+- **Meanings** (`machine/Meaning.hpp`) are expressions over bit vectors: per IR operation in
+  `intermediate/OperationMeanings.def` (a result, if it has one, and where it traps its condition and `TrapCode`, a
+  guard's its `trap` immediate's; a guard's meaning is built from `intermediate/Guards.hpp`'s own functions, an
+  operand of more than one type, an I32 or I64 index, read through its type's variable, and what it reads of the
+  runtime's records as a `Load` from the instance context or the execution state; a guard's `ClampRule` too: where
+  its Spectre clamp selects, for `checkMemory`, `checkMemoryIndex`, `checkTable` and `checkArrayIndex` exactly its
+  trap condition, and what it gives there (`clampedResult`; `clampWhen` for a clamp on a condition of its own), which each target's `guardsClampExactlyWhereTheirMeaningsTrap` holds its rows to), and per
+  instruction in each target's `Meanings.def` (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
+  an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
+  SIMD meanings are per lane (`OperationMeaningsSimd.def`); a float's (`OperationMeaningsFloat.def`) is exact on
+  bits where Wasm is (abs, neg, copysign, constants, `canonicalizeNan`, the checked truncations' traps, from
+  `intermediate/TruncationBounds.hpp`) and an `Apply` of a `numerics` kernel elsewhere. Each float row has a
+  `NanRule`: `Exact`, or `AnyNan`, whose row states the predicate a result must meet (a NaN lane any NaN). A relaxed
+  operation has a row per `numerics/RelaxedResults.hpp` choice (`ISOLINE_RELAXED_OPERATION_MEANING`,
+  `ISOLINE_RELAXED_FLOAT_OPERATION_MEANING`): its deterministic operation at the text's deterministic profile, its
+  production operation at each choice a target's `RelaxedChoices.hpp` names, which is what that target's row is
+  checked against (the truncations' choice 1, say, x86-64's indefinite 0x80000000 for a NaN or out of range).
+- **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
+  rows that still name a C++ emitter, those without a meaning, (`[provider]`) the providers that emit code,
+  (`[expansion]`) each target's pseudos without rows in its `ExpansionRows.def`, and (`[routine]`) each target's
+  `RoutineKind` (entry trampoline, trap exit, entry adapter, typed entry, host adapter) without rows in its
+  `Routines.def` (#541's E23; a table not written yet has no rows): the file names exactly what the tables compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
+  `--base` names) and refuses a line the base has not, so the lists only shrink; #528 ended with them empty, and
+  they stay so. Without git, that ref or the file at the merge base (an offline tarball, the file's first version),
+  there is no base, and only the match with the tables is checked. CI's vendor-check job runs it with
+  `--require-base` and a full history (`fetch-depth: 0`), so that a missing base fails there rather than passing
+  unchecked.
+
+**Adding a row.** Write its steps in the target's `StepRows.def` and name them from `Selection.def` with
+`steps(Name)`; give its operation a row in `OperationMeanings.def` and each instruction it emits one in
+`Meanings.def`; a new pseudo gets its contract in `PseudoContracts.def` and its expansion a row in
+`ExpansionRows.def`, compiled where it is expanded (**Compiled rows**, above). `lowering-data-lists.txt` stays
+empty: a row with a C++ emitter, or an operation without a meaning, fails the lint. The build refuses a row that is
+not well formed; the goldens (below) refuse one that changes code it was not meant to.
 
 ## Code goldens
 

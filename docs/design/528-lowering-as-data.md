@@ -1,6 +1,10 @@
 # Lowering as data (#528)
 
-Status: design for stage 1 (#535), written 2026-12-25 against `7ce85274e`. Stages 2 to 7 convert rows into it.
+Status: implemented by stages 1 to 7 (#535–#541). Every lowering is data: the five lists of
+`scripts/lowering-data-lists.txt` are empty, the rows are compiled at build time with the interpreter as their
+reference, and compiling stays at or below master's cost (measured 2026-12-26 at `aa593bef2` against master
+`b6e879da1`, instructions retired without process startup: 16 MiB module −2.18 %, SimdSmith module −1.64 %).
+First written 2026-12-25 against `7ce85274e` as the design for stage 1.
 
 ## Intent
 
@@ -14,8 +18,10 @@ baseline recorded in `docs/compiler.md`.
 - **Same bytes, same virtual registers.** A converted row makes the same `Writer` calls in the same order as the
   C++ it replaces: the same `general()`/`vector()`/`wide()` creations, the same `def`/`use`/`useDef`/`early`
   operands, `emit` against `emitTrap`. The register allocator sees the order, so it is part of the bytes.
-- **Compile time.** Steps are interpreted once per selected instruction. What depends only on the row is decided at
-  build time (`constexpr`); what depends on the instruction is a fact computed once, then tested by mask.
+- **Compile time.** Steps were interpreted once per selected instruction (stages 1 to 6); since stage 7 each row is
+  compiled at build time instead (**Compiled rows**, below), the interpreter kept as the reference. What depends
+  only on the row is decided at build time (`constexpr`); what depends on the instruction is a fact computed once,
+  then tested by mask.
 - **The build's constexpr budget** is already split (x86-64's `isWellFormed()` runs in 8 parts); new checks are
   split the same way.
 
@@ -28,7 +34,9 @@ baseline recorded in `docs/compiler.md`.
    interpreters, two well-formedness checks and two lints, against #528's aim that a new target be rows.
 3. **Pre-expanded variants**: flatten each row at build time into one step list per combination of the facts it
    names, and index it by the instruction's fact mask. No step tests at compile time, but larger tables and more
-   constexpr work. Kept as the fallback should approach 1 miss the 2 % budget.
+   constexpr work. Kept as the fallback should approach 1 miss the 2 % budget. Stage 7 shipped a form of it
+   (**Compiled rows**, below): not one list per fact combination, but each row's steps as constants of a template
+   instantiation, whose facts the compiler tests by mask and whose kinds, slots and extents fold away.
 
 ## The step form
 
@@ -50,19 +58,35 @@ struct StepOperand { Slot slot; Role role; uint8_t a; uint8_t b; int32_t value; 
   offset), `Condition(code)`, `Memory(base, index, scale, displacement)` built from slots, `ClampZero` (the
   function's zero constant), and `Pool(constant)`.
 - **Roles** are the `Writer` operand kinds: `Def`, `Use`, `UseDef`, `Early`.
-- **Facts** are one `uint32_t` mask per instruction, computed once by the target before its row's steps run:
-  `OffsetIsZero`, `OffsetFitsDisplacement`, `ImmediateEncodes`, `SpectreGuard`, `SpeculationBarrier`,
-  `IndexClamp` (`memoryClampOf()`), `HighHalfZero`, `AddressFolded`, `SharedLimit`. CPU features stay in the row's
+- **Facts** are one `machine::Facts` set per instruction (128 bits, two words, #541's E12), computed once by the
+  target before its row's steps run: `OffsetIsZero`, `OffsetFitsDisplacement`, `ImmediateEncodes`,
+  `SpectreGuard`, `SpeculationBarrier`, `IndexClamp` (`memoryClampOf()`), `HighHalfZero`, `AddressFolded`,
+  `SharedLimit`, and the facts later stages appended (`machine/Steps.hpp`'s `Fact`). CPU features stay in the row's
   `requirement`, which is already decided when the row is chosen.
 - **Derived operands** (`Derive` steps) are small named providers that keep today's memos: `ZeroExtended(slot)`
   (`zeroExtended()`, memoized per block by `Writer::zeroExtensionOf()`), `BoundLess(slot, size)`, arm64's
-  `WidenedFor(slot)`. Each has a meaning of its own, so it is as checkable as a step.
+  `WidenedFor(slot)`. Each has a meaning of its own, so it is as checkable as a step. A provider is C++, so each
+  target's `StepProviders.def` is a table of them, each row marked `EmitsNothing` or `EmitsCode` with its meaning,
+  and the lint lists those that emit code (`[provider]`), which only shrinks as later stages make them steps.
 - **Results** may be composite: a guard's `Bind` step returns a `GuardedAddress { base, index, displacement }` of
   slots instead of one register.
 
 **Well-formedness at build time**, as `isWellFormed()` does today, under every combination of the facts a row
 names: each slot is defined once before it is read, each operand's kind is the form's (the encoding row's slot),
 each register is of its form's class. A row that names k facts is checked under 2^k masks; rows name few.
+
+## Compiled rows (stage 7)
+
+Stage 7 compiled the rows (#541; `docs/compiler.md`, "Lowering as data", **Compiled rows**): each target's
+`CompiledStepRows` holds a function per `StepRows.def` row, generated from the `.def` (`emitStepRow()` calls it), and
+an expansion is walked by `expandCompiled<Source>()` / `expandCompiledSection<Source>()` over
+`machine::compiledExpansion()` / `machine::compiledSection()`, its source a pseudo's row (`ExpansionRowSteps<P>`), an
+array (`machine::ExpansionArraySteps`) or a table's row (`machine::TableRowSteps`), a row chosen at run time among
+its candidates by `expandRow<P...>()` or `machine::visitIndexed<Count>()`. The interpreters (`emitSteps()`,
+`interpretExpansion()`) are the reference: the equivalence tests (`*Steps.compiledRowsEmitWhatTheInterpreterDoes`,
+`X86_64Steps.everyCompiledRowEmitsWhatTheInterpreterDoes`, `*Expansion.compiledBodiesEmitWhatTheInterpreterDoes`)
+hold every compiled walk to them, emission for emission. The routines (`Routines.def`) are compiled the same way
+(`expandCompiled<>` over their arrays or `RoutineTable`'s rows, in each `Trampoline.cpp`).
 
 ## Meaning
 
@@ -78,7 +102,11 @@ Ops: `Variable(slot)`, `Constant`, `Add`, `Sub`, `Mul`, `And`, `Or`, `Xor`, `Not
 (x86-64's CF, ZF, SF, OF; arm64's NZCV), so that a condition code is a predicate over them.
 
 - **Per IR operation**, beside `Operations.def`: `OperationMeanings.def` gives each operation's result and, where it
-  traps, its trap condition and `TrapCode`.
+  traps, its trap condition and `TrapCode`. A guard's meaning states its Spectre clamp too: what it gives where it clamps
+  (`clampedResult`: its pointer 0, or the address an index 0 forms) and, for a clamp on a condition of its own,
+  that condition (`clampWhen`); the others clamp exactly where they trap. The guard meanings restate
+  `intermediate/Guards.hpp` term by term, held equal by edge tests on both targets: a conscious deviation from
+  stating a thing once, since Guards.hpp's functions are C++, not expressions a solver reads.
 - **Per `Mnemonic`**, beside each target's `Encodings.def`: `Meanings.def` gives what the instruction writes, its
   operands named by their position in the encoding row.
 - A row's meaning is its steps' mnemonic meanings composed in order; the verifier (#531) proves that equal to the
@@ -90,17 +118,23 @@ library.
 
 ## The lint
 
-`check-lowering-data` (the `lint` label) computes from the tables two lists: the rows that still name a C++ emitter
-of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), and the rows without a
-meaning. It compares them with `scripts/lowering-data-lists.txt`. A name may leave a list, never join it, and a
-name that left is removed from the file in the same change, so the lists only shrink and reach empty at stage 7.
+`check-lowering-data` (the `lint` label) computes from the tables five lists: the rows that still name a C++
+emitter of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), the rows
+without a meaning, the Derive step providers marked `EmitsCode` in a target's `StepProviders.def`, and (stage 7,
+#541's E23) each target's pseudos whose expansion has no rows in its `ExpansionRows.def` (`[expansion]`) and each
+`RoutineKind` of its `Target.hpp` without rows in its `Routines.def` (`[routine]`). It compares them with `scripts/lowering-data-lists.txt`, which must name exactly those rows, so a name that
+left a list is removed from the file in the same change. It compares the file with its copy at the merge base of
+`HEAD` and `origin/master` too (or with the file `--base` names), and refuses a line that copy has not, so no name
+joins a list and the lists only shrink, reaching empty at stage 7. Where git, the ref or the file at the merge base
+is missing (an offline tarball, the file's first version), there is no base and only the match is checked; a
+section the base has no heading for is new, and not held to it.
 
 ## Stage 1's three rows
 
 - **Integer:** `I32Add` on both targets (x86-64's `special(AddRegisters)`, arm64's `of(Binary, AddW)`).
 - **A guard with a trap and a clamp:** `CheckMemoryIndex` (x86-64's `checkMemoryIndex32()`, arm64's
-  `GuardPageAddress` via `emitGuardPageAddress()`), plus x86-64's `CheckMemory` at 32 bits for its copy-or-`lea`
-  choice by offset.
+  `GuardPageAddress` via `emitGuardPageAddress()`, a row since folded into its `CheckMemory` rows and deleted),
+  plus x86-64's `CheckMemory` at 32 bits for its copy-or-`lea` choice by offset.
 - **A vector sequence:** `I8x16Ne` (four sequences: x86-64 legacy, VEX and AVX-512, arm64), whose steps are data
   already, so it proves the meaning layer.
 

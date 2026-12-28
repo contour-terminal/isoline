@@ -157,6 +157,59 @@ class MissingNames(unittest.TestCase):
         self.assertEqual(namesUsedIn("auto t = std::jthreads;"), [])
 
 
+def lambdaLinesIn(text):
+    """The lines check-portable-ranges finds `if constexpr (requires ...)` in a lambda's body on, in order."""
+    return [finding[1] for finding in check.lambdaRequiresFindingsIn(text, pathlib.Path("fixture.cpp"))]
+
+
+class LambdaRequires(unittest.TestCase):
+    def test_theFormThatBrokeWindows(self):
+        # e26191b14's: a generic lambda's check of its trait's member, which MSVC 19.52 evaluated false.
+        self.assertEqual(lambdaLinesIn("auto const roleOf = [&](auto role) {\n"
+                                       "    if constexpr (requires { trait.role(role); })\n"
+                                       "        return trait.role(role);\n"
+                                       "};\n"), [2])
+
+    def test_eachLambdaShape(self):
+        for introducer in ("[]", "[&]", "[=, this]", "[]()", "[](auto const& x) -> int", "[]<typename T>(T x)",
+                           "[x = 1]() mutable", "[]() noexcept", "[]() constexpr", "[](auto x) -> std::pair<int, int>"):
+            with self.subTest(introducer=introducer):
+                for check_ in ("requires", "!requires"):
+                    text = f"auto f = {introducer} {{ if constexpr ({check_} {{ x.a; }}) {{}} }};"
+                    self.assertEqual(lambdaLinesIn(text), [1])
+
+    def test_aNestedBlockOrLambdaIsStillTheLambdasBody(self):
+        self.assertEqual(lambdaLinesIn("std::visit([](auto const& v) {\n    if (ok) {\n"
+                                       "        if constexpr (requires { v.bits; }) {}\n    }\n}, value);"), [3])
+        self.assertEqual(lambdaLinesIn("auto f = [] { return [](auto v) { if constexpr (requires { v.a; }) {} }; };"),
+                         [1])
+
+    def test_outsideALambdaIsNoFinding(self):
+        for text in ("template <typename T> void f(T const& t) { if constexpr (requires { t.a; }) {} }",
+                     "struct S { void f() { if constexpr (requires { x.a; }) {} } };",
+                     "void f() { int a[3] { 1, 2, 3 }; if constexpr (requires { x.a; }) {} }",
+                     "void f() { auto const& [a, b] = Pair { 1, 2 }; if constexpr (requires { x.a; }) {} }",
+                     "void f() { for (auto const& [k, v]: map) { if constexpr (requires { v.a; }) {} } }",
+                     "[[nodiscard]] int f() { if constexpr (requires { x.a; }) {} return 0; }",
+                     "void f() { if (v[0]) { if constexpr (requires { x.a; }) {} } }",
+                     "void f() { delete[] p; if constexpr (requires { x.a; }) {} }"):
+            with self.subTest(text=text):
+                self.assertEqual(lambdaLinesIn(text), [])
+
+    def test_aNamedConceptInALambdaIsNoFinding(self):
+        self.assertEqual(lambdaLinesIn("auto f = [](auto v) { if constexpr (HasBits<decltype(v)>) {} };"), [])
+        self.assertEqual(lambdaLinesIn("auto f = [](auto v) { if constexpr (std::is_integral_v<decltype(v)>) {} };"),
+                         [])
+
+    def test_commentsStringsAndSeparatorsAreNoCode(self):
+        self.assertEqual(lambdaLinesIn("auto f = [] { /* if constexpr (requires { x.a; }) */ };"), [])
+        self.assertEqual(lambdaLinesIn("auto f = [] { // if constexpr (requires { x.a; })\n};"), [])
+        self.assertEqual(lambdaLinesIn('auto f = [] { puts("if constexpr (requires { x.a; })"); };'), [])
+        # A brace in a raw string, a character literal or after a digit separator does not end the body.
+        self.assertEqual(lambdaLinesIn('auto f = [] { auto t = R"x(})x"; auto c = \'}\'; auto n = 0x8000\'0000;\n'
+                                       "    if constexpr (requires { x.a; }) {}\n};"), [2])
+
+
 class Tree(unittest.TestCase):
     def test_mainReportsAndFailsOnAFixtureTree(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -177,10 +230,14 @@ class Tree(unittest.TestCase):
             self.assertEqual(check.main(["--root", str(root)]), 0)
             (root / "src" / "function.inc").write_text("auto r = v | std::views::chunk(2);\n")
             self.assertEqual(check.main(["--root", str(root)]), 1)
+            (root / "src" / "function.inc").write_text("auto f = [](auto v) { if constexpr (requires { v.a; }) {} };\n")
+            self.assertEqual(check.main(["--root", str(root)]), 1)
+            (root / "src" / "function.inc").write_text("auto f = [](auto v) { if constexpr (A<decltype(v)>) {} };\n")
+            self.assertEqual(check.main(["--root", str(root)]), 0)
 
     def test_theRepositoryIsClean(self):
-        # The tree this script lives in: master holds none of the missing adaptors and no find result bound to a
-        # pointer.
+        # The tree this script lives in: master holds none of the missing adaptors, no find result bound to a
+        # pointer and no `if constexpr (requires ...)` in a lambda's body.
         self.assertEqual(check.main([]), 0)
 
 

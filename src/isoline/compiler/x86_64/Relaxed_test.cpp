@@ -311,8 +311,7 @@ TEST_CASE("X86_64Relaxed.deterministicRowsMatchTheProfile")
             INFO(isoline::binary::opcodeInfo(opcode).text << " at " << tier.name);
             auto const& row = isoline::compiler::x86_64::productionRowOf(opcode, tier.features);
             auto const fused = tier.features.contains(isoline::compiler::machine::CpuFeature::Fma);
-            CHECK((row.emitter.kind == isoline::compiler::x86_64::EmitterKind::FusedMultiplyAddStub)
-                  != fused);
+            CHECK((row.emitter.kind == isoline::compiler::x86_64::EmitterKind::StubCall) != fused);
             CHECK(isoline::compiler::x86_64::x64RelaxedChoiceOf(opcode, tier.features) == 0);
         }
     auto const checked = runRelaxed(ExecutionMode::Deterministic,

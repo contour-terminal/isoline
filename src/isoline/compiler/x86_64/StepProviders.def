@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's providers of Derive steps (#528): each defines its step's first operand from the rest, through C++
+// that keeps its memo or reaches the selection. StepInterpreter.hpp generates the StepProvider enumerator and
+// StepProviderTable's row from each. A provider is C++ a step calls, not data: scripts/lowering-data-lists.txt's
+// [provider] lists each that emits code, which #528 makes steps, and the lint refuses one that joins it.
+//
+//     ISOLINE_X86_64_STEP_PROVIDER(Name, Effect, Meaning)
+//
+// Name     the StepProvider enumerator.
+// Effect   machine::ProviderEffect: EmitsNothing (it names a register that already holds the value, or
+//          creates one), or EmitsCode (it may emit instructions).
+// Meaning  what it defines, and from what.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_STEP_PROVIDER.
+//
+// clang-format off
+
+ISOLINE_X86_64_STEP_PROVIDER(ZeroExtended, EmitsNothing,
+    "Its operand with its high half zero, where Fact::ZeroExtensionKnown holds: the operand itself where the high "
+    "half is known Zero, else the block's zero-extending copy of it (Writer::zeroExtensionOf()). Of a Use first, "
+    "after the row's own mov r32 made the copy, it keeps that copy as the block's (Writer::zeroExtendedInto()).")
+ISOLINE_X86_64_STEP_PROVIDER(BoundLess, EmitsNothing,
+    "bound - size, the bound its second operand, the size its InstructionImmediate, where Fact::LimitKnown holds: "
+    "the bound's shared one where its definition made it (StepInputs::sharedLimit), else the block's "
+    "(Writer::boundLessOf()). Of a Use first, after the row's own lea made it, it keeps it as the block's "
+    "(Writer::keepBoundLess()).")
+ISOLINE_X86_64_STEP_PROVIDER(Reserve, EmitsNothing,
+    "Creates the register of the slot its Immediate operand names, which a later step defines: a register the "
+    "C++ it replaces made before the steps before that definition.")
+ISOLINE_X86_64_STEP_PROVIDER(FoldedComparison, EmitsNothing,
+    "The registers of the comparison folded into the instruction's operand its Immediate operand names "
+    "(IStepSelection::foldedComparisonAt()): its Def operands, in order, the left one and, where a second is "
+    "named, the right one or the base of the word it reads (Fact::FoldedMemory), and the condition "
+    "foldedCondition() then names. The row's step emits its cmp or test, the form FormChoice::FoldedComparison "
+    "chose.")
+ISOLINE_X86_64_STEP_PROVIDER(AddressIndex, EmitsNothing,
+    "The index register of the guarded address the instruction's operand its Immediate operand names is "
+    "(StepInputs::addresses): an index-clamped guard's selected index, which clampAddress takes.")
+ISOLINE_X86_64_STEP_PROVIDER(CheckedArray, EmitsNothing,
+    "The registers of the block's check of the array of the instruction's operand its Immediate operand names, "
+    "under the heapBase of its operand 0 (IStepSelection::checkedArrayOf(), the CheckedObject memo), where "
+    "Fact::ArrayChecked (operand 1) or Fact::SourceArrayChecked (operand 3) holds: of three Def operands, in "
+    "order, the array's half-relative offset, its length (Fact::ArrayLengthRead) and its offset; of two, its "
+    "half-relative offset and its offset. Of Use operands, after the row's own steps checked the array and read "
+    "its length, it keeps them as the block's check (IStepSelection::keepCheckedArray()).")
+ISOLINE_X86_64_STEP_PROVIDER(HeapOf, EmitsNothing,
+    "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
+    "two Def operands, in order, the active half's start and the heap's bound, which heapBase's row loaded; of a "
+    "third, the heap's base too.")
+ISOLINE_X86_64_STEP_PROVIDER(CheckedObject, EmitsNothing,
+    "The registers of the block's check of the instruction's object (IStepSelection::checkedObjectOf(), the "
+    "CheckedObject memo), where Fact::ObjectChecked holds: its two Def operands, in order, the object's offset and "
+    "its half-relative offset, which an earlier row of the block made.")
+ISOLINE_X86_64_STEP_PROVIDER(Unused, EmitsNothing,
+    "Creates the register of its Def operand, which no step reads: a register the C++ it replaces made and did "
+    "not use, so that the registers after it are numbered as they were.")
+ISOLINE_X86_64_STEP_PROVIDER(HeapView, EmitsNothing,
+    "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
+    "two Def operands, in order, the heap's view and its base, which heapBase's row loaded.")
+ISOLINE_X86_64_STEP_PROVIDER(OperandRegister, EmitsNothing,
+    "The register of the instruction's operand its Immediate operand names (IStepSelection::operandRegisterOf()), "
+    "created where the selector has not made it yet: an operand past the four operand slots, at the place the C++ "
+    "it replaces read it (#541).")
+
+ISOLINE_X86_64_STEP_PROVIDER(TrapsStore, EmitsNothing,
+    "Names its Use operand, the step countdown, to the block's trap sites after it, which store it on their trap "
+    "paths (Writer::trapsStore(), #541's L2).")
+ISOLINE_X86_64_STEP_PROVIDER(MemoryView, EmitsNothing,
+    "The register of memory 0's view the block loaded already, where Fact::MemoryViewKnown holds "
+    "(IStepSelection::memoryView()): its Def operand (#541's L2).")
+ISOLINE_X86_64_STEP_PROVIDER(PollCallSite, EmitsNothing,
+    "Records the poll or bulk memory operation just emitted as a call site of one stub word under the host "
+    "convention (IStepSelection::addPollCallSite(), #541's L2 and L7).")
+ISOLINE_X86_64_STEP_PROVIDER(NarrowedOperand, EmitsNothing,
+    "The register of the I32 the instruction's operand its Immediate operand names holds below 2^32 "
+    "(IStepSelection::narrowedRegisterOf()): the operand itself, or what its zero-extension widened, which a "
+    "bulk memory operation copies (#541's L7).")
+ISOLINE_X86_64_STEP_PROVIDER(ResultArea, EmitsNothing,
+    "The register of the caller's result area, which the function's caller passed it (IStepSelection::"
+    "resultArea()): its Def operand, where a return stores a value past its result registers (#541's L3).")
+ISOLINE_X86_64_STEP_PROVIDER(CallRow, EmitsNothing,
+    "The dispatch row a call of an import goes through (CallSpreads::row, #541's L4), which the ImportRow row before "
+    "it made: its Def operand.")
+ISOLINE_X86_64_STEP_PROVIDER(CallContext, EmitsNothing,
+    "The instance context a dispatched call's caller runs in (CallSpreads::context, #541's L4), which the SaveContext "
+    "row before the call copied: its Def operand.")
+ISOLINE_X86_64_STEP_PROVIDER(CallSite, EmitsNothing,
+    "Records the call just emitted as a call site of the outgoing bytes it needs (CallSpreads::outgoingBytes, "
+    "IStepSelection::addCallSite(), #541's L4): it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(DiscardedSite, EmitsNothing,
+    "Records the dispatched tail call just emitted as a safepoint of a native frame only (SiteKind::Discarded, "
+    "IStepSelection::addDiscardedSite(), #541's L5), its host path's call of CallHost, where the module's calls are "
+    "sites: it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(StubPointers, EmitsNothing,
+    "Names its two Use operands, the copies of the execution state and the instance context, as the pointers a stub "
+    "call passes before its words (CallSpreads::pointers, #541's L4): it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(StubResult, EmitsNothing,
+    "What the stub call just emitted returned (runtime::StubResult, CallSpreads::results, #541's L4): its two Def "
+    "operands, its status and its value.")
+ISOLINE_X86_64_STEP_PROVIDER(StubWord, EmitsNothing,
+    "Names its Use operand as the one word a throw's stub call passes after its pointers (CallSpreads::arguments, "
+    "#541's L6): the tag, or the exnref; and its Immediate operand as the RuntimeStub that call calls "
+    "(CallSpreads::stub): it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(ExceptionEdges, EmitsNothing,
+    "Makes the block's successors the landing pads of the throw it ends in (IStepSelection::setExceptionEdges(), "
+    "#541's L6): it defines no register.")
+ISOLINE_X86_64_STEP_PROVIDER(ElementReserved, EmitsNothing,
+    "Creates the register of the ForEach's element before the steps that define it (a landing pad's caught value, "
+    "made before its cells' address, as the C++ the row replaced made it; #541's L6): it defines no register of a "
+    "slot.")

@@ -292,7 +292,8 @@ def tidyRows(sources, selfHosted):
 LIGHT_RUNNER = "ubuntu-24.04"
 HOSTED_JOBS = {
     "plan": "Python over the event and the API, seconds",
-    "vendor-check": "a CMake script comparing files with their MANIFEST, seconds",
+    "vendor-check": "a CMake script comparing files with its MANIFEST, and the lowering-data lists against their "
+    "merge base, seconds",
     "clang-format": "apt.llvm.org's clang-format, the release ours runs, over the sources, a minute",
     "linux-clang-asan-result": "a verdict over its needs' results, seconds",
     "linux-gcc-result": "a verdict over its needs' results, seconds",

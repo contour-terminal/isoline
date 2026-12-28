@@ -922,10 +922,10 @@ constexpr auto ProbeShuffles = uint32_t { 4'096 };
 /// ProbeShuffles shuffles of an accumulator and $v128, each of a mask of its own, as a module of many
 /// distinct shuffles has them (#95): each a constant of its own wherever a lowering keeps its mask in a pool,
 /// and one no cheaper pattern matches. With SSSE3, pshufb of each operand and por; without it, each word
-/// built of two pextrw (shuffleWords()), its low byte odd, so that none is whole and each takes the shift
-/// besides. The low bytes of the first three words are the shuffle's index in base 16, which makes the masks
-/// distinct; the other bytes a pseudo-random choice of the 32 lanes. A shuffle reads one plain unit besides,
-/// as one of a chain of them does.
+/// built of two pextrw (StepRows.def's ShuffleWords), its low byte odd, so that none is whole and each takes
+/// the shift besides. The low bytes of the first three words are the shuffle's index in base 16, which makes
+/// the masks distinct; the other bytes a pseudo-random choice of the 32 lanes. A shuffle reads one plain unit
+/// besides, as one of a chain of them does.
 [[nodiscard]] std::string shufflePiece()
 {
     auto piece = std::string { "local.get 2 i64x2.splat" };
@@ -1232,52 +1232,37 @@ std::vector<WeightProbe> const& weightProbes()
     return probes;
 }
 
-/// A lowering sequence (x86_64::Sequence) and the weight probe that measures it: the sequences are where an
-/// instruction's code, and so its compile memory, grows past its opcode's look, so each is measured by a
-/// probe of the class its opcodes reserve as, or its opcodes would reserve as Plain unmeasured.
-struct SequenceProbe
+/// A row of StepRows.def that was a lowering sequence until it became steps (#536), and the weight probe that
+/// measures it: a selection's code grows past its opcode's look as the sequence's did.
+struct StepRowProbe
 {
-    isoline::compiler::x86_64::Sequence sequence; ///< The sequence.
-    std::string_view probe;                       ///< The name of the probe whose piece lowers to it.
+    isoline::compiler::x86_64::StepRowId row; ///< The row.
+    std::string_view probe;                   ///< The name of the probe whose piece lowers to it.
 };
 
-/// Every lowering sequence's probe, in Sequence order. CanonicalizeNan is lowered for the floats of
-/// Deterministic mode, which every probe also runs in.
-constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
-    { isoline::compiler::x86_64::Sequence::FloatMin, "float minima, maxima and signs" },
-    { isoline::compiler::x86_64::Sequence::FloatMax, "float minima, maxima and signs" },
-    { isoline::compiler::x86_64::Sequence::FloatAbs, "float minima, maxima and signs" },
-    { isoline::compiler::x86_64::Sequence::FloatNeg, "float minima, maxima and signs" },
-    { isoline::compiler::x86_64::Sequence::FloatCopysign, "float minima, maxima and signs" },
-    { isoline::compiler::x86_64::Sequence::TruncateChecked, "trapping conversions and divisions" },
-    { isoline::compiler::x86_64::Sequence::TruncateSaturating, "remainders and saturating conversions" },
-    { isoline::compiler::x86_64::Sequence::ConvertU32, "unsigned conversions to floats" },
-    { isoline::compiler::x86_64::Sequence::ConvertU64, "unsigned conversions to floats" },
-    { isoline::compiler::x86_64::Sequence::PopcntBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
-    { isoline::compiler::x86_64::Sequence::ClzBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
-    { isoline::compiler::x86_64::Sequence::CtzBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
-    { isoline::compiler::x86_64::Sequence::DivSigned, "trapping conversions and divisions" },
-    { isoline::compiler::x86_64::Sequence::RemSigned, "signed remainders and unsigned divisions" },
-    { isoline::compiler::x86_64::Sequence::DivUnsigned, "signed remainders and unsigned divisions" },
-    { isoline::compiler::x86_64::Sequence::RemUnsigned, "remainders and saturating conversions" },
-    { isoline::compiler::x86_64::Sequence::DivUnsignedConst, "unsigned divisions by constants" },
-    { isoline::compiler::x86_64::Sequence::RemUnsignedConst, "unsigned divisions by constants" },
-    { isoline::compiler::x86_64::Sequence::CanonicalizeNan, "float minima, maxima and signs" },
+/// The step rows of the sequences that became steps, each with its sequence's probe; a probe's piece reaches
+/// the width it computes (all of them at least one).
+constexpr auto StepRowProbes = std::to_array<StepRowProbe>({
+    { isoline::compiler::x86_64::StepRowId::PopcntBaseline32, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::StepRowId::ClzBaseline32, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::StepRowId::CtzBaseline64, "bit counts without POPCNT, LZCNT and BMI1" },
+    { isoline::compiler::x86_64::StepRowId::DivSigned64, "trapping conversions and divisions" },
+    { isoline::compiler::x86_64::StepRowId::RemSigned32, "signed remainders and unsigned divisions" },
+    { isoline::compiler::x86_64::StepRowId::DivUnsigned64, "signed remainders and unsigned divisions" },
+    { isoline::compiler::x86_64::StepRowId::RemUnsigned32, "remainders and saturating conversions" },
+    { isoline::compiler::x86_64::StepRowId::DivUnsignedConst, "unsigned divisions by constants" },
+    { isoline::compiler::x86_64::StepRowId::RemUnsignedConst, "unsigned divisions by constants" },
+    { isoline::compiler::x86_64::StepRowId::FloatMinMax64, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::StepRowId::FloatAbs64, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::StepRowId::FloatNeg64, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::StepRowId::FloatCopysign64, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::StepRowId::CanonicalizeNan, "float minima, maxima and signs" },
+    { isoline::compiler::x86_64::StepRowId::ConvertU32, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::StepRowId::ConvertU64To32, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::StepRowId::ConvertU64To64, "unsigned conversions to floats" },
+    { isoline::compiler::x86_64::StepRowId::TruncI32F64S, "trapping conversions and divisions" },
+    { isoline::compiler::x86_64::StepRowId::TruncSatI64F64U, "remainders and saturating conversions" },
 });
-
-/// Whether SequenceProbes holds one row per Sequence, at its enumerator's index.
-[[nodiscard]] consteval bool sequenceProbesAreComplete() noexcept
-{
-    auto index = std::size_t { 0 };
-    for (auto const& row: SequenceProbes)
-        if (static_cast<std::size_t>(row.sequence) != index++)
-            return false;
-    return index == static_cast<std::size_t>(isoline::compiler::x86_64::LastSequence) + 1;
-}
-
-static_assert(
-    sequenceProbesAreComplete(),
-    "every lowering sequence needs a weight probe: a row in SequenceProbes, a probe in weightProbes()");
 
 /// The module of @p probe.
 [[nodiscard]] std::shared_ptr<ValidatedModule const> moduleOf(WeightProbe const& probe)
@@ -1396,25 +1381,23 @@ constexpr auto ProbeCopies = std::to_array<std::size_t>({ 0, 1, 2, 3 });
 
 TEST_CASE("Hostile.everyWeightProbeReachesItsSequences")
 {
-    // The probe a lowering sequence names (SequenceProbes) selects it, once per copy of its piece: a second
-    // and a third copy each add the sequence's selections, as many as the second did, in Production or in
-    // Deterministic mode (where CanonicalizeNan is). A probe that lowered otherwise, on a CPU feature or a
-    // pattern of its own, would measure some other code; one whose copies the passes remove (a result
-    // nothing reads) would measure one copy's code against all copies' units.
+    // The probe a step row that was a lowering sequence names (StepRowProbes) selects it, once per copy of
+    // its piece: a second and a third copy each add the sequence's selections, as many as the second did, in
+    // Production or in Deterministic mode (where CanonicalizeNan is). A probe that lowered otherwise, on a
+    // CPU feature or a pattern of its own, would measure some other code; one whose copies the passes remove
+    // (a result nothing reads) would measure one copy's code against all copies' units.
     using isoline::compiler::x86_64::EmitterKind;
     using isoline::compiler::x86_64::SelectionTable;
-    for (auto const& row: SequenceProbes)
-    {
-        INFO(row.probe);
-        auto const probe = std::ranges::find(weightProbes(), row.probe, &WeightProbe::name);
+    auto const checkReaches = [](std::string_view probeName, EmitterKind kind, uint16_t parameter) {
+        INFO(probeName);
+        auto const probe = std::ranges::find(weightProbes(), probeName, &WeightProbe::name);
         REQUIRE(probe != weightProbes().end());
         auto sequenceHits = std::array<uint64_t, ProbeCopies.size()> {};
         for (auto const [index, copies]: core::views::enumerate(ProbeCopies))
         {
             auto const hits = selectionHitsOf(*probe, copies);
             for (auto const& selection: SelectionTable)
-                if (selection.emitter.kind == EmitterKind::Sequence
-                    && selection.emitter.parameter == std::to_underlying(row.sequence))
+                if (selection.emitter.kind == kind && selection.emitter.parameter == parameter)
                     sequenceHits[index] += hits[static_cast<std::size_t>(selection.row)];
         }
         auto const perCopy = sequenceHits[2] - sequenceHits[1];
@@ -1422,6 +1405,11 @@ TEST_CASE("Hostile.everyWeightProbeReachesItsSequences")
         CHECK(sequenceHits[1] - sequenceHits[0] >= perCopy);
         for (auto const copy: std::views::iota(std::size_t { 3 }, ProbeCopies.size()))
             CHECK(sequenceHits[copy] - sequenceHits[copy - 1] == perCopy);
+    };
+    for (auto const& row: StepRowProbes)
+    {
+        INFO(isoline::compiler::x86_64::StepRowTable[std::to_underlying(row.row)].name);
+        checkReaches(row.probe, EmitterKind::Steps, std::to_underlying(row.row));
     }
 }
 
@@ -1487,13 +1475,16 @@ TEST_CASE("Hostile.everyWeightProbeReadsWhatItWrites")
 TEST_CASE("Hostile.everyLoweringSequenceHasAWeightProbe")
 {
     // A lowering sequence nothing measures would reserve as its opcodes' class, Plain by default, whatever it
-    // costs: each names a probe of the weight column (SequenceProbes, complete by its static_assert), and the
-    // probe is there.
-    for (auto const& row: SequenceProbes)
+    // costs: each step row that was one names a probe of the weight column (StepRowProbes), and the probe is
+    // there.
+    auto probes = std::vector<std::string_view> {};
+    for (auto const& row: StepRowProbes)
+        probes.push_back(row.probe);
+    for (auto const name: probes)
     {
-        INFO(row.probe);
+        INFO(name);
         CHECK(std::ranges::any_of(weightProbes(),
-                                  [&](WeightProbe const& probe) { return probe.name == row.probe; }));
+                                  [&](WeightProbe const& probe) { return probe.name == name; }));
     }
 }
 
@@ -1978,6 +1969,39 @@ TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
                  perLabel,
                  weight.bytesPerUnit[Column]);
     CHECK(perLabel <= weight.bytesPerUnit[Column]);
+}
+
+TEST_CASE("X86_64Hostile.bulkMemorySectionsStayWithinTheReservation")
+{
+    // wasm3's memory_copy.4217.wasm function 0, sized: a run of memory.fill and memory.copy of constants,
+    // each of which defers three out-of-line sections (#541's L7), so that the encoder's list of deferred
+    // paths grows to tens of KiB. Its x86-64 compile allocates from the function's arena alone, as arm64's
+    // does (Arm64Hostile.brTableLabelsStayWithinTheirWeight): over a std::pmr pool, libc++ took 1.5 times the
+    // reservation (16 blocks a chunk: 1 MiB for a 64 KiB list).
+    using isoline::compiler::CompileWeightClass;
+    constexpr auto Counts = std::to_array<std::size_t>({ 100, 200, 400 });
+    for (auto const count: Counts)
+    {
+        auto const module =
+            moduleOf(WeightProbe { .weightClass = CompileWeightClass::StubCall,
+                                   .name = "memory.fill and memory.copy of constants",
+                                   .piece = "i32.const 0 i32.const 255 i32.const 64 memory.fill "
+                                            "i32.const 64 i32.const 0 i32.const 64 memory.copy",
+                                   .repetitions = count });
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled =
+            compileOn(*module,
+                      uncapped(hostileConfigFor(Architecture::X64, ExecutionMode::Production, {})),
+                      arena,
+                      CompileCancellation {});
+        REQUIRE(compiled.has_value());
+        auto const& window = arena.windows().front();
+        auto const allocated = window.peak - window.baseline;
+        auto const reservation =
+            compileReservationOf(module->module(), module->module().code.front(), Architecture::X64, {});
+        INFO(count << " pairs: " << allocated << " bytes allocated, " << reservation << " reserved");
+        CHECK(allocated <= reservation);
+    }
 }
 
 TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
@@ -3406,10 +3430,10 @@ struct DistinctShuffleTier
 };
 
 /// The tiers manyDistinctShuffles() is compiled at: every distinct lowering of its general shuffle. x86-64's
-/// SSE2 fallback builds each word of the result with two pextrw and a pinsrw (shuffleWords()), up to 64
-/// instructions a shuffle, which reserve 33'737 bytes each (CompileWeights' vector shuffle): 32'768 of them
-/// reserve 1.1 GB, past the 256 MiB budget. With SSSE3 a shuffle is two pshufb and a por (3'354 bytes,
-/// CompileWeightsWithFeature), with AVX2 their VEX forms, and on arm64 one tbl of two registers (486).
+/// SSE2 fallback builds each word of the result with two pextrw and a pinsrw (StepRows.def's ShuffleWords),
+/// up to 64 instructions a shuffle, which reserve 33'737 bytes each (CompileWeights' vector shuffle): 32'768
+/// of them reserve 1.1 GB, past the 256 MiB budget. With SSSE3 a shuffle is two pshufb and a por (3'354
+/// bytes, CompileWeightsWithFeature), with AVX2 their VEX forms, and on arm64 one tbl of two registers (486).
 constexpr auto DistinctShuffleTiers = std::to_array<DistinctShuffleTier>({
     { .name = "x86-64 SSE2",
       .architecture = Architecture::X64,
@@ -3473,9 +3497,9 @@ TEST_CASE("Hostile.manyDistinctShufflesWithinTheArtifactCap", "[.hostile]")
     // the default caps and budget. Where the general shuffle is a table lookup, it compiles, never
     // ArtifactTooLarge (the function's code and its constants within the cap its body units derive), and each
     // function allocates no more than it reserved; it runs where the host runs the tier, lane by lane as
-    // computed here. x86-64 without SSSE3 builds each shuffle word by word (shuffleWords()), and its
-    // reservation (CompileWeights' vector shuffle) exceeds the budget: refused before any of its work, never
-    // past its reservation.
+    // computed here. x86-64 without SSSE3 builds each shuffle word by word (StepRows.def's ShuffleWords), and
+    // its reservation (CompileWeights' vector shuffle) exceeds the budget: refused before any of its work,
+    // never past its reservation.
     using isoline::compiler::CompileErrorCode;
     using isoline::runtime::V128;
     using isoline::runtime::Value;

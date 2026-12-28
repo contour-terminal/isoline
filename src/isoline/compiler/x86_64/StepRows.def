@@ -1,0 +1,2117 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's rows that are steps (#528): one row per lowering written as data, its steps in order
+// (machine/Steps.hpp), each applying under the facts it names. A selection row names one with steps(Name);
+// StepInterpreter.hpp generates the StepRowId enumerator and the row from each, and checks every row well
+// formed at build time.
+//
+//     ISOLINE_X86_64_STEP_ROW(Name, steps...)
+//
+// Name   the StepRowId enumerator.
+// steps  the row's steps, spelled with namespace rowSteps' builders (StepInterpreter.hpp): instruction(form,
+//        { operands }, when, unless), trapIf(condition, code, when, unless), constant(slot, immediate,
+//        transform, when, unless), derive(provider, { operands }, when, unless) and bind(address, when,
+//        unless); `when` and `unless` are Facts { … }. Operand0 to Operand3 are the instruction's operands,
+//        immediateOf(k) and displacementOf(k) its immediate k.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_STEP_ROW.
+//
+// clang-format off
+
+// i32.add of two registers: lea r32, [a + b], three-address, so that an operand that stays live needs no
+// copy; the 32-bit form zeroes the high half, so an index it makes needs no zero-extension.
+ISOLINE_X86_64_STEP_ROW(AddRegisters32,
+    instruction(Mnemonic::Lea32RM, { def(Result), memory(Operand0, Operand1, 1, NoDisplacement) }))
+
+// i64.add of two registers: lea r64, [a + b].
+ISOLINE_X86_64_STEP_ROW(AddRegisters64,
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(Operand0, Operand1, 1, NoDisplacement) }))
+
+// checkMemoryIndex(index, base, bound) [memory, offset, span] of a 32-bit memory under guard pages
+// (BoundsStrategy::IndexOnly): the index zero-extended, `cmp index, bound; jae trap`, and the access reads
+// [base + index + offset]; the offset and span lie within the guard. Under SpectreGuard the index is a copy
+// of its own, one mov (zero-extending unless its high half is known zero), which `cmovae` replaces by the
+// function's 0 after the compare: a misspeculated access reads base + offset, which the guard holds
+// (StrategyRule::BeyondTheGuard). The offset fits a signed 32-bit displacement (runtime::MaximumGuardBytes).
+ISOLINE_X86_64_STEP_ROW(CheckMemoryIndex,
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { SpectreGuard }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { SpectreGuard, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { SpectreGuard, ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }, Facts { SpectreGuard, HighHalfZero }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, Facts { SpectreGuard }, Facts { HighHalfZero }),
+    instruction(Mnemonic::Cmp64RR, { use(General0), use(Operand2) }),
+    trapIf(AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General0), clampZero() }, Facts { SpectreGuard }),
+    bind(memory(Operand1, General0, 1, displacementOf(1))))
+
+// checkMemory(index, base, bound) [memory, offset, span] (Guards.hpp).
+//
+// Of a 32-bit memory the index is zero-extended; index + offset + span < 2^34 never wraps in 64 bits.
+// IndexClamp (intermediate::MemoryClamp::Index, the access within the memory's declared minimum): reach =
+// index + offset, `cmp reach, bound - span; ja trap`, then under SpectreGuard `cmova reach, 0`, and the
+// access reads [base + reach]. Without an offset reach is a whole copy of the index, which the allocator may
+// coalesce and the encoder then leaves out, not a lea of the register alone; an offset past INT32_MAX is
+// mov, mov imm and add. Otherwise (MemoryClamp::Pointer): end = index + offset + span and pointer = base +
+// index + offset, each a lea where its constant fits a displacement, else mov, add and mov imm, add;
+// `cmp end, bound; ja trap`, then under SpectreGuard `cmova pointer, 0`, and the access reads [pointer].
+//
+// Of a 64-bit memory (Index64) the carry is folded in: reach (IndexClamp: index + offset, an add imm32 or a
+// register's constant) or end (index + offset + span, saturated at 2^64 - 1 where the sum wraps) is a copy of
+// the index added to, and cmovb replaces a wrapped one by all ones, past every bound, so the one compare is
+// the trap's condition and the clamp's alike. The pointer comes before the end.
+ISOLINE_X86_64_STEP_ROW(CheckMemory,
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { Index64 }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(General0) }, Facts { IndexClamp, OffsetIsZero }, Facts { Index64 }),
+    instruction(Mnemonic::Lea64RM, { def(General1), memory(General0, None, 1, displacementOf(1)) },
+                Facts { IndexClamp, OffsetFitsDisplacement }, Facts { OffsetIsZero, Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(General0) },
+                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement, Index64 }),
+    constant(General2, 1, Itself, Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General1), use(General2) },
+                Facts { IndexClamp }, Facts { OffsetIsZero, OffsetFitsDisplacement, Index64 }),
+
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, Facts { IndexClamp, Index64 }),
+    instruction(Mnemonic::Add64RI, { useDef(General1), immediateOf(1) },
+                Facts { IndexClamp, Index64, OffsetFitsDisplacement }, Facts { OffsetIsZero }),
+    constant(General2, 1, Itself, Facts { IndexClamp, Index64 }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General1), use(General2) },
+                Facts { IndexClamp, Index64 }, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    constantValue(Bits64, General8, immediateValue(-1), Facts { IndexClamp, Index64 }, Facts { OffsetIsZero }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(General1), use(General8) },
+                Facts { IndexClamp, Index64 }, Facts { OffsetIsZero }),
+
+    derive(BoundLess, { def(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp, LimitKnown }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(Operand2, None, 1, displacementOf(2, Negated)) },
+                Facts { IndexClamp }, Facts { LimitKnown }),
+    derive(BoundLess, { use(General3), use(Operand2), immediateOf(2) }, Facts { IndexClamp }, Facts { LimitKnown }),
+    instruction(Mnemonic::Cmp64RR, { use(General1), use(General3) }, Facts { IndexClamp }),
+    trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General1), clampZero() },
+                Facts { IndexClamp, SpectreGuard }),
+    bind(memory(Operand1, General1, 1, NoDisplacement), Facts { IndexClamp }),
+
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General0, None, 1, displacementOf(1, PlusNext)) },
+                Facts { EndFitsDisplacement }, Facts { IndexClamp, Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General4), use(General0) }, {}, Facts { IndexClamp, EndFitsDisplacement, Index64 }),
+    constant(General5, 1, PlusNext, {}, Facts { IndexClamp, EndFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General4), use(General5) }, {}, Facts { IndexClamp, EndFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Lea64RM, { def(General6), memory(Operand1, General0, 1, displacementOf(1)) },
+                Facts { OffsetFitsDisplacement }, Facts { IndexClamp, Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General0) }, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+    constant(General7, 1, Itself, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General7) }, {}, Facts { IndexClamp, OffsetFitsDisplacement, Index64 }),
+
+    instruction(Mnemonic::Lea64RM, { def(General6), memory(Operand1, Operand0, 1, displacementOf(1)) },
+                Facts { Index64, OffsetFitsDisplacement }, Facts { IndexClamp }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(Operand0) }, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    constant(General7, 1, Itself, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General6), use(General7) }, Facts { Index64 }, Facts { IndexClamp, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Mov64RR, { def(General4), use(Operand0) }, Facts { Index64 }, Facts { IndexClamp }),
+    instruction(Mnemonic::Add64RI, { useDef(General4), immediateOf(1, SaturatedEnd) },
+                Facts { Index64, EndFitsDisplacement }, Facts { IndexClamp }),
+    constant(General5, 1, SaturatedEnd, Facts { Index64 }, Facts { IndexClamp, EndFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(General4), use(General5) }, Facts { Index64 }, Facts { IndexClamp, EndFitsDisplacement }),
+    constantValue(Bits64, General9, immediateValue(-1), Facts { Index64 }, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(General4), use(General9) }, Facts { Index64 }, Facts { IndexClamp }),
+
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(Operand2) }, {}, Facts { IndexClamp }),
+    trapIf(Above, TrapCode::OutOfBoundsMemoryAccess, {}, Facts { IndexClamp }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General6), clampZero() },
+                Facts { SpectreGuard }, Facts { IndexClamp }),
+    bind(memory(General6, None, 1, NoDisplacement), {}, Facts { IndexClamp }))
+
+// i32.const and i64.const: the constant, immediate 0, in a register of its own by the shortest mov
+// (materializeInteger()): mov r32, imm32 for what fits 32 bits unsigned, mov r64, imm32 for a negative that
+// sign-extends from 32 bits, else mov r64, imm64.
+ISOLINE_X86_64_STEP_ROW(Constant32, constantOfWidth(Bits32, Result, 0))
+ISOLINE_X86_64_STEP_ROW(Constant64, constantOfWidth(Bits64, Result, 0))
+
+// A two-address operation of two registers, the row's form (sub, imul, and, or, xor, and the shifts and
+// rotates by cl): the result a whole-register copy of operand 0 (mov r64: a 32-bit form writes all 64 bits,
+// and a copy the allocator puts onto its source is left out), then the form rewriting it with operand 1.
+ISOLINE_X86_64_STEP_ROW(TwoAddress,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ useDef(Result), use(Operand1) }))
+
+// A two-address operation of a register and its constant operand (sub, and, or, xor): the result a whole
+// copy of operand 0, then the row's alternate form (imm8) where the constant fits a signed byte
+// (ImmediateEncodes), else its form (imm32).
+ISOLINE_X86_64_STEP_ROW(TwoAddressImmediate,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowAlternate({ useDef(Result), constantOperand() }, Facts { ImmediateEncodes }),
+    rowForm({ useDef(Result), constantOperand() }, {}, Facts { ImmediateEncodes }))
+
+// A shift or rotate by its constant operand: a whole copy of operand 0, then the row's form, its count
+// masked to the width as the operation masks it.
+ISOLINE_X86_64_STEP_ROW(ShiftImmediate,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ useDef(Result), constantOperand(ShiftCount) }))
+
+// A three-address operation of a register and its constant operand (imul r, r, imm32).
+ISOLINE_X86_64_STEP_ROW(ThreeAddressImmediate,
+    rowForm({ def(Result), use(Operand0), constantOperand() }))
+
+// rorx by a constant into a register of its own, so that a source that stays live is not copied first; the
+// form rotates right, and a left rotate by k is a right one by width - k.
+ISOLINE_X86_64_STEP_ROW(RotateLeftImmediate,
+    rowForm({ def(Result), use(Operand0), constantOperand(RotateLeftAsRight) }))
+ISOLINE_X86_64_STEP_ROW(RotateRightImmediate,
+    rowForm({ def(Result), use(Operand0), constantOperand(ShiftCount) }))
+
+// An add of a register and its constant operand as the row's lea, [a + constant]: three-address, so that
+// an operand that stays live needs no copy.
+ISOLINE_X86_64_STEP_ROW(LeaImmediate,
+    rowForm({ def(Result), memory(Operand0, None, 1, displacementOf(ConstantOperandIndex)) }))
+
+// An integer comparison of two registers, the row's form (cmp), its result the row's condition as 0 or 1:
+// setcc into a register of its own, then movzx r32, r8 of it into the result.
+ISOLINE_X86_64_STEP_ROW(Compare,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// An integer comparison with its constant operand: the row's alternate form (cmp imm8) where the constant
+// fits a signed byte (ImmediateEncodes), else its form (cmp imm32); then setcc and movzx.
+ISOLINE_X86_64_STEP_ROW(CompareImmediate,
+    rowAlternate({ use(Operand0), constantOperand() }, Facts { ImmediateEncodes }),
+    rowForm({ use(Operand0), constantOperand() }, {}, Facts { ImmediateEncodes }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// eqz: test of the operand with itself, the row's form, then sete and movzx.
+ISOLINE_X86_64_STEP_ROW(TestZero,
+    rowForm({ use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// An integer operation of one register, the row's form of a Def and a Use (lzcnt, tzcnt, popcnt, the wraps
+// and the extensions), into a General register of its own.
+ISOLINE_X86_64_STEP_ROW(Unary,
+    rowForm({ def(Result), use(Operand0) }))
+
+// Signed division with its traps: test divisor, divisor and IntegerDivideByZero on zero; then (a ^ MIN) |
+// (b + 1), zero exactly for MIN / -1, IntegerOverflow on zero; then the quotient a copy of a, cdq or cqo
+// into the remainder's register, and idiv. The signed remainder replaces a divisor of -1 by 1 (cmp, cmove),
+// so its idiv never faults, and keeps the remainder. Unsigned division and remainder: the dividend a copy of
+// a, the remainder's register 0, and div.
+ISOLINE_X86_64_STEP_ROW(DivSigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Xor32RI, { useDef(General0), wideConstant(Bit31) }),
+    instruction(Mnemonic::Mov32RR, { def(General2), use(Operand1) }),
+    instruction(Mnemonic::Add32RI8, { useDef(General2), immediateValue(1) }),
+    instruction(Mnemonic::Or32RR, { useDef(General0), use(General2) }),
+    trapIf(Equal, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cdq, { use(Result), def(General3) }),
+    instruction(Mnemonic::Idiv32R, { use(Operand1), useDef(Result), useDef(General3) }))
+ISOLINE_X86_64_STEP_ROW(RemSigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand1) }),
+    constantValue(Bits32, General1, immediateValue(1)),
+    instruction(Mnemonic::Cmp32RI8, { use(Operand1), immediateValue(-1) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov32RR, { def(General2), use(Operand0) }),
+    instruction(Mnemonic::Cdq, { use(General2), def(Result) }),
+    instruction(Mnemonic::Idiv32R, { use(General0), useDef(General2), useDef(Result) }))
+ISOLINE_X86_64_STEP_ROW(DivUnsigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, immediateValue(0)),
+    instruction(Mnemonic::Div32R, { use(Operand1), useDef(Result), useDef(General0) }))
+ISOLINE_X86_64_STEP_ROW(RemUnsigned32,
+    instruction(Mnemonic::Test32RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }),
+    constantValue(Bits32, Result, immediateValue(0)),
+    instruction(Mnemonic::Div32R, { use(Operand1), useDef(General0), useDef(Result) }))
+ISOLINE_X86_64_STEP_ROW(DivSigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    constantValue(Bits64, General1, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand1) }),
+    instruction(Mnemonic::Add64RI8, { useDef(General2), immediateValue(1) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General2) }),
+    trapIf(Equal, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cqo, { use(Result), def(General3) }),
+    instruction(Mnemonic::Idiv64R, { use(Operand1), useDef(Result), useDef(General3) }))
+ISOLINE_X86_64_STEP_ROW(RemSigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand1) }),
+    constantValue(Bits64, General1, immediateValue(1)),
+    instruction(Mnemonic::Cmp64RI8, { use(Operand1), immediateValue(-1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand0) }),
+    instruction(Mnemonic::Cqo, { use(General2), def(Result) }),
+    instruction(Mnemonic::Idiv64R, { use(General0), useDef(General2), useDef(Result) }))
+ISOLINE_X86_64_STEP_ROW(DivUnsigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, immediateValue(0)),
+    instruction(Mnemonic::Div64R, { use(Operand1), useDef(Result), useDef(General0) }))
+ISOLINE_X86_64_STEP_ROW(RemUnsigned64,
+    instruction(Mnemonic::Test64RR, { use(Operand1), use(Operand1) }),
+    trapIf(Equal, TrapCode::IntegerDivideByZero),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    constantValue(Bits32, Result, immediateValue(0)),
+    instruction(Mnemonic::Div64R, { use(Operand1), useDef(General0), useDef(Result) }))
+
+// clz and ctz without LZCNT or BMI1: bsr or bsf, whose zero input leaves the destination as it is, so cmove
+// takes the zero case's constant (2 × width - 1 for clz, which the xor with width - 1 turns into the width;
+// the width for ctz).
+ISOLINE_X86_64_STEP_ROW(ClzBaseline32,
+    constantValue(Bits32, General0, immediateValue(63)),
+    instruction(Mnemonic::Bsr32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(Result), use(General0) }),
+    instruction(Mnemonic::Xor32RI8, { useDef(Result), immediateValue(31) }))
+ISOLINE_X86_64_STEP_ROW(CtzBaseline32,
+    constantValue(Bits32, General0, immediateValue(32)),
+    instruction(Mnemonic::Bsf32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(Result), use(General0) }))
+ISOLINE_X86_64_STEP_ROW(ClzBaseline64,
+    constantValue(Bits64, General0, immediateValue(127)),
+    instruction(Mnemonic::Bsr64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(General0) }),
+    instruction(Mnemonic::Xor64RI8, { useDef(Result), immediateValue(63) }))
+ISOLINE_X86_64_STEP_ROW(CtzBaseline64,
+    constantValue(Bits64, General0, immediateValue(64)),
+    instruction(Mnemonic::Bsf64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(General0) }))
+
+
+// An unsigned 32-bit division by its constant operand, by machine::unsignedDivision32()'s plan, whose fields
+// enter as the immediate's transforms. A power of two (DivisionByShift): a whole copy of the dividend, shr
+// by the shift unless it is 0. Otherwise the dividend zero-extended (ZeroExtended) times the multiplier,
+// imul by an imm32 where it fits one, else by a register holding it; under DivisionAddsBack, shr 32 and the
+// dividend added back; then shr by the shift.
+ISOLINE_X86_64_STEP_ROW(DivUnsignedConst,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Shr32RI8, { useDef(Result), constantOperand(DivisionShift) },
+                Facts { DivisionByShift }, Facts { DivisorIsOne }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { DivisionByShift, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { DivisionByShift, ZeroExtensionKnown }),
+    instruction(Mnemonic::Imul64RRI, { def(Result), use(General0), constantOperand(DivisionMultiplier) },
+                Facts { MultiplierFitsImmediate }, Facts { DivisionByShift }),
+    constantOfWidth(Bits32, General1, ConstantOperandIndex, DivisionMultiplierBits,
+                    {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(General0) }, {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Imul64RR, { useDef(Result), use(General1) }, {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(32) }, Facts { DivisionAddsBack }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Add64RR, { useDef(Result), use(General0) }, Facts { DivisionAddsBack }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), constantOperand(DivisionShift) }, {}, Facts { DivisionByShift }))
+
+// An unsigned 32-bit remainder by its constant operand. A power of two: a whole copy of the dividend, and its
+// and with the divisor less one. Otherwise the quotient as DivUnsignedConst's, then the dividend less the
+// quotient times the divisor (imul r32, imm32; sub r32). The remainder is written over the zero-extending
+// copy of the dividend, or, where its high half is known zero (and ZeroExtended named the dividend itself),
+// over a whole copy of it.
+ISOLINE_X86_64_STEP_ROW(RemUnsignedConst,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { DivisionByShift }),
+    instruction(Mnemonic::And32RI, { useDef(Result), constantOperand(DivisorLessOne) }, Facts { DivisionByShift }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { HighHalfZero }, Facts { DivisionByShift }),
+    derive(ZeroExtended, { def(Result), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { DivisionByShift, HighHalfZero }),
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }, {}, Facts { DivisionByShift, HighHalfZero, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(Result), use(Operand0) }, {}, Facts { DivisionByShift, HighHalfZero, ZeroExtensionKnown }),
+    instruction(Mnemonic::Imul64RRI, { def(General2), use(General0), constantOperand(DivisionMultiplier) },
+                Facts { MultiplierFitsImmediate, HighHalfZero }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Imul64RRI, { def(General2), use(Result), constantOperand(DivisionMultiplier) },
+                Facts { MultiplierFitsImmediate }, Facts { DivisionByShift, HighHalfZero }),
+    constantOfWidth(Bits32, General1, ConstantOperandIndex, DivisionMultiplierBits,
+                    {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(General0) },
+                Facts { HighHalfZero }, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Result) },
+                {}, Facts { DivisionByShift, MultiplierFitsImmediate, HighHalfZero }),
+    instruction(Mnemonic::Imul64RR, { useDef(General2), use(General1) }, {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), immediateValue(32) }, Facts { DivisionAddsBack }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(General0) },
+                Facts { DivisionAddsBack, HighHalfZero }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(Result) },
+                Facts { DivisionAddsBack }, Facts { DivisionByShift, HighHalfZero }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), constantOperand(DivisionShift) }, {}, Facts { DivisionByShift }),
+    instruction(Mnemonic::Imul32RRI, { def(General3), use(General2), constantOperand(Divisor) }, {}, Facts { DivisionByShift }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { HighHalfZero }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Sub32RR, { useDef(Result), use(General3) }, {}, Facts { DivisionByShift }))
+
+// An add of an add and its constant operand, folded into the row's lea: [base + index + constant], the
+// inner add's two operands (AddOfAddConst's Operand0 and Operand1), one hop and no copy.
+ISOLINE_X86_64_STEP_ROW(LeaOfAdd,
+    rowForm({ def(Result), memory(Operand0, Operand1, 1, displacementOf(ConstantOperandIndex)) }))
+
+// An add of a shl by a constant, folded into the row's lea: [other + index × scale], ScaledIndexAdd's
+// other operand and the shl's index, and the scale it folds (PatternScale); no shl and no copy.
+ISOLINE_X86_64_STEP_ROW(ScaledAdd,
+    rowForm({ def(Result), memory(Operand0, Operand1, PatternScale, NoDisplacement) }))
+
+// A three-address operation of two registers into a register of its own: andn dst, x, y = ~x & y, the
+// folded not's operand (AndOfNot's Operand0) complemented, with no not and no copy.
+ISOLINE_X86_64_STEP_ROW(ThreeAddress,
+    rowForm({ def(Result), use(Operand0), use(Operand1) }))
+
+// select(a, b, c), c ? a : b: b's bits, replaced by a's where c is non-zero (test, cmovne). An integer's are
+// whole copies (mov r64), the result b's; a float's are moved to General registers (movq) and the result
+// moved back. No cmov moves 16 bytes, so a V128's take the condition's mask (setcc, movzx and neg: every bit
+// of it) in every lane (movd, pshufd), a's bits where it is set and b's where not (pand, pandn, por), each a
+// copy and the legacy two-address form, or its VEX form of three operands.
+ISOLINE_X86_64_STEP_ROW(Select,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand1) }, {}, Facts { ResultIsFloat, ResultIsVector }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, {}, Facts { ResultIsFloat, ResultIsVector }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand1) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Operand0) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Test32RR, { use(Operand2), use(Operand2) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(NotEqual), useDef(Result), use(General1) },
+                {}, Facts { ResultIsFloat, ResultIsVector }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(NotEqual), useDef(General0), use(General1) },
+                Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Setcc8R, { condition(NotEqual), def(General2) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Movzx32R8, { def(General3), use(General2) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Neg32R, { useDef(General3) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::MovdXR, { def(Vector0), use(General3) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::PshufdRRI, { def(Vector1), use(Vector0), immediateValue(0) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::VpandRRR, { def(Vector2), use(Vector1), use(Operand0) }, Facts { ResultIsVector, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector2), use(Vector1) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandRR, { useDef(Vector2), use(Operand0) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::VpandnRRR, { def(Vector3), use(Vector1), use(Operand1) }, Facts { ResultIsVector, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector3), use(Vector1) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandnRR, { useDef(Vector3), use(Operand1) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::VporRRR, { def(Result), use(Vector2), use(Vector3) }, Facts { ResultIsVector, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Vector2) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::PorRR, { useDef(Result), use(Vector3) }, Facts { ResultIsVector }, Facts { VexEncoding }))
+
+// select(a, b, compare) of a comparison folded into it (CompareIntoSelect): Select's steps, the comparison's
+// cmp or test in place of the test, and its condition in place of not-equal.
+ISOLINE_X86_64_STEP_ROW(CompareSelect,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand1) }, {}, Facts { ResultIsFloat, ResultIsVector }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }, {}, Facts { ResultIsFloat, ResultIsVector }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand1) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Operand0) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    foldedComparison(2, General4, None, Facts { FoldedImmediate }),
+    foldedComparison(2, General4, General5, {}, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General4), constantOperand() }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General4), memory(General5, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) },
+               Facts { FoldedMemory }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General4), use(General5) }, {}, Facts { FoldedImmediate, FoldedMemory }),
+    instruction(Mnemonic::Cmovcc64RR, { foldedCondition(), useDef(Result), use(General1) },
+                {}, Facts { ResultIsFloat, ResultIsVector }),
+    instruction(Mnemonic::Cmovcc64RR, { foldedCondition(), useDef(General0), use(General1) },
+                Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { ResultIsFloat }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Setcc8R, { foldedCondition(), def(General2) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Movzx32R8, { def(General3), use(General2) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::Neg32R, { useDef(General3) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::MovdXR, { def(Vector0), use(General3) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::PshufdRRI, { def(Vector1), use(Vector0), immediateValue(0) }, Facts { ResultIsVector }),
+    instruction(Mnemonic::VpandRRR, { def(Vector2), use(Vector1), use(Operand0) }, Facts { ResultIsVector, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector2), use(Vector1) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandRR, { useDef(Vector2), use(Operand0) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::VpandnRRR, { def(Vector3), use(Vector1), use(Operand1) }, Facts { ResultIsVector, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Vector3), use(Vector1) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::PandnRR, { useDef(Vector3), use(Operand1) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::VporRRR, { def(Result), use(Vector2), use(Vector3) }, Facts { ResultIsVector, VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Vector2) }, Facts { ResultIsVector }, Facts { VexEncoding }),
+    instruction(Mnemonic::PorRR, { useDef(Result), use(Vector3) }, Facts { ResultIsVector }, Facts { VexEncoding }))
+
+// A two-address operation of a register and the load folded into it (RhsSingleUseLoad): a whole copy of
+// operand 0, then the row's form rewriting it with the load's memory operand.
+ISOLINE_X86_64_STEP_ROW(TwoAddressMemory,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ useDef(Result), foldedLoad(1) }))
+
+// i64.add128 and i64.sub128: whole copies of the left low and high halves first, so that the row's form (add,
+// sub) on the low halves and its alternate (adc, sbb) on the high ones are adjacent, the carry between them;
+// the right high half a register, or under HighRhsConst8 an imm8.
+ISOLINE_X86_64_STEP_ROW(CarryChain,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Mov64RR, { def(Result1), use(Operand1) }),
+    rowForm({ useDef(Result), use(Operand2) }),
+    rowAlternate({ useDef(Result1), use(Operand3) }))
+ISOLINE_X86_64_STEP_ROW(CarryChainImmediate,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Mov64RR, { def(Result1), use(Operand1) }),
+    rowForm({ useDef(Result), use(Operand2) }),
+    rowAlternate({ useDef(Result1), constantOperand() }))
+
+// i64.mul_wide_s and i64.mul_wide_u: the row's one-operand form (imul, mul) of a copy of a in rax, the full
+// product in rdx:rax. Under BMI2, mulx high, low, b, a, into two registers of its own: low created first.
+ISOLINE_X86_64_STEP_ROW(WideProduct,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ use(Operand1), useDef(Result), def(Result1) }))
+ISOLINE_X86_64_STEP_ROW(WideProductInRegisters,
+    reserve(Result),
+    rowForm({ def(Result1), def(Result), use(Operand1), use(Operand0) }))
+
+// popcnt without POPCNT: x - ((x >> 1) & 0x55..), then the pairs summed into nibbles (& 0x33..), the nibbles
+// into bytes (& 0x0F..), and the bytes summed by a multiply by 0x01.., its top byte the count. i32's masks are
+// imm32s; i64's are register constants, and its result's register is made before the multiplier's.
+ISOLINE_X86_64_STEP_ROW(PopcntBaseline32,
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::And32RI, { useDef(General0), immediateValue(0x5555'5555) }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::Sub32RR, { useDef(General1), use(General0) }),
+    instruction(Mnemonic::Mov32RR, { def(General2), use(General1) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General2), immediateValue(2) }),
+    instruction(Mnemonic::And32RI, { useDef(General2), immediateValue(0x3333'3333) }),
+    instruction(Mnemonic::And32RI, { useDef(General1), immediateValue(0x3333'3333) }),
+    instruction(Mnemonic::Add32RR, { useDef(General1), use(General2) }),
+    instruction(Mnemonic::Mov32RR, { def(General3), use(General1) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General3), immediateValue(4) }),
+    instruction(Mnemonic::Add32RR, { useDef(General1), use(General3) }),
+    instruction(Mnemonic::And32RI, { useDef(General1), immediateValue(0x0F0F'0F0F) }),
+    instruction(Mnemonic::Imul32RRI, { def(Result), use(General1), immediateValue(0x0101'0101) }),
+    instruction(Mnemonic::Shr32RI8, { useDef(Result), immediateValue(24) }))
+ISOLINE_X86_64_STEP_ROW(PopcntBaseline64,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    constantValue(Bits64, General1, wideConstant(Pairs)),
+    instruction(Mnemonic::And64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand0) }),
+    instruction(Mnemonic::Sub64RR, { useDef(General2), use(General0) }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(General2) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General3), immediateValue(2) }),
+    constantValue(Bits64, General4, wideConstant(Nibbles)),
+    instruction(Mnemonic::And64RR, { useDef(General3), use(General4) }),
+    constantValue(Bits64, General5, wideConstant(Nibbles)),
+    instruction(Mnemonic::And64RR, { useDef(General2), use(General5) }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(General3) }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(General2) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General6), immediateValue(4) }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(General6) }),
+    constantValue(Bits64, General7, wideConstant(Bytes)),
+    instruction(Mnemonic::And64RR, { useDef(General2), use(General7) }),
+    reserve(Result),
+    constantValue(Bits64, General8, wideConstant(Ones)),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(General2) }),
+    instruction(Mnemonic::Imul64RR, { useDef(Result), use(General8) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(56) }))
+
+// in_bounds_address(base) [memory, effective, size]: an access the memory's declared minimum holds, at
+// base + effective. Of an effective 0 the base itself, a guarded address of no index and no displacement;
+// else a lea where it fits a displacement, or mov, mov imm and add.
+ISOLINE_X86_64_STEP_ROW(InBoundsAddress,
+    bind(memory(Operand0, None, 1, NoDisplacement), Facts { OffsetIsZero }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) },
+                Facts { OffsetFitsDisplacement }, Facts { OffsetIsZero }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, {}, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    constant(General0, 1, Itself, {}, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(Result), use(General0) }, {}, Facts { OffsetIsZero, OffsetFitsDisplacement }))
+
+// unguarded_address(index, base[, bound]) [memory, offset, span] of a 32-bit memory under guard pages, whose
+// index a dominating check proved below the bound (Spectre guard off): [base + index + offset], the index
+// zero-extended; the offset fits a displacement (runtime::MaximumGuardBytes).
+ISOLINE_X86_64_STEP_ROW(UnguardedAddress,
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
+    bind(memory(Operand1, General0, 1, displacementOf(1))))
+
+// guard_address(address) [offset]: address + offset, kept 0 where the address is 0 (test, cmove) under
+// SpectreGuard. Of an index-clamped address (AddressFolded, an address folded into its accesses) the address
+// moved on by the offset as a displacement, with no select: the bytes its dominating check covered contain the
+// moved access (guardCovers()). Otherwise a lea where the offset fits a displacement, else mov, mov imm and add.
+ISOLINE_X86_64_STEP_ROW(GuardAddress,
+    bind(operandAddress(0, displacementOf(0)), Facts { AddressFolded }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(Operand0, None, 1, displacementOf(0)) },
+                Facts { OffsetFitsDisplacement }, Facts { AddressFolded }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, {}, Facts { OffsetFitsDisplacement, AddressFolded }),
+    constant(General0, 0, Itself, {}, Facts { OffsetFitsDisplacement, AddressFolded }),
+    instruction(Mnemonic::Add64RR, { useDef(Result), use(General0) }, {}, Facts { OffsetFitsDisplacement, AddressFolded }),
+    instruction(Mnemonic::Test64RR, { use(Operand0), use(Operand0) }, Facts { SpectreGuard }, Facts { AddressFolded }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(Operand0) },
+                Facts { SpectreGuard }, Facts { AddressFolded }))
+
+// clamp_address(index, base, dominating) [memory, offset, span] of a 32-bit memory: [base + the dominating
+// guard's index + offset], the index that guard's select left (CheckMemoryIndex's), so no instruction of its
+// own; the offset fits a displacement (runtime::MaximumGuardBytes).
+ISOLINE_X86_64_STEP_ROW(ClampAddress,
+    addressIndex(General0, 2),
+    bind(memory(Operand1, General0, 1, displacementOf(1))))
+
+// check_table(index) [table, code] (Guards.hpp's guardTableIndex()): the table's view first; the index, an
+// i32's zero-extended (an i64's itself under Index64); the element's address view.data + index × sizeof(Ref),
+// the index shifted; `cmp index, [view.size]; jae trap`, the trap naming the index as its subject where its
+// code is UndefinedElement (TrapNamesSubject, an emitted TrapIfSubject, not a trap site); under SpectreGuard
+// `cmovae` replacing the address by 0.
+ISOLINE_X86_64_STEP_ROW(CheckTable,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTable0)) },
+                Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General9), instanceContextAt(fixedDisplacement(FixedOffset::ContextTables)) },
+                {}, Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General0), memory(General9, None, 1, displacementOf(0, TimesPointer)) },
+                {}, Facts { TableIsZero }),
+    derive(ZeroExtended, { def(General1), use(Operand0) }, Facts { ZeroExtensionKnown }, Facts { Index64 }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General1), use(Operand0) }, {}, Facts { Index64, ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov64RM, { def(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableData)) }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(General1) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(Operand0) }, Facts { Index64 }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General3), immediateValue(std::countr_zero(RefSlotBytes)) }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General3, 1, NoDisplacement) }),
+    instruction(Mnemonic::Cmp64RM, { use(General1), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) },
+                {}, Facts { Index64 }),
+    instruction(Mnemonic::Cmp64RM, { use(Operand0), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) },
+                Facts { Index64 }),
+    trapIfCode(AboveOrEqual, 1, {}, Facts { TrapNamesSubject }),
+    pseudo(Pseudo::TrapIfSubject, { condition(AboveOrEqual), immediateOf(1), use(General1) },
+           Facts { TrapNamesSubject }, Facts { Index64 }),
+    pseudo(Pseudo::TrapIfSubject, { condition(AboveOrEqual), immediateOf(1), use(Operand0) },
+           Facts { TrapNamesSubject, Index64 }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(Result), clampZero() }, Facts { SpectreGuard }))
+
+// load_table_row(slot, index) [table, rowOffset, code]: the dispatch row a table slot holds, in one load, then
+// `test row, row` and a trap where it is null, naming the index (an i32's zero-extended copy, made first; an
+// i64's itself) where its code is UninitializedElement. Nothing selects the row: the store formed it within
+// its rows where it made the slot, and the slot's pointer is checkTable's.
+ISOLINE_X86_64_STEP_ROW(LoadTableRow,
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand1) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) }),
+    instruction(Mnemonic::Test64RR, { use(Result), use(Result) }),
+    trapIfCode(Equal, 2, {}, Facts { TrapNamesSubject }),
+    pseudo(Pseudo::TrapIfSubject, { condition(Equal), immediateOf(2), use(General0) },
+           Facts { TrapNamesSubject }, Facts { Index64 }),
+    pseudo(Pseudo::TrapIfSubject, { condition(Equal), immediateOf(2), use(Operand1) },
+           Facts { TrapNamesSubject, Index64 }))
+
+// check_function_reference(reference) [code, nullness] (Guards.hpp's guardFunctionAddress()): the store's
+// dispatch rows first; a null reference's kind byte traps (`test; je trap`) unless the reference is proved
+// not null (ReferenceTypedNonNull); then the row of the reference's address (word >> 32), rows + address × 32 by
+// two leas; under SpectreGuard the address against the rows' capacity, `cmovae` replacing the row by 0 at or
+// past it. The address never traps: the store issued it.
+ISOLINE_X86_64_STEP_ROW(CheckFunctionReference,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) }),
+    instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }, {}, Facts { ReferenceTypedNonNull }),
+    trapIfCode(Equal, 0, {}, Facts { ReferenceTypedNonNull }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(intermediate::RefWordAddressShift) }),
+    instruction(Mnemonic::Lea64RM, { def(General2), memory(None, General1, 4, NoDisplacement) }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General0, General2, 8, NoDisplacement) }),
+    instruction(Mnemonic::Cmp32RM, { use(General1), executionStateAt(fixedDisplacement(FixedOffset::DispatchCapacity)) },
+                Facts { SpectreGuard }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(Result), clampZero() }, Facts { SpectreGuard }))
+
+// An array's check against its heap under its heapBase, once per block (#541's L9): a row the selector emits before
+// the rows that name the block's check (StepRowPreludes: check_array_index, array.len and array.copy). Nothing where
+// the block read its length (ArrayLengthRead, the CheckedObject memo); else its offsets the block's where ArrayChecked
+// holds, otherwise the array's offset (its word shifted down) and its half-relative offset (less the active half's
+// start); its header's reach against the heap's bound where ArrayReachGrows (HeapCorrupted, D12); then its length read
+// from its header, kept as the block's check (CheckedArray of Uses). ArrayCheck checks operand 1's array,
+// SourceArrayCheck operand 3's (array.copy's source).
+#define ISOLINE_X86_64_CHECKED_ARRAY(Position) \
+    derive(HeapOf, { def(General4), def(General5), def(General6) }, {}, Facts { ArrayLengthRead }), \
+    derive(CheckedArray, { def(General0), def(General2), immediateValue(Position) }, Facts { ArrayChecked }, Facts { ArrayLengthRead }), \
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Operand##Position) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), immediateValue(RefAddressShift) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Mov32RR, { def(General0), use(General2) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Sub32RR, { useDef(General0), use(General4) }, {}, Facts { ArrayChecked }), \
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(General0, None, 1, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) }, \
+                Facts { ArrayReachGrows }, Facts { ArrayLengthRead }), \
+    instruction(Mnemonic::Cmp64RR, { use(General3), use(General5) }, Facts { ArrayReachGrows }, Facts { ArrayLengthRead }), \
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { ArrayReachGrows }, Facts { ArrayLengthRead }), \
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General6, General2, 1, fixedDisplacement(FixedOffset::ArrayLength)) }, \
+                {}, Facts { ArrayLengthRead }), \
+    derive(CheckedArray, { use(General0), use(General1), use(General2), immediateValue(Position) }, {}, Facts { ArrayLengthRead })
+ISOLINE_X86_64_STEP_ROW(ArrayCheck, ISOLINE_X86_64_CHECKED_ARRAY(1))
+ISOLINE_X86_64_STEP_ROW(SourceArrayCheck, ISOLINE_X86_64_CHECKED_ARRAY(3))
+#undef ISOLINE_X86_64_CHECKED_ARRAY
+
+// check_array_index(heapBase, array, index) [elementBytes, code] (P20b D12): the array checked against its
+// heap first (its header's reach, its length read, where the block has not); the index zero-extended, `cmp
+// index, length; jae trap`, under SpectreGuard `cmovae index, 0` (the element read past the length only under
+// misspeculation is the first); a 16-byte element's index shifted by 4 (WideElement), as no scale addresses
+// it; the element's end against the heap's bound (`lea end, [relative + index × scale + header + width]; cmp
+// end, bound; ja trap`); then the element's address, heap base + index × scale.
+ISOLINE_X86_64_STEP_ROW(CheckArrayIndex,
+    derive(CheckedArray, { def(General0), def(General1), def(General2), def(General3) }),
+    instruction(Mnemonic::Mov32RR, { def(General4), use(Operand2) }),
+    instruction(Mnemonic::Cmp32RR, { use(General4), use(General1) }),
+    trapIfCode(AboveOrEqual, 1),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General4), clampZero() }, Facts { SpectreGuard }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General4), immediateValue(4) }, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General5), memory(General0, General4, ImmediateScale, displacementOf(0, PlusArrayHeader)) },
+                {}, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General5), memory(General0, General4, 1, displacementOf(0, PlusArrayHeader)) },
+                Facts { WideElement }),
+    instruction(Mnemonic::Cmp64RR, { use(General5), use(General3) }),
+    trapIf(Above, TrapCode::HeapCorrupted),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General4, ImmediateScale, NoDisplacement) }, {}, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General4, 1, NoDisplacement) }, Facts { WideElement }))
+
+// check_alignment(index) [memory, offset, span] of an atomic access, which has no result: only the low bits
+// decide, the offset's modulo the span added to the index's (a lea r32 first where they are not 0,
+// OffsetAlignedToSpan), `test index, span - 1; jne trap`. A byte is always aligned (SpanIsOne): nothing.
+ISOLINE_X86_64_STEP_ROW(CheckAlignment,
+    instruction(Mnemonic::Lea32RM, { def(General0), memory(Operand0, None, 1, displacementOf(1, LowBits)) },
+                {}, Facts { SpanIsOne, OffsetAlignedToSpan }),
+    instruction(Mnemonic::Test32RI, { use(General0), immediateOf(2, LessOne) }, {}, Facts { SpanIsOne, OffsetAlignedToSpan }),
+    instruction(Mnemonic::Test32RI, { use(Operand0), immediateOf(2, LessOne) }, Facts { OffsetAlignedToSpan }, Facts { SpanIsOne }),
+    trapIf(NotEqual, TrapCode::UnalignedAtomic, {}, Facts { SpanIsOne }))
+
+// v128.const (P5b Decision D11): Pseudo::LoadVectorConstant of its two quadwords into a V128 register, whose
+// expansion makes zero by pxor, all ones by pcmpeqd and any other a load of the module's pool, in the
+// function's encoding: which one is the constant's to say, not a fact of the row's.
+ISOLINE_X86_64_STEP_ROW(VectorConstant,
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateOf(0), immediateOf(1) }))
+
+// i8x16.shuffle by SSE2's fallback (ShuffleShape::Words, P5b Task 23): the result starts as the operand holding
+// more of its words in place (Fact::ShuffleStartsSecond), and each of its eight words not in place
+// (IterationSource::ShuffleWords, a word's facts its lanes 2w and 2w + 1's) is made in a General register and
+// inserted into a copy of the result, which the result then is: a whole word by one pextrw of its operand's
+// word; else each byte's word by pextrw, the low byte shifted down where it is odd and kept low by movzx, the
+// high one masked where it is odd and shifted up where it is even, or'd. The made word's register is created
+// before its bytes' (reserve), as the C++ it replaces created it. Legacy SSE copies the result (movaps) and
+// inserts (pinsrw); VEX inserts into a new register (vpinsrw).
+ISOLINE_X86_64_STEP_ROW(ShuffleWords,
+    alias(Result, Operand1, Facts { ShuffleStartsSecond }),
+    alias(Result, Operand0, {}, Facts { ShuffleStartsSecond }),
+    forEachOf(ShuffleWords, Result, Vector0),
+    instruction(Mnemonic::PextrwRRI, { def(General0), use(Operand1), iterationImmediateOf(0, 2, WordOfLane) }, Facts { WordWhole, WordLowSecond }, Facts { WordInPlace }),
+    instruction(Mnemonic::PextrwRRI, { def(General0), use(Operand0), iterationImmediateOf(0, 2, WordOfLane) }, Facts { WordWhole }, Facts { WordInPlace, WordLowSecond }),
+    reserve(General0, {}, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General1), use(Operand1), iterationImmediateOf(0, 2, WordOfLane) }, Facts { WordLowSecond }, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General1), use(Operand0), iterationImmediateOf(0, 2, WordOfLane) }, {}, Facts { WordWhole, WordLowSecond }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General1), immediateValue(8) }, Facts { WordLowOdd }, Facts { WordWhole }),
+    instruction(Mnemonic::Movzx32R8, { def(General0), use(General1) }, {}, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General2), use(Operand1), iterationImmediateOf(1, 2, WordOfLane) }, Facts { WordHighSecond }, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General2), use(Operand0), iterationImmediateOf(1, 2, WordOfLane) }, {}, Facts { WordWhole, WordHighSecond }),
+    instruction(Mnemonic::And32RI, { useDef(General2), immediateValue(0xFF00) }, Facts { WordHighOdd }, Facts { WordWhole }),
+    instruction(Mnemonic::Shl32RI8, { useDef(General2), immediateValue(8) }, {}, Facts { WordWhole, WordHighOdd }),
+    instruction(Mnemonic::Or32RR, { useDef(General0), use(General2) }, {}, Facts { WordWhole }),
+    instruction(Mnemonic::MovapsRR, { def(Vector0), use(Result) }, {}, Facts { WordInPlace, VexEncoding }),
+    instruction(Mnemonic::PinsrwRRI, { useDef(Vector0), use(General0), iterationIndex() }, {}, Facts { WordInPlace, VexEncoding }),
+    instruction(Mnemonic::VpinsrwRRRI, { def(Vector0), use(Result), use(General0), iterationIndex() }, Facts { VexEncoding }, Facts { WordInPlace }),
+    endForEach())
+
+// A scalar float operation of two registers (addss, subss, mulss, divss and their sd forms; #538): under the
+// legacy encoding a copy of operand 0 (movaps), then the row's two-address form rewriting it with operand 1;
+// under VEX (D10) the row's alternate, its VEX form of three operands, which leaves operand 0 as it is. The
+// result's upper lanes are operand 0's under either (Review Focus 1: VEX's first source).
+ISOLINE_X86_64_STEP_ROW(FloatBinary,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), use(Operand1) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand0), use(Operand1) }, Facts { VexEncoding }))
+
+// The same of a register and the load folded into it (RhsSingleUseLoad): the load's memory operand in place
+// of operand 1.
+ISOLINE_X86_64_STEP_ROW(FloatBinaryMemory,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), foldedLoad(1) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand0), foldedLoad(1) }, Facts { VexEncoding }))
+
+// The same of a register and a float constant (RhsFloatConst): the constant operand 1 is the function's pool
+// entry of its bits, read as the form's memory operand, in no register.
+ISOLINE_X86_64_STEP_ROW(FloatBinaryConstant,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), floatConstantOperand(1) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand0), floatConstantOperand(1) }, Facts { VexEncoding }))
+
+// The same of a commuting operation whose constant is its first operand (LhsFloatConst): operand 1 the
+// register, operand 0's pool entry the memory operand.
+ISOLINE_X86_64_STEP_ROW(FloatBinaryConstantLeft,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand1) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), floatConstantOperand(0) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand1), floatConstantOperand(0) }, Facts { VexEncoding }))
+
+// A float ordering comparison of two registers into an I32 (#538): the row's ucomiss or ucomisd of operand 0
+// and operand 1, then setcc of the row's condition (an above-or-equal-style one, false on unordered) and
+// movzx. CompareIntoBranch, CompareIntoSelect and CompareIntoTrap fold it (isFoldableComparison()).
+ISOLINE_X86_64_STEP_ROW(FloatCompare,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// The same of the operands exchanged: lt and le as gt and ge of operand 1 and operand 0.
+ISOLINE_X86_64_STEP_ROW(FloatCompareSwapped,
+    rowForm({ use(Operand1), use(Operand0) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// Float equality: the row's ucomis, then ZF set and PF clear (ordered and equal), each flag by setcc and movzx,
+// and'd.
+ISOLINE_X86_64_STEP_ROW(FloatEqual,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }),
+    instruction(Mnemonic::Setcc8R, { condition(NoParity), def(General1) }),
+    instruction(Mnemonic::Movzx32R8, { def(General2), use(General1) }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General2) }))
+
+// Float inequality: ZF clear or PF set (unequal, or unordered), or'd.
+ISOLINE_X86_64_STEP_ROW(FloatNotEqual,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { condition(NotEqual), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }),
+    instruction(Mnemonic::Setcc8R, { condition(Parity), def(General1) }),
+    instruction(Mnemonic::Movzx32R8, { def(General2), use(General1) }),
+    instruction(Mnemonic::Or32RR, { useDef(Result), use(General2) }))
+
+// f32.const (#538): into a Float register of its own, +0.0 (ImmediateIsZero) by Pseudo::LoadVectorConstant
+// of zero (a register's xor with itself), any other by movss of the function's pool entry of its bits.
+ISOLINE_X86_64_STEP_ROW(FloatConstant32,
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateValue(0), immediateValue(0) }, Facts { ImmediateIsZero }),
+    instruction(Mnemonic::MovssRM, { def(Result), immediatePool(0) }, {}, Facts { ImmediateIsZero }))
+
+// f64.const: the same, by movsd.
+ISOLINE_X86_64_STEP_ROW(FloatConstant64,
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateValue(0), immediateValue(0) }, Facts { ImmediateIsZero }),
+    instruction(Mnemonic::MovsdRM, { def(Result), immediatePool(0) }, {}, Facts { ImmediateIsZero }))
+
+// ceil, floor, trunc and nearest with SSE4.1 (#538): the row's roundss or roundsd of operand 0 into a Float
+// register of its own, by the explicit mode (RoundingMode, precision exceptions suppressed), never MXCSR's
+// (D13); the legacy form under AVX too, as before.
+ISOLINE_X86_64_STEP_ROW(RoundCeil,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Ceil)) }))
+ISOLINE_X86_64_STEP_ROW(RoundFloor,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Floor)) }))
+ISOLINE_X86_64_STEP_ROW(RoundTruncate,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Truncate)) }))
+ISOLINE_X86_64_STEP_ROW(RoundNearest,
+    rowForm({ def(Result), use(Operand0), immediateValue(std::to_underlying(RoundingMode::Nearest)) }))
+
+// f32.abs (#538): the bits (movd), and 0x7fffffff, and back into a Float register of its own.
+ISOLINE_X86_64_STEP_ROW(FloatAbs32,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::And32RI, { useDef(General0), immediateValue(0x7fff'ffff) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.abs: the bits (movq), the sign shifted out and back, and back.
+ISOLINE_X86_64_STEP_ROW(FloatAbs64,
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// f32.neg: the bits, xor 0x80000000, and back.
+ISOLINE_X86_64_STEP_ROW(FloatNeg32,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Xor32RI, { useDef(General0), wideConstant(Bit31) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.neg: the bits, xor a register of 1 << 63, and back.
+ISOLINE_X86_64_STEP_ROW(FloatNeg64,
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }),
+    constantValue(Bits64, General1, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// f32.copysign: both operands' bits, operand 0's magnitude (and 0x7fffffff) or'd with operand 1's sign (and
+// 0x80000000), and back.
+ISOLINE_X86_64_STEP_ROW(FloatCopysign32,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::MovdRX, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::And32RI, { useDef(General0), immediateValue(0x7fff'ffff) }),
+    instruction(Mnemonic::And32RI, { useDef(General1), wideConstant(Bit31) }),
+    instruction(Mnemonic::Or32RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.copysign: the same, the magnitude by the sign shifted out and back, the sign by the rest shifted out
+// and back.
+ISOLINE_X86_64_STEP_ROW(FloatCopysign64,
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(63) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General1), immediateValue(63) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// f32.min and f32.max: the row's minss or maxss both ways (each of a copy), combined by its alternate (orps
+// for min, so that -0 wins; andps for max, so that +0 does); a NaN operand's case is their sum (a quiet
+// NaN), which cmovp picks where ucomiss finds the operands unordered; the bits back into a Float register.
+// The legacy forms under AVX too, as before.
+ISOLINE_X86_64_STEP_ROW(FloatMinMax32,
+    instruction(Mnemonic::MovapsRR, { def(Float0), use(Operand0) }),
+    rowForm({ useDef(Float0), use(Operand1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float1), use(Operand1) }),
+    rowForm({ useDef(Float1), use(Operand0) }),
+    rowAlternate({ useDef(Float0), use(Float1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float2), use(Operand0) }),
+    instruction(Mnemonic::AddssRR, { useDef(Float2), use(Operand1) }),
+    instruction(Mnemonic::MovdRX, { def(General0), use(Float0) }),
+    instruction(Mnemonic::MovdRX, { def(General1), use(Float2) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Parity), useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }))
+
+// f64.min and f64.max: the same of the sd forms and 64-bit bits.
+ISOLINE_X86_64_STEP_ROW(FloatMinMax64,
+    instruction(Mnemonic::MovapsRR, { def(Float0), use(Operand0) }),
+    rowForm({ useDef(Float0), use(Operand1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float1), use(Operand1) }),
+    rowForm({ useDef(Float1), use(Operand0) }),
+    rowAlternate({ useDef(Float0), use(Float1) }),
+    instruction(Mnemonic::MovapsRR, { def(Float2), use(Operand0) }),
+    instruction(Mnemonic::AddsdRR, { useDef(Float2), use(Operand1) }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Float0) }),
+    instruction(Mnemonic::MovqRX, { def(General1), use(Float2) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Parity), useDef(General0), use(General1) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }))
+
+// canonicalizeNan (Deterministic mode, P5b D13): the operand's bits, replaced by the canonical NaN of its width
+// (positive, quiet, the payload's top bit alone) where ucomis finds it unordered with itself (cmovp), and
+// back; of an f64 (ResultIsWide) by the 64-bit forms.
+ISOLINE_X86_64_STEP_ROW(CanonicalizeNan,
+    instruction(Mnemonic::MovdRX, { def(General0), use(Operand0) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::MovqRX, { def(General0), use(Operand0) }, Facts { ResultIsWide }),
+    constantValue(Bits32, General1, immediateValue(0x7fc0'0000), {}, Facts { ResultIsWide }),
+    constantValue(Bits64, General1, wideConstant(CanonicalNan64), Facts { ResultIsWide }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }, Facts { ResultIsWide }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Parity), useDef(General0), use(General1) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Parity), useDef(General0), use(General1) }, Facts { ResultIsWide }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General0) }, {}, Facts { ResultIsWide }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { ResultIsWide }))
+
+// f32.convert_i32_u and f64.convert_i32_u (#538): the operand zero-extended (ZeroExtended: none where its high
+// half is known zero), then the row's 64-bit cvtsi2ss or cvtsi2sd, signed, of every u32.
+ISOLINE_X86_64_STEP_ROW(ConvertU32,
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { ZeroExtensionKnown }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
+    derive(ZeroExtended, { use(General0), use(Operand0) }, {}, Facts { ZeroExtensionKnown }),
+    rowForm({ def(Result), use(General0) }))
+
+// f32.convert_i64_u: below 2^63 the signed cvtsi2ss of the operand; at or above it the conversion of half the
+// operand, its low bit or'd back in so that it rounds as the whole does, doubled; the bits of both, the second
+// picked by cmovs where the operand's sign is set, and back.
+ISOLINE_X86_64_STEP_ROW(ConvertU64To32,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::And64RI8, { useDef(General1), immediateValue(1) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Cvtsi2ss64, { def(Float0), use(General0) }),
+    instruction(Mnemonic::AddssRR, { useDef(Float0), use(Float0) }),
+    instruction(Mnemonic::Cvtsi2ss64, { def(Float1), use(Operand0) }),
+    instruction(Mnemonic::MovdRX, { def(General2), use(Float0) }),
+    instruction(Mnemonic::MovdRX, { def(General3), use(Float1) }),
+    instruction(Mnemonic::Test64RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Sign), useDef(General3), use(General2) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General3) }))
+
+// f64.convert_i64_u: the same of cvtsi2sd and 64-bit bits.
+ISOLINE_X86_64_STEP_ROW(ConvertU64To64,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::And64RI8, { useDef(General1), immediateValue(1) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Cvtsi2sd64, { def(Float0), use(General0) }),
+    instruction(Mnemonic::AddsdRR, { useDef(Float0), use(Float0) }),
+    instruction(Mnemonic::Cvtsi2sd64, { def(Float1), use(Operand0) }),
+    instruction(Mnemonic::MovqRX, { def(General2), use(Float0) }),
+    instruction(Mnemonic::MovqRX, { def(General3), use(Float1) }),
+    instruction(Mnemonic::Test64RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Sign), useDef(General3), use(General2) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General3) }))
+
+// The trapping truncations (#538), one row per operation: NaN (ucomis of the operand with itself unordered)
+// traps InvalidConversionToInteger, then an operand at or past either bound of its open interval
+// (intermediate::TruncationBoundTable, each a WideConstant materialized and moved into a Float register)
+// IntegerOverflow, each a trap site; then the conversion of a value in range: signed by the cvtt form of the
+// result's width, an unsigned i32 by the 64-bit form, an unsigned i64 directly below 2^63, else of the operand
+// less 2^63 with the sign bit flipped back (xor), cmovae picking it.
+ISOLINE_X86_64_STEP_ROW(TruncI32F32S,
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits32, General0, wideConstant(I32TruncF32SUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits32, General1, wideConstant(I32TruncF32SLower)),
+    instruction(Mnemonic::MovdXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Cvttss2si32, { def(Result), use(Operand0) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI32F32U,
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits32, General0, wideConstant(I32TruncF32UUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits32, General1, wideConstant(I32TruncF32ULower)),
+    instruction(Mnemonic::MovdXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Cvttss2si64, { def(Result), use(Operand0) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI32F64S,
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits64, General0, wideConstant(I32TruncF64SUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits64, General1, wideConstant(I32TruncF64SLower)),
+    instruction(Mnemonic::MovqXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Cvttsd2si32, { def(Result), use(Operand0) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI32F64U,
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits64, General0, wideConstant(I32TruncF64UUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits64, General1, wideConstant(I32TruncF64ULower)),
+    instruction(Mnemonic::MovqXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Cvttsd2si64, { def(Result), use(Operand0) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI64F32S,
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits32, General0, wideConstant(I64TruncF32SUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits32, General1, wideConstant(I64TruncF32SLower)),
+    instruction(Mnemonic::MovdXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Cvttss2si64, { def(Result), use(Operand0) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI64F32U,
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits32, General0, wideConstant(I64TruncF32UUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits32, General1, wideConstant(I64TruncF32ULower)),
+    instruction(Mnemonic::MovdXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits32, General2, wideConstant(TwoTo63F32)),
+    instruction(Mnemonic::MovdXR, { def(Float2), use(General2) }),
+    instruction(Mnemonic::Cvttss2si64, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::MovapsRR, { def(Float3), use(Operand0) }),
+    instruction(Mnemonic::SubssRR, { useDef(Float3), use(Float2) }),
+    instruction(Mnemonic::Cvttss2si64, { def(General3), use(Float3) }),
+    constantValue(Bits64, General4, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General3), use(General4) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float2) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General3) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI64F64S,
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits64, General0, wideConstant(I64TruncF64SUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits64, General1, wideConstant(I64TruncF64SLower)),
+    instruction(Mnemonic::MovqXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    instruction(Mnemonic::Cvttsd2si64, { def(Result), use(Operand0) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncI64F64U,
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }),
+    trapIf(Parity, TrapCode::InvalidConversionToInteger),
+    constantValue(Bits64, General0, wideConstant(I64TruncF64UUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    trapIf(AboveOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits64, General1, wideConstant(I64TruncF64ULower)),
+    instruction(Mnemonic::MovqXR, { def(Float1), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float1) }),
+    trapIf(BelowOrEqual, TrapCode::IntegerOverflow),
+    constantValue(Bits64, General2, wideConstant(TwoTo63F64)),
+    instruction(Mnemonic::MovqXR, { def(Float2), use(General2) }),
+    instruction(Mnemonic::Cvttsd2si64, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::MovapsRR, { def(Float3), use(Operand0) }),
+    instruction(Mnemonic::SubsdRR, { useDef(Float3), use(Float2) }),
+    instruction(Mnemonic::Cvttsd2si64, { def(General3), use(Float3) }),
+    constantValue(Bits64, General4, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General3), use(General4) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float2) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General3) }))
+
+// The saturating truncations, one row per operation: the conversion of a value in range (as the trapping
+// rows'), then cmovs: at or past the upper bound (its trapping twin's) the largest result; of a signed one
+// NaN 0 (cvtt gave the smallest, right below the lower bound); of an unsigned one 0 below 0.0 or on NaN (CF set
+// by both).
+ISOLINE_X86_64_STEP_ROW(TruncSatI32F32S,
+    instruction(Mnemonic::Cvttss2si32, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, wideConstant(I32TruncF32SUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    constantValue(Bits32, General1, immediateValue(0x7fff'ffff)),
+    constantValue(Bits32, General2, immediateValue(0)),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Parity), useDef(Result), use(General2) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI32F32U,
+    instruction(Mnemonic::Cvttss2si64, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, wideConstant(I32TruncF32UUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    constantValue(Bits32, General1, immediateValue(-1)),
+    constantValue(Bits64, General2, immediateValue(0)),
+    constantValue(Bits32, General3, immediateValue(0)),
+    instruction(Mnemonic::MovdXR, { def(Float1), use(General3) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(General2) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI32F64S,
+    instruction(Mnemonic::Cvttsd2si32, { def(Result), use(Operand0) }),
+    constantValue(Bits64, General0, wideConstant(I32TruncF64SUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    constantValue(Bits32, General1, immediateValue(0x7fff'ffff)),
+    constantValue(Bits32, General2, immediateValue(0)),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Parity), useDef(Result), use(General2) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI32F64U,
+    instruction(Mnemonic::Cvttsd2si64, { def(Result), use(Operand0) }),
+    constantValue(Bits64, General0, wideConstant(I32TruncF64UUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    constantValue(Bits32, General1, immediateValue(-1)),
+    constantValue(Bits64, General2, immediateValue(0)),
+    constantValue(Bits64, General3, immediateValue(0)),
+    instruction(Mnemonic::MovqXR, { def(Float1), use(General3) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(General2) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI64F32S,
+    instruction(Mnemonic::Cvttss2si64, { def(Result), use(Operand0) }),
+    constantValue(Bits32, General0, wideConstant(I64TruncF32SUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    constantValue(Bits64, General1, wideConstant(Int64Maximum)),
+    constantValue(Bits64, General2, immediateValue(0)),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Parity), useDef(Result), use(General2) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI64F32U,
+    constantValue(Bits32, General0, wideConstant(TwoTo63F32)),
+    instruction(Mnemonic::MovdXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::Cvttss2si64, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::MovapsRR, { def(Float1), use(Operand0) }),
+    instruction(Mnemonic::SubssRR, { useDef(Float1), use(Float0) }),
+    instruction(Mnemonic::Cvttss2si64, { def(General1), use(Float1) }),
+    constantValue(Bits64, General2, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General1), use(General2) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    constantValue(Bits32, General3, wideConstant(I64TruncF32UUpper)),
+    instruction(Mnemonic::MovdXR, { def(Float2), use(General3) }),
+    constantValue(Bits64, General4, immediateValue(-1)),
+    constantValue(Bits64, General5, immediateValue(0)),
+    constantValue(Bits32, General6, immediateValue(0)),
+    instruction(Mnemonic::MovdXR, { def(Float3), use(General6) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float2) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General4) }),
+    instruction(Mnemonic::UcomissRR, { use(Operand0), use(Float3) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(General5) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI64F64S,
+    instruction(Mnemonic::Cvttsd2si64, { def(Result), use(Operand0) }),
+    constantValue(Bits64, General0, wideConstant(I64TruncF64SUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    constantValue(Bits64, General1, wideConstant(Int64Maximum)),
+    constantValue(Bits64, General2, immediateValue(0)),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Parity), useDef(Result), use(General2) }))
+
+ISOLINE_X86_64_STEP_ROW(TruncSatI64F64U,
+    constantValue(Bits64, General0, wideConstant(TwoTo63F64)),
+    instruction(Mnemonic::MovqXR, { def(Float0), use(General0) }),
+    instruction(Mnemonic::Cvttsd2si64, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::MovapsRR, { def(Float1), use(Operand0) }),
+    instruction(Mnemonic::SubsdRR, { useDef(Float1), use(Float0) }),
+    instruction(Mnemonic::Cvttsd2si64, { def(General1), use(Float1) }),
+    constantValue(Bits64, General2, wideConstant(Bit63)),
+    instruction(Mnemonic::Xor64RR, { useDef(General1), use(General2) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General1) }),
+    constantValue(Bits64, General3, wideConstant(I64TruncF64UUpper)),
+    instruction(Mnemonic::MovqXR, { def(Float2), use(General3) }),
+    constantValue(Bits64, General4, immediateValue(-1)),
+    constantValue(Bits64, General5, immediateValue(0)),
+    constantValue(Bits64, General6, immediateValue(0)),
+    instruction(Mnemonic::MovqXR, { def(Float3), use(General6) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float2) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(AboveOrEqual), useDef(Result), use(General4) }),
+    instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float3) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(General5) }))
+
+// canonicalizeNanVector (Deterministic mode, P5b D13; #538): every unordered lane replaced by the canonical NaN
+// of its width (LaneIsWord: an f32x4's, else an f64x2's), every other lane kept: cmpps or cmppd unord of the
+// operand with itself, the mask and'd with the canonical NaN in every lane (the function's V128 pool entry),
+// andnps of the mask and the operand, or'd. Each a copy and the legacy two-address form, or under VEX its form
+// of three operands.
+ISOLINE_X86_64_STEP_ROW(CanonicalizeNanVector,
+    instruction(Mnemonic::MovapsRR, { def(Vector0), use(Operand0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::CmppsRRI, { useDef(Vector0), use(Operand0), immediateValue(3) }, Facts { LaneIsWord }, Facts { VexEncoding }),
+    instruction(Mnemonic::CmppdRRI, { useDef(Vector0), use(Operand0), immediateValue(3) }, {}, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VcmppsRRRI, { def(Vector0), use(Operand0), use(Operand0), immediateValue(3) }, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VcmppdRRRI, { def(Vector0), use(Operand0), use(Operand0), immediateValue(3) }, Facts { VexEncoding }, Facts { LaneIsWord }),
+    instruction(Mnemonic::MovapsRR, { def(Vector1), use(Vector0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::AndpsRM, { useDef(Vector1), vectorSplatPool(CanonicalNanSingles) }, Facts { LaneIsWord }, Facts { VexEncoding }),
+    instruction(Mnemonic::AndpsRM, { useDef(Vector1), vectorSplatPool(CanonicalNan64) }, {}, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VandpsRRM, { def(Vector1), use(Vector0), vectorSplatPool(CanonicalNanSingles) }, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VandpsRRM, { def(Vector1), use(Vector0), vectorSplatPool(CanonicalNan64) }, Facts { VexEncoding }, Facts { LaneIsWord }),
+    instruction(Mnemonic::MovapsRR, { def(Vector2), use(Vector0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::AndnpsRR, { useDef(Vector2), use(Operand0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::VandnpsRRR, { def(Vector2), use(Vector0), use(Operand0) }, Facts { VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Vector1) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::OrpsRR, { useDef(Result), use(Vector2) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::VorpsRRR, { def(Result), use(Vector1), use(Vector2) }, Facts { VexEncoding }))
+
+// Memory accesses (#540). load(address) [memory, size, extension, type] and an atomic load (the plain mov of the
+// C++11 sequentially consistent mapping): the row's form, the LoadFormTable row of the instruction's type, size
+// and extension (FormChoice::Load), of the access through its guarded address; store(address, value) [memory,
+// size]: the StoreFormTable row of the value's type and size; and of a constant value that its immediate form
+// holds, that form of the immediate (FormChoice::StoreImmediate, the row's constant operand).
+ISOLINE_X86_64_STEP_ROW(Load,
+    rowForm({ def(Result), operandAccess(0) }))
+ISOLINE_X86_64_STEP_ROW(Store,
+    rowForm({ operandAccess(0), use(Operand1) }))
+ISOLINE_X86_64_STEP_ROW(StoreImmediate,
+    rowForm({ operandAccess(0), constantOperand() }))
+
+// memory_base and memory_bound [memory] (and a shared memory's size, its bound): the instance context's memories,
+// the memory's view among them, its base or its length in bytes.
+ISOLINE_X86_64_STEP_ROW(MemoryBase,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextMemories)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General1, None, 1, fixedDisplacement(FixedOffset::MemoryViewBase)) }))
+ISOLINE_X86_64_STEP_ROW(MemoryBound,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextMemories)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General1, None, 1, fixedDisplacement(FixedOffset::MemoryViewBytes)) }))
+
+// Atomics (#539), the C++11 sequentially consistent mapping (V8's, SpiderMonkey's, Cranelift's). Each form is the
+// instruction's choice (the selector's FormChoice), by the access's width (AtomicWidthTable) and the operation's
+// lowering (AtomicReadModifyWriteTable). An atomic store: xchg of a copy of the value (mov r32 or r64, the row's
+// alternate), whose implicit lock orders it.
+ISOLINE_X86_64_STEP_ROW(AtomicStore,
+    rowAlternate({ def(General0), use(Operand1) }),
+    rowForm({ operandAccess(0), useDef(General0) }))
+
+// An atomic read-modify-write [memory, size, operation]: under AtomicLoops what the bytes hold, zero-extended (the
+// width's load, the row's form), then the loop (Pseudo::AtomicLoop, expanded after allocation) of the operation on
+// it and the operand; else lock xadd or xchg (the form) of a copy (the alternate) of the operand, negated first
+// (chosen form 0, neg) where OperandNegated, and a narrow access's result wrapped to its width (chosen form 1).
+ISOLINE_X86_64_STEP_ROW(AtomicReadModifyWrite,
+    rowForm({ def(Result), operandAccess(0) }, Facts { AtomicLoops }),
+    pseudo(Pseudo::AtomicLoop, { immediatePair(2, 1), operandAccess(0), use(Operand1), useDef(Result), early(General1) },
+           Facts { AtomicLoops }),
+    rowAlternate({ def(General0), use(Operand1) }, {}, Facts { AtomicLoops }),
+    chosenForm(0, { useDef(General0) }, Facts { OperandNegated }, Facts { AtomicLoops }),
+    rowForm({ operandAccess(0), useDef(General0) }, {}, Facts { AtomicLoops }),
+    chosenForm(1, { def(Result), use(General0) }, Facts { AccessIsNarrow }, Facts { AtomicLoops }),
+    alias(Result, General0, {}, Facts { AtomicLoops, AccessIsNarrow }))
+
+// An atomic compare-exchange [memory, size]: the expected value wrapped to the width (the alternate) straight into
+// rax, which a narrow cmpxchg compares and reloads only the low bytes of; lock cmpxchg (the form) of the
+// replacement; then rax, zero-extended either way, moved out whole into the result.
+ISOLINE_X86_64_STEP_ROW(AtomicCompareExchange,
+    rowAlternate({ physicalRegister(Gpr::Rax, Role::Def), use(Operand1) }),
+    rowForm({ operandAccess(0), use(Operand2), physicalRegister(Gpr::Rax, Role::UseDef) }),
+    instruction(Mnemonic::Mov64RR, { def(Result), physicalRegister(Gpr::Rax, Role::Use) }))
+
+// A read-modify-write in memory whose result nothing reads (the form, inMemoryFormOf()'s): an atomic's lock form
+// of its operand or of its constant as an imm8 (inMemoryImmediateOf(), the row's constant operand), and an
+// unshared memory's load, add, sub, and, or or xor and store folded (StoredReadModifyWrite, its operand the
+// folded operation's second, the pattern's operand 1) without the lock.
+ISOLINE_X86_64_STEP_ROW(AtomicUnusedReadModifyWrite,
+    rowForm({ operandAccess(0), use(Operand1) }))
+ISOLINE_X86_64_STEP_ROW(AtomicUnusedReadModifyWriteImmediate,
+    rowForm({ operandAccess(0), constantOperand() }))
+ISOLINE_X86_64_STEP_ROW(StoredReadModifyWrite,
+    rowForm({ operandAccess(0), use(Operand1) }))
+ISOLINE_X86_64_STEP_ROW(StoredReadModifyWriteImmediate,
+    rowForm({ operandAccess(0), constantOperand() }))
+
+// atomic.fence: mfence.
+ISOLINE_X86_64_STEP_ROW(Fence,
+    instruction(Mnemonic::Mfence, {}))
+
+// References and types (#540). ref.null [heap kind]: its word, RefKind::Null and the heap kind above it, a constant;
+// ref.func [function]: the function's address from the instance context's functions, shifted above the kind and
+// heap kind of a function; ref.is_null: the kind byte tested (a null's is 0), set where zero.
+ISOLINE_X86_64_STEP_ROW(RefNull,
+    constant(Result, 0, NullReference))
+ISOLINE_X86_64_STEP_ROW(RefFunc,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextFunctions)) }),
+    instruction(Mnemonic::Mov32RM, { def(Result), memory(General0, None, 1, displacementOf(0, TimesFunctionAddress)) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(FunctionReferenceBits) }))
+ISOLINE_X86_64_STEP_ROW(RefIsNull,
+    instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// ref.eq: both words less their heap kinds, compared; i31 boxing: the value's low 31 bits shifted to the address,
+// the kind and heap kind of an i31 or'd in; i31.get_s and i31.get_u [extension]: the address shifted down, its
+// bit 30 sign-extended where SignExtends.
+ISOLINE_X86_64_STEP_ROW(RefEq,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::And64RI, { useDef(General0), immediateValue(RefWordWithoutView) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::And64RI, { useDef(General1), immediateValue(RefWordWithoutView) }),
+    instruction(Mnemonic::Cmp64RR, { use(General0), use(General1) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General2) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General2) }))
+ISOLINE_X86_64_STEP_ROW(RefI31,
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::And32RI, { useDef(Result), immediateValue(I31PayloadMask) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(I31ReferenceBits) }))
+ISOLINE_X86_64_STEP_ROW(I31Get,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Shl32RI8, { useDef(Result), immediateValue(1) }, Facts { SignExtends }),
+    instruction(Mnemonic::Sar32RI8, { useDef(Result), immediateValue(1) }, Facts { SignExtends }))
+
+// any.convert_extern and extern.convert_any [top]: the word less its heap kind, the hierarchy's top or'd in, or its
+// bottom where the reference is null (its kind byte 0).
+ISOLINE_X86_64_STEP_ROW(ConvertView,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::And64RI, { useDef(Result), immediateValue(RefWordWithoutView) }),
+    instruction(Mnemonic::Mov32RI, { def(General0), immediateOf(0, HeapKindBits) }),
+    instruction(Mnemonic::Mov32RI, { def(General1), immediateOf(0, BottomHeapKindBits) }),
+    instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(General0), use(General1) }),
+    instruction(Mnemonic::Or64RR, { useDef(Result), use(General0) }))
+
+// A dispatch row's TypeId; a module type's [type], from the instance context's TypeIds.
+ISOLINE_X86_64_STEP_ROW(LoadDispatchType,
+    instruction(Mnemonic::Mov32RM, { def(Result), memory(Operand0, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) }))
+ISOLINE_X86_64_STEP_ROW(TypeId,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTypeIds)) }),
+    instruction(Mnemonic::Mov32RM, { def(Result), memory(General0, None, 1, displacementOf(0, TimesTypeId)) }))
+
+// Tables (#540). load_table_element(slot) [table, word_offset, row_offset]: the slot's word; store_table_element(slot,
+// word): the word, then its dispatch row (the store's rows, through the execution state, + its address × a row's
+// four words; under SpectreGuard 0 where the address is at or past the rows' capacity), kept only for a function's
+// kind, else 0; table.size [table]: the table's view's size.
+ISOLINE_X86_64_STEP_ROW(LoadTableElement,
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) }))
+ISOLINE_X86_64_STEP_ROW(StoreTableElement,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) }),
+    instruction(Mnemonic::Mov64MR, { memory(Operand0, None, 1, displacementOf(1)), use(Operand1) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Lea64RM, { def(General2), memory(None, General1, 4, NoDisplacement) }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(General0, General2, 8, NoDisplacement) }),
+    instruction(Mnemonic::Cmp32RM, { use(General1), executionStateAt(fixedDisplacement(FixedOffset::DispatchCapacity)) },
+                Facts { SpectreGuard }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General3), clampZero() }, Facts { SpectreGuard }),
+    instruction(Mnemonic::Movzx32R8, { def(General4), use(Operand1) }),
+    instruction(Mnemonic::Cmp32RI8, { use(General4), immediateValue(FunctionKind) }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(NotEqual), useDef(General3), clampZero() }),
+    instruction(Mnemonic::Mov64MR, { memory(Operand0, None, 1, displacementOf(2)), use(General3) }))
+ISOLINE_X86_64_STEP_ROW(TableSize,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTable0)) },
+                Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General9), instanceContextAt(fixedDisplacement(FixedOffset::ContextTables)) },
+                {}, Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(General0), memory(General9, None, 1, displacementOf(0, TimesPointer)) },
+                {}, Facts { TableIsZero }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) }))
+
+// Globals (#540). global.get and global.set [global]: the global's RawValue cell, from the instance context's
+// globals; a value at its own width in word 0 (the row's form, its type's load or store, valueFormOf()), a Ref
+// (ReferenceValue) in both words: its kind and view (word 0's low 16 bits) and its address (word 1), as
+// refWordFromCell() and refWordToCell() move them. A Ref's load makes a register the C++ it replaces made and
+// did not use (General3, StepProvider::Unused), so that the registers after it are numbered as they were.
+ISOLINE_X86_64_STEP_ROW(LoadGlobal,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextGlobals)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    rowForm({ def(Result), memory(General1, None, 1, NoDisplacement) }, {}, Facts { ReferenceValue }),
+    reserve(Result, Facts { ReferenceValue }),
+    reserve(General2, Facts { ReferenceValue }),
+    derive(StepProvider::Unused, { def(General3) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Movzx32M16, { def(Result), memory(General1, None, 1, NoDisplacement) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov32RM, { def(General2), memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)) },
+                Facts { ReferenceValue }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General2), immediateValue(RefAddressShift) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Or64RR, { useDef(Result), use(General2) }, Facts { ReferenceValue }))
+ISOLINE_X86_64_STEP_ROW(StoreGlobal,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextGlobals)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesPointer)) }),
+    rowForm({ memory(General1, None, 1, NoDisplacement), use(Operand0) }, {}, Facts { ReferenceValue }),
+    instruction(Mnemonic::Movzx32R16, { def(General2), use(Operand0) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov64MR, { memory(General1, None, 1, NoDisplacement), use(General2) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(Operand0) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General3), immediateValue(RefAddressShift) }, Facts { ReferenceValue }),
+    instruction(Mnemonic::Mov64MR, { memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)), use(General3) },
+                Facts { ReferenceValue }))
+
+// The GC heap (#540). heapBase: the heap's view through the execution state, its base (the result), the active
+// half's start and the heap's bound, each kept for the accesses under it (the selector's HeapRegisters of the
+// result).
+ISOLINE_X86_64_STEP_ROW(HeapBase,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::GcHeap)) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBase)) }),
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapStart)) }),
+    instruction(Mnemonic::Mov64RM, { def(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBound)) }))
+
+// struct.get and struct.set, and an array element's (ElementAccess) [field offset, size, extension, type]: the
+// object's offset (its word shifted down) and, of a struct's, its offset less the active half's start checked
+// against the heap's bound past the field's end (HeapCorrupted, D12): the block's offsets where ObjectChecked (the
+// CheckedObject memo, Review Focus 2), the check extended only where the field reaches further (ReachGrows). Then the
+// row's form, the field's load or store (FormChoice::FieldLoad, ::FieldStore), at [address + offset + field offset].
+ISOLINE_X86_64_STEP_ROW(LoadField,
+    derive(CheckedObject, { def(General0), def(General1) }, Facts { ObjectChecked }),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand1) }, {}, Facts { ObjectChecked }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(RefAddressShift) }, {}, Facts { ObjectChecked }),
+    derive(HeapOf, { def(General2), def(General3) }, {}, Facts { ElementAccess }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Sub32RR, { useDef(General1), use(General2) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) }, {},
+                Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, {}, Facts { ObjectChecked, ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) },
+                Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, Facts { ObjectChecked, ReachGrows },
+                Facts { ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    rowForm({ def(Result), memory(Operand0, General0, 1, displacementOf(0)) }))
+ISOLINE_X86_64_STEP_ROW(StoreField,
+    derive(CheckedObject, { def(General0), def(General1) }, Facts { ObjectChecked }),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand1) }, {}, Facts { ObjectChecked }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(RefAddressShift) }, {}, Facts { ObjectChecked }),
+    derive(HeapOf, { def(General2), def(General3) }, {}, Facts { ElementAccess }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Sub32RR, { useDef(General1), use(General2) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) }, {},
+                Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, {}, Facts { ObjectChecked, ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) },
+                Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, Facts { ObjectChecked, ReachGrows },
+                Facts { ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    rowForm({ memory(Operand0, General0, 1, displacementOf(0)), use(Operand2) }))
+
+// array.len: the array checked against its heap and its length read, as the block's check left them
+// (CheckedArray).
+ISOLINE_X86_64_STEP_ROW(ArrayLength,
+    derive(CheckedArray, { def(General0), def(Result), def(General1), def(General2) }))
+
+// clang-format on
+
+// An allocation's inline fast path (#540), without a branch: reserve_object [type, bytes] of its bytes and the
+// steps they charge (AllocationSteps), reserve_array [type] of the bytes its operand holds and the steps worked
+// out from them (⌈bytes / AllocationStepBytes⌉: an add and a shift right). The heap's bump pointer and its end
+// past the object; room before the limit, the steps in the stored countdown and no interrupt flagged, all three
+// or the runtime (D5); the object's word, its offset above its kind and view (a struct's, an array's where
+// TypeIsArray); elsewhere the word a null's, and the bump pointer and the countdown stored as they were.
+ISOLINE_X86_64_STEP_ROW(ReserveObject,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::GcHeap)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBump)) }),
+    instruction(Mnemonic::Lea64RM, { def(General2), memory(General1, None, 1, displacementOf(1)) }),
+    instruction(Mnemonic::Cmp64RM, { use(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapLimit)) }),
+    instruction(Mnemonic::Setcc8R, { condition(BelowOrEqual), def(General4) }),
+    instruction(Mnemonic::Movzx32R8, { def(General5), use(General4) }),
+    instruction(Mnemonic::Mov64RM, { def(General6), executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)) }),
+    instruction(Mnemonic::Cmp64RI, { use(General6), immediateOf(1, AllocationSteps) }),
+    instruction(Mnemonic::Setcc8R, { condition(AboveOrEqual), def(General7) }),
+    instruction(Mnemonic::Movzx32R8, { def(General8), use(General7) }),
+    instruction(Mnemonic::Mov64RM, { def(General9), executionStateAt(fixedDisplacement(FixedOffset::InterruptFlag)) }),
+    instruction(Mnemonic::Movzx32M8, { def(General10), memory(General9, None, 1, NoDisplacement) }),
+    instruction(Mnemonic::Test32RR, { use(General10), use(General10) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General11) }),
+    instruction(Mnemonic::Movzx32R8, { def(General12), use(General11) }),
+    instruction(Mnemonic::And32RR, { useDef(General5), use(General8) }),
+    instruction(Mnemonic::And32RR, { useDef(General5), use(General12) }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(General1) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(StructReferenceBits) }, {}, Facts { TypeIsArray }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(ArrayReferenceBits) }, Facts { TypeIsArray }),
+    instruction(Mnemonic::Mov64RR, { def(General13), use(General6) }),
+    instruction(Mnemonic::Sub64RI, { useDef(General13), immediateOf(1, AllocationSteps) }),
+    instruction(Mnemonic::Test32RR, { use(General5), use(General5) }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Equal), useDef(Result), clampZero() }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General2), use(General1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General13), use(General6) }),
+    instruction(Mnemonic::Mov64MR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBump)), use(General2) }),
+    instruction(Mnemonic::Mov64MR, { executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)), use(General13) }))
+ISOLINE_X86_64_STEP_ROW(ReserveArray,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::GcHeap)) }),
+    instruction(Mnemonic::Mov64RM, { def(General1), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBump)) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(General1) }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(Operand0) }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(Operand0) }),
+    instruction(Mnemonic::Add64RI, { useDef(General3), immediateValue(AllocationStepRounding) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General3), immediateValue(AllocationStepShift) }),
+    instruction(Mnemonic::Cmp64RM, { use(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapLimit)) }),
+    instruction(Mnemonic::Setcc8R, { condition(BelowOrEqual), def(General4) }),
+    instruction(Mnemonic::Movzx32R8, { def(General5), use(General4) }),
+    instruction(Mnemonic::Mov64RM, { def(General6), executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)) }),
+    instruction(Mnemonic::Cmp64RR, { use(General6), use(General3) }),
+    instruction(Mnemonic::Setcc8R, { condition(AboveOrEqual), def(General7) }),
+    instruction(Mnemonic::Movzx32R8, { def(General8), use(General7) }),
+    instruction(Mnemonic::Mov64RM, { def(General9), executionStateAt(fixedDisplacement(FixedOffset::InterruptFlag)) }),
+    instruction(Mnemonic::Movzx32M8, { def(General10), memory(General9, None, 1, NoDisplacement) }),
+    instruction(Mnemonic::Test32RR, { use(General10), use(General10) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General11) }),
+    instruction(Mnemonic::Movzx32R8, { def(General12), use(General11) }),
+    instruction(Mnemonic::And32RR, { useDef(General5), use(General8) }),
+    instruction(Mnemonic::And32RR, { useDef(General5), use(General12) }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(General1) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(StructReferenceBits) }, {}, Facts { TypeIsArray }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(ArrayReferenceBits) }, Facts { TypeIsArray }),
+    instruction(Mnemonic::Mov64RR, { def(General13), use(General6) }),
+    instruction(Mnemonic::Sub64RR, { useDef(General13), use(General3) }),
+    instruction(Mnemonic::Test32RR, { use(General5), use(General5) }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Equal), useDef(Result), clampZero() }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General2), use(General1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General13), use(General6) }),
+    instruction(Mnemonic::Mov64MR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBump)), use(General2) }),
+    instruction(Mnemonic::Mov64MR, { executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)), use(General13) }))
+
+// ref.test, and ref.cast's test [heap type, type index, nullable], without a branch (D11). To an abstract heap:
+// the reference's kind byte selects its bit of the kinds the heap passes (KindsAccepted, a null's bit where the
+// cast is nullable). To a defined type (CastToConcreteType): the target's TypeId from the instance context's
+// TypeIds; then where the referent keeps its TypeId, an object's header (its kind less a struct's at most 1)
+// or a function's dispatch row (CastToFunction: the slot's row as StoreTableElement makes it), else the heap
+// view's zero word; an object's header checked against the heap's bound (HeapCorrupted, D12), any other kind
+// reaching nothing. The referent's display entry passes where it is as deep as the target (TypeValue: the
+// target's supertype depth in the module) and its ancestor there is the target, the display's index clamped to
+// its first where it is shallower, and the kind keeps a TypeId; or, where the cast is nullable
+// (CastAcceptsNull), the reference is a null.
+ISOLINE_X86_64_STEP_ROW(TestCast,
+    instruction(Mnemonic::Movzx32R8, { def(General0), use(Operand1) }, {}, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov32RI, { def(Result), immediateOf(0, KindsAccepted) }, {}, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Shr32RCl, { useDef(Result), use(General0) }, {}, Facts { CastToConcreteType }),
+    instruction(Mnemonic::And32RI8, { useDef(Result), immediateValue(1) }, {}, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTypeIds)) },
+                Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General0, None, 1, displacementOf(1, TimesTypeId)) },
+                Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov64RM, { def(General5), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) },
+                Facts { CastToConcreteType, CastToFunction }),
+    derive(HeapView, { def(General23), def(General24) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Movzx32R8, { def(General2), use(Operand1) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(General23, None, 1, fixedDisplacement(FixedOffset::GcHeapZero)) },
+                Facts { CastToConcreteType }),
+    reserve(General4, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Lea32RM, { def(General5), memory(General2, None, 1, fixedDisplacement(FixedOffset::LessStructKind)) },
+                Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Mov64RR, { def(General6), use(Operand1) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General6), immediateValue(RefAddressShift) }, Facts { CastToConcreteType }),
+    // An object's header.
+    derive(HeapOf, { def(General25), def(General26) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Mov32RR, { def(General7), use(General6) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Sub32RR, { useDef(General7), use(General25) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Lea64RM, { def(General8), memory(General7, None, 1, fixedDisplacement(FixedOffset::ObjectHeaderEnd)) },
+                Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General24, General6, 1, NoDisplacement) },
+                Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Cmp32RI8, { use(General5), immediateValue(1) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Above), useDef(General4), use(General3) },
+                Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Above), useDef(General8), clampZero() },
+                Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Cmp64RR, { use(General8), use(General26) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Cmp32RI8, { use(General5), immediateValue(1) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Setcc8R, { condition(BelowOrEqual), def(General9) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    instruction(Mnemonic::Movzx32R8, { def(General10), use(General9) }, Facts { CastToConcreteType }, Facts { CastToFunction }),
+    // A function's dispatch row.
+    instruction(Mnemonic::Lea64RM, { def(General7), memory(None, General6, 4, NoDisplacement) },
+                Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Lea64RM, { def(General8), memory(General5, General7, 8, NoDisplacement) },
+                Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Cmp32RM, { use(General6), executionStateAt(fixedDisplacement(FixedOffset::DispatchCapacity)) },
+                Facts { CastToConcreteType, CastToFunction, SpectreGuard }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(General8), clampZero() },
+                Facts { CastToConcreteType, CastToFunction, SpectreGuard }),
+    instruction(Mnemonic::Movzx32R8, { def(General9), use(Operand1) }, Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Cmp32RI8, { use(General9), immediateValue(FunctionKind) }, Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(NotEqual), useDef(General8), clampZero() },
+                Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General8, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) },
+                Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Test64RR, { use(General8), use(General8) }, Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(General4), use(General3) },
+                Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Cmp32RI8, { use(General2), immediateValue(FunctionKind) }, Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General25) }, Facts { CastToConcreteType, CastToFunction }),
+    instruction(Mnemonic::Movzx32R8, { def(General10), use(General25) }, Facts { CastToConcreteType, CastToFunction }),
+    // The referent's display entry, and its ancestor at the target's depth.
+    instruction(Mnemonic::Mov32RM, { def(General11), memory(General4, None, 1, NoDisplacement) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov64RM, { def(General12), memory(General23, None, 1, fixedDisplacement(FixedOffset::GcHeapDisplays)) },
+                Facts { CastToConcreteType }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General11), immediateValue(DisplayEntryShift) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Lea64RM, { def(General13), memory(General12, General11, 1, NoDisplacement) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov32RM, { def(General14), memory(General13, None, 1, fixedDisplacement(FixedOffset::DisplayDepth)) },
+                Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov64RM, { def(General15), memory(General13, None, 1, fixedDisplacement(FixedOffset::DisplayAncestors)) },
+                Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov32RI, { def(General16), immediateOf(1, TypeValue) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Cmp32RI, { use(General14), immediateOf(1, TypeValue) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Setcc8R, { condition(AboveOrEqual), def(General17) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General17) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Below), useDef(General16), clampZero() }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Mov32RM, { def(General18), memory(General15, General16, TypeIdBytes, NoDisplacement) },
+                Facts { CastToConcreteType }),
+    instruction(Mnemonic::Cmp32RR, { use(General18), use(General1) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General19) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Movzx32R8, { def(General20), use(General19) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General20) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General10) }, Facts { CastToConcreteType }),
+    instruction(Mnemonic::Test8RR, { use(Operand1), use(Operand1) }, Facts { CastToConcreteType, CastAcceptsNull }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General21) }, Facts { CastToConcreteType, CastAcceptsNull }),
+    instruction(Mnemonic::Movzx32R8, { def(General22), use(General21) }, Facts { CastToConcreteType, CastAcceptsNull }),
+    instruction(Mnemonic::Or32RR, { useDef(Result), use(General22) }, Facts { CastToConcreteType, CastAcceptsNull }))
+
+// Control (#541's F3). A jump: jmp to its edge's label (E14).
+ISOLINE_X86_64_STEP_ROW(Jump, instruction(Mnemonic::Jmp, { edge(0) }))
+
+// A switch (E14, E15): Pseudo::Switch of its index, two early temporaries, its count of targets (the edges
+// past the fallback), its SwitchGuard, and every edge's label: Bounded where the index's own computation keeps
+// it within the targets, else Clamp under the Spectre guard, Branch without it.
+ISOLINE_X86_64_STEP_ROW(Switch,
+    pseudo(Pseudo::Switch, { use(Operand0), early(General0), early(General1), spreadCount(SpreadRule::Edges, 1),
+                             immediateValue(std::to_underlying(SwitchGuard::Bounded)), edgeList() },
+           Facts { SwitchIndexBounded }),
+    pseudo(Pseudo::Switch, { use(Operand0), early(General0), early(General1), spreadCount(SpreadRule::Edges, 1),
+                             immediateValue(std::to_underlying(SwitchGuard::Clamp)), edgeList() },
+           Facts { SpectreGuard }, Facts { SwitchIndexBounded }),
+    pseudo(Pseudo::Switch, { use(Operand0), early(General0), early(General1), spreadCount(SpreadRule::Edges, 1),
+                             immediateValue(std::to_underlying(SwitchGuard::Branch)), edgeList() },
+           {}, Facts { SpectreGuard, SwitchIndexBounded }))
+
+// The FunctionEntry poll, which the prologue runs: its Entry pseudo-instruction's operand 0 set to 1 (E17).
+ISOLINE_X86_64_STEP_ROW(EntryPoll, entryOperand(0, immediateValue(1)))
+
+// array.copy's inline path (#540, #541's E16), without a branch: each array checked once per block under its
+// heapBase (CheckedArray: operand 1's, then operand 3's), each array's extent, its length × its element's bytes
+// past its header, against the heap's bound (a 16-byte element's length shifted, WideElement); the offsets and
+// the count zero-extended; both ranges within their lengths, the count within one granule of the bulk poll
+// (count - 1 below its elements, a count of 0 wrapping past), the step in the stored countdown and no interrupt
+// flagged, and'd into the result without a branch; the step charged where the copy runs; the bytes (count
+// shifted by the element's, none where the result is 0) and both elements' heap offsets, then the CopyElements
+// stub of the two offsets and the bytes.
+ISOLINE_X86_64_STEP_ROW(CopyArrayInline,
+    derive(CheckedArray, { def(General0), def(General1), def(General2), def(General3), def(General4), immediateValue(1) }),
+    derive(CheckedArray, { def(General5), def(General6), def(General7), immediateValue(3) }),
+    operandRegister(General8, 2),
+    operandRegister(General9, 4),
+    operandRegister(General10, 5),
+    instruction(Mnemonic::Mov64RR, { def(General11), use(General1) }, Facts { WideElement }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General11), immediateValue(4) }, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General12), memory(General0, General11, 1, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General12), memory(General0, General1, TypeValueScale, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                {}, Facts { WideElement }),
+    instruction(Mnemonic::Cmp64RR, { use(General12), use(General3) }),
+    trapIf(Above, TrapCode::HeapCorrupted),
+    instruction(Mnemonic::Mov64RR, { def(General13), use(General6) }, Facts { WideElement }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General13), immediateValue(4) }, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General14), memory(General5, General13, 1, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General14), memory(General5, General6, TypeValueScale, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                {}, Facts { WideElement }),
+    instruction(Mnemonic::Cmp64RR, { use(General14), use(General3) }),
+    trapIf(Above, TrapCode::HeapCorrupted),
+    instruction(Mnemonic::Mov32RR, { def(General15), use(General8) }),
+    instruction(Mnemonic::Mov32RR, { def(General16), use(General9) }),
+    instruction(Mnemonic::Mov32RR, { def(General17), use(General10) }),
+    instruction(Mnemonic::Lea64RM, { def(General18), memory(General15, General17, 1, NoDisplacement) }),
+    instruction(Mnemonic::Cmp64RR, { use(General18), use(General1) }),
+    instruction(Mnemonic::Setcc8R, { condition(BelowOrEqual), def(General19) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General19) }),
+    instruction(Mnemonic::Lea64RM, { def(General20), memory(General16, General17, 1, NoDisplacement) }),
+    instruction(Mnemonic::Cmp64RR, { use(General20), use(General6) }),
+    instruction(Mnemonic::Setcc8R, { condition(BelowOrEqual), def(General21) }),
+    instruction(Mnemonic::Movzx32R8, { def(General22), use(General21) }),
+    instruction(Mnemonic::Lea64RM, { def(General23), memory(General17, None, 1, fixedDisplacement(FixedOffset::LessOne)) }),
+    instruction(Mnemonic::Cmp64RI, { use(General23), immediateOf(0, GranuleElementsLessOne) }),
+    instruction(Mnemonic::Setcc8R, { condition(BelowOrEqual), def(General24) }),
+    instruction(Mnemonic::Movzx32R8, { def(General25), use(General24) }),
+    instruction(Mnemonic::Mov64RM, { def(General26), executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)) }),
+    instruction(Mnemonic::Test64RR, { use(General26), use(General26) }),
+    instruction(Mnemonic::Setcc8R, { condition(NotEqual), def(General27) }),
+    instruction(Mnemonic::Movzx32R8, { def(General28), use(General27) }),
+    instruction(Mnemonic::Mov64RM, { def(General29), executionStateAt(fixedDisplacement(FixedOffset::InterruptFlag)) }),
+    instruction(Mnemonic::Movzx32M8, { def(General30), memory(General29, None, 1, NoDisplacement) }),
+    instruction(Mnemonic::Test32RR, { use(General30), use(General30) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General31) }),
+    instruction(Mnemonic::Movzx32R8, { def(General32), use(General31) }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General22) }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General25) }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General28) }),
+    instruction(Mnemonic::And32RR, { useDef(Result), use(General32) }),
+    instruction(Mnemonic::Sub64RR, { useDef(General26), use(Result) }),
+    instruction(Mnemonic::Mov64MR, { executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)), use(General26) }),
+    instruction(Mnemonic::Mov64RR, { def(General33), use(General17) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General33), immediateOf(0, ElementShift) }, {}, Facts { ElementIsByte }),
+    instruction(Mnemonic::Test32RR, { use(Result), use(Result) }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(Equal), useDef(General33), clampZero() }),
+    instruction(Mnemonic::Mov64RR, { def(General34), use(General15) }, Facts { WideElement }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General34), immediateValue(4) }, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General35), memory(General4, General34, 1, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General35), memory(General4, General15, TypeValueScale, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                {}, Facts { WideElement }),
+    instruction(Mnemonic::Mov64RR, { def(General36), use(General16) }, Facts { WideElement }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General36), immediateValue(4) }, Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General37), memory(General7, General36, 1, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                Facts { WideElement }),
+    instruction(Mnemonic::Lea64RM, { def(General37), memory(General7, General16, TypeValueScale, fixedDisplacement(FixedOffset::ArrayHeaderEnd)) },
+                {}, Facts { WideElement }),
+    stubCall(RuntimeStub::CopyElements, { use(General35), use(General37), use(General33) }))
+
+// A branch on a register (#541's L1): Pseudo::Branch of its condition and its two edges' labels, the true edge
+// first; its expansion tests the condition and branches (ExpansionRows.def's Branch).
+ISOLINE_X86_64_STEP_ROW(Branch, pseudo(Pseudo::Branch, { use(Operand0), edge(0), edge(1) }))
+
+// trap [trap]: the block has no successors, then Pseudo::Trap of its code, a trap site.
+ISOLINE_X86_64_STEP_ROW(Trap, setEdges(), trapAlways(0))
+
+// trap_if(condition) [trap] of a condition in a register: test of it, then a trap site of its code on not-equal.
+ISOLINE_X86_64_STEP_ROW(TrapIf,
+    instruction(Mnemonic::Test32RR, { use(Operand0), use(Operand0) }),
+    trapIfCode(NotEqual, 0))
+
+// A branch on a comparison folded into it (CompareIntoBranch): Pseudo::CompareBranch of the comparison's form
+// (FormChoice::FoldedComparison of operand 0), its condition, its register and its immediate, its dispatch row's
+// TypeId or its other register, and the two edges' labels; Pseudo::FloatCompareBranch of a float ordering's.
+ISOLINE_X86_64_STEP_ROW(BranchCompare,
+    foldedComparison(0, General0, None, Facts { FoldedImmediate }),
+    foldedComparison(0, General0, General1, {}, Facts { FoldedImmediate }),
+    pseudo(Pseudo::CompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0), constantOperand(), edge(0), edge(1) },
+           Facts { FoldedImmediate }),
+    pseudo(Pseudo::CompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0),
+             memory(General1, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)), edge(0), edge(1) },
+           Facts { FoldedMemory }, Facts { FoldedImmediate }),
+    pseudo(Pseudo::CompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0), use(General1), edge(0), edge(1) },
+           {}, Facts { FoldedImmediate, FoldedMemory, FoldedFloat }),
+    pseudo(Pseudo::FloatCompareBranch,
+           { chosenFormValue(0), foldedCondition(), use(General0), use(General1), edge(0), edge(1) },
+           Facts { FoldedFloat }, Facts { FoldedImmediate, FoldedMemory }))
+
+// trap_if of a comparison folded into it (CompareIntoTrap): the comparison's cmp, test or ucomis, as
+// CompareSelect's, then a trap site of its code on its condition.
+ISOLINE_X86_64_STEP_ROW(TrapIfCompare,
+    foldedComparison(0, General0, None, Facts { FoldedImmediate }),
+    foldedComparison(0, General0, General1, {}, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General0), constantOperand() }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General0), memory(General1, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) },
+               Facts { FoldedMemory }, Facts { FoldedImmediate }),
+    chosenForm(0, { use(General0), use(General1) }, {}, Facts { FoldedImmediate, FoldedMemory }),
+    trapIfFoldedCode(0))
+
+// load_context [field] (#541's L2): the step countdown from the execution state; memory 0's base or bound through
+// its view, the block's (MemoryView) or loaded from the instance context the first time, which keeps it
+// (keepBindings()). The view's address is the instance's for good: the runtime rewrites what the view holds when
+// the memory grows, not where it is.
+ISOLINE_X86_64_STEP_ROW(LoadContext,
+    instruction(Mnemonic::Mov64RM, { def(Result), executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)) },
+                Facts { ContextCountdown }),
+    derive(MemoryView, { def(General0) }, Facts { MemoryViewKnown }, Facts { ContextCountdown }),
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextMemory0)) },
+                {}, Facts { ContextCountdown, MemoryViewKnown }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::MemoryViewBytes)) },
+                Facts { ContextMemoryBound }, Facts { ContextCountdown }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::MemoryViewBase)) },
+                {}, Facts { ContextCountdown, ContextMemoryBound }))
+
+// store_context(countdown) [field]: the step countdown into the execution state (the one field it stores).
+ISOLINE_X86_64_STEP_ROW(StoreContext,
+    instruction(Mnemonic::Mov64MR, { executionStateAt(fixedDisplacement(FixedOffset::StepsLeft)), use(Operand0) }))
+
+// trap_countdown(countdown): named to the block's trap sites after it, which store it as they trap; no code.
+ISOLINE_X86_64_STEP_ROW(TrapCountdown, derive(TrapsStore, { use(Operand0) }))
+
+// countdown_past_entry(countdown): its copy, sub 1, which borrows only from a countdown of 0, which cmovb then
+// puts back.
+ISOLINE_X86_64_STEP_ROW(CountdownPastEntry,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Sub64RI8, { useDef(Result), immediateValue(1) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(Operand0) }))
+
+// interrupt_flag_address: the interrupt flag's address, from the execution state.
+ISOLINE_X86_64_STEP_ROW(InterruptFlagAddress,
+    instruction(Mnemonic::Mov64RM, { def(Result), executionStateAt(fixedDisplacement(FixedOffset::InterruptFlag)) }))
+
+// memory.copy(destination memory, source memory, destination, source, count) of operands below 2^32 (#541's
+// L7): the destination, source and count each a copy of the I32 it is narrowed from (mov r32, its register
+// made first), then Pseudo::CopyMemory of the memories, the zero its clamps read (the function's under the
+// Spectre guard, else an immediate), its offset span (FormChoice::CopySpan), the three copies and the host
+// convention's clobbers, a call site of one stub word: its fast path's call and its out-of-line one.
+ISOLINE_X86_64_STEP_ROW(CopyMemory,
+    reserve(General1), narrowedOperand(General0, 2), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 3), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 4), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::CopyMemory, { bulkHead(2, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber() },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::CopyMemory, { bulkHead(2, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber() },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// memory.copy of which either memory is shared: CopyMemory's, Pseudo::SharedCopyMemory, then rep movsb's
+// destination and source defined (fixed to rdi and rsi).
+ISOLINE_X86_64_STEP_ROW(SharedCopyMemory,
+    reserve(General1), narrowedOperand(General0, 2), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 3), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 4), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::SharedCopyMemory, { bulkHead(2, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber(2) },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::SharedCopyMemory, { bulkHead(2, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber(2) },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// memory.fill(memory, destination, value, count) of operands below 2^32: CopyMemory's of its one memory
+// (FormChoice::FillSpan), Pseudo::FillMemory.
+ISOLINE_X86_64_STEP_ROW(FillMemory,
+    reserve(General1), narrowedOperand(General0, 1), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 2), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 3), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::FillMemory, { bulkHead(1, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber() },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::FillMemory, { bulkHead(1, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber() },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// memory.fill of a shared memory: FillMemory's, Pseudo::SharedFillMemory.
+ISOLINE_X86_64_STEP_ROW(SharedFillMemory,
+    reserve(General1), narrowedOperand(General0, 1), instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }),
+    reserve(General3), narrowedOperand(General2, 2), instruction(Mnemonic::Mov32RR, { def(General3), use(General2) }),
+    reserve(General5), narrowedOperand(General4, 3), instruction(Mnemonic::Mov32RR, { def(General5), use(General4) }),
+    pseudo(Pseudo::SharedFillMemory, { bulkHead(1, BulkZero::ClampZero), use(General1), use(General3), use(General5), hostClobber() },
+           Facts { SpectreGuard }),
+    pseudo(Pseudo::SharedFillMemory, { bulkHead(1, BulkZero::Immediate), use(General1), use(General3), use(General5), hostClobber() },
+           {}, Facts { SpectreGuard }),
+    derive(PollCallSite, {}))
+
+// poll(countdown, flag) [site]: Pseudo::Poll of a copy of the countdown, which it charges, the flag's address,
+// its site and the registers its slow path keeps (the Safepoint convention's clobbers: a loop's values stay in
+// their registers across it), a call site of one stub word; the copy is its result.
+ISOLINE_X86_64_STEP_ROW(Poll,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    pseudo(Pseudo::Poll, { useDef(Result), use(Operand1), immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(PollCallSite, {}))
+
+// poll_countdown(countdown) [site]: Poll's without the flag (Pseudo::PollCountdown).
+ISOLINE_X86_64_STEP_ROW(PollCountdown,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    pseudo(Pseudo::PollCountdown, { useDef(Result), immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(PollCallSite, {}))
+
+// poll_stored [site] past the function's entry: Pseudo::PollStored of its site, the stored countdown its own.
+ISOLINE_X86_64_STEP_ROW(PollStored,
+    pseudo(Pseudo::PollStored, { immediateOf(0), clobber(machine::Convention::Safepoint) }),
+    derive(PollCallSite, {}))
+
+// Frames (#541's L3). enter_frame [frame_cost] at the function's entry, which the prologue runs: its Entry
+// pseudo-instruction's charge (a frame charged) or check (one only checked) and its cost (E17).
+ISOLINE_X86_64_STEP_ROW(EntryFrame,
+    entryOperand(1, immediateValue(std::to_underlying(EntryFrame::Charge)), Facts { FrameCharged }),
+    entryOperand(1, immediateValue(std::to_underlying(EntryFrame::Check)), {}, Facts { FrameCharged }),
+    entryOperand(2, immediateOf(0)))
+
+// enter_frame [frame_cost] where the prologue cannot run it: the call depth's sub 1 and the stack values' sub of
+// the cost (its 8-bit or 32-bit immediate form, or a register past INT32_MAX), each a trap site on a borrow
+// (CallStackExhausted); a frame only checked gives both back at once (leave_frame's add), which its exits then do
+// not (LeaveCheckedFrame).
+ISOLINE_X86_64_STEP_ROW(EnterFrame,
+    instruction(Mnemonic::Sub32MI8, { executionStateAt(fixedDisplacement(FixedOffset::CallDepthLeft)), immediateValue(1) }),
+    trapIf(Below, TrapCode::CallStackExhausted),
+    instruction(Mnemonic::Sub64MI8, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsByte }),
+    instruction(Mnemonic::Sub64MI, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsWord }, Facts { FrameCostFitsByte }),
+    constant(General0, 0, ImmediateTransform::Itself, {}, Facts { FrameCostFitsWord }),
+    instruction(Mnemonic::Sub64MR, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), use(General0) },
+                {}, Facts { FrameCostFitsWord }),
+    trapIf(Below, TrapCode::CallStackExhausted),
+    instruction(Mnemonic::Add32MI8, { executionStateAt(fixedDisplacement(FixedOffset::CallDepthLeft)), immediateValue(1) },
+                {}, Facts { FrameCharged }),
+    instruction(Mnemonic::Add64MI8, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsByte }, Facts { FrameCharged }),
+    instruction(Mnemonic::Add64MI, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsWord }, Facts { FrameCharged, FrameCostFitsByte }),
+    constant(General1, 0, ImmediateTransform::Itself, {}, Facts { FrameCharged, FrameCostFitsWord }),
+    instruction(Mnemonic::Add64MR, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), use(General1) },
+                {}, Facts { FrameCharged, FrameCostFitsWord }))
+
+// leave_frame [frame_cost] of a frame charged: the call depth's add 1 and the stack values' add of the cost, which
+// never carries, by enter_frame's forms.
+ISOLINE_X86_64_STEP_ROW(LeaveFrame,
+    instruction(Mnemonic::Add32MI8, { executionStateAt(fixedDisplacement(FixedOffset::CallDepthLeft)), immediateValue(1) }),
+    instruction(Mnemonic::Add64MI8, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsByte }),
+    instruction(Mnemonic::Add64MI, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), immediateOf(0) },
+                Facts { FrameCostFitsWord }, Facts { FrameCostFitsByte }),
+    constant(General0, 0, ImmediateTransform::Itself, {}, Facts { FrameCostFitsWord }),
+    instruction(Mnemonic::Add64MR, { executionStateAt(fixedDisplacement(FixedOffset::StackValuesLeft)), use(General0) },
+                {}, Facts { FrameCostFitsWord }))
+
+// return(values...): each value the internal convention returns past its result registers (ReturnedInArea)
+// stored to its slot of the caller's area (ResultArea), whole: a word (mov), a float's 8 bytes (movsd) or a v128's 16 (movups); then
+// no successors, and Pseudo::Return of the values in rax, rdx, xmm0 and xmm1 (or 0 where none is) and the bytes
+// its ret pops.
+ISOLINE_X86_64_STEP_ROW(Return,
+    forEachOperand(SpreadRule::ReturnedInArea),
+    derive(ResultArea, { def(General0) }),
+    instruction(Mnemonic::Mov64MR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                {}, Facts { IsFloat, IsVector }),
+    instruction(Mnemonic::MovsdMR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { IsFloat }),
+    instruction(Mnemonic::MovupsMR, { memory(General0, None, 1, fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { IsVector }),
+    endForEach(),
+    setEdges(),
+    pseudo(Pseudo::Return, { resultRegister(0), resultRegister(1), resultRegister(2), resultRegister(3), poppedBytes() }))
+
+// Calls (#541's L4). A call is a sequence of rows over the call's lists (CallSpreads), which the selector makes
+// once, before the first (Selector.cpp's StepRowPreludes and postludesOf()): for an import its dispatch row
+// (ImportRow), for a dispatched call the caller's instance context kept (SaveContext), the stack arguments stored
+// (PassArguments), the result area's address (PassResultArea), the call itself, the results in memory loaded
+// (LoadResults) and the context restored (RestoreContext). A register argument or result is an operand of the
+// call's pseudo-instruction, at its register's position (SpreadRule::WasmArguments, Results), the result area's
+// pointer at its own.
+
+// The dispatch row of import [function]: its address from the instance's functions, the row from the store's.
+ISOLINE_X86_64_STEP_ROW(ImportRow,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextFunctions)) }),
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General0, None, 1, displacementOf(0, TimesFunctionAddress)) }),
+    instruction(Mnemonic::Mov64RM, { def(General2), executionStateAt(fixedDisplacement(FixedOffset::DispatchRows)) }),
+    instruction(Mnemonic::Lea64RM, { def(General3), memory(None, General1, 4, NoDisplacement) }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General2, General3, 8, NoDisplacement) }))
+
+// r14 kept across a dispatched call, whose callee may set its own instance's; a module that reloads it after every
+// call reloads it from its frame's slot instead, and keeps no copy.
+ISOLINE_X86_64_STEP_ROW(SaveContext,
+    instruction(Mnemonic::Mov64RR, { def(General0), physicalRegister(Gpr::R14, Role::Use) }, {}, Facts { ContextReloaded }),
+    derive(Unused, { def(General0) }, Facts { ContextReloaded }))
+
+// Each argument the convention passes on the stack stored to its slot of the outgoing area, whole: a word (mov), a
+// float's 8 bytes (movsd) or a v128's 16 (movups).
+ISOLINE_X86_64_STEP_ROW(PassArguments,
+    forEachOperand(SpreadRule::WasmArguments),
+    instruction(Mnemonic::Mov64MR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack }, Facts { IsFloat, IsVector }),
+    instruction(Mnemonic::MovsdMR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack, IsFloat }),
+    instruction(Mnemonic::MovupsMR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack, IsVector }),
+    endForEach())
+
+// The address of the area the call's results in memory lie in, past its stack arguments, which it passes in an
+// argument register.
+ISOLINE_X86_64_STEP_ROW(PassResultArea,
+    instruction(Mnemonic::Lea64RM, { def(General0), stackAt(fixedDisplacement(FixedOffset::CallResultArea)) },
+                Facts { PassesResultArea }))
+
+// call [function]: Pseudo::CallDirect of its code index, the bytes of its stack arguments it pops and whether it
+// returns with the caller's instance context, every register the internal convention does not preserve clobbered
+// (every register for a call with exception edges, P5b Decision D15), a call site of the outgoing bytes it needs.
+ISOLINE_X86_64_STEP_ROW(Call,
+    pseudo(Pseudo::CallDirect, { immediateOf(0, CallCodeIndex), immediateOf(0, CallPoppedBytes), immediateOf(0, CallContextOnReturn),
+                                 spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal), spread(SpreadRule::Results) }),
+    derive(CallSite, {}))
+
+// call of an import, and call_indirect and call_ref through the row a check gave (operand 0): Pseudo::CallDispatched of
+// the row, its signature's types last for its host-call path (the parameters' count, each one's, then each result's),
+// whose call of CallHost from the same frame bottom its call site's outgoing bytes cover.
+ISOLINE_X86_64_STEP_ROW(CallImport,
+    derive(CallRow, { def(General0) }),
+    pseudo(Pseudo::CallDispatched, { use(General0), spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal),
+                                     spread(SpreadRule::Results), spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }),
+    derive(CallSite, {}))
+ISOLINE_X86_64_STEP_ROW(CallThroughRow,
+    pseudo(Pseudo::CallDispatched, { use(Operand0), spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal),
+                                     spread(SpreadRule::Results), spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }),
+    derive(CallSite, {}))
+
+// Tail calls (#541's L5): a tail call's stack arguments stored to the outgoing area (PassArguments), whose bytes its
+// call site reserves twice over, so that a grown area's moved frame link never lands on an argument not yet moved; then
+// no successor, and its pseudo-instruction of the function's own stack-argument bytes and the callee's
+// (SpreadRule::TailAreas), its register arguments at their positions with the caller's result area forwarded as the
+// callee's, every register the internal convention does not preserve clobbered.
+
+// return_call [function]: Pseudo::TailCallDirect of its code index and how it jumps (TailCallJump: to the function's
+// own entry through r11, which a jmp rel32 inside its own range would not read as an epilogue, P5b Decision D7).
+ISOLINE_X86_64_STEP_ROW(TailCall,
+    setEdges(),
+    pseudo(Pseudo::TailCallDirect, { immediateOf(0, CallCodeIndex), immediateOf(0, TailCallJump), spread(SpreadRule::TailAreas),
+                                     spread(SpreadRule::WasmArguments), clobber(machine::Convention::WasmInternal) }),
+    derive(CallSite, {}))
+
+// return_call of an import (the row after TailCall, which it takes instead: StepChoice::ImportedCallee), and
+// return_call_indirect and return_call_ref through the row a check gave (operand 0): Pseudo::TailCallDispatched of the
+// row, its signature's types last for its host path, whose call of CallHost, from the frame not yet left, keeps the
+// forwarded result pointer past its stub's outgoing area; where the module's calls are sites, that call is a Discarded
+// one, a native frame only.
+#define ISOLINE_X86_64_TAIL_CALL_DISPATCHED(Row)                                                                     \
+    setEdges(),                                                                                                      \
+    pseudo(Pseudo::TailCallDispatched, { use(Row), spread(SpreadRule::TailAreas), spread(SpreadRule::WasmArguments),  \
+                                         clobber(machine::Convention::WasmInternal),                                  \
+                                         spreadCount(SpreadRule::WasmArguments), spread(SpreadRule::TrailingTypes) }), \
+    derive(CallSite, {}),                                                                                            \
+    derive(DiscardedSite, {})
+ISOLINE_X86_64_STEP_ROW(TailCallImport,
+    derive(CallRow, { def(General0) }),
+    ISOLINE_X86_64_TAIL_CALL_DISPATCHED(General0))
+ISOLINE_X86_64_STEP_ROW(TailCallThroughRow, ISOLINE_X86_64_TAIL_CALL_DISPATCHED(Operand0))
+#undef ISOLINE_X86_64_TAIL_CALL_DISPATCHED
+
+// Each result the convention returns in memory loaded from its slot of the result area, by its type's load.
+ISOLINE_X86_64_STEP_ROW(LoadResults,
+    forEachOperand(SpreadRule::Results),
+    instruction(Mnemonic::Mov64RM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack }, Facts { IsFloat, IsVector, IsNarrow }),
+    instruction(Mnemonic::Mov32RM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsNarrow }, Facts { IsFloat, IsVector }),
+    instruction(Mnemonic::MovsdRM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsFloat }, Facts { IsVector, IsNarrow }),
+    instruction(Mnemonic::MovssRM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsFloat, IsNarrow }, Facts { IsVector }),
+    instruction(Mnemonic::MovdquRM, { iterationOperand(Role::Def), stackAt(fixedDisplacement(FixedOffset::IterationLocation)) },
+                Facts { OnStack, IsVector }, Facts { IsFloat, IsNarrow }),
+    endForEach())
+
+// The caller's instance context back in r14 (Pseudo::RestoreInstanceContext of SaveContext's copy).
+ISOLINE_X86_64_STEP_ROW(RestoreContext,
+    derive(CallContext, { def(General0) }, {}, Facts { ContextReloaded }),
+    pseudo(Pseudo::RestoreInstanceContext, { use(General0) }, {}, Facts { ContextReloaded }))
+
+// call_stub [stub](words...): each word one 64-bit word, an i32's copied by a mov r32, which zero-extends it; the
+// execution state and the instance context copied, the pointers before the words (StubPointers); and each word the
+// host convention passes on the stack stored to its slot of the outgoing area.
+ISOLINE_X86_64_STEP_ROW(StubWords,
+    forEachOperand(SpreadRule::StubArguments),
+    elementInto(General0, Facts { IsNarrow }),
+    instruction(Mnemonic::Mov32RR, { iterationOperand(Role::Def), use(General0) }, Facts { IsNarrow }),
+    endForEach(),
+    instruction(Mnemonic::Mov64RR, { def(General1), physicalRegister(Gpr::R15, Role::Use) }),
+    instruction(Mnemonic::Mov64RR, { def(General2), physicalRegister(Gpr::R14, Role::Use) }),
+    derive(StubPointers, { use(General1), use(General2) }),
+    forEachOperand(SpreadRule::StubArguments),
+    instruction(Mnemonic::Mov64MR, { stackAt(fixedDisplacement(FixedOffset::IterationLocation)), iterationOperand() },
+                Facts { OnStack }),
+    endForEach())
+
+// Pseudo::CallStub of [stub], its pointers and words at their positions under the host convention, every register
+// it does not preserve clobbered, its status and value its results; a call site of the outgoing bytes it needs.
+ISOLINE_X86_64_STEP_ROW(CallStub,
+    pseudo(Pseudo::CallStub, { immediateOf(0, CallStub), spread(SpreadRule::StubArguments), hostClobber(), spread(SpreadRule::Results) }),
+    derive(CallSite, {}))
+
+// The stub's status, a pending exit where it is not StubSucceeded (its value is the instruction's result, where it
+// has one).
+ISOLINE_X86_64_STEP_ROW(StubStatus,
+    derive(StubResult, { def(General0), def(General1) }),
+    instruction(Mnemonic::Test64RR, { use(General0), use(General0) }),
+    pseudo(Pseudo::TrapIfPending, { condition(NotEqual) }))
+
+// Exceptions (#541's L6, P5b Decision D15). A throw is a sequence of rows over its lists (CallSpreads): PassPayload,
+// which passes its payload through the host scratch's cells, its own row, which names its stub's one word
+// (StubWord), then L4's stub call rows (StubWords, PassResultArea, CallStub, LoadResults) and ThrowStatus. Each payload value has a cell of 16
+// bytes at its location past the cells' base (General0, loaded only for a throw of a value: HasPayload).
+#define ISOLINE_X86_64_CELL(Displacement) memory(General0, None, 1, fixedDisplacement(FixedOffset::Displacement))
+
+// The values a throw passes, or the operands of a stub that roots them (machine::passesOperandsInScratch()), each to
+// its cell: a Ref's kinds and address its two words (refWordToCell()), any other's bits over a cell of zeros.
+ISOLINE_X86_64_STEP_ROW(PassPayload,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::HostScratch)) },
+                Facts { HasPayload }),
+    forEachOperand(SpreadRule::Payload),
+    instruction(Mnemonic::Movzx32R16, { def(General1), iterationOperand() }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64MR, { ISOLINE_X86_64_CELL(IterationLocation), use(General1) }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64RR, { def(General2), iterationOperand() }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), immediateValue(intermediate::RefWordAddressShift) },
+                Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64MR, { ISOLINE_X86_64_CELL(IterationLocationHigh), use(General2) }, Facts { HasPayload, IsReference }),
+    instruction(Mnemonic::Mov64MI32, { ISOLINE_X86_64_CELL(IterationLocation), immediateValue(0) },
+                Facts { HasPayload }, Facts { IsReference }),
+    instruction(Mnemonic::Mov64MI32, { ISOLINE_X86_64_CELL(IterationLocationHigh), immediateValue(0) },
+                Facts { HasPayload }, Facts { IsReference }),
+    instruction(Mnemonic::Mov32MR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsNarrow }, Facts { IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::Mov64MR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload }, Facts { IsNarrow, IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::MovssMR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsFloat, IsNarrow }, Facts { IsVector }),
+    instruction(Mnemonic::MovsdMR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsFloat }, Facts { IsNarrow, IsVector }),
+    instruction(Mnemonic::MovdquMR, { ISOLINE_X86_64_CELL(IterationLocation), iterationOperand() },
+                Facts { HasPayload, IsVector }),
+    endForEach())
+
+// throw [tag]: its payload passed (PassPayload, before it), then the tag, the Throw stub's word (StubWord, which names
+// the stub its call calls).
+ISOLINE_X86_64_STEP_ROW(Throw,
+    constantOfWidth(Bits64, General0, 0),
+    derive(StubWord, { use(General0), immediateValue(std::to_underlying(RuntimeStub::Throw)) }))
+
+// throw_ref of an exnref (operand 0), the ThrowReference stub's word, whose null the stub refuses.
+ISOLINE_X86_64_STEP_ROW(ThrowReference,
+    derive(StubWord, { use(Operand0), immediateValue(std::to_underlying(RuntimeStub::ThrowReference)) }))
+
+// A throw's end, past its stub's call: the block's successors its exception edges, and Pseudo::ThrowExit of its
+// status, never StubSucceeded (the resume sequence's or the trap exit's).
+ISOLINE_X86_64_STEP_ROW(ThrowStatus,
+    derive(StubResult, { def(General0), def(General1) }),
+    derive(ExceptionEdges, {}),
+    pseudo(Pseudo::ThrowExit, { use(General0) }))
+
+// caught_value [cell, type]: a landing pad's caught value from its cell, where the unwinder wrote it, its register
+// made before the cells' base: a Ref's word from the cell's two (refWordFromCell(), whose second temporary the
+// C++ the row replaced made unread), any other's by its load.
+ISOLINE_X86_64_STEP_ROW(CaughtValue,
+    forEachOperand(SpreadRule::Payload),
+    derive(ElementReserved, {}),
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::HostScratch)) }),
+    instruction(Mnemonic::Movzx32M16, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsReference }),
+    instruction(Mnemonic::Mov32RM, { def(General1), ISOLINE_X86_64_CELL(IterationLocationHigh) }, Facts { IsReference }),
+    derive(Unused, { def(General2) }, Facts { IsReference }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General1), immediateValue(intermediate::RefWordAddressShift) },
+                Facts { IsReference }),
+    instruction(Mnemonic::Or64RR, { iterationOperand(Role::UseDef), use(General1) }, Facts { IsReference }),
+    instruction(Mnemonic::Mov32RM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsNarrow }, Facts { IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::Mov64RM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                {}, Facts { IsNarrow, IsFloat, IsVector, IsReference }),
+    instruction(Mnemonic::MovssRM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsFloat, IsNarrow }, Facts { IsVector }),
+    instruction(Mnemonic::MovsdRM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) },
+                Facts { IsFloat }, Facts { IsNarrow, IsVector }),
+    instruction(Mnemonic::MovdquRM, { iterationOperand(Role::Def), ISOLINE_X86_64_CELL(IterationLocation) }, Facts { IsVector }),
+    endForEach())
+#undef ISOLINE_X86_64_CELL

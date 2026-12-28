@@ -12,6 +12,7 @@
 #include <expected>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -202,6 +203,7 @@ inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
     // A tail call's callee reads the countdown its caller stored, at its FunctionEntry poll.
     { .operation = Operation::ReturnCall, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ReturnCallImport, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::ReturnCallIndirect, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::ReturnCallReference, .rule = CountdownRule::ReadsStored },
     // A throw's stub reads the countdown its sweep charges and its unwinding leaves for the landing pad,
@@ -219,6 +221,7 @@ static_assert(isInOperationOrder(CountdownRuleTable, &CountdownRuleRow::operatio
 /// check of its callee traps with the frame still charged, and nothing runs between the release and the jump.
 inline constexpr auto FrameReleasingTerminators = std::to_array({
     Operation::ReturnCall,
+    Operation::ReturnCallImport,
     Operation::ReturnCallIndirect,
     Operation::ReturnCallReference,
 });
@@ -233,18 +236,29 @@ static_assert(isInOperationOrder(FrameReleasingTerminators, std::identity {})
     return std::ranges::contains(FrameReleasingTerminators, operation);
 }
 
+namespace detail
+{
+    /// Each operation's CountdownRule, by its index: its CountdownRuleTable row's, else its effect's.
+    /// countdownRuleOf() reads it, made at build time rather than searched for each instruction.
+    inline constexpr auto CountdownRules = [] {
+        auto rules = std::array<CountdownRule, OperationCount> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, OperationCount))
+            switch (effectOf(static_cast<Operation>(index)))
+            {
+                case Effect::MayTrap: rules[index] = CountdownRule::TrapSite; break;
+                case Effect::Call: rules[index] = CountdownRule::Call; break;
+                default: rules[index] = CountdownRule::Neutral; break;
+            }
+        for (auto const& row: CountdownRuleTable)
+            rules[std::to_underlying(row.operation)] = row.rule;
+        return rules;
+    }();
+} // namespace detail
+
 /// What @p operation does to the step countdown's place.
 [[nodiscard]] constexpr CountdownRule countdownRuleOf(Operation operation) noexcept
 {
-    for (auto const& row: CountdownRuleTable)
-        if (row.operation == operation)
-            return row.rule;
-    switch (effectOf(operation))
-    {
-        case Effect::MayTrap: return CountdownRule::TrapSite;
-        case Effect::Call: return CountdownRule::Call;
-        default: return CountdownRule::Neutral;
-    }
+    return detail::CountdownRules[std::to_underlying(operation)];
 }
 
 /// Why a function is not well-formed, and where.

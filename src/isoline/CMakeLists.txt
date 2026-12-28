@@ -720,7 +720,8 @@ isoline_add_module(
     # beside it in isoline/runtime/OptimizationBarrier.hpp a stub's settled path kept out of line. And
     # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route. And
     # isoline/runtime/TypedValue.hpp's: whether a typed host function's thunk takes V128s as native vectors,
-    # which isoline/runtime/TypedHostFunction.hpp reads too.
+    # which isoline/runtime/TypedHostFunction.hpp reads too. And isoline/compiler/machine/Contracts.hpp's: the
+    # parenthesized lists of a PseudoContracts.def row, which each target's Instructions.hpp spreads.
     DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
                    ISOLINE_TYPED_HOST_NATIVE_VECTORS
                    ISOLINE_HAS_STD_ATOMIC_REF ISOLINE_HAS_GNU_ATOMIC_BUILTINS ISOLINE_HAS_INTERLOCKED_INTRINSICS
@@ -728,7 +729,7 @@ isoline_add_module(
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN
                    ISOLINE_INTERPRETER_THREADED_MARK ISOLINE_RUNTIME_BULK
                    ISOLINE_INTERPRETER_INDETERMINATE ISOLINE_INTERPRETER_APART ISOLINE_INTERPRETER_COLD
-                   ISOLINE_RUNTIME_COLD)
+                   ISOLINE_RUNTIME_COLD ISOLINE_CONTRACT_LIST)
 
 if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,
@@ -802,6 +803,12 @@ if(ISOLINE_TESTING)
     list(APPEND isolineTestSources garbagecollection/testing/StressCollector.cpp)
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
+    # The SMT-LIB printer of meanings (compiler/machine/testing/SmtLib.hpp): tests and tools only.
+    list(APPEND isolineTestSources compiler/machine/testing/SmtLib.cpp)
+    # A meaning's numeric kernels evaluated by numerics (compiler/machine/testing/KernelEvaluation.hpp): tests only.
+    list(APPEND isolineTestSources compiler/machine/testing/KernelEvaluation.cpp)
+    # One instruction run, for the instruction meanings' checks against the CPU (compiler/machine/testing/ExecuteOne.hpp).
+    list(APPEND isolineTestSources compiler/machine/testing/ExecuteOne.cpp)
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
                                    execution/testing/UnwindProbeCode.cpp
                                    execution/testing/ShadowStackCode.cpp)
@@ -923,12 +930,15 @@ if(ISOLINE_TESTING)
         "AlternateStack"
         "ApiAggregates"
         "Arm64Atomics"
+        "Arm64Contracts"
         "Arm64Conventions"
         "Arm64Encoder|300"
         "Arm64EncodingSamples"
         "Arm64Exceptions|300"
         "Arm64Executed|600"
+        "Arm64Expansion"
         "Arm64Frame|300"
+        "Arm64Frames"
         "Arm64Gc|300"
         "Arm64GuardMode|300"
         "Arm64Hardening"
@@ -936,11 +946,15 @@ if(ISOLINE_TESTING)
         "Arm64Immediates"
         "Arm64Instructions"
         "Arm64Lowering"
+        "Arm64Meanings"
         "Arm64Memory|300"
         "Arm64Registers"
         "Arm64Relaxed|300"
+        "Arm64Routines"
         "Arm64Selector"
+        "Arm64Sequences"
         "Arm64Simd|900"
+        "Arm64Steps"
         "Arm64TailCall|300"
         "Arm64Target|300"
         "Arm64Trampoline|300"
@@ -1006,7 +1020,9 @@ if(ISOLINE_TESTING)
         "Engine"
         "EnumRows"
         "Exceptions|interpreter"
+        "ExecuteOne"
         "ExecutionContext"
+        "ExpansionSteps"
         "Externs"
         "FaultClassification"
         "FaultCodes"
@@ -1066,6 +1082,7 @@ if(ISOLINE_TESTING)
         "LoweringRows|interpreter"
         "MachineFunction"
         "MachineVerifier"
+        "Meaning"
         "Memory|interpreter"
         "MemoryAccess"
         "MemoryLayout"
@@ -1084,6 +1101,7 @@ if(ISOLINE_TESTING)
         "ObjectLayout"
         "Opcode"
         "OpcodeNames"
+        "OperationMeanings"
         "OperationTable|interpreter"
         "OwnedRoot"
         "Optimization|300"
@@ -1138,6 +1156,7 @@ if(ISOLINE_TESTING)
         "SlotCopies"
         "SmallStackThread"
         "SpillSlots"
+        "Steps"
         "StableVector"
         "StackBounds"
         "StorageTypes"
@@ -1191,13 +1210,21 @@ if(ISOLINE_TESTING)
         "WideArithmetic"
         "WindowsUnwind"
         "X86Atomics"
+        "X86_64Contracts"
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
+        "X86_64Expansion"
+        "X86_64Frames"
         "X86_64Gc|300"
+        "X86_64Hostile"
         "X86_64MachineVerifier"
+        "X86_64Meanings"
         "X86_64Relaxed|300"
+        "X86_64Routines"
         "X86_64Selector"
+        "X86_64Sequences"
         "X86_64Simd|900"
+        "X86_64Steps"
         "X86_64TailCall|300")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that

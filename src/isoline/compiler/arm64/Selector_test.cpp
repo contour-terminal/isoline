@@ -31,10 +31,10 @@
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
-#include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
+#include <isoline/compiler/machine/Contracts.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -52,7 +52,6 @@ using isoline::binary::testing::i32Const;
 using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::compiler::CompileErrorCode;
-using isoline::compiler::arm64::AtomicInstructions;
 using isoline::compiler::arm64::ConditionCode;
 using isoline::compiler::arm64::EmitterKind;
 using isoline::compiler::arm64::encodingRow;
@@ -66,7 +65,7 @@ using isoline::compiler::arm64::RowsByOperation;
 using isoline::compiler::arm64::SelectionRow;
 using isoline::compiler::arm64::SelectionRowCount;
 using isoline::compiler::arm64::SelectionTable;
-using isoline::compiler::arm64::VectorSequence;
+using isoline::compiler::arm64::StepRowId;
 using isoline::compiler::arm64::testing::AllFeatures;
 using isoline::compiler::arm64::testing::FrameRewrite;
 using isoline::compiler::arm64::testing::instructionsOf;
@@ -431,187 +430,89 @@ std::vector<Example> foldingExamples()
     return result;
 }
 
+/// The instruction forms of a Steps row's steps (StepRows.def), in order; none for another row.
+std::vector<Mnemonic> stepFormsOf(isoline::compiler::arm64::Emission const& emitter)
+{
+    auto forms = std::vector<Mnemonic> {};
+    if (emitter.kind != EmitterKind::Steps)
+        return forms;
+    for (auto const& step:
+         isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
+        if (step.kind == isoline::compiler::machine::StepKind::Instruction)
+            forms.push_back(isoline::compiler::arm64::formOf(step, emitter));
+    return forms;
+}
+
 /// The names a row of @p kind leaves in its function: each inner list one of whose names must appear.
 std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& row)
 {
     auto const& emitter = row.emitter;
     auto const form = encodingRow(emitter.form).name;
-    auto const alternate = encodingRow(emitter.alternate).name;
     switch (emitter.kind)
     {
-        case EmitterKind::Nothing:
-        case EmitterKind::SameRegister: return {};
-        case EmitterKind::Constant: return { { "MoveConstant" } };
-        case EmitterKind::FloatConstant:
-            return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
-        case EmitterKind::CompareImmediate:
-        case EmitterKind::ArithmeticImmediate: return { { form, alternate } };
-        case EmitterKind::CompareZero:
-        case EmitterKind::Compare:
-        case EmitterKind::FloatCompare:
-            return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
-        case EmitterKind::UnaryPair:
-        case EmitterKind::HighHalf:
-        case EmitterKind::RotateLeft:
-        case EmitterKind::CarryChain:
-        case EmitterKind::WideProduct: return { { form }, { alternate } };
-        case EmitterKind::PopulationCount:
-            return { { form }, { "CntEightBytes" }, { "AddvEightBytes" }, { "FmovWS" } };
-        case EmitterKind::Multiply: return { { form } };
-        case EmitterKind::Divide: return { { "TrapIfZero" }, { form } };
-        case EmitterKind::Remainder: return { { "TrapIfZero" }, { form }, { alternate } };
-        case EmitterKind::DivideByConstant:
-            return { { "UmaddlX", "UbfmW", "AndImmediateW", "MoveConstant" } };
-        case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
-        case EmitterKind::CopySign:
-            return { { "FmovWS", "FmovXD" },
-                     { "AndImmediateW", "AndImmediateX" },
-                     { "OrrW", "OrrX" },
-                     { "FmovSW", "FmovDX" } };
-        case EmitterKind::CanonicalizeNan: return { { "FcmpS", "FcmpD" }, { "FcselS", "FcselD" } };
-        case EmitterKind::Select:
-        case EmitterKind::CompareSelect:
-            return { { "CselW", "CselX", "FcselS", "FcselD", "BslSixteenBytes" } };
-        case EmitterKind::SwappedBinary:
-        case EmitterKind::ByLaneZero: return { { form } };
-        case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
-        case EmitterKind::VectorSequence: {
-            // Every step's form, from the sequence's row (a Constant step's MoveConstant).
+        case EmitterKind::Nothing: return {};
+        case EmitterKind::Steps: {
+            // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
+            // site's or a pseudo's name; a Bind and a Derive leave nothing. A comparison's cset is the
+            // branch, trap or select that folds it, where one does.
             auto names = std::vector<std::vector<std::string_view>> {};
-            auto const& sequence =
-                isoline::compiler::arm64::vectorSequenceRow(static_cast<VectorSequence>(emitter.parameter));
-            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
-                names.push_back({ step.kind == isoline::compiler::arm64::SequenceStepKind::Constant
-                                      ? std::string_view { "MoveConstant" }
-                                      : encodingRow(step.form).name });
+            for (auto const& step:
+                 isoline::compiler::arm64::stepRow(static_cast<StepRowId>(emitter.parameter)).used())
+            {
+                if (!step.when.empty() || !step.unless.empty()
+                    || step.kind == isoline::compiler::machine::StepKind::Bind
+                    || step.kind == isoline::compiler::machine::StepKind::Derive
+                    || step.kind == isoline::compiler::machine::StepKind::SetEdges
+                    || step.kind == isoline::compiler::machine::StepKind::ForEach
+                    || step.kind == isoline::compiler::machine::StepKind::EndForEach)
+                    continue;
+                // An entry operand is the Entry pseudo-instruction's, a stub call CallStub's (#541).
+                if (step.kind == isoline::compiler::machine::StepKind::EntryOperand)
+                {
+                    names.push_back({ "Entry" });
+                    continue;
+                }
+                if (step.kind == isoline::compiler::machine::StepKind::StubCall)
+                {
+                    names.push_back({ "CallStub" });
+                    continue;
+                }
+                // A return_call of an import takes the row after TailCall, through the import's row (#541's
+                // L5).
+                if (step.kind == isoline::compiler::machine::StepKind::Pseudo
+                    && static_cast<Pseudo>(step.form) == Pseudo::TailCallDirect)
+                {
+                    names.push_back({ "TailCallDirect", "TailCallDispatched" });
+                    continue;
+                }
+                if (isoline::compiler::arm64::isComparisonResult(step))
+                {
+                    names.push_back({ "CsincW", "BCond", "TrapIf", "CselW", "CselX", "FcselS", "FcselD" });
+                    continue;
+                }
+                // A branch test's form is the selector's, by the test it folds (#541's L1).
+                if (step.kind == isoline::compiler::machine::StepKind::Instruction
+                    && isoline::compiler::machine::isRowForm(step.form))
+                {
+                    if (emitter.forms == isoline::compiler::arm64::FormTable::BitTestBranch)
+                    {
+                        names.push_back({ "Tbz", "Tbnz" });
+                        continue;
+                    }
+                    if (emitter.forms == isoline::compiler::arm64::FormTable::ZeroTestBranch)
+                    {
+                        names.push_back({ "CbzW", "CbzX", "CbnzW", "CbnzX" });
+                        continue;
+                    }
+                }
+                names.push_back(
+                    { step.kind == isoline::compiler::machine::StepKind::Instruction
+                          ? encodingRow(isoline::compiler::arm64::formOf(step, emitter)).name
+                          : isoline::compiler::arm64::opcodeName(opcodeOf(static_cast<Pseudo>(step.form))) });
+            }
             return names;
         }
-        case EmitterKind::CanonicalizeNanVector:
-            return { { "FcmeqFourSingles", "FcmeqTwoDoubles" }, { "MoveConstant" }, { "BslSixteenBytes" } };
-        case EmitterKind::VectorConstant: return { { "VectorModifiedImmediate", "LoadVectorConstant" } };
-        case EmitterKind::VectorLoad:
-            return { { "LdurQ",
-                       "LdurS",
-                       "LdurD",
-                       "Ld1rSixteenBytes",
-                       "Ld1rEightHalfwords",
-                       "Ld1rFourWords",
-                       "Ld1rTwoDoublewords" } };
-        case EmitterKind::LaneLoad:
-            return { { "OrrSixteenBytes" },
-                     { "Ld1LaneByte", "Ld1LaneHalfword", "Ld1LaneWord", "Ld1LaneDoubleword" } };
-        case EmitterKind::LaneStore:
-            return { { "St1LaneByte", "St1LaneHalfword", "St1LaneWord", "St1LaneDoubleword" } };
-        case EmitterKind::ExtractLane:
-            return { { "UmovByte",
-                       "UmovHalfword",
-                       "UmovWord",
-                       "UmovDoubleword",
-                       "SmovWByte",
-                       "SmovWHalfword",
-                       "DupScalarWord",
-                       "DupScalarDoubleword" } };
-        case EmitterKind::ReplaceLane: return { { "OrrSixteenBytes" } };
         case EmitterKind::Shuffle: return {};
-        case EmitterKind::Branch: return { { form }, { alternate } };
-        case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
-        case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
-        case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
-        // The countdown right after the entry poll is the copy out of EntryCountdown, in the entry block.
-        case EmitterKind::LoadContext: return { { "LdrX", "OrrX" } };
-        case EmitterKind::StoreContext: return { { "StrX" } };
-        // The trap sites after it name the countdown: their trap paths store it.
-        case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
-        case EmitterKind::CountdownPastEntry: return { { "SubsImmediateX" }, { "CselX" } };
-        case EmitterKind::InterruptFlagAddress: return { { "LdrX" } };
-        case EmitterKind::Poll: return { { "Poll" } };
-        case EmitterKind::PollCountdown: return { { "PollCountdown" } };
-        case EmitterKind::PollStored: return { { "PollStored" } };
-        case EmitterKind::EntryPoll:
-        case EmitterKind::EntryCharge: return { { "Entry" } };
-        case EmitterKind::EnterFrame:
-            return { { "SubsImmediateW" }, { "SubsImmediateX", "SubsX" }, { "TrapIf" } };
-        case EmitterKind::LeaveFrame: return { { "AddImmediateW" }, { "AddImmediateX", "AddX" } };
-        case EmitterKind::Call: return { { "CallDirect" } };
-        case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
-        case EmitterKind::TrapIf: return { { "TrapIf" } };
-        case EmitterKind::CheckMemory:
-            // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex).
-            return { { "MoveConstant", "OrrW" },
-                     { "AddExtendedX", "AddsX", "AddImmediateX" },
-                     { "SubsX" },
-                     { "TrapIf" } };
-        case EmitterKind::GuardAddress:
-        case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
-        case EmitterKind::GuardPageAddress: return {};
-        case EmitterKind::Load:
-        case EmitterKind::Store: {
-            // One of the forms of its table, addressed as its parameter says: a guard-page address's access
-            // in whichever its offset takes (indexedAccess()), every other in its row's alone.
-            auto const address = static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter);
-            auto forms = std::vector<std::string_view> {};
-            using isoline::compiler::arm64::AccessAddress;
-            using isoline::compiler::arm64::AccessForm;
-            auto columns = std::vector { AccessForm::RegisterOffset };
-            if (address == AccessAddress::GuardPage)
-                columns = { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset };
-            else if (address == AccessAddress::Unscaled)
-                columns = { AccessForm::Unscaled };
-            auto const add = [&](auto const& entry) {
-                for (auto const column: columns)
-                    forms.push_back(encodingRow(isoline::compiler::arm64::mnemonicOf(entry, column)).name);
-            };
-            if (emitter.kind == EmitterKind::Load)
-                std::ranges::for_each(isoline::compiler::arm64::LoadFormTable, add);
-            else
-                std::ranges::for_each(isoline::compiler::arm64::StoreFormTable, add);
-            return { forms };
-        }
-        case EmitterKind::MemoryBase:
-        case EmitterKind::MemoryBound:
-        case EmitterKind::TableSize:
-        case EmitterKind::LoadGlobal:
-        case EmitterKind::StoreGlobal: return { { "LdrX" } };
-        case EmitterKind::CheckTable:
-            return { { "SubsX" }, { "TrapIf", "TrapIfSubject" }, { "AddShiftedX" } };
-        case EmitterKind::LoadTableElement: return { { "LdurX" } };
-        // The word, then the row: the address's row, kept for a function's kind only.
-        case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
-        // The slot's row, then its null test naming the index.
-        case EmitterKind::LoadTableRow: return { { "LdurX" }, { "TrapIfZeroSubject" } };
-        case EmitterKind::CheckFunctionReference:
-            return {
-                { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "UbfmX" }, { "AddShiftedX" }
-            }; // the null test, then the row of the address: rows + address * 24
-        case EmitterKind::LoadDispatchType:
-        case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
-        case EmitterKind::RefNull: return { { "MoveConstant" } };
-        case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
-        case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
-        case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
-        case EmitterKind::CheckAlignment: return { { "AndsImmediateW" }, { "TrapIf" } };
-        case EmitterKind::AtomicLoad: return { { "LdarB", "LdarH", "LdarW", "LdarX" } };
-        case EmitterKind::AtomicStore: return { { "StlrB", "StlrH", "StlrW", "StlrX" } };
-        case EmitterKind::AtomicReadModifyWrite:
-            if (static_cast<AtomicInstructions>(emitter.parameter) == AtomicInstructions::Exclusive)
-                return { { "ExclusiveReadModifyWrite" } };
-            return { { "LdaddalB", "LdaddalH", "LdaddalW", "LdaddalX", "LdclralB", "LdclralH", "LdclralW",
-                       "LdclralX", "LdsetalB", "LdsetalH", "LdsetalW", "LdsetalX", "LdeoralB", "LdeoralH",
-                       "LdeoralW", "LdeoralX", "SwpalB",   "SwpalH",   "SwpalW",   "SwpalX" } };
-        case EmitterKind::AtomicCompareExchange:
-            if (static_cast<AtomicInstructions>(emitter.parameter) == AtomicInstructions::Exclusive)
-                return { { "ExclusiveCompareExchange" } };
-            return { { "CasalB", "CasalH", "CasalW", "CasalX" } };
-        case EmitterKind::SharedMemorySize: return { { "AddImmediateX" }, { "LdarX" } };
-        case EmitterKind::Switch: return { { "Switch" } };
-        case EmitterKind::Return: return { { "Return" } };
-        case EmitterKind::Trap: return { { "Trap" } };
-        case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
-        case EmitterKind::TailCallIndirect: return { { "TailCallDispatched" } };
-        case EmitterKind::CaughtValue: return { { "LdrX" } };
-        case EmitterKind::Throw:
-        case EmitterKind::ThrowReference: return { { "CallStub" }, { "ThrowExit" } };
         default: return { { form } };
     }
 }
@@ -623,124 +524,19 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::SameRegister:
-        case EmitterKind::Constant:
-        case EmitterKind::FloatConstant:
-        case EmitterKind::CopySign:
-        case EmitterKind::CanonicalizeNan:
-        case EmitterKind::CompareSelect:
-        case EmitterKind::BitTestBranch:
-        case EmitterKind::ZeroTestBranch:
-        case EmitterKind::CompareBranch:
-        case EmitterKind::LoadContext:
-        case EmitterKind::StoreContext:
-        case EmitterKind::TrapCountdown:
-        case EmitterKind::CountdownPastEntry:
-        case EmitterKind::InterruptFlagAddress:
-        case EmitterKind::Poll:
-        case EmitterKind::PollCountdown:
-        case EmitterKind::PollStored:
-        case EmitterKind::EntryPoll:
-        case EmitterKind::EnterFrame:
-        case EmitterKind::EntryCharge:
-        case EmitterKind::LeaveFrame:
-        case EmitterKind::Call:
-        case EmitterKind::CallImport:
-        case EmitterKind::CallStub:
-        case EmitterKind::TrapIf:
-        case EmitterKind::CheckMemory:
-        case EmitterKind::GuardAddress:
-        case EmitterKind::InBoundsAddress:
-        case EmitterKind::GuardPageAddress:
-        case EmitterKind::MemoryBase:
-        case EmitterKind::MemoryBound:
-        case EmitterKind::CheckTable:
-        case EmitterKind::LoadTableElement:
-        case EmitterKind::StoreTableElement:
-        case EmitterKind::TableSize:
-        case EmitterKind::LoadTableRow:
-        case EmitterKind::LoadDispatchType:
-        case EmitterKind::TypeId:
-        case EmitterKind::RefNull:
-        case EmitterKind::RefFunc:
-        case EmitterKind::RefIsNull:
-        case EmitterKind::LoadGlobal:
-        case EmitterKind::StoreGlobal:
-        case EmitterKind::CallIndirect:
-        case EmitterKind::CheckAlignment:
-        case EmitterKind::AtomicLoad:
-        case EmitterKind::AtomicStore:
-        case EmitterKind::SharedMemorySize:
-        case EmitterKind::Switch:
-        case EmitterKind::Return:
-        case EmitterKind::Trap:
-        case EmitterKind::TailCall:
-        case EmitterKind::TailCallIndirect:
-        case EmitterKind::CaughtValue:
-        case EmitterKind::Throw:
-        case EmitterKind::ThrowReference:
-        case EmitterKind::CanonicalizeNanVector:
-        case EmitterKind::VectorConstant:
-        case EmitterKind::VectorLoad:
-        case EmitterKind::LaneLoad:
-        case EmitterKind::LaneStore:
-        case EmitterKind::ExtractLane:
-        case EmitterKind::ReplaceLane:
-        case EmitterKind::Shuffle:
-        case EmitterKind::HeapBase:
-        case EmitterKind::LoadField:
-        case EmitterKind::StoreField:
-        case EmitterKind::ArrayLength:
-        case EmitterKind::CheckArrayIndex:
-        case EmitterKind::TestCast:
-        case EmitterKind::AllocateObject:
-        case EmitterKind::ReserveObject:
-        case EmitterKind::BulkArray:
-        case EmitterKind::RefEq:
-        case EmitterKind::RefI31:
-        case EmitterKind::I31Get:
-        case EmitterKind::ConvertView: return emitters::special(emitter.kind);
-        case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
-        case EmitterKind::VectorSequence:
-            return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
-        case EmitterKind::AtomicReadModifyWrite:
-        case EmitterKind::AtomicCompareExchange:
-            return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
+        case EmitterKind::Shuffle: return emitters::special(emitter.kind);
+        case EmitterKind::Steps:
+            if (emitter.forms != isoline::compiler::arm64::FormTable::None)
+                return emitters::steps(static_cast<StepRowId>(emitter.parameter), emitter.forms);
+            return emitter.form == Mnemonic::Brk ? emitters::steps(static_cast<StepRowId>(emitter.parameter))
+                                                 : emitters::steps(static_cast<StepRowId>(emitter.parameter),
+                                                                   emitter.form,
+                                                                   emitter.alternate,
+                                                                   emitter.lanes);
         case EmitterKind::Unlowered:
             return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
-        case EmitterKind::Load:
-        case EmitterKind::Store:
-            return emitters::access(emitter.kind,
-                                    static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
-        case EmitterKind::UnaryPair:
-        case EmitterKind::HighHalf:
-        case EmitterKind::Remainder:
-        case EmitterKind::ArithmeticImmediate:
-        case EmitterKind::RotateLeft:
-        case EmitterKind::CarryChain:
-        case EmitterKind::WideProduct:
-        case EmitterKind::Select:
-        case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
-        case EmitterKind::CompareZero:
-        case EmitterKind::CompareImmediate:
-        case EmitterKind::Compare:
-        case EmitterKind::FloatCompare:
-            return emitters::compare(emitter.kind, emitter.form, emitter.alternate, emitter.condition);
-        case EmitterKind::ShiftImmediate:
-            return emitters::shiftImmediate(
-                emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
-        case EmitterKind::RotateImmediate:
-            return emitters::rotateImmediate(
-                emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
-        case EmitterKind::VectorShiftImmediate:
-            return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
-        case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
-        case EmitterKind::Divide:
-            return emitters::divide(
-                emitter.form, static_cast<isoline::compiler::arm64::DivisionOverflow>(emitter.parameter));
-        case EmitterKind::DivideByConstant:
-            return emitters::divideByConstant(
-                static_cast<isoline::compiler::arm64::DivisionResult>(emitter.parameter));
+        case EmitterKind::StubCall:
+            return emitters::stubCall(static_cast<isoline::compiler::arm64::StubRowId>(emitter.parameter));
         default: return emitters::of(emitter.kind, emitter.form);
     }
 }
@@ -1259,13 +1055,7 @@ TEST_CASE("Arm64Selector.tableIsComplete")
     {
         auto forms =
             std::vector<isoline::compiler::arm64::Mnemonic> { row.emitter.form, row.emitter.alternate };
-        if (row.emitter.kind == EmitterKind::VectorSequence)
-        {
-            auto const& sequence = isoline::compiler::arm64::vectorSequenceRow(
-                static_cast<VectorSequence>(row.emitter.parameter));
-            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
-                forms.push_back(step.form);
-        }
+        std::ranges::copy(stepFormsOf(row.emitter), std::back_inserter(forms));
         auto const fuses = std::ranges::any_of(forms, [](isoline::compiler::arm64::Mnemonic form) {
             return encodingRow(form).fusion == isoline::compiler::arm64::Fusion::RelaxedOnly;
         });
@@ -1511,6 +1301,13 @@ TEST_CASE("Arm64Selector.zeroExtendingOperationsWriteOnlyWRegisters")
             if (row.root != operation)
                 continue;
             ++rows;
+            if (row.emitter.kind == EmitterKind::Steps)
+            {
+                // A row of steps: each instruction step's form.
+                if (!std::ranges::all_of(stepFormsOf(row.emitter), writesW))
+                    return false;
+                continue;
+            }
             if (!writesW(row.emitter.form)
                 || (row.emitter.alternate != Mnemonic::Brk && !writesW(row.emitter.alternate)))
                 return false;
@@ -2438,14 +2235,13 @@ TEST_CASE("Arm64Selector.argumentsPastEightArriveOnTheStack")
 
 TEST_CASE("Arm64Instructions.callRowsAtRunTime")
 {
-    // The layouts and rows PseudoTable's call rows are built with, derived again at run time: they agree with
-    // the constants.
+    // The layouts PseudoTable's call rows are laid out by, and the rows its contracts derive, derived again
+    // at run time: they agree with the constants.
     namespace arm64 = isoline::compiler::arm64;
     namespace rows = arm64::pseudoRows;
     using isoline::compiler::machine::OperandRole;
     using isoline::compiler::machine::RegisterClass;
-    auto const lead = std::array { arm64::detail::NotRead };
-    auto const layout = rows::wasmCall(lead.size());
+    auto const layout = rows::wasmCall(1);
     CHECK(layout.size() == rows::DirectLayout.size());
     CHECK(rows::StubLayout.results == rows::Host.integerResults.size());
     CHECK(rows::StubLayout.result(0) == rows::StubLayout.clobber() + 1);
@@ -2455,21 +2251,25 @@ TEST_CASE("Arm64Instructions.callRowsAtRunTime")
           == rows::Internal.integerResults.size());
     CHECK_FALSE(
         arm64::resultIndexOf(rows::Internal, arm64::physical(arm64::GeneralRegister::X19)).has_value());
-    auto const direct = arm64::detail::callRows<rows::DirectLayout.size()>(layout, lead, rows::Internal);
-    CHECK(std::ranges::equal(direct, rows::CallDirect));
-    auto const stub = arm64::detail::callRows<rows::StubLayout.size()>(rows::StubLayout, lead, rows::Host);
-    CHECK(std::ranges::equal(stub, rows::CallStub));
-    // A layout without argument positions passes none of its row's argument registers.
-    auto const pollLead = std::array { arm64::detail::general(OperandRole::UseDef),
-                                       arm64::detail::general(OperandRole::Use),
-                                       arm64::detail::NotRead };
-    auto const poll =
-        arm64::detail::callRows<rows::PollLayout.size()>(rows::PollLayout, pollLead, rows::Host);
-    CHECK(std::ranges::equal(poll, rows::Poll));
-    CHECK(arm64::detail::general(OperandRole::Use).registerClass == RegisterClass::General);
-    CHECK(arm64::detail::ofClass(OperandRole::Def, RegisterClass::Float).registerClass
+    // Every pseudo-instruction's rows, derived from its contract at run time, are PseudoTable's.
+    for (auto const index: std::views::iota(std::size_t { 0 }, arm64::PseudoCount))
+    {
+        INFO(arm64::PseudoTable[index].name);
+        auto const derived =
+            isoline::compiler::machine::constraintsOf(arm64::PseudoContractTable[index], rows::Host);
+        CHECK(std::ranges::equal(derived.view(), arm64::PseudoTable[index].constraints));
+    }
+    // A layout without argument positions passes none of its row's argument registers: a poll's rows are its
+    // leading ones and its clobber row.
+    auto const poll = arm64::PseudoTable[std::to_underlying(arm64::Pseudo::Poll)].constraints;
+    CHECK(poll.size() == rows::PollLayout.size());
+    CHECK(poll[rows::PollLayout.clobber()].role == OperandRole::Clobber);
+    namespace contract = isoline::compiler::machine::contract;
+    CHECK(contract::general(OperandRole::Use).constraint.registerClass == RegisterClass::General);
+    CHECK(contract::ofClass(OperandRole::Def, RegisterClass::Float).constraint.registerClass
           == RegisterClass::Float);
-    CHECK(arm64::detail::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).fixed == 8);
+    CHECK(contract::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).constraint.fixed
+          == 8);
     // A tail call's layout is a Wasm call's without its results, which are the caller's.
     auto const tail = rows::wasmTailCall(4);
     CHECK(tail.lead == rows::TailDirectLayout.lead);
@@ -2718,8 +2518,10 @@ TEST_CASE("Arm64Selector.integerConditionsMatchWasm")
             auto const& immediateRow = SelectionTable[range.begin];
             auto const& registerRow = SelectionTable[range.end - 1];
             INFO(registerRow.name);
-            REQUIRE(immediateRow.emitter.kind == EmitterKind::CompareImmediate);
-            CHECK(immediateRow.emitter.condition == registerRow.emitter.condition);
+            auto const condition = isoline::compiler::arm64::conditionOf(registerRow.emitter);
+            REQUIRE(condition.has_value());
+            REQUIRE(immediateRow.pattern == isoline::compiler::arm64::Pattern::RhsArithmeticImmediate);
+            CHECK(isoline::compiler::arm64::conditionOf(immediateRow.emitter) == condition);
             auto const mask = bits == 64 ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF };
             auto const signedOf = [bits](uint64_t value) {
                 return bits == 64 ? static_cast<int64_t>(value)
@@ -2733,11 +2535,10 @@ TEST_CASE("Arm64Selector.integerConditionsMatchWasm")
                     auto const right = static_cast<uint64_t>(b) & mask;
                     auto const expected = comparison.wasm(signedOf(left), signedOf(right), left, right);
                     INFO(a << " against " << b << " at " << bits << " bits");
-                    CHECK(holds(registerRow.emitter.condition,
-                                subtractionFlags(left, right, bits, FlagSource::Subtraction))
+                    CHECK(holds(*condition, subtractionFlags(left, right, bits, FlagSource::Subtraction))
                           == expected);
                     if (signedOf(right) < 0 && signedOf(right) != minimum)
-                        CHECK(holds(registerRow.emitter.condition,
+                        CHECK(holds(*condition,
                                     subtractionFlags(left, right, bits, FlagSource::NegatedAddition))
                               == expected);
                 }
@@ -3084,12 +2885,12 @@ TEST_CASE("Arm64Selector.aRowsOwnWritesDecideAnUpperHalf")
                "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.add (local.get 0) "
                "(local.get 1)))))",
                Operation::I32Add,
-               isoline::compiler::arm64::emitters::of(EmitterKind::Binary, Mnemonic::AddX) },
+               isoline::compiler::arm64::emitters::steps(StepRowId::Binary, Mnemonic::AddX) },
              { "an i32.atomic.load of a pseudo-instruction",
                "(module (memory 1 1 shared) (func (param i32) (result i64) (i64.load (i32.atomic.load "
                "(local.get 0)))))",
                Operation::AtomicLoad,
-               isoline::compiler::arm64::emitters::special(EmitterKind::Constant) },
+               isoline::compiler::arm64::emitters::steps(StepRowId::I32Const) },
          }))
     {
         INFO(row.name);
@@ -3244,101 +3045,6 @@ TEST_CASE("Arm64Selector.aDirectTailCallHandsTheCountdownWhereItLives")
                 break;
             case Handed::Nothing: break;
         }
-    }
-}
-
-TEST_CASE("Arm64Selector.vectorSequencesAreWellFormedAtRunTime")
-{
-    // VectorSequenceTable's static_assert, run at run time: each row at its enumerator's index and well
-    // formed; the spelling VectorSequences.def is written in rebuilds a row as the table holds it; and rows
-    // broken one rule at a time are refused.
-    namespace arm64 = isoline::compiler::arm64;
-    namespace sq = arm64::sequences;
-    using arm64::isWellFormed;
-    using arm64::SequenceStep;
-    using arm64::VectorSequenceRow;
-    using arm64::VectorSequenceTable;
-    for (auto const index: std::views::iota(std::size_t { 0 }, VectorSequenceTable.size()))
-    {
-        INFO(index);
-        CHECK(static_cast<std::size_t>(VectorSequenceTable[index].sequence) == index);
-        CHECK(isWellFormed(VectorSequenceTable[index]));
-    }
-    auto const sameSteps = [](VectorSequenceRow const& left, VectorSequenceRow const& right) {
-        return left.sequence == right.sequence && left.count == right.count
-               && std::ranges::equal(std::span { left.steps }.first(left.count),
-                                     std::span { right.steps }.first(right.count),
-                                     [](SequenceStep const& one, SequenceStep const& other) {
-                                         return one.kind == other.kind && one.form == other.form
-                                                && one.count == other.count && one.constant == other.constant
-                                                && one.operands == other.operands;
-                                     });
-    };
-    // Values read at run time, so that the spelling's functions run there too rather than fold to constants.
-    auto const values = std::vector<int64_t> { 0, 1 };
-    auto const conditions = std::vector { ConditionCode::Equal };
-    auto const anyTrue = arm64::sequenceOf(
-        VectorSequence::AnyTrue,
-        { sq::step(Mnemonic::UmaxvFourWords, { sq::V0, sq::Op0 }),
-          sq::step(Mnemonic::FmovWS, { sq::G0, sq::V0 }),
-          sq::step(Mnemonic::SubsImmediateW, { sq::Z, sq::G0, sq::imm(values[0]), sq::imm(values[0]) }),
-          sq::step(Mnemonic::CsincW, { sq::Res, sq::Z, sq::Z, sq::cond(conditions[0]) }) });
-    CHECK(isWellFormed(anyTrue));
-    CHECK(sameSteps(anyTrue, VectorSequenceTable[std::to_underlying(VectorSequence::AnyTrue)]));
-    // A constant into a General temporary, then read.
-    auto const splatOfAConstant =
-        arm64::sequenceOf(VectorSequence::AnyTrue,
-                          { sq::constant(sq::G0, static_cast<uint64_t>(values[1])),
-                            sq::step(Mnemonic::DupGeneralTwoDoublewords, { sq::Res, sq::G0 }) });
-    CHECK(isWellFormed(splatOfAConstant));
-    CHECK(splatOfAConstant.steps[0].constant == uint64_t { 1 });
-    struct Broken
-    {
-        std::string_view name;
-        VectorSequenceRow row;
-    };
-    auto const negate = [](arm64::SequenceOperand destination, arm64::SequenceOperand source) {
-        return sq::step(Mnemonic::NotSixteenBytes, { destination, source });
-    };
-    auto tooManySteps = anyTrue;
-    tooManySteps.count = static_cast<uint8_t>(arm64::MaximumSequenceSteps + 1);
-    auto stepOfNoOperands = anyTrue;
-    stepOfNoOperands.steps[0].count = 0;
-    for (auto const& broken: std::to_array<Broken>({
-             { "no steps", VectorSequenceRow { .sequence = VectorSequence::AnyTrue } },
-             { "more steps than a row holds", tooManySteps },
-             { "a step of no operands", stepOfNoOperands },
-             { "a constant into a vector",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { sq::constant(sq::V0, 1) }) },
-             { "a step short of its form's operands",
-               arm64::sequenceOf(VectorSequence::AnyTrue,
-                                 { sq::step(Mnemonic::NotSixteenBytes, { sq::Res }) }) },
-             { "a memory operand",
-               arm64::sequenceOf(VectorSequence::AnyTrue,
-                                 { sq::step(Mnemonic::LdrX, { sq::G0, sq::Op0 }) }) },
-             { "a register where an immediate goes",
-               arm64::sequenceOf(
-                   VectorSequence::AnyTrue,
-                   { sq::constant(sq::G0, 0),
-                     sq::step(Mnemonic::SubsImmediateW, { sq::Z, sq::G0, sq::Op0, sq::imm(0) }) }) },
-             { "an immediate where a register goes",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Res, sq::imm(1)) }) },
-             { "a General temporary where a vector goes",
-               arm64::sequenceOf(VectorSequence::AnyTrue,
-                                 { sq::constant(sq::G0, 0), negate(sq::Res, sq::G0) }) },
-             { "an operand written",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Op0, sq::Op1) }) },
-             { "a temporary read before it is written",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Res, sq::V0) }) },
-             { "a temporary written twice",
-               arm64::sequenceOf(
-                   VectorSequence::AnyTrue,
-                   { negate(sq::V0, sq::Op0), negate(sq::V0, sq::Op0), negate(sq::Res, sq::V0) }) },
-             { "no result", arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::V0, sq::Op0) }) },
-         }))
-    {
-        INFO(broken.name);
-        CHECK_FALSE(isWellFormed(broken.row));
     }
 }
 

@@ -17,9 +17,11 @@
 #include <utility>
 
 #include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/ExpansionRows.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/ExpansionSteps.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::arm64
@@ -28,11 +30,8 @@ namespace isoline::compiler::arm64
 namespace
 {
     using machine::MachineOperand;
-    using machine::MemoryOperand;
-    using machine::RegisterClass;
     using machine::RegisterName;
     using machine::RegisterOperand;
-    using machine::VirtualRegister;
 
     /// The value an LL/SC loop stores, or a compare-exchange's wrapped expected value: x16.
     constexpr auto LoopValue = FirstScratch;
@@ -40,34 +39,9 @@ namespace
     /// The status stlxr writes, 0 on success: w17.
     constexpr auto LoopStatus = SecondScratch;
 
-    [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
-    {
-        return machine::Immediate { .value = value };
-    }
-
     [[nodiscard]] MachineOperand reg(GeneralRegister general) noexcept
     {
         return RegisterOperand { .name = RegisterName::of(physical(general)) };
-    }
-
-    /// The zero register, read or written (a comparison's discarded result).
-    [[nodiscard]] MachineOperand zeroRegister(machine::OperandRole role) noexcept
-    {
-        return RegisterOperand { .name = RegisterName::of(physical(GeneralRegister::Zero)), .role = role };
-    }
-
-    /// The [Xn] of @p access, a fault site where it may fault: the countdown named to the block's trap sites
-    /// recorded with it (Writer::trapCountdownName()), as a plain access's (indexedAccess()).
-    [[nodiscard]] MachineOperand accessOf(Writer const& writer, AtomicAccess const& access)
-    {
-        auto operand = std::get<MemoryOperand>(writer.at(access.address));
-        if (access.faultMode == FaultMode::MayFault)
-        {
-            operand.faultMode = FaultMode::MayFault;
-            operand.memory = access.memory;
-            operand.countdown = writer.trapCountdownName();
-        }
-        return operand;
     }
 
     /// The row of read-modify-write operation @p operation in AtomicOperationTable: Add is its first.
@@ -186,77 +160,80 @@ namespace
         int64_t target = 0; ///< Its target's offset.
     };
 
-    /// The LL/SC read-modify-write loop: ldaxr into the result, the operation into x16 (the operand itself
-    /// for an exchange), stlxr of x16 with its status in w17, and back while it failed.
-    void expandReadModifyWrite(IAssembler& assembler, std::span<MachineOperand const> operands)
+    /// What an LL/SC loop's slots are (machine/ExpansionInterpreter.hpp's trait): the pseudo's operands, x16
+    /// and w17 its scratch registers, the zero register, its width's compare top bit, and its forms by its
+    /// width and operation (none for a compare-exchange): a form's own Mnemonic, or the one its ExclusiveForm
+    /// takes from AtomicWidthTable and AtomicOperationTable.
+    class ExclusiveLoopTrait
     {
-        Require(operands.size() == 6);
-        auto const& result = operands[0];
-        auto const& memory = operands[5];
-        auto const& value = operands[2];
-        auto const operation =
-            static_cast<binary::AtomicOperation>(std::get<machine::Immediate>(operands[3]).value);
-        auto const& forms =
-            atomicWidthForms(static_cast<uint64_t>(std::get<machine::Immediate>(operands[4]).value));
-        auto const& row = atomicOperationForms(operation);
-        auto const step = forms.registers == OperandWidth::X64 ? row.exclusiveX : row.exclusiveW;
-        auto const loop = assembler.label();
-        assembler.bind(loop);
-        assembler.emit(forms.exclusiveLoad, std::to_array({ result, memory }));
-        auto stored = value;
-        if (step)
+      public:
+        ExclusiveLoopTrait(std::span<MachineOperand const> operands,
+                           AtomicWidthForms const& width,
+                           std::optional<binary::AtomicOperation> const& operation) noexcept:
+            _operands { operands },
+            _width { &width },
+            // The operation's row, not the optional itself: GCC 14 at -O3 reports a compare-exchange's
+            // empty optional copied here as maybe-uninitialized.
+            _operationForms { operation ? &atomicOperationForms(*operation) : nullptr }
         {
-            assembler.emit(*step, std::to_array({ reg(LoopValue), result, value }));
-            stored = reg(LoopValue);
         }
-        assembler.emit(forms.exclusiveStore, std::to_array({ reg(LoopStatus), stored, memory }));
-        assembler.branchTo(Mnemonic::CbnzW,
-                           std::to_array({ reg(LoopStatus), MachineOperand { machine::LabelOperand {} } }),
-                           loop);
-    }
 
-    /// The LL/SC compare-exchange loop: the expected value wrapped to the width into x16 (uxtb, uxth), then
-    /// ldaxr into the result and its compare with x16; on a match stlxr of the replacement with its status
-    /// in w17, and back while it failed; on a mismatch clrex, for the monitor the ldaxr left open, and out.
-    /// The match branches over the mismatch exit, so that a success runs no clrex and no branch past it.
-    void expandCompareExchange(IAssembler& assembler, std::span<MachineOperand const> operands)
-    {
-        Require(operands.size() == 6);
-        auto const& result = operands[0];
-        auto const& memory = operands[5];
-        auto const& expected = operands[2];
-        auto const& replacement = operands[3];
-        auto const& forms =
-            atomicWidthForms(static_cast<uint64_t>(std::get<machine::Immediate>(operands[4]).value));
-        auto const isDoubleword = forms.registers == OperandWidth::X64;
-        auto compared = expected;
-        if (forms.zeroExtendTopBit != 0)
+        [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
+
+        [[nodiscard]] MachineOperand role(machine::ExpansionRole role, uint8_t index) const noexcept
         {
-            assembler.emit(
-                Mnemonic::UbfmW,
-                std::to_array({ reg(LoopValue), expected, immediate(0), immediate(forms.zeroExtendTopBit) }));
-            compared = reg(LoopValue);
+            ISOLINE_PRECONDITION(role == machine::ExpansionRole::Scratch && index < 2); // its scratch alone
+            return reg(index == 0 ? LoopValue : LoopStatus);
         }
-        auto const loop = assembler.label();
-        auto const store = assembler.label();
-        auto const exit = assembler.label();
-        assembler.bind(loop);
-        assembler.emit(forms.exclusiveLoad, std::to_array({ result, memory }));
-        assembler.emit(isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW,
-                       std::to_array({ reg(GeneralRegister::Zero), result, compared }));
-        // b.eq: Equal is condition 0, as eq's encoding is, so its operand is the immediate 0.
-        assembler.branchTo(Mnemonic::BCond,
-                           std::to_array({ immediate(std::to_underlying(ConditionCode::Equal)),
-                                           MachineOperand { machine::LabelOperand {} } }),
-                           store);
-        assembler.emit(Mnemonic::Clrex, std::span<MachineOperand const> {});
-        assembler.branchTo(Mnemonic::B, std::to_array({ MachineOperand { machine::LabelOperand {} } }), exit);
-        assembler.bind(store);
-        assembler.emit(forms.exclusiveStore, std::to_array({ reg(LoopStatus), replacement, memory }));
-        assembler.branchTo(Mnemonic::CbnzW,
-                           std::to_array({ reg(LoopStatus), MachineOperand { machine::LabelOperand {} } }),
-                           loop);
-        assembler.bind(exit);
+
+        [[nodiscard]] MachineOperand zero() const noexcept { return reg(GeneralRegister::Zero); }
+
+        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
+        {
+            // ExclusiveImmediate::CompareTopBit, the only one.
+            ISOLINE_PRECONDITION(static_cast<ExclusiveImmediate>(which) == ExclusiveImmediate::CompareTopBit);
+            return _width->zeroExtendTopBit;
+        }
+
+        /// @return The Mnemonic of @p form.
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            if (!machine::isExpansionTableForm(form))
+                return static_cast<Mnemonic>(form);
+            auto const isDoubleword = _width->registers == OperandWidth::X64;
+            switch (static_cast<ExclusiveForm>(form - machine::ExpansionTableFormBase))
+            {
+                case ExclusiveForm::Load: return _width->exclusiveLoad;
+                case ExclusiveForm::Store: return _width->exclusiveStore;
+                case ExclusiveForm::Compare: return isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW;
+                case ExclusiveForm::Operation: {
+                    ISOLINE_PRECONDITION(_operationForms != nullptr); // a read-modify-write's
+                    auto const step =
+                        isDoubleword ? _operationForms->exclusiveX : _operationForms->exclusiveW;
+                    ISOLINE_INVARIANT(step.has_value()); // ExclusiveLoop::Operation: not an exchange
+                    return *step;
+                }
+            }
+            ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+            return Mnemonic::Brk;
+        }
+
+      private:
+        std::span<MachineOperand const> _operands;
+        AtomicWidthForms const* _width;
+        AtomicOperationForms const* _operationForms; ///< The operation's forms; none for a compare-exchange.
+    };
+
+    /// The loop @p pseudo of @p operands expands into: by its operation (an exchange stores its operand as it
+    /// is) or by its width (a narrow compare-exchange wraps the expected value first).
+    [[nodiscard]] ExclusiveLoop exclusiveLoopOf(Pseudo pseudo,
+                                                AtomicWidthForms const& width,
+                                                std::optional<binary::AtomicOperation> operation) noexcept
+    {
+        if (pseudo == Pseudo::ExclusiveReadModifyWrite)
+            return operation == binary::AtomicOperation::Exchange ? ExclusiveLoop::Exchange
+                                                                  : ExclusiveLoop::Operation;
+        return width.zeroExtendTopBit != 0 ? ExclusiveLoop::NarrowCompare : ExclusiveLoop::Compare;
     }
 } // namespace
 
@@ -274,107 +251,22 @@ AtomicOperationForms const& atomicOperationForms(binary::AtomicOperation operati
     return AtomicOperationTable[index];
 }
 
-void checkAlignment(Writer const& writer, VirtualRegister index, uint64_t offset, uint64_t span)
-{
-    Require(std::has_single_bit(span) && span <= 8);
-    if (span == 1)
-        return;
-    // (index + offset) mod span is (index + offset mod span) mod span: the offset's low bits alone are added,
-    // at W width, whose low bits an X index shares.
-    auto const mask = span - 1;
-    auto tested = index;
-    if (auto const low = offset & mask; low != 0)
-    {
-        tested = writer.create(RegisterClass::General);
-        writer.emit(
-            Mnemonic::AddImmediateW,
-            { writer.def(tested), writer.use(index), immediate(static_cast<int64_t>(low)), immediate(0) });
-    }
-    writer.emit(Mnemonic::AndsImmediateW,
-                { zeroRegister(machine::OperandRole::Def),
-                  writer.use(tested),
-                  immediate(static_cast<int64_t>(mask)) });
-    trapIf(writer, ConditionCode::NotEqual, runtime::TrapCode::UnalignedAtomic);
-}
-
-void atomicLoad(Writer const& writer, AtomicAccess const& access, VirtualRegister result)
-{
-    writer.emit(atomicWidthForms(access.bytes).acquireLoad, { writer.def(result), accessOf(writer, access) });
-}
-
-void atomicStore(Writer const& writer, AtomicAccess const& access, VirtualRegister value)
-{
-    writer.emit(atomicWidthForms(access.bytes).releaseStore, { writer.use(value), accessOf(writer, access) });
-}
-
-void atomicReadModifyWrite(Writer const& writer,
-                           AtomicAccess const& access,
-                           binary::AtomicOperation operation,
-                           AtomicInstructions instructions,
-                           VirtualRegister value,
-                           VirtualRegister result)
-{
-    auto const& forms = atomicWidthForms(access.bytes);
-    if (instructions == AtomicInstructions::Exclusive)
-    {
-        writer.emit(Pseudo::ExclusiveReadModifyWrite,
-                    { writer.early(result),
-                      writer.use(access.address),
-                      writer.use(value),
-                      immediate(std::to_underlying(operation)),
-                      immediate(static_cast<int64_t>(access.bytes)),
-                      accessOf(writer, access) });
-        return;
-    }
-    auto const& row = atomicOperationForms(operation);
-    auto const isDoubleword = forms.registers == OperandWidth::X64;
-    auto operand = value;
-    if (row.lseTransform)
-    {
-        // −v is sub from the zero register, ~v orn of it: the low bytes a narrow form takes are those of the
-        // full-width result.
-        operand = writer.create(RegisterClass::General);
-        writer.emit((*row.lseTransform)[isDoubleword ? 1 : 0],
-                    { writer.def(operand), zeroRegister(machine::OperandRole::Use), writer.use(value) });
-    }
-    writer.emit(row.lse[static_cast<std::size_t>(std::countr_zero(access.bytes))],
-                { writer.use(operand), writer.def(result), accessOf(writer, access) });
-}
-
-void atomicCompareExchange(Writer const& writer,
-                           AtomicAccess const& access,
-                           AtomicInstructions instructions,
-                           VirtualRegister expected,
-                           VirtualRegister replacement,
-                           VirtualRegister result)
-{
-    auto const& forms = atomicWidthForms(access.bytes);
-    if (instructions == AtomicInstructions::Exclusive)
-    {
-        writer.emit(Pseudo::ExclusiveCompareExchange,
-                    { writer.early(result),
-                      writer.use(access.address),
-                      writer.use(expected),
-                      writer.use(replacement),
-                      immediate(static_cast<int64_t>(access.bytes)),
-                      accessOf(writer, access) });
-        return;
-    }
-    // casal compares memory with its first register's low bytes and leaves in it what memory held: a copy of
-    // the expected value, which becomes the result.
-    writer.emit(Mnemonic::OrrX,
-                { writer.def(result), zeroRegister(machine::OperandRole::Use), writer.use(expected) });
-    writer.emit(forms.compareAndSwap,
-                { writer.useDef(result), writer.use(replacement), accessOf(writer, access) });
-}
-
 void expandExclusiveLoop(IAssembler& assembler, Pseudo pseudo, std::span<MachineOperand const> operands)
 {
-    Require(pseudo == Pseudo::ExclusiveReadModifyWrite || pseudo == Pseudo::ExclusiveCompareExchange);
-    if (pseudo == Pseudo::ExclusiveReadModifyWrite)
-        expandReadModifyWrite(assembler, operands);
-    else
-        expandCompareExchange(assembler, operands);
+    // Operands: the result, the address, the value or expected value, the operation or replacement, the width
+    // and the memory operand.
+    Require((pseudo == Pseudo::ExclusiveReadModifyWrite || pseudo == Pseudo::ExclusiveCompareExchange)
+            && operands.size() == 6);
+    auto const& width =
+        atomicWidthForms(static_cast<uint64_t>(std::get<machine::Immediate>(operands[4]).value));
+    auto const operation = pseudo == Pseudo::ExclusiveReadModifyWrite
+                               ? std::optional { static_cast<binary::AtomicOperation>(
+                                     std::get<machine::Immediate>(operands[3]).value) }
+                               : std::nullopt;
+    auto const trait = ExclusiveLoopTrait { operands, width, operation };
+    machine::visitIndexed<ExclusiveLoopTable.size()>(
+        std::to_underlying(exclusiveLoopOf(pseudo, width, operation)),
+        [&]<std::size_t Row>() { expandCompiled<ExclusiveLoopSteps<Row>>(assembler, trait); });
 }
 
 std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code)

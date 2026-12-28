@@ -20,34 +20,44 @@ target_sources(isoline_core
         LoweringMemory.cpp
         Registers.cpp
         Selector.cpp
+        StepInterpreter.cpp
         Target.cpp
         Trampoline.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
-            AtomicInstructions.hpp
             BranchLayout.hpp
-            DivisionOverflow.hpp
             Encoder.hpp
             EncodingFields.hpp
             Encodings.def
             EncodingSamples.hpp
             Expansion.hpp
+            ExpansionRows.def
+            ExpansionRows.hpp
+            FrameRows.def
+            FrameRows.hpp
             Hardening.hpp
             Immediates.hpp
             Instructions.hpp
             LogicalImmediates.def
             Lowering.hpp
+            PseudoContracts.def
             Registers.hpp
             Selection.def
             RelaxedChoices.hpp
+            Routines.def
+            Routines.hpp
             Selector.hpp
             ShufflePatterns.def
             ShufflePatterns.hpp
+            StepInterpreter.hpp
+            StepProviders.def
+            StepRows.def
+            StepRows.hpp
+            StubRows.def
+            StubRows.hpp
             Target.hpp
-            VectorModifiedImmediates.def
-            VectorSequences.def
-            VectorSequences.hpp)
+            VectorModifiedImmediates.def)
 
 # The generator of LogicalImmediates.def, from decodeLogicalImmediate() alone (a header function, so it links
 # nothing of the library): `--output <file>` writes the table, `--check <file>` compares. The table is

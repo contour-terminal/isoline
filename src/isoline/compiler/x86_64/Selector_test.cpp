@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -598,6 +599,13 @@ std::vector<Example> examples()
     imports.importFunction("host", "f", 1);
     imports.function(0, {}, code({ localGet(0), isoline::binary::testing::call(0), { 0x1A } }));
     result.push_back(Example { .name = "a call of an import", .module = std::move(imports), .options = {} });
+    // A tail call of an import: return_call_import, through the import's dispatch row.
+    auto tailImports = ModuleBuilder {};
+    tailImports.type(FuncType { .params = { i32 }, .results = { i32 } });
+    tailImports.importFunction("host", "f", 0);
+    tailImports.function(0, {}, code({ localGet(0), { 0x12, 0x00 } }));
+    result.push_back(
+        Example { .name = "a tail call of an import", .module = std::move(tailImports), .options = {} });
     // A throw with its payload, caught in its own frame (P5b Decision D15): the pad reads the caught value
     // (caughtValue's row).
     auto caught = ModuleBuilder {};
@@ -1952,6 +1960,17 @@ TEST_CASE("Selector.storesAConstantAsAnImmediate")
           code({ localGet(2), i64Const(-7), memoryAccess(0x37, 0, 0) }),
           "Mov64MI32",
           false },
+        // -2^31, the least a sign-extended imm32 holds, and 2^31, the least past it.
+        { "i64.store of -2^31",
+          code({ localGet(2),
+                 i64Const(int64_t { std::numeric_limits<int32_t>::min() }),
+                 memoryAccess(0x37, 0, 0) }),
+          "Mov64MI32",
+          false },
+        { "i64.store of 2^31",
+          code({ localGet(2), i64Const(int64_t { 1 } << 31), memoryAccess(0x37, 0, 0) }),
+          "Mov64MR",
+          true },
         { "i64.store of 2^40",
           code({ localGet(2), i64Const(int64_t { 1 } << 40), memoryAccess(0x37, 0, 0) }),
           "Mov64MR",
@@ -2343,17 +2362,13 @@ std::vector<Emission> emissionsAtRunTime()
 {
     using namespace isoline::compiler::x86_64::emitters;
     using isoline::compiler::x86_64::EmitterKind;
+    using isoline::compiler::x86_64::StepRowId;
+    using isoline::compiler::x86_64::StubRowId;
     using enum isoline::compiler::x86_64::EmitterKind;
     using enum isoline::compiler::x86_64::ConditionCode;
-    using enum isoline::compiler::x86_64::Sequence;
-    using enum isoline::compiler::x86_64::OperandOrder;
-    using enum isoline::compiler::x86_64::RotateDirection;
-    using enum isoline::compiler::x86_64::RoundingMode;
-    using enum isoline::compiler::FloatRoundOperation;
     using enum isoline::compiler::x86_64::VectorEncoding;
     using enum isoline::compiler::x86_64::VectorSequence;
     using enum isoline::compiler::x86_64::VectorTier;
-    using enum isoline::compiler::FusedMultiplyAddOperation;
     auto emissions = std::vector<Emission> {};
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     emissions.push_back(rowEmitter);

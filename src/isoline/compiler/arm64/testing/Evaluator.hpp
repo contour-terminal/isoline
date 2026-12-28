@@ -242,6 +242,12 @@ class Evaluator
             case Mnemonic::SubsX:
                 setFlags(operands[0], valueOf(operands[1]), ~valueOf(operands[2]), 1);
                 return;
+            case Mnemonic::SubsExtendedX:
+                // uxtw, the one extension the lowerings take: checkMemoryIndex's bound − uxtw(index).
+                if (valueOf(operands[3]) != 0b010)
+                    ++_evaluation.misunderstood;
+                setFlags(operands[0], valueOf(operands[1]), ~(valueOf(operands[2]) & 0xFFFF'FFFFU), 1);
+                return;
             case Mnemonic::SubsImmediateX:
                 setFlags(operands[0],
                          valueOf(operands[1]),
@@ -255,6 +261,13 @@ class Evaluator
                 _flags = EvaluatedFlags { .isNegative = (result >> 63U) != 0, .isZero = result == 0 };
             }
                 return;
+            case Mnemonic::AndsImmediateW: {
+                // Of the low words, zero-extended; C and V cleared.
+                auto const result = valueOf(operands[1]) & valueOf(operands[2]) & 0xFFFF'FFFFU;
+                write(operands[0], result);
+                _flags = EvaluatedFlags { .isNegative = (result >> 31U) != 0, .isZero = result == 0 };
+            }
+                return;
             case Mnemonic::OrrW:
                 write(operands[0], (valueOf(operands[1]) | valueOf(operands[2])) & 0xFFFF'FFFFU);
                 return;
@@ -265,6 +278,24 @@ class Evaluator
             case Mnemonic::CselX:
                 write(operands[0], holds(operands[3]) ? valueOf(operands[1]) : valueOf(operands[2]));
                 return;
+            case Mnemonic::CselW:
+                write(operands[0],
+                      (holds(operands[3]) ? valueOf(operands[1]) : valueOf(operands[2])) & 0xFFFF'FFFFU);
+                return;
+            case Mnemonic::SubsW: {
+                // Of the low words, zero-extended: C where no borrow, V where the signed difference
+                // overflows.
+                auto const left = valueOf(operands[1]) & 0xFFFF'FFFFU;
+                auto const right = valueOf(operands[2]) & 0xFFFF'FFFFU;
+                auto const result = (left - right) & 0xFFFF'FFFFU;
+                write(operands[0], result);
+                _flags =
+                    EvaluatedFlags { .isNegative = (result >> 31U) != 0,
+                                     .isZero = result == 0,
+                                     .hasCarry = left >= right,
+                                     .hasOverflow = ((((left ^ right) & (left ^ result)) >> 31U) & 1U) != 0 };
+            }
+                return;
             case Mnemonic::CsinvX:
                 write(operands[0], holds(operands[3]) ? valueOf(operands[1]) : ~valueOf(operands[2]));
                 return;
@@ -272,6 +303,11 @@ class Evaluator
             case Mnemonic::LdrX:
             case Mnemonic::LdrXRegister:
             case Mnemonic::LdurX: load(operands[0], operands[1], 8); return;
+            case Mnemonic::LdpX:
+                // Two adjacent words: the first's, then the one right above it.
+                load(operands[0], operands[2], 8);
+                write(operands[1], _read(addressOf(operands[2]) + 8, 8));
+                return;
             case Mnemonic::LdrW:
             case Mnemonic::LdrWRegister: load(operands[0], operands[1], 4); return;
             default: ++_evaluation.misunderstood; return;

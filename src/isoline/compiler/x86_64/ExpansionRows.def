@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's pseudo-instruction bodies as post-allocation steps (#541's E20, machine/ExpansionSteps.hpp): one row
+// per pseudo whose expansion is steps. ExpansionRows.hpp generates ExpansionRowTable's rows from them;
+// scripts/check-lowering-data.py's [expansion] list names every Pseudo no row names, whose expansion is still a
+// C++ case of FunctionEmitter::expand() (#541's E23).
+//
+//     ISOLINE_X86_64_EXPANSION_ROW(Pseudo, Steps...)
+//
+// Pseudo   the Pseudo enumerator the row expands.
+// Steps    its body, machine::ExpansionSteps over expansionRows' slots, labels and forms.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_EXPANSION_ROW.
+//
+// clang-format off
+
+// An atomic and, or or xor whose result is read: the scratch register a copy of what rax holds, the operation of
+// the operand into it, lock cmpxchg of it, which reloads rax where another agent wrote the bytes since, and back
+// while it did (jne). One pseudo-instruction, so that nothing is spilled or reloaded within the loop.
+ISOLINE_X86_64_EXPANSION_ROW(AtomicLoop,
+    bind(Again),
+    instruction(form(Mnemonic::Mov64RR), { LoopScratch, LoopOld }),
+    instruction(table(AtomicLoopForm::Operation), { LoopScratch, LoopValue }),
+    instruction(table(AtomicLoopForm::CompareExchange), { LoopAccess, LoopScratch }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { imm(std::to_underlying(ConditionCode::NotEqual)), label() }, Again))
+
+// A trap that names its subject (CheckTable's and LoadTableRow's UndefinedElement and UninitializedElement): jcc to
+// its site, out of line with the body's paths. There the step countdown stored first where the pseudo names it,
+// PendingAbrupt's kind, code and subject presence in one store, the subject's bits, and on to the trap exit.
+ISOLINE_X86_64_EXPANSION_ROW(TrapIfSubject,
+    defer(DeferredOrder::Body, Site),
+        when(Counted, instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::StepsLeft), TrapCountdown },
+                                  ExpansionAccess::Memory)),
+        instruction(form(Mnemonic::Mov32MI), { stateAddress(StateField::Pending), PendingWord }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::PendingSubject), TrapSubject },
+                    ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::TrapExit) }),
+    endDefer(),
+    branchTo(form(Mnemonic::Jcc), { TrapCondition, label() }, Site))
+
+// A branch on a register (#541's L1): test of it, unless the flags hold its zero test already, then jne to the
+// true edge and jmp to the false one; where the true edge is the next block, je to the false one alone, and
+// where the false one is, no jmp.
+ISOLINE_X86_64_EXPANSION_ROW(Branch,
+    unless(FlagsSet, instruction(form(Mnemonic::Test32RR), { Operand0, Operand0 })),
+    when(TrueNext, instruction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), Operand2 })),
+    unless(TrueNext, instruction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), Operand1 })),
+    unless(EitherNext, instruction(form(Mnemonic::Jmp), { Operand2 })))
+
+// A branch on a comparison folded into it: the comparison's form of its two operands, then as Branch's, its
+// condition in place of not-equal (its inverse in place of equal).
+ISOLINE_X86_64_EXPANSION_ROW(CompareBranch,
+    instruction(table(BranchForm::Comparison), { Operand2, Operand3 }),
+    when(TrueNext, instruction(form(Mnemonic::Jcc), { InverseCondition, Operand5 })),
+    unless(TrueNext, instruction(form(Mnemonic::Jcc), { Operand1, Operand4 })),
+    unless(EitherNext, instruction(form(Mnemonic::Jmp), { Operand5 })))
+
+// A branch on a float ordering folded into it: CompareBranch's, ucomiss or ucomisd its form.
+ISOLINE_X86_64_EXPANSION_ROW(FloatCompareBranch,
+    instruction(table(BranchForm::Comparison), { Operand2, Operand3 }),
+    when(TrueNext, instruction(form(Mnemonic::Jcc), { InverseCondition, Operand5 })),
+    unless(TrueNext, instruction(form(Mnemonic::Jcc), { Operand1, Operand4 })),
+    unless(EitherNext, instruction(form(Mnemonic::Jmp), { Operand5 })))
+
+// A switch (index, clamped, table, count, guard, fallback, targets...): the index zero-extended into clamped;
+// under SwitchGuard::Branch cmp of it with the count and jae to the fallback; under Clamp, past the targets the
+// index the fallback's entry, the last of count + 1, by mov, cmp and cmovae before the load, so that a
+// mispredicted bound never loads past the table; Bounded neither. Then the table's address (lea, rip-relative to
+// its own label), its entry's displacement sign-extended, added, and notrack jmp: IBT does not check a
+// jump-table jump (as GCC's -fcf-protection switch tables), so the targets carry no landing pad. The table
+// itself, the targets' displacements, is placed after the body (OutOfLinePath::Kind::JumpTable).
+ISOLINE_X86_64_EXPANSION_ROW(Switch,
+    instruction(form(Mnemonic::Mov32RR), { Operand1, Operand0 }),
+    when(SwitchBranched, instruction(form(Mnemonic::Cmp32RI), { Operand1, Operand3 })),
+    when(SwitchBranched, instruction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::AboveOrEqual), Operand5 })),
+    when(SwitchClamped, instruction(form(Mnemonic::Mov32RI), { Operand2, Operand3 })),
+    when(SwitchClamped, instruction(form(Mnemonic::Cmp64RR), { Operand1, Operand2 })),
+    when(SwitchClamped, instruction(form(Mnemonic::Cmovcc64RR), { conditionOf(ConditionCode::AboveOrEqual), Operand1, Operand2 })),
+    instruction(form(Mnemonic::Lea64RM), { Operand2, JumpTableAddress }),
+    instruction(form(Mnemonic::Movsxd64M32), { Operand1, JumpTableEntry }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Add64RR), { Operand2, Operand1 }),
+    instruction(form(Mnemonic::NotrackJmp), { Operand2 }))
+
+// A trap (code and, where it stores one, countdown): jmp to the shared trap site of its code (TrapSiteBody).
+ISOLINE_X86_64_EXPANSION_ROW(Trap,
+    branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::TrapSite, 0) }))
+
+// A trap on a condition (condition, code and, where it stores one, countdown): jcc to the shared trap site of
+// its code.
+ISOLINE_X86_64_EXPANSION_ROW(TrapIf,
+    branchToFunction(form(Mnemonic::Jcc), { TrapCondition, functionLabel(FunctionLabel::TrapSite, 1) }))
+
+// A stub's failed status (its condition): jcc to the body's pending exit, straight on to the trap exit.
+ISOLINE_X86_64_EXPANSION_ROW(TrapIfPending,
+    branchToFunction(form(Mnemonic::Jcc), { TrapCondition, functionLabel(FunctionLabel::PendingExit) }))
+
+// A throw's end (its stub's status, in rax; #541's L6): never StubSucceeded, so on to the unwound exit (the resume
+// sequence, FrameRows.def's ResumeTest).
+ISOLINE_X86_64_EXPANSION_ROW(ThrowExit,
+    branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::UnwoundExit) }))
+
+// A poll (countdown, flag, site, the registers its slow path keeps; #541's L2): cmp byte [flag], 0 and jne to its
+// slow path, then where its site charges a step the countdown decremented and tested at once (sub, jb), a
+// countdown of 0 borrowing, else (an Atomic poll) tested for 0 (test, je), left as it is. rax is what a poll
+// clobbers (PollScratchRegister, the Safepoint convention). Out of line, with the body's paths: where it borrowed, the
+// borrow undone (add), so that no reader sees it wrap, falling into the slow path (an Atomic poll's je enters
+// there, its borrow section empty); the slow path stores the countdown, keeps every register the host call
+// would clobber around PollSlow of its site (Float ones first, each slot 16-aligned), reloads the countdown,
+// which may be one of them, and goes back.
+ISOLINE_X86_64_EXPANSION_ROW(Poll,
+    defer(DeferredOrder::Body, Exhausted),
+        when(Charges, instruction(form(Mnemonic::Add64RI8), { Operand0, imm(1) })),
+    endDefer(),
+    defer(DeferredOrder::Body, Slow),
+        instruction(form(Mnemonic::Mov64MR), { StoredCountdown, Operand0 }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::Sub64RI), { StackRegister, KeptBytes }),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            instruction(form(Mnemonic::MovapsMR), { elementAddress(), element() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::Mov64MR), { elementAddress(), element() }, ExpansionAccess::Memory),
+        endForEach(),
+        stubCall(std::to_underlying(RuntimeStub::PollSlow), { StateRegister, ContextRegister, PollSiteWord }),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            instruction(form(Mnemonic::MovapsRM), { element(), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::Mov64RM), { element(), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        instruction(form(Mnemonic::Add64RI), { StackRegister, KeptBytes }),
+        instruction(form(Mnemonic::Mov64RM), { Operand0, StoredCountdown }, ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
+    endDefer(),
+    instruction(form(Mnemonic::Cmp8MI), { FlagAddress, imm(0) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, Slow),
+    when(Charges, instruction(form(Mnemonic::Sub64RI8), { Operand0, imm(1) })),
+    unless(Charges, instruction(form(Mnemonic::Test64RR), { Operand0, Operand0 })),
+    branchTo(form(Mnemonic::Jcc), { ExhaustedCondition, label() }, Exhausted))
+
+// A poll of the countdown alone (countdown, site, kept registers): Poll's without the flag's test, which a
+// callee's entry poll covers (translation/BackEdgePolls.hpp).
+ISOLINE_X86_64_EXPANSION_ROW(PollCountdown,
+    defer(DeferredOrder::Body, Exhausted),
+        when(Charges, instruction(form(Mnemonic::Add64RI8), { Operand0, imm(1) })),
+    endDefer(),
+    defer(DeferredOrder::Body, Slow),
+        instruction(form(Mnemonic::Mov64MR), { StoredCountdown, Operand0 }, ExpansionAccess::Memory),
+        instruction(form(Mnemonic::Sub64RI), { StackRegister, KeptBytes }),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            instruction(form(Mnemonic::MovapsMR), { elementAddress(), element() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::Mov64MR), { elementAddress(), element() }, ExpansionAccess::Memory),
+        endForEach(),
+        stubCall(std::to_underlying(RuntimeStub::PollSlow), { StateRegister, ContextRegister, PollSiteWord }),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            instruction(form(Mnemonic::MovapsRM), { element(), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::Mov64RM), { element(), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        instruction(form(Mnemonic::Add64RI), { StackRegister, KeptBytes }),
+        instruction(form(Mnemonic::Mov64RM), { Operand0, StoredCountdown }, ExpansionAccess::Memory),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
+    endDefer(),
+    when(Charges, instruction(form(Mnemonic::Sub64RI8), { Operand0, imm(1) })),
+    unless(Charges, instruction(form(Mnemonic::Test64RR), { Operand0, Operand0 })),
+    branchTo(form(Mnemonic::Jcc), { ExhaustedCondition, label() }, Exhausted))
+
+// A poll of the stored countdown (site, kept registers): the flag's address loaded into rax first, and the
+// countdown the execution state holds charged (sub qword, jb) or loaded into rax and tested; its slow path
+// stores and reloads no register.
+ISOLINE_X86_64_EXPANSION_ROW(PollStored,
+    defer(DeferredOrder::Body, Exhausted),
+        when(Charges, instruction(form(Mnemonic::Add64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory)),
+    endDefer(),
+    defer(DeferredOrder::Body, Slow),
+        instruction(form(Mnemonic::Sub64RI), { StackRegister, KeptBytes }),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            instruction(form(Mnemonic::MovapsMR), { elementAddress(), element() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::Mov64MR), { elementAddress(), element() }, ExpansionAccess::Memory),
+        endForEach(),
+        stubCall(std::to_underlying(RuntimeStub::PollSlow), { StateRegister, ContextRegister, PollSiteWord }),
+        forEach(machine::ExpansionIteration::KeptFloatRegisters),
+            instruction(form(Mnemonic::MovapsRM), { element(), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        forEach(machine::ExpansionIteration::KeptGeneralRegisters),
+            instruction(form(Mnemonic::Mov64RM), { element(), elementAddress() }, ExpansionAccess::Memory),
+        endForEach(),
+        instruction(form(Mnemonic::Add64RI), { StackRegister, KeptBytes }),
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
+    endDefer(),
+    instruction(form(Mnemonic::Mov64RM), { PollScratchRegister, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Cmp8MI), { FlagAddress, imm(0) }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, Slow),
+    when(Charges, instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory)),
+    unless(Charges, instruction(form(Mnemonic::Mov64RM), { PollScratchRegister, StoredCountdown }, ExpansionAccess::Memory)),
+    unless(Charges, instruction(form(Mnemonic::Test64RR), { PollScratchRegister, PollScratchRegister })),
+    branchTo(form(Mnemonic::Jcc), { ExhaustedCondition, label() }, Exhausted))
+
+// A function's entry (#541's L3): nothing in the body. Its operands (the poll, the frame, the cost) are what the
+// prologue reads (FrameRows.def), before the frame, where its steps run.
+ISOLINE_X86_64_EXPANSION_ROW(Entry)
+
+// A return (its result registers, then the bytes its ret pops): the canonical epilogue an unwinder recognizes, every
+// OS ABI's (FrameRows.def's rows name it). rsp back to the pushes, from rsp itself (the body's rsp is fixed, and an
+// rsp written from rbp just before the pops and the ret that read through it cost a call-bound guest up to 15 % on
+// Zen 5, #248), or, for an allocation no imm32 holds, from the frame pointer (lea rsp, [rbp − pushed]); the pops in
+// reverse of the pushes, rbp last; then ret, which pops the function's own stack arguments too under the internal
+// convention (callee-pop, P5b Decision D7).
+ISOLINE_X86_64_EXPANSION_ROW(Return, ISOLINE_X86_64_EPILOGUE(ISOLINE_X86_64_ALWAYS, BelowPushes))
+
+// A stack parameter (its register, then its offset among the incoming arguments): its slot class's load from above
+// the frame, [rsp + the frame's bytes + the offset].
+ISOLINE_X86_64_EXPANSION_ROW(LoadIncomingGeneral,
+    instruction(table(IncomingForm::Load), { Operand0, IncomingSlot }, ExpansionAccess::Memory))
+ISOLINE_X86_64_EXPANSION_ROW(LoadIncomingFloat,
+    instruction(table(IncomingForm::Load), { Operand0, IncomingSlot }, ExpansionAccess::Memory))
+ISOLINE_X86_64_EXPANSION_ROW(LoadIncomingVector,
+    instruction(table(IncomingForm::Load), { Operand0, IncomingSlot }, ExpansionAccess::Memory))
+
+// r14 from its operand, after a dispatched call that may have set another instance's.
+ISOLINE_X86_64_EXPANSION_ROW(RestoreInstanceContext,
+    instruction(form(Mnemonic::Mov64RR), { ContextRegister, Operand0 }))
+
+// A vector constant (its register, its low and high quadwords): zero is pxor and all ones pcmpeqd of the register
+// with itself, which no instruction before need have written (their VEX forms of three operands); any other constant
+// RIP-relative to its entry in the module's pool (P5b Decision D11), ±2 GiB from anywhere in the module: no island.
+// movdqu reads any address; the pool keeps each entry 16-aligned.
+ISOLINE_X86_64_EXPANSION_ROW(LoadVectorConstant,
+    when(Idiom, unless(Vex, instruction(table(VectorConstantForm::Idiom), { Operand0, Operand0 }))),
+    when(IdiomInVex, instruction(table(VectorConstantForm::Idiom), { Operand0, Operand0, Operand0 })),
+    unless(Idiom, instruction(form(Mnemonic::MovdquRM), { Operand0, PoolEntry }, ExpansionAccess::Memory)))
+
+// A direct call (its code index, the bytes its callee pops, whether the callee returns with the caller's context;
+// #541's L4): call of its callee, its return address a safepoint's where the function has any (P5b Decision D16);
+// then what follows a call of a Wasm function: the stack arguments it popped (callee-pop, P5b Decision D7) taken
+// back, so that the frame's bottom is where every call leaves from, and, in a module that reloads its context, r14
+// from the context slot (a cross-instance tail call may have returned with another instance's), unless the callee
+// returns with the caller's (ContextOnReturn::Kept).
+ISOLINE_X86_64_EXPANSION_ROW(CallDirect,
+    branchToFunction(form(Mnemonic::Call), { functionLabel(FunctionLabel::Callee, 0) }),
+    when(ExitsRecorded, record(ExpansionRecord::ReturnAddress)),
+    when(PopsStackArguments, instruction(form(Mnemonic::Sub64RI), { StackRegister, CalleePopped })),
+    when(ReloadsContext, instruction(form(Mnemonic::Mov64RM), { ContextRegister, CallContextSlot }, ExpansionAccess::Memory)))
+
+// A call through the dispatch row in r10: r11 its code, null for a host function's row, which the host path calls
+// (HostCallBody). Then r14 the row's context: loaded, one instruction, where the policy says so (ContextAlwaysLoaded:
+// the strict one's); else, the default, compared and moved only where it differs (RowContextEntry::SameInstanceKept).
+// The call, its return address the safepoint's, which the host path's CallHost records as its exit instead (P5b
+// Decision D15). A dispatched callee may be any instance's; the host path pops nothing, so it goes back past the
+// stack arguments' retaking.
+ISOLINE_X86_64_EXPANSION_ROW(CallDispatched,
+    instruction(form(Mnemonic::Mov64RM), { RowScratch, RowCode }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Test64RR), { RowScratch, RowScratch }),
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), functionLabel(FunctionLabel::HostPath) }),
+    unless(LoadsContext, instruction(form(Mnemonic::Cmp64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, SameContext)),
+    instruction(form(Mnemonic::Mov64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory),
+    unless(LoadsContext, bind(SameContext)),
+    instruction(form(Mnemonic::Call64R), { RowScratch }),
+    when(ExitsRecorded, record(ExpansionRecord::ReturnAddress)),
+    bindFunction(FunctionLabel::ReturnSite),
+    when(PopsStackArguments, instruction(form(Mnemonic::Sub64RI), { StackRegister, CalleePopped })),
+    when(ReloadsContext, instruction(form(Mnemonic::Mov64RM), { ContextRegister, CallContextSlot }, ExpansionAccess::Memory)),
+    bindFunction(FunctionLabel::HostResume))
+
+// A stub's call, its words in place (the stub first): its entry from the execution state's table, called. One that may
+// unwind (LeavesExitFrame: a throw, a wait, an allocation) records its exit frame first (P5b Decision D17): its own
+// return address, rip-relative through rax, which the stub table is loaded into next, and rbp; its call is a
+// safepoint.
+ISOLINE_X86_64_EXPANSION_ROW(CallStub,
+    when(ExitLeft, branchTo(form(Mnemonic::Lea64RM), { CallScratch, label() }, StubReturned)),
+    when(ExitLeft, instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::ExitReturnAddress), CallScratch },
+                               ExpansionAccess::Memory)),
+    when(ExitLeft, instruction(form(Mnemonic::Mov64MR), { stateAddress(StateField::ExitFramePointer), FrameRegister },
+                               ExpansionAccess::Memory)),
+    instruction(form(Mnemonic::Mov64RM), { CallScratch, stateAddress(StateField::Stubs) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Call64M), { StubEntry }, ExpansionAccess::Memory),
+    when(ExitLeft, bind(StubReturned)),
+    when(ExitLeftAndRecorded, record(ExpansionRecord::ReturnAddress)))
+
+// A tail call (P5b Decision D7; #541's L5): the callee-saved registers the prologue pushed restored from their slots by
+// mov, never pop, which would move rsp off the frame's bottom (r14's context slot is not: the callee's context is the
+// row's, or this one, already in r14). Where the two stack-argument areas differ in size (CoversFrame) the frame link
+// moves, in a code range of its own after the exits (DeferredOrder::AfterExits), whose frame description says so: the
+// first such section of a function opens the link-only range (OpensLinkRange), entered with rbp pushed and established
+// at the moved link (P7's frames-are-code-ranges rule). The areas are whole 16-byte units, so the link moves by a
+// multiple of 16 and never overlaps its old place: below it when the area grows (into the restored saves and the
+// spills), above it when it shrinks (into the stale incoming area); rbp then names it. Otherwise the link stays, and
+// the arguments land where the caller's caller left the area. The stack arguments move from the outgoing area at rsp to
+// their place above the link at rbp, a word at a time through rax (no argument register of the internal convention):
+// both areas are disjoint wherever they move, so the order is free. The frame row's TailLeave (FrameRows.def) follows.
+#define ISOLINE_X86_64_IF_LINK_STAYS(...) unless(LinkMoves, __VA_ARGS__)
+#define ISOLINE_X86_64_TAIL_RESTORE                                                                                  \
+    forEach(machine::ExpansionIteration::SavedRegisters),                                                            \
+        instruction(form(Mnemonic::Mov64RM), { element(), elementAddress() }, ExpansionAccess::Memory),              \
+    endForEach()
+#define ISOLINE_X86_64_TAIL_MOVE(If)                                                                                 \
+    forEach(machine::ExpansionIteration::TailWords),                                                                 \
+        If(instruction(form(Mnemonic::Mov64RM), { CallScratch, tailPart(TailElement::Source) }, ExpansionAccess::Memory)), \
+        If(instruction(form(Mnemonic::Mov64MR), { tailPart(TailElement::Target), CallScratch }, ExpansionAccess::Memory)), \
+    endForEach()
+#define ISOLINE_X86_64_TAIL_ARGUMENTS                                                                                \
+    defer(DeferredOrder::AfterExits, TailShuffle),                                                                   \
+        when(LinkOpens, record(ExpansionRecord::FrameRecord, { imm(std::to_underlying(ReturnAddressSigning::None)) })), \
+        when(LinkOpens, record(ExpansionRecord::UnwindStep,                                                           \
+                               { unwindOperation(UnwindOperation::PushNonvolatile), FrameRegister, imm(0) })),        \
+        when(LinkOpens, record(ExpansionRecord::UnwindStep,                                                           \
+                               { unwindOperation(UnwindOperation::SetFramePointer), FrameRegister, imm(0) })),        \
+        instruction(form(Mnemonic::Mov64RM), { CallScratch, LinkLow }, ExpansionAccess::Memory),                     \
+        instruction(form(Mnemonic::Mov64MR), { MovedLink, CallScratch }, ExpansionAccess::Memory),                   \
+        instruction(form(Mnemonic::Mov64RM), { CallScratch, LinkHigh }, ExpansionAccess::Memory),                    \
+        instruction(form(Mnemonic::Mov64MR), { MovedLinkHigh, CallScratch }, ExpansionAccess::Memory),               \
+        instruction(form(Mnemonic::Lea64RM), { FrameRegister, MovedLink }),                                          \
+        ISOLINE_X86_64_TAIL_MOVE(ISOLINE_X86_64_ALWAYS),                                                             \
+    endDefer(),                                                                                                      \
+    when(LinkMoves, branchTo(form(Mnemonic::Jmp), { label() }, TailShuffle)),                                         \
+    ISOLINE_X86_64_TAIL_MOVE(ISOLINE_X86_64_IF_LINK_STAYS)
+
+// To a function of the module (its code index, how it jumps, the two areas' bytes).
+ISOLINE_X86_64_EXPANSION_ROW(TailCallDirect,
+    ISOLINE_X86_64_TAIL_RESTORE,
+    ISOLINE_X86_64_TAIL_ARGUMENTS)
+
+// Through the dispatch row in r10 (the row, the two areas' bytes): r11 its code, null for a host function's row, whose
+// path calls it with the frame as it is (HostTailBody), so before the restores; then r14 the row's context, as a
+// dispatched call enters it (ContextAlwaysLoaded, else compared and moved only where it differs).
+ISOLINE_X86_64_EXPANSION_ROW(TailCallDispatched,
+    instruction(form(Mnemonic::Mov64RM), { RowScratch, RowCode }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Test64RR), { RowScratch, RowScratch }),
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), functionLabel(FunctionLabel::HostPath) }),
+    unless(LoadsContext, instruction(form(Mnemonic::Cmp64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory)),
+    unless(LoadsContext, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, SameContext)),
+    instruction(form(Mnemonic::Mov64RM), { ContextRegister, RowContext }, ExpansionAccess::Memory),
+    unless(LoadsContext, bind(SameContext)),
+    ISOLINE_X86_64_TAIL_RESTORE,
+    ISOLINE_X86_64_TAIL_ARGUMENTS)
+#undef ISOLINE_X86_64_TAIL_ARGUMENTS
+#undef ISOLINE_X86_64_TAIL_MOVE
+#undef ISOLINE_X86_64_TAIL_RESTORE
+#undef ISOLINE_X86_64_IF_LINK_STAYS
+
+// memory.copy's ranges checked against its memories' bytes (#541's L7), Ranges(When, Unless, Slow): within one
+// memory the further of the two ends (lea, lea, cmp, cmovb), so that one cmova stands between the bound's load
+// and the count, else each range's end; each compared with its memory's bytes, Slow (ja to the slow path) past
+// them, and under the Spectre guard the count to 0 where above (cmova of the function's 0).
+#define ISOLINE_X86_64_COPY_RANGES(When, Unless, Slow)                                                           \
+    when(When, unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd }))),          \
+    when((When).with(machine::ExpansionFact::WithinOneMemory),                                                  \
+         unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkSourceEnd, SourceEnd }))),                   \
+    when((When).with(machine::ExpansionFact::WithinOneMemory),                                                  \
+         unless(Unless, instruction(form(Mnemonic::Cmp64RR), { BulkScratch, BulkSourceEnd }))),                 \
+    when((When).with(machine::ExpansionFact::WithinOneMemory),                                                  \
+         unless(Unless, instruction(form(Mnemonic::Cmovcc64RR),                                                 \
+                                    { conditionOf(ConditionCode::Below), BulkScratch, BulkSourceEnd }))),       \
+    when(When, unless(Unless, instruction(form(Mnemonic::Cmp64RM), { BulkScratch, DestinationBytes },           \
+                                          ExpansionAccess::Memory))),                                           \
+    when(When, unless(Unless, Slow)),                                                                           \
+    when((When).with(machine::ExpansionFact::CountClamped),                                                     \
+         unless(Unless, instruction(form(Mnemonic::Cmovcc64RM),                                                 \
+                                    { conditionOf(ConditionCode::Above), CopyCount, CopyZero },                 \
+                                    ExpansionAccess::Memory))),                                                 \
+    when(When, unless((Unless).with(machine::ExpansionFact::WithinOneMemory),                                   \
+                      instruction(form(Mnemonic::Lea64RM), { BulkScratch, SourceEnd }))),                       \
+    when(When, unless((Unless).with(machine::ExpansionFact::WithinOneMemory),                                   \
+                      instruction(form(Mnemonic::Cmp64RM), { BulkScratch, SourceBytes }, ExpansionAccess::Memory))), \
+    when(When, unless((Unless).with(machine::ExpansionFact::WithinOneMemory), Slow)),                           \
+    when((When).with(machine::ExpansionFact::CountClamped),                                                     \
+         unless((Unless).with(machine::ExpansionFact::WithinOneMemory),                                         \
+                instruction(form(Mnemonic::Cmovcc64RM), { conditionOf(ConditionCode::Above), CopyCount, CopyZero }, \
+                            ExpansionAccess::Memory)))
+
+// A bulk operation's out-of-line paths (#541's L7), Sections(Ranges, Stores): with the body's paths, in order,
+// the ranges past the offset span checked against the memories' bytes (Ranges, its slow path the section's
+// rejoin 1) and back into the body (rejoin 0); the borrow of the step undone, falling into the slow path; the
+// slow path, the stub's operands stored (Stores) for the helper the row's stored names (copyStored,
+// fillStored and their shared twins), called on the execution state and the instance context, a failed status
+// to the pending exit, and back.
+#define ISOLINE_X86_64_BULK_SECTIONS(Ranges, Stores)                                                             \
+    deferRejoining(DeferredOrder::Body, PastSpan, { PastSpanRejoin, BulkSlow }),                                \
+        Ranges,                                                                                                 \
+        when(Spanned, branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Rejoin, 0) })),      \
+    endDefer(),                                                                                                 \
+    defer(DeferredOrder::Body, BulkExhausted),                                                                  \
+        instruction(form(Mnemonic::Add64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory),            \
+    endDefer(),                                                                                                 \
+    defer(DeferredOrder::Body, BulkSlow),                                                                       \
+        Stores,                                                                                                 \
+        instruction(form(Mnemonic::Mov64RR), { BulkScratch, StateRegister }),                                   \
+        instruction(form(Mnemonic::Mov64RR), { BulkSourceEnd, ContextRegister }),                               \
+        instruction(form(Mnemonic::Call64M), { StoredHelper }, ExpansionAccess::Memory),                        \
+        instruction(form(Mnemonic::Test64RR), { BulkStatus, BulkStatus }),                                      \
+        branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual),                           \
+                                                functionLabel(FunctionLabel::PendingExit) }),                   \
+        branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),                        \
+    endDefer()
+
+// The range checks' slow-path branch: out of line the section's rejoin 1, in line the slow path's entry.
+#define ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE                                                                     \
+    branchToFunction(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), functionLabel(FunctionLabel::Rejoin, 1) })
+#define ISOLINE_X86_64_BULK_SLOW_IN_LINE                                                                         \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow)
+
+// memory.copy's stub operands, in RuntimeStub::MemoryCopy's order: the memories, then the destination, the
+// source and the count.
+#define ISOLINE_X86_64_COPY_STORES                                                                               \
+    instruction(form(Mnemonic::Mov64MI32), { StubOperandAt0, Operand0 }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MI32), { StubOperandAt1, Operand1 }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt2, CopyDestination }, ExpansionAccess::Memory),         \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt3, CopySource }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt4, CopyCount }, ExpansionAccess::Memory)
+
+// memory.copy's fast path up to its transfer (#541's L7): one granule (count - 1 below BulkPollBytes, a count
+// of 0 wrapping past it) and no interrupt raised, else the slow path; the memories' views (memory 0's from
+// the instance, any other's through its views); where the copy has an offset span, both ends below it (their
+// bitwise or tested against -span), else the ranges out of line, and under the Spectre guard the offsets and
+// the count masked, which changes none of them; without one, the ranges in line. Then the step charged (a
+// countdown of 0 borrows), and the addresses and the count in the transfer's registers: the source's address
+// made first, as a view may sit in the register the destination's goes to.
+#define ISOLINE_X86_64_COPY_BODY                                                                                 \
+    instruction(form(Mnemonic::Lea64RM), { BulkScratch, CountLessOne }),                                        \
+    instruction(form(Mnemonic::Cmp64RI), { BulkScratch, GranuleLessOne }),                                      \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow),                    \
+    instruction(form(Mnemonic::Mov64RM), { BulkScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::Cmp8MI), { ScratchByte, imm(0) }, ExpansionAccess::Memory),                       \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, BulkSlow),                 \
+    instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewSource }, ExpansionAccess::Memory),  \
+    unless(DestinationZero, instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewEntry },     \
+                                        ExpansionAccess::Memory)),                                              \
+    unless(Within, instruction(form(Mnemonic::Mov64RM), { SourceView, SourceViewSource }, ExpansionAccess::Memory)), \
+    unless(WithinOrSourceZero, instruction(form(Mnemonic::Mov64RM), { SourceView, SourceViewEntry },            \
+                                           ExpansionAccess::Memory)),                                           \
+    when(Spanned, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd })),                       \
+    when(Spanned, instruction(form(Mnemonic::Lea64RM), { BulkSourceEnd, SourceEnd })),                          \
+    when(Spanned, instruction(form(Mnemonic::Or64RR), { BulkScratch, BulkSourceEnd })),                         \
+    when(Spanned, instruction(form(Mnemonic::Test64RI), { BulkScratch, NegatedSpan })),                         \
+    when(Spanned, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, PastSpan)),  \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { CopyDestination, SpanLessOne })),               \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { CopySource, SpanLessOne })),                    \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { CopyCount, CountSpanLessOne })),                \
+    bind(PastSpanRejoin),                                                                                       \
+    ISOLINE_X86_64_COPY_RANGES(NoFacts, Spanned, ISOLINE_X86_64_BULK_SLOW_IN_LINE),                             \
+    instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory),                \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), label() }, BulkExhausted),               \
+    instruction(form(Mnemonic::Mov64RM), { CopyFrom, FromBase }, ExpansionAccess::Memory),                      \
+    when(Within, instruction(form(Mnemonic::Lea64RM), { CopyTo, ToPastFrom })),                                 \
+    unless(Within, instruction(form(Mnemonic::Mov64RM), { CopyTo, DestinationBase }, ExpansionAccess::Memory)), \
+    unless(Within, instruction(form(Mnemonic::Add64RR), { CopyTo, CopyDestination })),                          \
+    instruction(form(Mnemonic::Add64RR), { CopyFrom, CopySource }),                                             \
+    instruction(form(Mnemonic::Mov64RR), { CopyCountRegister, CopyCount })
+
+// memory.copy of an unshared memory (destination, source and count in r10, r11 and rax): its fast path calls
+// the row's copy helper (ExecutionState::copyBytes) on the host's argument registers.
+ISOLINE_X86_64_EXPANSION_ROW(CopyMemory,
+    ISOLINE_X86_64_BULK_SECTIONS(ISOLINE_X86_64_COPY_RANGES(Spanned, NoFacts, ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE),
+                                 ISOLINE_X86_64_COPY_STORES),
+    ISOLINE_X86_64_COPY_BODY,
+    instruction(form(Mnemonic::Call64M), { CopyHelper }, ExpansionAccess::Memory))
+
+// memory.copy of which either memory is shared: rep movsb of rcx bytes from rsi to rdi, as memmove's: a copy
+// onto itself moves nothing; forwards, or where the destination starts within the source (destination -
+// source below the count, unsigned; r10 is free, the copy clobbers it) through the row's copy helper, the
+// vector kernel, which copies from the end down, its operands moved into the host's argument registers (the
+// count first, as its register is Win64's first argument; System V's destination and source are rdi and rsi
+// already).
+ISOLINE_X86_64_EXPANSION_ROW(SharedCopyMemory,
+    ISOLINE_X86_64_BULK_SECTIONS(ISOLINE_X86_64_COPY_RANGES(Spanned, NoFacts, ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE),
+                                 ISOLINE_X86_64_COPY_STORES),
+    ISOLINE_X86_64_COPY_BODY,
+    instruction(form(Mnemonic::Mov64RR), { RepScratch, RepDestination }),
+    instruction(form(Mnemonic::Sub64RR), { RepScratch, RepSource }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, CopyDone),
+    instruction(form(Mnemonic::Cmp64RR), { RepScratch, RepCount }),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::AboveOrEqual), label() }, CopyForwards),
+    instruction(form(Mnemonic::Mov64RR), { role(machine::ExpansionRole::StubArgument, 2), RepCount }),
+    when(Windows, instruction(form(Mnemonic::Mov64RR), { BulkScratch, RepDestination })),
+    when(Windows, instruction(form(Mnemonic::Mov64RR), { BulkSourceEnd, RepSource })),
+    instruction(form(Mnemonic::Call64M), { CopyHelper }, ExpansionAccess::Memory),
+    branchTo(form(Mnemonic::Jmp), { label() }, CopyDone),
+    bind(CopyForwards),
+    instruction(form(Mnemonic::RepMovsb), {}, ExpansionAccess::Memory),
+    bind(CopyDone))
+
+// memory.fill's range against its memory's bytes (the view in the destination's view register), Slow past it,
+// the count clamped under the guard.
+#define ISOLINE_X86_64_FILL_RANGE(When, Unless, Slow)                                                            \
+    when(When, unless(Unless, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd }))),          \
+    when(When, unless(Unless, instruction(form(Mnemonic::Cmp64RM), { BulkScratch, DestinationBytes },           \
+                                          ExpansionAccess::Memory))),                                           \
+    when(When, unless(Unless, Slow)),                                                                           \
+    when((When).with(machine::ExpansionFact::CountClamped),                                                     \
+         unless(Unless, instruction(form(Mnemonic::Cmovcc64RM), { conditionOf(ConditionCode::Above), FillCount, FillZero }, \
+                                    ExpansionAccess::Memory)))
+
+// memory.fill (memory, zero, span, then destination, value and count in r10, r11 and rax): as memory.copy's,
+// of one range (the offset and count masked under the guard), then (base + destination, the byte
+// zero-extended, count), the fill's arguments in the host's order, and a call of the row's fill helper. Its
+// stub operands, in RuntimeStub::MemoryFill's order: the memory, the destination, the value and the count.
+#define ISOLINE_X86_64_FILL_STORES                                                                               \
+    instruction(form(Mnemonic::Mov64MI32), { StubOperandAt0, Operand0 }, ExpansionAccess::Memory),              \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt1, FillDestination }, ExpansionAccess::Memory),         \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt2, FillValue }, ExpansionAccess::Memory),               \
+    instruction(form(Mnemonic::Mov64MR), { StubOperandAt3, FillCount }, ExpansionAccess::Memory)
+#define ISOLINE_X86_64_FILL_STEPS                                                                                \
+    ISOLINE_X86_64_BULK_SECTIONS(ISOLINE_X86_64_FILL_RANGE(Spanned, NoFacts, ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE), \
+                                 ISOLINE_X86_64_FILL_STORES),                                                   \
+    instruction(form(Mnemonic::Lea64RM), { BulkScratch, CountLessOne }),                                        \
+    instruction(form(Mnemonic::Cmp64RI), { BulkScratch, GranuleLessOne }),                                      \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow),                    \
+    instruction(form(Mnemonic::Mov64RM), { BulkScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory), \
+    instruction(form(Mnemonic::Cmp8MI), { ScratchByte, imm(0) }, ExpansionAccess::Memory),                       \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, BulkSlow),                 \
+    instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewSource }, ExpansionAccess::Memory),  \
+    unless(DestinationZero, instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewEntry },     \
+                                        ExpansionAccess::Memory)),                                              \
+    when(Spanned, instruction(form(Mnemonic::Lea64RM), { BulkScratch, DestinationEnd })),                       \
+    when(Spanned, instruction(form(Mnemonic::Test64RI), { BulkScratch, NegatedSpan })),                         \
+    when(Spanned, branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, PastSpan)),  \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { FillDestination, SpanLessOne })),               \
+    when(SpannedClamped, instruction(form(Mnemonic::And32RI), { FillCount, CountSpanLessOne })),                \
+    bind(PastSpanRejoin),                                                                                       \
+    ISOLINE_X86_64_FILL_RANGE(NoFacts, Spanned, ISOLINE_X86_64_BULK_SLOW_IN_LINE),                              \
+    instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory),                \
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Below), label() }, BulkExhausted),               \
+    instruction(form(Mnemonic::Mov64RM), { BulkScratch, DestinationBase }, ExpansionAccess::Memory),            \
+    instruction(form(Mnemonic::Add64RR), { BulkScratch, FillDestination }),                                     \
+    instruction(form(Mnemonic::Movzx32R8), { BulkSourceEnd, FillValue }),                                       \
+    instruction(form(Mnemonic::Mov64RR), { role(machine::ExpansionRole::StubArgument, 2), FillCount }),         \
+    instruction(form(Mnemonic::Call64M), { CopyHelper }, ExpansionAccess::Memory)
+
+ISOLINE_X86_64_EXPANSION_ROW(FillMemory, ISOLINE_X86_64_FILL_STEPS)
+
+// memory.fill of a shared memory: FillMemory's, filling through the row's fill kernel (sharedFillBytes).
+ISOLINE_X86_64_EXPANSION_ROW(SharedFillMemory, ISOLINE_X86_64_FILL_STEPS)
+
+#undef ISOLINE_X86_64_FILL_STEPS
+#undef ISOLINE_X86_64_FILL_STORES
+#undef ISOLINE_X86_64_FILL_RANGE
+#undef ISOLINE_X86_64_COPY_BODY
+#undef ISOLINE_X86_64_COPY_STORES
+#undef ISOLINE_X86_64_BULK_SLOW_IN_LINE
+#undef ISOLINE_X86_64_BULK_SLOW_OUT_OF_LINE
+#undef ISOLINE_X86_64_BULK_SECTIONS
+#undef ISOLINE_X86_64_COPY_RANGES
+
+// clang-format on
