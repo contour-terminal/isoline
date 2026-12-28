@@ -42,16 +42,16 @@ struct ArgumentRef
 };
 
 /// A whole number of 64 bits, with or without a sign.
-struct Number
+struct RuleNumber
 {
     uint64_t bits = 0;       ///< The number, of a negative one its two's complement.
     bool isNegative = false; ///< Whether it is less than 0.
 
     /// Equal when both are the same number.
-    [[nodiscard]] bool operator==(Number const&) const noexcept = default;
+    [[nodiscard]] bool operator==(RuleNumber const&) const noexcept = default;
 
     /// By their values, whatever their types were.
-    [[nodiscard]] std::strong_ordering operator<=>(Number const& other) const noexcept
+    [[nodiscard]] std::strong_ordering operator<=>(RuleNumber const& other) const noexcept
     {
         if (isNegative != other.isNegative)
             return isNegative ? std::strong_ordering::less : std::strong_ordering::greater;
@@ -62,10 +62,10 @@ struct Number
 /// Reads a number, all of a text.
 /// @param text Digits, with `-` or `0x` before them.
 /// @return It; nothing for one beyond 64 bits, and what is no number.
-[[nodiscard]] std::optional<Number> parseNumber(std::string_view text) noexcept;
+[[nodiscard]] std::optional<RuleNumber> parseNumber(std::string_view text) noexcept;
 
 /// Where a rule wants a number.
-using Operand = std::variant<Number, ArgumentRef, Path>;
+using Operand = std::variant<RuleNumber, ArgumentRef, Path>;
 
 /// How a condition compares.
 ///

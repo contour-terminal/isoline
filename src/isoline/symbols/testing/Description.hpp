@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <map>
+#include <ranges>
 #include <string_view>
 #include <utility>
 
@@ -89,7 +90,13 @@ class Description
 {
   public:
     /// Begins the first unit, whose root is open.
-    explicit Description(dwarf::testing::UnitOptions const& options = {}): _options { options } { unit(); }
+    /// @param root The attributes of the root.
+    explicit Description(dwarf::testing::UnitOptions const& options = {},
+                         std::initializer_list<Given> root = {}):
+        _options { options }
+    {
+        unit(root);
+    }
 
     /// An entry of a location list: from where up to where, and the expression.
     struct ListRow
@@ -115,12 +122,19 @@ class Description
     }
 
     /// Ends the unit and begins another one.
-    void unit()
+    /// @param root The attributes of its root.
+    void unit(std::initializer_list<Given> root = {})
+    {
+        close();
+        _builder.unit(_options);
+        begin(dwarf::Tag::CompileUnit, root);
+    }
+
+    /// Ends the unit.
+    void close()
     {
         while (_open > 0)
             end();
-        _builder.unit(_options);
-        begin(dwarf::Tag::CompileUnit, {});
     }
 
     /// Adds an entry without children.
@@ -136,6 +150,17 @@ class Description
     {
         ++_open;
         return write(tag, dwarf::HasChildren::Yes, attributes);
+    }
+
+    /// Adds many entries without attributes and children, which share an abbreviation.
+    void addMany(dwarf::Tag tag, uint32_t count)
+    {
+        if (count == 0)
+            return;
+        add(tag, {});
+        auto& entries = _builder.section(dwarf::SectionId::Info);
+        for ([[maybe_unused]] auto const index: std::views::iota(1U, count))
+            entries.uleb(_code);
     }
 
     /// Ends the children of the entry that began last.
@@ -189,8 +214,7 @@ class Description
     /// Ends all and opens it. The result reads this object, which must stay as it is.
     [[nodiscard]] dwarf::DebugInfo open()
     {
-        while (_open > 0)
-            end();
+        close();
         auto info = dwarf::DebugInfo::of(_builder.sections());
         REQUIRE(info.has_value());
         return *std::move(info);

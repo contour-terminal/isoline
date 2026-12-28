@@ -209,7 +209,7 @@ namespace
         auto const text = trimmed(whole);
         // They are no names of members, and a flag is best compared with them.
         if (text == "true" || text == "false")
-            return Number { .bits = text == "true" ? 1U : 0U };
+            return RuleNumber { .bits = text == "true" ? 1U : 0U };
         if (text.contains("&&") || text.contains("||"))
             return std::unexpected { std::format("`{}` is more than one comparison: expected one in each "
                                                  "text, and an array of texts where all "
@@ -365,7 +365,7 @@ namespace
     {
         if (auto const number = value.asUnsigned())
         {
-            into = Number { .bits = *number };
+            into = RuleNumber { .bits = *number };
             return {};
         }
         return readText(into, value, "a path, `$N` or a whole number from 0", [&](std::string_view text) {

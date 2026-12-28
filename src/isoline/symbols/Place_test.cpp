@@ -188,6 +188,43 @@ TEST_CASE("Place.wasmBits", "[symbols]")
     CHECK(inOne({ .where = local(0) }).wasmBits(guest) == 32);
     CHECK(inOne({ .where = local(1) }).wasmBits(guest) == std::nullopt);
     CHECK(inOne({ .where = local(0) }).within(1).wasmBits(guest) == std::nullopt);
+    // Only a part of the local.
+    CHECK(inOne({ .where = local(0), .bitSize = 16 }).wasmBits(guest) == std::nullopt);
+    CHECK(inOne({ .where = local(0), .bitOffset = 16 }).wasmBits(guest) == std::nullopt);
     CHECK(inOne({ .where = dwarf::Constant { .bytes = {}, .size = 4 } }).wasmBits(guest) == std::nullopt);
     CHECK(Place::at(0).wasmBits(guest) == std::nullopt);
+}
+
+TEST_CASE("Place.identity", "[symbols]")
+{
+    // One of the machine's values is told apart by its kind, its number and its bit.
+    using Space = ValuePlace::Space;
+    for (auto const& [space, expected]: { std::pair { dwarf::WasmSpace::Local, Space::Local },
+                                          std::pair { dwarf::WasmSpace::Global, Space::Global },
+                                          std::pair { dwarf::WasmSpace::Operand, Space::Operand } })
+        CHECK(inOne({ .where = dwarf::InWasm { .space = space, .index = 3 } }).identity()
+              == ValuePlace { .space = expected, .at = 3 });
+    CHECK(inOne({ .where = dwarf::Constant { .bytes = {}, .size = 4 } }).identity() == std::nullopt);
+}
+
+TEST_CASE("Place.withinWhatIsAtTheEnd", "[symbols]")
+{
+    auto guest = FakeGuest {};
+    // The bytes, the whole bytes of the bits, and the bit that both begin at each lead beyond the memory.
+    auto const nearlyLast = Place::at(LastAddress - 4);
+    CHECK(nearlyLast.within(4).address() == LastAddress);
+    CHECK(nearlyLast.within(2, 16).address() == LastAddress);
+    for (auto const& beyond:
+         { nearlyLast.within(5), nearlyLast.within(2, 32), Place::at(LastAddress).within(0, 7).within(0, 1) })
+        CHECK(reasonOf(beyond.read(guest, 8)) == Missing::OutsideMemory);
+    // No variable in a local reaches this far.
+    auto const far = inOne({ .where = local(0) }).within(uint64_t { 1 } << 32U);
+    CHECK(reasonOf(far.within(1).read(guest, 8)) == Missing::NotAvailable);
+}
+
+TEST_CASE("Place.whatBeginsWithinItsByteHasNoAddress", "[symbols]")
+{
+    CHECK(inOne({ .where = dwarf::InMemory { .address = 0x40 } }).address() == 0x40);
+    CHECK_FALSE(
+        inOne({ .where = dwarf::InMemory { .address = 0x40 }, .bitOffset = 4 }).address().has_value());
 }

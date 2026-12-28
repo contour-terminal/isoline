@@ -13,9 +13,10 @@ namespace isoline::cli
 {
 
 /// The names of the blocks renderReferenceBlock() writes: the verbs (Verbs), and the options (VerbOptions)
-/// with the values each accepts. The exit statuses are docs/cli.md's `exit-codes` table, which
-/// tests/cache-doc writes from Refusals.
-inline constexpr auto ReferenceBlocks = std::to_array<std::string_view>({ "cli-verbs", "cli-options" });
+/// with the values each accepts, and the keys of a launch of `debug` (describeLaunchKeys()). The exit
+/// statuses are docs/cli.md's `exit-codes` table, which tests/cache-doc writes from Refusals.
+inline constexpr auto ReferenceBlocks =
+    std::to_array<std::string_view>({ "cli-verbs", "cli-options", "launch-keys" });
 
 /// The CLI reference block @p block as Markdown, generated from the tool's rows.
 /// @param block One of ReferenceBlocks.

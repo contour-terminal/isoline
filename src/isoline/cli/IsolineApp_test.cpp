@@ -297,6 +297,35 @@ constexpr auto RecordingVerbs = std::to_array<VerbRow>({
 
 } // namespace
 
+namespace
+{
+
+constexpr auto VerbsWithoutAnInput = std::to_array<VerbRow>({
+    { .name = "plain",
+      .help = "Records its arguments, and takes no input.",
+      .options = RecordedOptions,
+      .operand = isoline::cli::OperandRule::None,
+      .output = OutputRule::None,
+      .trailing = TrailingArguments::Refused,
+      .run = &record },
+});
+
+} // namespace
+
+TEST_CASE("IsolineApp.aVerbWithoutAnInput")
+{
+    auto tool = Tool {};
+    CHECK(tool.run({ "plain" }, VerbsWithoutAnInput) == ExitCode::Success);
+    CHECK(tool.files.text("recorded").starts_with("input=\n"));
+    CHECK(tool.run({ "plain", "--no-cache" }, VerbsWithoutAnInput) == ExitCode::Success);
+    CHECK(tool.files.text("recorded").contains("no-cache= ()\n"));
+    CHECK(tool.diagnostics.str().empty());
+    CHECK(tool.run({ "plain", "a.wasm" }, VerbsWithoutAnInput) == ExitCode::ToolFailure);
+    CHECK(tool.diagnostics.str().contains("a.wasm"));
+    // Its usage names no input.
+    CHECK_FALSE(tool.diagnostics.str().contains("INPUT"));
+}
+
 TEST_CASE("IsolineApp.runRefusesACacheLimitBelowItsMinimum")
 {
     // Through the real verb table: `--cache-max-bytes 0` is a command-line error, 125, and nothing runs.

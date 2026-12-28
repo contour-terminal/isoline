@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include <isoline/cli/LaunchArguments.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 
@@ -97,6 +98,22 @@ namespace
         return text;
     }
 
+    /// One line per key of a launch of `debug`.
+    /// @return The `launch-keys` block.
+    [[nodiscard]] std::string launchKeysBlock()
+    {
+        auto text = std::string { "| Key | Value | Without it | What it means | Example |\n"
+                                  "| --- | --- | --- | --- | --- |\n" };
+        for (auto const& each: describeLaunchKeys())
+            text += std::format("| `{}` | {} | {} | {} | `{}` |\n",
+                                each.key,
+                                cell(each.type),
+                                cell(each.fallback),
+                                cell(each.does),
+                                cell(std::format("\"{}\": {}", each.key, each.example)));
+        return text;
+    }
+
     /// One row of ReferenceBlocks' renderers: a block's name and what writes it.
     struct ReferenceRenderer
     {
@@ -108,6 +125,7 @@ namespace
     constexpr auto ReferenceRenderers = std::to_array<ReferenceRenderer>({
         { .block = "cli-verbs", .render = &verbsBlock },
         { .block = "cli-options", .render = &optionsBlock },
+        { .block = "launch-keys", .render = &launchKeysBlock },
     });
 
     static_assert(std::ranges::equal(ReferenceRenderers, ReferenceBlocks, {}, &ReferenceRenderer::block),

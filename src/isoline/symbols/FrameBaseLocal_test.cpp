@@ -90,6 +90,10 @@ TEST_CASE("FrameBaseLocal.followsTheWays", "[symbols]")
         { "its own value", { Write, to(LocalGet, Base), Write, Nothing, Closed }, "x...." },
         { "the value of another local", { Write, to(LocalGet, 2), Write, Nothing, Closed }, "x..xx" },
         { "another local", { Write, to(LocalSet, 2), Nothing, Closed }, "x..." },
+        { "from two globals, of which one is not the stack pointer",
+          { Pointer, Pointer, Write, Nothing, Closed },
+          "xxx.." },
+        { "in a loop, so not by a prologue", { Looped, Write, Nothing, Closed, Closed }, "..xxx" },
         { "behind a call, so not by a prologue", { to(Call, 0), Write, Nothing, Closed }, "..xx" },
         { "by a prologue that calls for the stack pointer and sets it by a call",
           { to(Call, 0), Constant, Subtract, to(LocalTee, Base), to(Call, 1), Nothing, Closed },
@@ -303,6 +307,15 @@ TEST_CASE("FrameBaseLocal.followsTheWays", "[symbols]")
         CAPTURE(row.what);
         CHECK(statesIn(functionOf(row.body)) == row.states);
     }
+}
+
+TEST_CASE("FrameBaseLocal.behindTheFunction", "[symbols]")
+{
+    // No way leads behind the end, wherever the local was written.
+    auto function = functionOf({ to(Call, 0), Write, Nothing, Closed });
+    function.instructionOffsets = { CodeSection + 10, CodeSection + 12, CodeSection + 14, CodeSection + 16 };
+    CHECK(frameBaseLocalAt(function, CodeSection, Base, 14) == LocalState::MaybeOverwritten);
+    CHECK(frameBaseLocalAt(function, CodeSection, Base, 18) == LocalState::Unchanged);
 }
 
 TEST_CASE("FrameBaseLocal.followsTablesOfLabels", "[symbols]")

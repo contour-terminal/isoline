@@ -224,12 +224,6 @@ std::optional<uint32_t> LineIndex::tableOf(dwarf::Unit const& unit) const
     return number == _numbers.end() ? std::nullopt : std::optional { number->second };
 }
 
-std::optional<std::string> LineIndex::pathOf(uint32_t table, uint32_t number) const
-{
-    auto const header = headerOf(table);
-    return header.has_value() ? pathOf(*header, number) : std::nullopt;
-}
-
 dwarf::Expected<dwarf::LineTable> LineIndex::headerOf(uint32_t table) const
 {
     return dwarf::LineTable::of(*_tables[table].unit);

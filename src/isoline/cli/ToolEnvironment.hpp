@@ -11,11 +11,13 @@
 
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
 #include <isoline/cli/FaultHandlerProvider.hpp>
 #include <isoline/cli/UserDirectories.hpp>
+#include <isoline/dap/ByteStream.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/platform/AlternateStack.hpp>
@@ -61,6 +63,8 @@ struct ToolEnvironment
     core::platform::FileSystem const* platformFileSystem = nullptr;
     /// Starts receiving termination requests (`serve`, P14b D1); none: `serve` refuses to start.
     TerminationRequestsFactory terminationRequests = nullptr;
+    /// Makes the stream to the client that started `debug`, once; none: `debug` refuses to start.
+    std::function<std::unique_ptr<dap::IByteStream>()> debugClient {};
 };
 
 } // namespace isoline::cli

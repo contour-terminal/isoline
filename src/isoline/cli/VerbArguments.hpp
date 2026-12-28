@@ -56,10 +56,11 @@ enum class VerbOption : uint8_t
     RequestTimeout,        ///< `--request-timeout`: a request's deadline, its store interrupted past it (D9).
     PostResponseGrace,     ///< `--post-response-grace`: how long a store runs on after its response (D9).
     MemoryBudget, ///< `--memory-budget`: the bytes `serve`'s stores may take together, worst case (D9).
+    Log,          ///< `--log`: where `debug` writes its own messages.
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::MemoryBudget;
+inline constexpr auto LastVerbOption = VerbOption::Log;
 
 /// Whether an option takes a value.
 enum class OptionKind : uint8_t
@@ -381,6 +382,16 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .choiceName = {},
       .help = "The memory serve's stores may take together, each counted at its worst case: 4GiB by default "
               "(B, KiB, MiB or GiB)." },
+    { .option = VerbOption::Log,
+      .shortName = '\0',
+      .name = "log",
+      .kind = OptionKind::Value,
+      .placeholder = "FILE",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Where debug writes how its session ended, once it has: standard error by default, and then "
+              "only what went wrong. Not standard output, which is the client's." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)
@@ -422,6 +433,13 @@ static_assert(std::ranges::all_of(VerbOptions,
     return VerbOptions[static_cast<std::size_t>(option)];
 }
 
+/// Whether a verb names what it works on by an operand.
+enum class OperandRule : uint8_t
+{
+    None,     ///< It has none: any token that is no option is refused.
+    Required, ///< One input, which the command line must name.
+};
+
 /// What a verb does with positional tokens after its input.
 enum class TrailingArguments : uint8_t
 {
@@ -432,7 +450,7 @@ enum class TrailingArguments : uint8_t
 /// A verb's command line, parsed.
 struct VerbArguments
 {
-    std::string input; ///< The one operand.
+    std::string input; ///< The one operand; empty for a verb without one (OperandRule::None).
     /// Each VerbOptions row's value, by index; empty when the command line does not give it. An option
     /// given an empty value (`--output=`) holds the empty string, and so does a flag given.
     std::array<std::optional<std::string>, VerbOptions.size()> options {};
@@ -472,13 +490,14 @@ struct VerbArguments
     [[nodiscard]] bool isGiven(VerbOption option) const { return this->option(option).has_value(); }
 };
 
-/// What a verb's command line is parsed by: the verb's name, the options it takes, and whether
-/// tokens may follow its input.
+/// What a verb's command line is parsed by: the verb's name, the options it takes, whether it takes an
+/// input, and whether tokens may follow it.
 struct VerbSyntax
 {
     std::string_view verb;               ///< The verb's name, the prefix of every parsed key.
     std::span<VerbOption const> options; ///< The options it takes.
     TrailingArguments trailing = TrailingArguments::Refused; ///< What follows its input.
+    OperandRule operand = OperandRule::Required;             ///< Whether it takes an input.
 };
 
 /// The ::core::cli options of a verb, from VerbOptions.
@@ -493,6 +512,11 @@ struct VerbSyntax
 /// @return The `INPUT` operand, whose help says that a name like an option's follows `--`, and the
 ///         trailing arguments, where the verb allows them.
 [[nodiscard]] ::core::cli::Verbatim verbOperand(VerbSyntax const& syntax);
+
+/// The operands of a verb, as ::core::cli takes them.
+/// @param syntax The verb.
+/// @return verbOperand(); nothing for a verb without an input.
+[[nodiscard]] std::optional<::core::cli::Verbatim> verbOperands(VerbSyntax const& syntax);
 
 /// Parses a verb's command line: its options, before and after its input, the input, and the tokens that
 /// follow it.
@@ -513,6 +537,8 @@ struct VerbSyntax
 ///
 /// ::core::cli also reads a bare option name as the option (its Natural style), so an input named `o`,
 /// `output` or `features` must follow `--`.
+///
+/// A verb without an input (OperandRule::None) takes options alone, and any other token is refused.
 /// @param syntax The verb.
 /// A Repeated option (`--dir`) is taken out first, every value kept in order (VerbArguments::values()).
 /// @param given The tokens after the verb's name.

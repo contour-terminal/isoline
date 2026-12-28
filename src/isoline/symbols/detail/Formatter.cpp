@@ -91,6 +91,15 @@ namespace
         std::vector<std::optional<uint64_t>> keys {};
     };
 
+    /// What is in a value that holds another one and is not that: an optional one, a pointer that owns what
+    /// it leads to.
+    struct Held
+    {
+        TypedValuePtr
+            pointer {}; ///< The pointer it is; null for none, and where it is not to be used as one.
+        TypedValuePtr content {}; ///< What is in it or behind the pointer; null for nothing.
+    };
+
     /// What a variant shows of a value.
     class IShape
     {
@@ -120,6 +129,36 @@ namespace
             return {};
         }
 
+        /// Value::quoted(), for a string.
+        /// @param longest How many characters at most.
+        [[nodiscard]] virtual std::optional<QuotedString> quoted(uint32_t longest) const
+        {
+            static_cast<void>(longest);
+            return std::nullopt;
+        }
+
+        /// Which child may have a name, if that can be told without a walk.
+        /// @param name The name.
+        /// @return Its index, to be compared; nothing where only the children tell.
+        [[nodiscard]] virtual std::optional<uint64_t> indexOf(std::string_view name) const
+        {
+            static_cast<void>(name);
+            return std::nullopt;
+        }
+
+        /// Whether a child may have a name that indexOf() knows nothing of. To look for one is a walk through
+        /// thousands of them, so it is worth a word that there can be none. What has no children, as a
+        /// string, has none of any name.
+        /// @param name The name.
+        [[nodiscard]] virtual bool mayHave(std::string_view name) const
+        {
+            static_cast<void>(name);
+            return count() != ChildCount { 0 };
+        }
+
+        /// For a value that is not what it is shown as, but holds it.
+        [[nodiscard]] virtual std::optional<Held> held() const { return std::nullopt; }
+
         /// What it is shown as, children included; nothing if that is itself.
         [[nodiscard]] virtual std::optional<StandIn> standIn() const { return std::nullopt; }
     };
@@ -134,6 +173,9 @@ namespace
         Summary const* summary = nullptr; ///< With a shape: the rule's text, if it has one.
         std::vector<std::string> arguments {};         ///< With a shape: what `$N` are.
         ChildAccess children = ChildAccess::ReadWrite; ///< With a shape: whether its children may be changed.
+
+        /// Whether the value is not shown as the language has it.
+        [[nodiscard]] bool isByRule() const { return shape != nullptr || !refusal.empty(); }
     };
 
     /// Follows paths and compares numbers for one value.
@@ -235,10 +277,10 @@ namespace
         }
 
         /// The number something is.
-        [[nodiscard]] Found<Number> number(Operand const& operand) const
+        [[nodiscard]] Found<RuleNumber> number(Operand const& operand) const
         {
             return std::visit(core::Overloaded {
-                                  [](Number const& number) -> Found<Number> { return number; },
+                                  [](RuleNumber const& number) -> Found<RuleNumber> { return number; },
                                   [this](ArgumentRef const& argument) { return numberOf(argument); },
                                   [this](Path const& path) { return at(path).and_then(numberIn); },
                               },
@@ -248,7 +290,7 @@ namespace
         /// How many of something there are.
         [[nodiscard]] Found<uint64_t> size(Operand const& operand) const
         {
-            return number(operand).and_then([](Number const& number) -> Found<uint64_t> {
+            return number(operand).and_then([](RuleNumber const& number) -> Found<uint64_t> {
                 return number.isNegative ? std::unexpected { Miss::Damaged }
                                          : Found<uint64_t> { number.bits };
             });
@@ -269,7 +311,7 @@ namespace
                 auto const left = number(condition.left);
                 if (!left.has_value())
                     return std::unexpected { left.error() };
-                return number(condition.right).transform([&](Number const& right) {
+                return number(condition.right).transform([&](RuleNumber const& right) {
                     return compare(*left, right);
                 });
             };
@@ -282,7 +324,7 @@ namespace
                 case Comparison::GreaterOrEqual: return compared(std::greater_equal {});
                 case Comparison::Greater: return compared(std::greater {});
                 case Comparison::AnyBit:
-                    return compared([](Number const& left, Number const& right) {
+                    return compared([](RuleNumber const& left, RuleNumber const& right) {
                         return (left.bits & right.bits) != 0;
                     });
                 case Comparison::Is:
@@ -316,7 +358,8 @@ namespace
                     return result;
                 auto const end = std::min(name.find_first_not_of("0123456789", at + 1), name.size());
                 // The reader of the rules has checked that there is one.
-                auto const index = parseNumber(name.substr(at + 1, end - at - 1)).value_or(Number {}).bits;
+                auto const index =
+                    parseNumber(name.substr(at + 1, end - at - 1)).value_or(RuleNumber {}).bits;
                 if (index >= 1 && index <= _arguments->size())
                     result += (*_arguments)[static_cast<std::size_t>(index - 1)];
                 name.remove_prefix(end);
@@ -348,19 +391,19 @@ namespace
             return target;
         }
 
-        [[nodiscard]] static Found<Number> numberIn(TypedValuePtr const& value)
+        [[nodiscard]] static Found<RuleNumber> numberIn(TypedValuePtr const& value)
         {
             if (auto const number = value->asUnsigned())
-                return Number { .bits = *number };
+                return RuleNumber { .bits = *number };
             if (auto const number = value->asSigned())
-                return Number { .bits = static_cast<uint64_t>(*number), .isNegative = true };
+                return RuleNumber { .bits = static_cast<uint64_t>(*number), .isNegative = true };
             return missing(*value);
         }
 
-        [[nodiscard]] Found<Number> numberOf(ArgumentRef const& argument) const
+        [[nodiscard]] Found<RuleNumber> numberOf(ArgumentRef const& argument) const
         {
             auto const number = parseNumber((*_arguments)[argument.index]);
-            return number.has_value() ? Found<Number> { *number } : std::unexpected { Miss::Layout };
+            return number.has_value() ? Found<RuleNumber> { *number } : std::unexpected { Miss::Layout };
         }
 
         FormatContext* _context;
@@ -472,20 +515,30 @@ namespace
     class WordShape final: public IShape
     {
       public:
-        explicit WordShape(std::string word) noexcept: _word { std::move(word) } {}
+        /// @param word The word.
+        /// @param pointer The pointer that is null; null for a value that is none.
+        explicit WordShape(std::string word, TypedValuePtr pointer = nullptr) noexcept:
+            _word { std::move(word) }, _pointer { std::move(pointer) }
+        {
+        }
 
         [[nodiscard]] std::string text(TextWriter& /*writer*/) const override { return _word; }
+        [[nodiscard]] std::optional<Held> held() const override { return Held { .pointer = _pointer }; }
 
       private:
         std::string _word;
+        TypedValuePtr _pointer;
     };
 
     /// Another value.
     class StandInShape final: public IShape
     {
       public:
-        StandInShape(TypedValuePtr value, StandInAccess access) noexcept:
-            _standIn { .value = std::move(value), .access = access }
+        /// @param value The value.
+        /// @param access Whether to change it changes what it stands for.
+        /// @param held What a value holds that is not the other one; nothing for one that is.
+        StandInShape(TypedValuePtr value, StandInAccess access, std::optional<Held> held = {}) noexcept:
+            _standIn { .value = std::move(value), .access = access }, _held { std::move(held) }
         {
         }
 
@@ -495,9 +548,11 @@ namespace
         }
         // Its children are those of the value, which shownOf() goes on to.
         [[nodiscard]] std::optional<StandIn> standIn() const override { return _standIn; }
+        [[nodiscard]] std::optional<Held> held() const override { return _held; }
 
       private:
         StandIn _standIn;
+        std::optional<Held> _held;
     };
 
     /// Values that are known one by one.
@@ -552,6 +607,11 @@ namespace
             return sizeText(countText());
         }
         [[nodiscard]] ChildCount count() const override { return _size; }
+        [[nodiscard]] std::optional<uint64_t> indexOf(std::string_view name) const override
+        {
+            return elementIndexIn(name);
+        }
+        [[nodiscard]] bool mayHave(std::string_view /*name*/) const override { return false; }
         [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
         {
             auto const range = rangeOf(_size, first, count);
@@ -597,6 +657,11 @@ namespace
             return sizeText(countText());
         }
         [[nodiscard]] ChildCount count() const override { return _layout.size; }
+        [[nodiscard]] std::optional<uint64_t> indexOf(std::string_view name) const override
+        {
+            return elementIndexIn(name);
+        }
+        [[nodiscard]] bool mayHave(std::string_view /*name*/) const override { return false; }
         [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
         {
             auto const range = rangeOf(_layout.size, first, count);
@@ -650,6 +715,11 @@ namespace
             auto cursors = Cursors {};
             auto const found = pageOf(*_nodes, std::nullopt, 0, MostCounted, cursors);
             return std::format("{}{}", found.nodes.size(), found.end == WalkEnd::Complete ? "" : " or more");
+        }
+        // add() calls each by its number or, where the nodes have one, by its key.
+        [[nodiscard]] bool mayHave(std::string_view name) const override
+        {
+            return _kind->key.has_value() ? name.starts_with('[') : elementIndexIn(name).has_value();
         }
         [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& cursors) const override
         {
@@ -734,16 +804,19 @@ namespace
         Evaluator const* _evaluator;
     };
 
-    /// The characters of a text, in quotes.
+    /// The characters of a string.
     /// @param first The first of them.
     /// @param size How many there may be.
     /// @param kind How to read them.
-    [[nodiscard]] Found<ShapePtr> textShape(ITypedValue& data, uint64_t size, ItemsKind const& kind)
+    /// @param longest How many characters to give at most.
+    [[nodiscard]] Found<QuotedString> stringIn(ITypedValue& data,
+                                               uint64_t size,
+                                               ItemsKind const& kind,
+                                               uint32_t longest)
     {
         auto const& encoding = EncodingTable[static_cast<std::size_t>(*kind.text)];
         // A character takes at most 4 bytes in each encoding. One more unit tells whether there are more.
-        auto const wanted =
-            std::min<uint64_t>(size, ((LongestText * uint64_t { 4 }) / encoding.unitBytes) + 1);
+        auto const wanted = std::min<uint64_t>(size, ((longest * uint64_t { 4 }) / encoding.unitBytes) + 1);
         auto bytes = std::vector<std::byte> {};
         auto isAtEnd = wanted == size && kind.textEnd == TextEnd::Size;
         auto const first = wanted > 0 ? data.element(0) : nullptr;
@@ -773,11 +846,46 @@ namespace
         // Without a zero it is no text.
         if (kind.textEnd == TextEnd::Zero && !isAtEnd && wanted == size)
             return std::unexpected { Miss::Layout };
-        auto const shown = stringText(bytes, encoding.unitBytes, LongestText);
+        auto shown = stringText(bytes, encoding.unitBytes, longest);
         auto const isWhole =
-            isAtEnd && stringText(bytes, encoding.unitBytes, LongestText + 1).characters <= LongestText;
-        return std::make_shared<WordShape>(std::format("\"{}\"{}", shown.text, isWhole ? "" : "..."));
+            isAtEnd && stringText(bytes, encoding.unitBytes, longest + 1).characters <= longest;
+        return QuotedString { .text = std::move(shown.text),
+                              .extent = isWhole ? TextExtent::Whole : TextExtent::Cut };
     }
+
+    /// A string, without children.
+    class StringShape final: public IShape
+    {
+      public:
+        /// @param data Where the characters are.
+        /// @param size How many there may be.
+        /// @param kind How to read them, a rule's own.
+        /// @param shown What text() shows.
+        StringShape(TypedValuePtr data, uint64_t size, ItemsKind const& kind, QuotedString shown) noexcept:
+            _data { std::move(data) }, _size { size }, _kind { &kind }, _shown { std::move(shown) }
+        {
+        }
+
+        [[nodiscard]] std::string text(TextWriter& /*writer*/) const override { return inQuotes(_shown); }
+        [[nodiscard]] ChildCount count() const override { return 0; }
+        [[nodiscard]] ShapePage page(uint64_t /*first*/,
+                                     uint32_t /*count*/,
+                                     Cursors& /*cursors*/) const override
+        {
+            return {};
+        }
+        [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) const override
+        {
+            auto found = stringIn(*_data, _size, *_kind, longest);
+            return found.has_value() ? std::optional { *std::move(found) } : std::nullopt;
+        }
+
+      private:
+        TypedValuePtr _data;
+        uint64_t _size;
+        ItemsKind const* _kind;
+        QuotedString _shown;
+    };
 
     Found<uint64_t> ShapeMaker::sizeOf(ItemsKind const& kind, ITypedValue& data) const
     {
@@ -835,7 +943,9 @@ namespace
                 return std::unexpected { Miss::Damaged };
         }
         if (kind.text.has_value())
-            return textShape(**data, *size, kind);
+            return stringIn(**data, *size, kind, LongestText).transform([&](QuotedString shown) -> ShapePtr {
+                return std::make_shared<StringShape>(*data, *size, kind, std::move(shown));
+            });
         return std::make_shared<ItemsShape>(*data, *size);
     }
 
@@ -1057,7 +1167,8 @@ namespace
         if (kind.value.has_value())
             return (kind.index.has_value() ? alternative(kind, *kind.value) : _evaluator->at(*kind.value))
                 .transform([](TypedValuePtr const& found) -> ShapePtr {
-                    return std::make_shared<StandInShape>(found, StandInAccess::ReadWrite);
+                    return std::make_shared<StandInShape>(
+                        found, StandInAccess::ReadWrite, Held { .content = found });
                 });
         if (!kind.pointer.has_value())
             return std::make_shared<WordShape>(kind.text);
@@ -1065,12 +1176,14 @@ namespace
         if (!pointer.has_value())
             return std::unexpected { pointer.error() };
         if (pointer->address == 0)
-            return std::make_shared<WordShape>("null");
+            return std::make_shared<WordShape>("null", pointer->value);
         // One to `void` or to a function has no target, but says where it leads.
         auto target = pointer->value->target();
         if (target == nullptr)
-            return std::make_shared<StandInShape>(pointer->value, StandInAccess::ReadOnly);
-        return std::make_shared<StandInShape>(std::move(target), StandInAccess::ReadWrite);
+            return std::make_shared<StandInShape>(
+                pointer->value, StandInAccess::ReadOnly, Held { .pointer = pointer->value });
+        auto held = Held { .pointer = pointer->value, .content = target };
+        return std::make_shared<StandInShape>(std::move(target), StandInAccess::ReadWrite, std::move(held));
     }
 
     Found<ShapePtr> ShapeMaker::operator()(AdapterKind const& kind) const
@@ -1145,6 +1258,13 @@ namespace
         return {};
     }
 
+    /// Whether a value is shown by a rule, which hides what the language has.
+    enum class ShownBy : uint8_t
+    {
+        Language,
+        Rule,
+    };
+
     /// Whose children are shown.
     struct Shown
     {
@@ -1152,18 +1272,25 @@ namespace
         ShapePtr shape {};                               ///< Null where they are those that the language has.
         ChildAccess children = ChildAccess::ReadWrite;   ///< Whether they may be changed.
         StandInAccess access = StandInAccess::ReadWrite; ///< Whether changing `value` changes what is shown.
+        std::optional<Held> held {};    ///< Of the value itself; nothing where it is no other than `value`.
+        ShownBy by = ShownBy::Language; ///< What shows the value that was asked about.
     };
 
     /// Goes from values that stand for others to the last one.
     [[nodiscard]] Shown shownOf(FormatContext& context, TypedValuePtr const& value)
     {
         auto result = Shown { .value = value };
-        for ([[maybe_unused]] auto const step: std::views::iota(0, MostStandIns))
+        for (auto const step: std::views::iota(0, MostStandIns))
         {
             auto const view = viewOf(context, *result.value);
             result.shape = view.shape;
+            if (step == 0 && view.isByRule())
+                result.by = ShownBy::Rule;
             if (view.children == ChildAccess::ReadOnly)
                 result.children = ChildAccess::ReadOnly;
+            // With a text of the rule's it says more than what it stands for: that it is an error, say.
+            if (result.shape != nullptr && !result.held.has_value())
+                result.held = view.summary != nullptr ? Held {} : result.shape->held();
             auto next = result.shape != nullptr ? result.shape->standIn() : std::nullopt;
             if (!next.has_value())
                 return result;
@@ -1173,7 +1300,7 @@ namespace
             result.value = std::move(next->value);
         }
         // They stand for each other in a circle.
-        return { .value = value, .access = StandInAccess::ReadOnly };
+        return { .value = value, .access = StandInAccess::ReadOnly, .by = ShownBy::Rule };
     }
 
     std::string TextWriter::countText(IShape const& shape) const
@@ -1527,28 +1654,7 @@ namespace
         [[nodiscard]] Children children(uint64_t first, uint32_t count) override
         {
             _value->beginPage();
-            auto const shown = this->shown();
-            auto page = shown.shape != nullptr ? shown.shape->page(first, count, _cursors)
-                                               : ShapePage { shown.value->typedChildren(first, count) };
-            // What a pointer leads to is no part of the value.
-            auto const access =
-                shown.children == ChildAccess::ReadOnly
-                        || (_guard.access == ChildAccess::ReadOnly && !shown.value->isPointer())
-                    ? ChildAccess::ReadOnly
-                    : ChildAccess::ReadWrite;
-            auto result = Children { .end = page.end };
-            result.values.reserve(page.values.size());
-            for (auto const& [index, child]: core::views::enumerate(page.values))
-            {
-                auto const place = static_cast<std::size_t>(index);
-                auto const isKey = _guard.key.has_value() && child->address() == _guard.key;
-                auto const guard =
-                    WriteGuard { .access = isKey ? ChildAccess::ReadOnly : access,
-                                 .key = place < page.keys.size() ? page.keys[place] : std::nullopt };
-                result.values.emplace_back(
-                    std::make_shared<FormattedValue>(_context, child, Form::Formatted, guard));
-            }
-            return result;
+            return childrenOf(shown(), first, count);
         }
         [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override
         {
@@ -1567,11 +1673,83 @@ namespace
         {
             if (_form == Form::Raw)
                 return std::nullopt;
-            auto const view = viewOf(*_context, *_value);
-            if (view.shape == nullptr && view.refusal.empty())
-                return std::nullopt;
-            return Value { std::make_shared<FormattedValue>(_context, _value, Form::Raw, _guard) };
+            return viewOf(*_context, *_value).isByRule() ? std::optional { unformatted() } : std::nullopt;
         }
+        [[nodiscard]] std::optional<AnyNumber> number() override
+        {
+            auto const shown = this->shown();
+            if (shown.held.has_value())
+                return shown.held->pointer != nullptr ? shown.held->pointer->number() : std::nullopt;
+            return shown.shape == nullptr ? shown.value->number() : std::nullopt;
+        }
+        [[nodiscard]] NumberRole numberRole() override
+        {
+            auto const shown = this->shown();
+            if (shown.held.has_value())
+                return shown.held->pointer != nullptr ? NumberRole::Held : NumberRole::Plain;
+            return shown.shape == nullptr ? shown.value->numberRole() : NumberRole::Plain;
+        }
+        [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
+        {
+            auto const shown = this->shown();
+            // Nothing is in it, or a text of the rule's says more than the string.
+            if (shown.held.has_value() && shown.held->content == nullptr)
+                return std::nullopt;
+            return shown.shape != nullptr ? shown.shape->quoted(longest) : shown.value->quoted(longest);
+        }
+        [[nodiscard]] Lookup child(std::string_view name, NameWalk& walk) override
+        {
+            auto const shown = this->shown();
+            auto found = Lookup {};
+            if (shown.held.has_value() && name == "*")
+            {
+                if (shown.held->content != nullptr)
+                    found.value = guarded(shown.held->content->named("*"), {}, accessOf(shown));
+                else if (shown.held->pointer != nullptr)
+                    found.detail = shown.held->pointer->child("*", walk).detail;
+                return found;
+            }
+            if (shown.shape == nullptr)
+            {
+                if (auto direct = shown.value->childNamed(name))
+                    return { .value = guarded(std::move(direct), {}, accessOf(shown)) };
+                // The children have the same names here, but it knows whether there can be one, and whether
+                // it has seen all.
+                found = shown.value->child(name, walk);
+                if (found.value.has_value())
+                    found = IValue::child(name, walk);
+            }
+            else if (auto const index = shown.shape->indexOf(name))
+            {
+                // The child itself says its name: a container may have changed, or its element be another's.
+                _value->beginPage();
+                auto page = childrenOf(shown, *index, 1);
+                if (!page.values.empty() && page.values.front().name() == name)
+                    return { .value = std::move(page.values.front()) };
+            }
+            else if (shown.shape->mayHave(name))
+                found = IValue::child(name, walk);
+            // What the rule hides has names of its own.
+            if (!found.value.has_value())
+                if (shown.by == ShownBy::Rule)
+                    if (auto inside = unformatted().child(name, walk); inside.value.has_value())
+                        return inside;
+            return found;
+        }
+        [[nodiscard]] std::optional<Value> elementAt(int64_t index) override
+        {
+            auto const shown = this->shown();
+            auto found = TypedValuePtr {};
+            if (shown.held.has_value())
+                found = shown.held->pointer != nullptr ? shown.held->pointer->signedElement(index) : nullptr;
+            else if (shown.shape == nullptr)
+                found = shown.value->signedElement(index);
+            if (found == nullptr)
+                return std::nullopt;
+            return guarded(std::move(found), {}, accessOf(shown));
+        }
+        [[nodiscard]] std::optional<uint64_t> address() override { return _value->address(); }
+        [[nodiscard]] std::optional<ValuePlace> place() override { return shown().value->place(); }
         [[nodiscard]] std::string explanation() override
         {
             return _form == Form::Raw ? std::string { "this is the value as the language has it" }
@@ -1582,6 +1760,53 @@ namespace
         [[nodiscard]] Shown shown() const
         {
             return _form == Form::Raw ? Shown { .value = _value } : shownOf(*_context, _value);
+        }
+
+        /// The value as the language has it.
+        [[nodiscard]] Value unformatted() const
+        {
+            return Value { std::make_shared<FormattedValue>(_context, _value, Form::Raw, _guard) };
+        }
+
+        /// children() of what shown() gave: to find that out takes longer than to read a child.
+        [[nodiscard]] Children childrenOf(Shown const& shown, uint64_t first, uint32_t count)
+        {
+            auto page = shown.shape != nullptr ? shown.shape->page(first, count, _cursors)
+                                               : ShapePage { shown.value->typedChildren(first, count) };
+            auto const access = accessOf(shown);
+            auto result = Children { .end = page.end };
+            result.values.reserve(page.values.size());
+            for (auto const& [index, child]: core::views::enumerate(page.values))
+            {
+                auto const place = static_cast<std::size_t>(index);
+                result.values.push_back(
+                    guarded(child, place < page.keys.size() ? page.keys[place] : std::nullopt, access));
+            }
+            return result;
+        }
+
+        /// Whether the children may be changed.
+        [[nodiscard]] ChildAccess accessOf(Shown const& shown) const
+        {
+            // What a pointer leads to is no part of the value.
+            return shown.children == ChildAccess::ReadOnly
+                           || (_guard.access == ChildAccess::ReadOnly && !shown.value->isPointer())
+                       ? ChildAccess::ReadOnly
+                       : ChildAccess::ReadWrite;
+        }
+
+        /// A child, with what of it may be changed.
+        /// @param key Where the key is in a child that is a key and what it leads to.
+        [[nodiscard]] Value guarded(TypedValuePtr child,
+                                    std::optional<uint64_t> key,
+                                    ChildAccess access) const
+        {
+            auto const isKey = _guard.key.has_value() && child->address() == _guard.key;
+            return Value { std::make_shared<FormattedValue>(
+                _context,
+                std::move(child),
+                Form::Formatted,
+                WriteGuard { .access = isKey ? ChildAccess::ReadOnly : access, .key = key }) };
         }
 
         std::shared_ptr<FormatContext> _context;

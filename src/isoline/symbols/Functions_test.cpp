@@ -868,9 +868,21 @@ TEST_CASE("FunctionNames.comeFromTheModuleWhereTheDebugInformationHasNone")
           == Texts { "0 told ?", "1  ?", "2 two ?" });
 
     auto const damaged = codeMapOf(moduleOf(bodies, { { "name", { std::byte { 1 }, std::byte { 9 } } } }));
+    // One name, of function 0, that is longer than what follows.
+    auto const cut = codeMapOf(moduleOf(bodies,
+                                        { { "name",
+                                            { std::byte { 1 },
+                                              std::byte { 4 },
+                                              std::byte { 1 },
+                                              std::byte { 0 },
+                                              std::byte { 9 },
+                                              std::byte { 'f' } } } }));
     auto const without = DwarfSymbols::createFrom(damaged, program.sections());
     REQUIRE(without.has_value());
     CHECK(stackOf(**without, { program.place(2, 2) }) == Texts { "0  ?" });
+    auto const withCut = DwarfSymbols::createFrom(cut, program.sections());
+    REQUIRE(withCut.has_value());
+    CHECK(stackOf(**withCut, { program.place(2, 2) }) == Texts { "0  ?" });
 }
 
 TEST_CASE("FunctionNames.ofTheModuleAreShownAsText")

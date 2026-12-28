@@ -1139,6 +1139,7 @@ TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
     auto const toRow = inside("std::shared_ptr<int (*)[3]>", "__ptr_", layouts.pointerTo(rows));
     auto const grid = layouts.pointerTo(layouts.made.array(integer, { 2, 3 }));
     auto const weak = inside("std::weak_ptr<int>", "__ptr_", pointer);
+    auto const untyped = inside("std::shared_ptr<void>", "__ptr_", layouts.made.add(Tag::PointerType, {}));
     layouts.open("");
 
     layouts.put(0x1000, { 1, 2, 3 });
@@ -1200,6 +1201,14 @@ TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
     CHECK(layouts.at(toRow, 0x100).text() == "0x2000");
     layouts.put(0x100, { 0x1000 });
 
+    CHECK(layouts.at(one, 0x100).numberRole() == NumberRole::Held);
+    CHECK(layouts.at(one, 0x100).number() == AnyNumber { Address { 0x1000 } });
+    layouts.put(0x104, { 0 });
+    CHECK(layouts.at(one, 0x104).child("*").detail == "null");
+    // Nothing tells what is there, but where it is.
+    CHECK(layouts.at(untyped, 0x100).text() == "0x1000");
+    CHECK(layouts.at(untyped, 0x100).number() == AnyNumber { Address { 0x1000 } });
+    CHECK(layouts.at(untyped, 0x100).write("0").error().code == SymbolErrorCode::NotWritable);
     // What it leads to may be gone, and its memory another object's.
     auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
     CHECK(target.text() == "1");
@@ -2012,6 +2021,73 @@ TEST_CASE("Formatter.sizeInASummaryIsTheNumberOfChildren", "[symbols]")
         CHECK(kinds.value().text() == "3 inside");
         CHECK(pageText(kinds.value()) == "[0] = 7, [1] = 8, [2] = 9");
     }
+}
+
+TEST_CASE("Formatter.aNameThatNoChildHasTakesNoWalk", "[symbols]")
+{
+    auto kinds = EveryKind {};
+    auto& guest = kinds.layouts.guest();
+    auto const bytesFor = [&](auto const& question) {
+        auto const value = kinds.value();
+        auto const before = guest.bytesRead;
+        question(value);
+        return guest.bytesRead - before;
+    };
+    for (auto const& row: EveryKind::Rows)
+    {
+        CAPTURE(row.name);
+        kinds.use(row);
+        kinds.fill();
+        // How the value is shown is found out once for a question, and the few members of `fields` are gone
+        // through.
+        auto const forCount =
+            bytesFor([](Value const& value) { CHECK(value.childCount().value_or(3) == 3U); });
+        auto const forNone = bytesFor([](Value const& value) {
+            auto const found = value.child("none");
+            CHECK_FALSE(found.value.has_value());
+            CHECK(found.certainty == Certainty::Certain);
+        });
+        CHECK(forNone < 3 * forCount);
+        // What the rule hides is still there.
+        CHECK(kinds.value().child("to").value.has_value());
+        CHECK(kinds.value().child("[2]").value.value().text() == "9");
+    }
+
+    // A list of as many nodes as the memory has room for, which would all be gone through.
+    kinds.use(*std::ranges::find(EveryKind::Rows, std::string_view { "list" }, &EveryKind::Row::name));
+    kinds.fill();
+    auto const last = (guest.memory.size() / 8) - 1;
+    for (auto const node: std::views::iota(uint64_t { 0x400 / 8 }, uint64_t { last }))
+        kinds.layouts.put(node * 8, { (node + 1) * 8, node });
+    kinds.layouts.put(last * 8, { 0, 1 });
+    REQUIRE(last > 200);
+    // Nor is there a key where the nodes have none, or a number that no element can have.
+    for (auto const* const none: { "none", "[\"none\"]", "[-1]", "[k]" })
+        CHECK(bytesFor([&](Value const& value) { CHECK_FALSE(value.child(none).value.has_value()); }) < 100);
+}
+
+TEST_CASE("Formatter.aNameInAStringReadsItsCharactersOnce", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto& made = layouts.made;
+    auto const character = made.base("char", Encoding::SignedChar, 1);
+    auto const text = layouts.structure(
+        "Text", 8, { { "data", layouts.pointerTo(character), 0 }, { "size", made.integer(), 4 } });
+    layouts.open(R"({ "type": "Text", "variants": [
+        { "items": { "data": "data", "size": "size", "text": "utf8" } } ] })");
+    layouts.put(0x100, { 0x200, 200 });
+    auto& guest = layouts.guest();
+    for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 200 }))
+        guest.put(0x200 + index, 'a', 1);
+    auto const bytesFor = [&](auto const& question) {
+        auto const before = guest.bytesRead;
+        question(layouts.at(text, 0x100));
+        return guest.bytesRead - before;
+    };
+    auto const forText = bytesFor([](Value const& value) { CHECK(value.text().starts_with("\"aaa")); });
+    CHECK(forText > 100);
+    CHECK(bytesFor([](Value const& value) { CHECK_FALSE(value.child("none").value.has_value()); })
+          < forText * 3 / 2);
 }
 
 TEST_CASE("Formatter.anotherThreadMayChangeEveryKindAtAnyTime", "[symbols]")

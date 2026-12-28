@@ -27,6 +27,11 @@ struct TypedChildren
     WalkEnd end = WalkEnd::Complete;      ///< Why there are no more of them.
 };
 
+/// The number of the element that a name is for.
+/// @param name The name, `[3]`, as elements are called.
+/// @return The number; nothing for any other name.
+[[nodiscard]] std::optional<uint64_t> elementIndexIn(std::string_view name);
+
 /// A value of a language with structures, pointers and arrays, as a formatter goes through it: by its
 /// members, targets and elements instead of their texts.
 ///
@@ -45,6 +50,17 @@ class ITypedValue: public IValue
     /// @param name The name.
     /// @return It; null if there is none, or if this is no structure.
     [[nodiscard]] virtual TypedValuePtr member(std::string_view name) = 0;
+
+    /// What Value::child() finds without a walk: a member(), an element of an array by `[index]`, or what a
+    /// pointer leads to by `*`.
+    /// @param name The name.
+    /// @return It; null if there is none, which says nothing about the names of children().
+    [[nodiscard]] TypedValuePtr childNamed(std::string_view name);
+
+    /// Value::element().
+    /// @param index How many elements behind the first, or before it.
+    /// @return It, named `[index]`; null if there is none.
+    [[nodiscard]] virtual TypedValuePtr signedElement(int64_t index) = 0;
 
     /// The bases of a structure.
     /// @return Them, in their order.
@@ -77,10 +93,6 @@ class ITypedValue: public IValue
     /// name of the same type.
     /// @return It; nothing for `void` and what has no type.
     [[nodiscard]] virtual std::optional<uint64_t> typeKey() = 0;
-
-    /// Where it is in the memory.
-    /// @return Its first byte; nothing for what lies elsewhere.
-    [[nodiscard]] virtual std::optional<uint64_t> address() = 0;
 
     /// How large it is.
     /// @return The bytes; nothing if its type does not tell.

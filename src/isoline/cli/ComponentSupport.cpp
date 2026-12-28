@@ -20,14 +20,6 @@ namespace isoline::cli
 
 namespace
 {
-    /// The gated features a component `run` takes beyond WASI 0.3's own: the async built-ins and stackful
-    /// lifts a toolchain's async guests use, and error contexts. Adding one is adding a row.
-    constexpr auto RunFeatureRows = std::to_array<component::ComponentFeature>({
-        component::ComponentFeature::MoreAsyncBuiltins,
-        component::ComponentFeature::StackfulAsync,
-        component::ComponentFeature::ErrorContext,
-    });
-
     /// The words of a grant's refusal (D9).
     struct GrantRefusalRow
     {
@@ -52,14 +44,6 @@ namespace
     }
 
 } // namespace
-
-component::ComponentFeatureSet componentRunFeatures() noexcept
-{
-    auto features = component::ComponentFeatureSet::wasi03();
-    for (auto const feature: RunFeatureRows)
-        features = features.with(feature);
-    return features;
-}
 
 bool exportsInterface(component::api::Component const& component, std::string_view prefix)
 {

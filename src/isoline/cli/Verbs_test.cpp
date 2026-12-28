@@ -132,7 +132,7 @@ TEST_CASE("Verbs.compile")
 TEST_CASE("Verbs.compileAcceptsWhatRunRuns")
 {
     // A stackful async lift, which a wasi:cli/command's `run` may be: `isoline run` runs it, so `isoline
-    // compile` takes it (componentRunFeatures()).
+    // compile` takes it (componentFeaturesFor()).
     auto harness = Harness {};
     harness.files.add("a.wat", R"((component
   (core module $m (func (export "run")))

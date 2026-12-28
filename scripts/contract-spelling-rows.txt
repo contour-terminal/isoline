@@ -562,6 +562,11 @@ compiler/x86_64/Trampoline.cpp | setWordTarget | 2 | calls a function that may t
 compiler/x86_64/Trampoline.cpp | X64Target::emitHostAdapter | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | HostStubCall::operator() | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | RoutineTrait::stubCall | 1 | calls a function that may throw
+dap/Framing.cpp | MessageReader::receive | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+dap/detail/Breakpoints.cpp | Breakpoints::clear | 1 | calls a function that may throw
+dap/detail/EngineHandlers.cpp | EngineHandlers::memoryReference | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+dap/detail/SessionLogic.cpp | SessionLogic::serveWaiting | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+dap/detail/Variables.cpp | Variables::read | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 debug/BreakpointTable.cpp | BreakpointTable::addInstance | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 debug/BreakpointTable.cpp | BreakpointTable::rowOfInstance | 1 | a throwing interface
 debug/Debugger.cpp | Debugger::prepare | 1 | calls a function that may throw
@@ -706,6 +711,7 @@ runtime/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 runtime/Store.cpp | Store::exception | 1 | a throwing interface
 symbols/PausedGuestStack.cpp | PausedGuestStack::guest | 1 | a throwing interface
 symbols/PausedProgram.cpp | PausedProgram::guest | 1 | a throwing interface
+symbols/detail/NameSearch.cpp | Search::findDirectives | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/Annotations.cpp | bytesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/FieldReader.cpp | FieldReader::lookup | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/FieldReader.cpp | FieldReader::readStrings | 1 | allocates (std::bad_alloc reaches the P17 boundary)

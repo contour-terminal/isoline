@@ -29,8 +29,7 @@ namespace isoline::symbols::detail
 /// @param local The local.
 /// @param pc The address of the instruction the function stands at, which has not run, as DWARF counts.
 /// @return Unchanged, or MaybeOverwritten: also before the prologue's last write has run, and for a function
-/// whose
-///         loops are too entangled to tell.
+///         whose loops are too entangled to tell.
 [[nodiscard]] LocalState frameBaseLocalAt(binary::Function const& function,
                                           uint32_t codeSectionOffset,
                                           uint32_t local,

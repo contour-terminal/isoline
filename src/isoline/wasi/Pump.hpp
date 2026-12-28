@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <memory>
 #include <mutex>
@@ -152,8 +151,7 @@ namespace detail
     {
         return destination.writeDirect([bytes](std::span<std::byte> into) {
             auto const count = std::min(into.size(), bytes.size());
-            if (count != 0) // else a data() may be null, which memcpy() may not be given
-                std::memcpy(into.data(), bytes.data(), count);
+            std::ranges::copy(bytes.first(count), into.begin());
             return static_cast<uint32_t>(count);
         });
     }

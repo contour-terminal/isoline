@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include <isoline/cli/ComponentFeatures.hpp>
 #include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
@@ -28,15 +29,10 @@
 #include <isoline/wasi/policy/NetworkPolicy.hpp>
 #include <isoline/wasi/policy/PolicedConnector.hpp>
 
-// What `run` and `serve` share for a component (P14a Task 17, P14b Tasks 15-16): its features, the words of a
+// What `run` and `serve` share for a component (P14a Task 17, P14b Tasks 15-16): the words of a
 // refused setup or instantiation, the call log, and the wasi:http host over the WASI host's policed network.
 namespace isoline::cli
 {
-
-/// WASI 0.3's features, and the gated ones a toolchain's async guests use (the async built-ins, stackful
-/// lifts, error contexts).
-/// @return The features a component is loaded and run with.
-[[nodiscard]] component::ComponentFeatureSet componentRunFeatures() noexcept;
 
 /// Whether @p component exports the interface whose name starts with @p prefix (`wasi:cli/run@`).
 /// @return Whether it does. A bool, because it asks.

@@ -25,6 +25,7 @@
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/FrameBaseLocal.hpp>
@@ -492,12 +493,20 @@ TEST_CASE("Variables.onAFrameWhoseAddressWasOverwritten", "[symbols]")
     auto guest = FakeGuest { 0x200 };
     guest.setLocal(0, 0x80, 4);
     guest.put(0x84, 7, 4);
-    auto const localsAt = [&](uint32_t byte) {
+    auto const frameAt = [&](uint32_t byte) {
         auto const offset = static_cast<uint32_t>(addressOf(map, 0, byte)) + map.codeSectionOffset();
         auto stack = FakeStack { { debug::CodeLocation { .function = 0, .offset = offset } } };
-        return symbols->variables(
-            symbols->stack(stack).front(), { .kind = ScopeKind::Locals }, guest, 0, 100);
+        return symbols->stack(stack).front();
     };
+    auto const localsAt = [&](uint32_t byte) {
+        return symbols->variables(frameAt(byte), { .kind = ScopeKind::Locals }, guest, 0, 100);
+    };
+    // A watch and a condition ask by name.
+    auto const namedAt = [&](uint32_t byte) {
+        return symbols->lookup(frameAt(byte), "onFrame", guest);
+    };
+    CHECK(namedAt(17).value.value().text() == "7");
+    CHECK(namedAt(22).value.value().text() == "7");
     CHECK(shownAll(localsAt(8)) == Texts { "onFrame = 7" });
     CHECK(shownAll(localsAt(17)) == Texts { "onFrame = 7" });
     // The way behind the branch does not come through it.
@@ -507,6 +516,21 @@ TEST_CASE("Variables.onAFrameWhoseAddressWasOverwritten", "[symbols]")
     REQUIRE(shownAll(lost) == Texts { "onFrame = not available" });
     CHECK(lost.values.front().explanation().contains("stack frame"));
     CHECK_FALSE(lost.values.front().write("1").has_value());
+    auto const named = namedAt(19);
+    REQUIRE(named.value.has_value());
+    CHECK(named.certainty == Certainty::Certain);
+    CHECK(named.value->text() == "not available");
+    CHECK_FALSE(named.value->number().has_value());
+    CHECK(named.value->explanation().contains("stack frame"));
+    CHECK(named.value->write("1").error().detail.contains("stack frame"));
+    // What it would be written to if it was counted from what the local has now.
+    auto there = std::array<std::byte, 1> {};
+    REQUIRE(guest.readMemory(0x94, there).has_value());
+    CHECK(there.front() == std::byte { 0 });
+    // Nor is a condition false for it, which would pass over the stop without a word.
+    auto const compared = Expression::parse("onFrame == 7").value().evaluate(*symbols, frameAt(19), guest);
+    REQUIRE_FALSE(compared.has_value());
+    CHECK(compared.error().code == ExpressionErrorCode::NoNumber);
 }
 
 TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
@@ -877,6 +901,44 @@ TEST_CASE("Variables.locationListsAreCountedAnewWithEachStack", "[symbols]")
     CHECK(refused > 0);
 }
 
+TEST_CASE("Variables.languageOfAnInlinedFunction", "[symbols]")
+{
+    // As linked with optimisation across languages: each function has the other one inlined.
+    auto const language = [](uint64_t code) {
+        return number(At::Language, code);
+    };
+    constexpr auto C11 = 0x1d;
+    constexpr auto Rust = 0x1c;
+    auto made = Description { {}, { language(C11) } };
+    auto const functionOfC = made.add(Tag::Subprogram, { named("add") });
+    auto const caller = made.begin(Tag::Subprogram, { named("caller"), from(0x100), length(0x40) });
+    auto const copyOfRust = made.begin(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, 0) });
+    auto const copyInCopy = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, functionOfC) });
+    made.end();
+    made.end();
+    made.unit({ language(Rust) });
+    auto const functionOfRust = made.add(Tag::Subprogram, { named("twice") });
+    auto const callerOfRust = made.begin(Tag::Subprogram, { named("main"), from(0x200), length(0x40) });
+    auto const copyOfC = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, functionOfC) });
+    made.end();
+    made.unit();
+    auto const withoutLanguage = made.add(Tag::Subprogram, { named("unknown") });
+    made.retarget(copyOfRust, functionOfRust);
+    made.close();
+    auto const map = guestMap("scalars-o0-v4");
+    auto const symbols = DwarfSymbols::createFrom(map, made.builder().sections()).value();
+    auto const languageAt = [&](uint32_t scope, uint32_t function) {
+        return symbols->languageOf({ .token = tokenOf({ .scope = scope, .function = function }) });
+    };
+    CHECK(languageAt(caller, caller) == SourceLanguage::C);
+    CHECK(languageAt(copyOfRust, caller) == SourceLanguage::Rust);
+    CHECK(languageAt(copyInCopy, caller) == SourceLanguage::C);
+    CHECK(languageAt(callerOfRust, callerOfRust) == SourceLanguage::Rust);
+    CHECK(languageAt(copyOfC, callerOfRust) == SourceLanguage::C);
+    CHECK(languageAt(withoutLanguage, withoutLanguage) == SourceLanguage::Unknown);
+    CHECK(languageAt(0xffff'fff0, caller) == SourceLanguage::Unknown);
+}
+
 TEST_CASE("Variables.source", "[symbols]")
 {
     // The whole way of a client: a frame's scopes, and their variables, in debug guests whose memory is that
@@ -1087,4 +1149,21 @@ TEST_CASE("Variables.whoseEntriesSayTooLittle", "[symbols]")
     auto reader = VariableReader { stopped.context, lists, view };
     CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100))
           == Texts { "somewhere = 3", "lost = not available" });
+}
+
+TEST_CASE("Variables.whoseLocationListCannotBeRead", "[symbols]")
+{
+    // It begins behind the end of its section.
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    static_cast<void>(made.listed({ { .begin = 0, .end = 4, .expression = Bytes {}.u8(3).u32(0) } }));
+    auto const variable = made.add(
+        Tag::Variable,
+        { named("lost"), ofType(integer), { At::Location, dwarf::Form::SecOffset, Bytes {}.u32(0x1000) } });
+    auto const info = made.open();
+    auto lists = LocationLists { info.counters(), SymbolOptions {}.locationBudget };
+    auto const entry = info.entryAt(variable).value();
+    auto const claims = lists.claimsAt(entry.attribute(At::Location).value().value(), 0);
+    REQUIRE_FALSE(claims.has_value());
+    CHECK(claims.error().section == dwarf::SectionId::Loc);
 }

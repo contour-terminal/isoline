@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Overloaded.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -350,6 +352,8 @@ TEST_CASE("WasmSymbols.readsAPageOnce")
                                                                 uint32_t /*index*/,
                                                                 WasmBits const& /*value*/) override
         {
+            if (refusal.has_value())
+                return std::unexpected { *refusal };
             changed = 5;
             return {};
         }
@@ -360,6 +364,7 @@ TEST_CASE("WasmSymbols.readsAPageOnce")
 
         int asked = 0;
         uint32_t changed = 0;
+        std::optional<WriteError> refusal {}; ///< What a write fails with; nothing if it does not.
     };
 
     auto const bytes = isoline::text::compileText(R"((module
@@ -388,6 +393,15 @@ TEST_CASE("WasmSymbols.readsAPageOnce")
         CHECK(values[1].write("7").has_value());
         CHECK(values[1].text() == "25");
         CHECK(guest.asked == 2);
+        // Of a thread that waits nothing can be changed, whether the global is a constant or not.
+        auto const refused = [&](WriteError error) {
+            guest.refusal = error;
+            return values[1].write("7").error();
+        };
+        CHECK(refused(WriteError::NotWritable)
+              == SymbolError { .code = SymbolErrorCode::NotWritable, .detail = "the global is a constant" });
+        CHECK(refused(WriteError::ReadOnly)
+              == SymbolError { .code = SymbolErrorCode::NotWritable, .detail = "it cannot be changed here" });
     }
 }
 
@@ -475,7 +489,33 @@ TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
             auto const written = value.write(text);
             return written.has_value() ? value.text() : std::string { describe(written.error()) };
         };
-        auto const notWritable = describe({ .code = SymbolErrorCode::NotWritable });
+        // A value is a number, and has a place of its own.
+        auto const valueAt = [&](std::size_t scope, uint64_t index) {
+            return symbols.variables(frame, scopes[scope], guest, index, 1).values.front();
+        };
+        CHECK(valueAt(0, 0).place() == valueAt(0, 0).place());
+        CHECK(valueAt(0, 0).place() != valueAt(0, 1).place());
+        CHECK(valueAt(0, 0).place() != valueAt(2, 0).place());
+        for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 6 }))
+        {
+            auto const value = valueAt(0, index);
+            CAPTURE(value.name(), value.typeName(), value.text());
+            auto const number = value.number();
+            auto const isNumber = value.typeName().starts_with('i') || value.typeName().starts_with('f');
+            REQUIRE(number.has_value() == isNumber);
+            if (isNumber)
+                CHECK(std::visit(core::Overloaded {
+                                     [](isoline::symbols::Address address) {
+                                         return std::format("{}", address.value);
+                                     },
+                                     [](auto each) { return std::format("{}", each); },
+                                 },
+                                 *number)
+                      == value.text());
+        }
+        auto const notWritable = [](std::string_view why) {
+            return describe({ .code = SymbolErrorCode::NotWritable, .detail = std::string { why } });
+        };
         auto const outOfRange = describe({ .code = SymbolErrorCode::OutOfRange });
         CHECK(write(0, 0, "0xffffffff") == "-1");
         CHECK(write(0, 0, "4294967296") == outOfRange);
@@ -490,11 +530,12 @@ TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
         for (auto const* const text: { "nan 0x3f800000", "nan 0x1ffc00001", "nan 0x7f800000", "nan x" })
             CHECK(write(0, 2, text) == outOfRange);
         CHECK(write(0, 4, "0x10000000000000002") == "0x00000000000000010000000000000002");
-        CHECK(write(0, 5, "null") == notWritable);
-        CHECK(write(1, 0, "1") == notWritable);
+        CHECK(write(0, 5, "null") == notWritable("a reference is made by the program alone"));
+        CHECK(write(1, 0, "1")
+              == notWritable("operands cannot be changed, but the locals that they came from"));
         CHECK(write(2, 0, "8") == "8");
-        CHECK(write(2, 1, "8") == notWritable);
-        CHECK(write(2, 2, "null") == notWritable);
+        CHECK(write(2, 1, "8") == notWritable("the global is a constant"));
+        CHECK(write(2, 2, "null") == notWritable("a reference is made by the program alone"));
         return debug::Resume {};
     };
     CHECK(debugged.call(debugged.instantiate(module), "main", 7) == 58U);
@@ -633,6 +674,16 @@ TEST_CASE("WasmSymbols.saysThatAGuestWithoutTheMachinesValuesHasNone")
     auto const frame = symbols.stack(stack).front();
     for (auto const& text: textsOf(symbols, frame, guest, "Globals"))
         CHECK(text.ends_with(" = not available"));
+    auto const scopes = symbols.scopes(frame);
+    auto const globals =
+        std::ranges::find_if(scopes, [](Scope const& each) { return each.name == "Globals"; });
+    REQUIRE(globals != scopes.end());
+    auto const values = symbols.variables(frame, *globals, guest, 0, 10).values;
+    REQUIRE_FALSE(values.empty());
+    CHECK_FALSE(values.front().number().has_value());
+    auto const written = values.front().write("1");
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error() == SymbolError { .code = SymbolErrorCode::NotWritable, .detail = "not available" });
     CHECK(textsOf(symbols, frame, guest, "Operands").empty());
     CHECK(symbols.variables(frame, { .token = { .first = 3 } }, guest, 0, 1).values.empty());
     CHECK(symbols.variables({}, symbols.scopes(frame).front(), guest, 0, 1).values.empty());

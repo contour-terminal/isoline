@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 #include <isoline/Features.hpp>
@@ -59,6 +60,19 @@ inline constexpr auto FeatureChoiceNames = [] {
 [[nodiscard]] constexpr FeatureSet featuresOf(FeatureChoice choice) noexcept
 {
     return FeatureChoices[static_cast<std::size_t>(choice)].features;
+}
+
+/// The FeatureChoices row named @p name. parseVerbArguments() refused every name outside the option
+/// row's choices, which are FeatureChoices' names, so only the rows before the last are searched: a
+/// name none of them has is the last row's.
+/// @param name A `--features` value, one of FeatureChoiceNames.
+/// @return Its choice.
+[[nodiscard]] constexpr FeatureChoice featureChoiceNamed(std::string_view name)
+{
+    auto const earlier = std::span { FeatureChoices }.first(FeatureChoices.size() - 1);
+    auto const index =
+        std::ranges::distance(earlier.begin(), std::ranges::find(earlier, name, &FeatureChoiceRow::name));
+    return FeatureChoices[static_cast<std::size_t>(index)].choice;
 }
 
 } // namespace isoline::cli

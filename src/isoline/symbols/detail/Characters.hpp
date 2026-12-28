@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include <isoline/symbols/SymbolSource.hpp>
+
 namespace isoline::symbols::detail
 {
 
@@ -47,6 +49,11 @@ struct StringText
 /// @param longest The most characters to show.
 /// @return The text; fewer than @p longest characters mean that all units were used.
 [[nodiscard]] StringText stringText(std::span<std::byte const> units, uint32_t size, uint32_t longest);
+
+/// A string as text() of a Value shows it.
+/// @param string The string, or its beginning.
+/// @return It in quotes, with `...` behind one that is cut.
+[[nodiscard]] std::string inQuotes(QuotedString const& string);
 
 /// A name of the debug information as it can be shown: valid UTF-8 without control characters. Only a damaged
 /// one is changed: what is no character to show becomes an escape.

@@ -10,6 +10,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <array>
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -25,10 +26,13 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
+#include <isoline/cli/testing/ThreadedComponents.hpp>
 #include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
+#include <isoline/cli/testing/ToolWorld.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 
@@ -37,7 +41,9 @@ using isoline::cli::ExitCode;
 using isoline::cli::Refusal;
 using isoline::cli::VerbArguments;
 using isoline::cli::VerbContext;
+using isoline::cli::VerbOption;
 using isoline::cli::testing::MemoryFiles;
+using isoline::cli::testing::ToolWorld;
 
 namespace
 {
@@ -98,6 +104,18 @@ TEST_CASE("ComponentVerbs.runRefusesWithoutALoop")
     auto world = VerbWorld {};
     CHECK(world.run(&isoline::cli::runVerb) == ExitCode::ToolFailure);
     CHECK_THAT(world.diagnostics.str(), ContainsSubstring("internal error: no event loop"));
+}
+
+TEST_CASE("ComponentVerbs.runRefusesAVariableWithoutAName")
+{
+    auto loop = core::net::PlatformLoop {};
+    auto world = VerbWorld {};
+    world.tool.environment.loop = &loop;
+    CHECK(world.run([](VerbContext const& context, VerbArguments arguments) {
+        arguments.repeated[static_cast<std::size_t>(isoline::cli::VerbOption::Environment)] = { "=x" };
+        return isoline::cli::runVerb(context, std::move(arguments));
+    }) == ExitCode::ToolFailure);
+    CHECK(world.diagnostics.str() == "c.wat: error: '=x' names no variable (--env)\n");
 }
 
 TEST_CASE("ComponentVerbs.serveRefusesWithoutALoop")
@@ -202,4 +220,62 @@ TEST_CASE("ComponentVerbs.instantiateRefusalRows")
         CHECK(refused.refusal == refusal);
         CHECK_THAT(refused.message, ContainsSubstring(std::string { words }));
     }
+}
+
+TEST_CASE("ComponentVerbs.runTakesAComponentWithThreads")
+{
+    struct Row
+    {
+        std::string_view name;
+        std::string_view functions;
+        ExitCode code;
+        std::string_view words; ///< What standard error holds; empty: nothing.
+    };
+    for (auto const* const engine: { "interpreter", "compiled" })
+    {
+        // Where no compiled code runs, the interpreter's rows alone.
+        if (engine == std::string_view { "compiled" } && !isoline::execution::hostRunsCompiledCode())
+            continue;
+        for (auto const& row:
+             { Row { "a thread records", isoline::cli::testing::RecordingThread, ExitCode::Success, "" },
+               Row { "threads suspend and are resumed",
+                     isoline::cli::testing::SuspendingThreads,
+                     ExitCode::Success,
+                     "" },
+               Row { "a thread is cut short by the result",
+                     isoline::cli::testing::ThreadCutShort,
+                     ExitCode::Success,
+                     "" },
+               Row { "the second thread traps",
+                     isoline::cli::testing::TrappingThread,
+                     ExitCode::Trapped,
+                     "t.wat: trap: " } })
+        {
+            CAPTURE(engine, row.name);
+            auto world = ToolWorld {};
+            world.files.add("t.wat", isoline::cli::testing::threadedCommand(row.functions));
+            auto arguments = VerbArguments { .input = "t.wat", .options = {}, .trailing = {} };
+            arguments.options[static_cast<std::size_t>(VerbOption::Engine)] = engine;
+            auto const code = world.runtime.run(isoline::cli::runVerb(world.context(), std::move(arguments)));
+            CHECK(code == row.code);
+            if (row.words.empty())
+                CHECK(world.diagnostics.str().empty());
+            else
+            {
+                CHECK_THAT(world.diagnostics.str(), ContainsSubstring(std::string { row.words }));
+                CHECK_THAT(world.diagnostics.str(), ContainsSubstring("unreachable"));
+            }
+        }
+    }
+}
+
+TEST_CASE("ComponentVerbs.serveRefusesAComponentWithThreads")
+{
+    auto world = ToolWorld {};
+    world.environment.terminationRequests = &core::net::makeTerminationRequests;
+    world.files.add("t.wat", isoline::cli::testing::threadedCommand(isoline::cli::testing::RecordingThread));
+    auto arguments = VerbArguments { .input = "t.wat", .options = {}, .trailing = {} };
+    auto const code = world.runtime.run(isoline::cli::serveVerb(world.context(), std::move(arguments)));
+    CHECK(code != ExitCode::Success);
+    CHECK_THAT(world.diagnostics.str(), ContainsSubstring("requires the component model threading feature"));
 }

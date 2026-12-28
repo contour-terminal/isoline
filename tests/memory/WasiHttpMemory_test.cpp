@@ -255,7 +255,8 @@ class BombServer
     /// @param bomb What it answers.
     BombServer(core::net::EventLoop& loop, Bomb bomb): _loop { &loop }, _bomb { std::move(bomb) }
     {
-        constexpr auto BatchLines = std::size_t { 64 };
+        // Few, since a write that waits is measured too: Windows' completion ports send from a copy of it.
+        constexpr auto BatchLines = std::size_t { 8 };
         for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, BatchLines))
             _batch += _bomb.line;
         _batchLines = BatchLines;
@@ -532,6 +533,18 @@ struct Echoed
     return echoed;
 }
 
+/// What the network backend holds for a read that waits, beside the reader's own buffer: Windows' completion
+/// ports receive into a buffer of their own, so that a reader may go away meanwhile.
+/// @param readChunk The size of the reader's buffer.
+[[nodiscard]] constexpr std::size_t heldByWaitingRead([[maybe_unused]] std::size_t readChunk)
+{
+#ifdef _WIN32
+    return readChunk;
+#else
+    return 0;
+#endif
+}
+
 } // namespace
 
 TEST_CASE("HttpMemory.headerBomb")
@@ -665,6 +678,9 @@ TEST_CASE("HttpMemory.manyRequestsInFlight")
                             Caps { .perOrigin = 16, .total = 24, .origins = 3 } })
     {
         auto const limits = core::http::HttpLimits {};
+        // Longer than it takes to start all of them, which took up to 750 ms on Windows, 30 ms each: else the
+        // first ends before the last is refused.
+        constexpr auto FirstByteTimeout = std::chrono::nanoseconds { 2s };
         INFO("per origin " << caps.perOrigin << ", total " << caps.total << ", origins " << caps.origins);
         auto options = core::http::HttpClientOptions {};
         options.maxConnectionsPerOrigin = caps.perOrigin;
@@ -693,7 +709,7 @@ TEST_CASE("HttpMemory.manyRequestsInFlight")
             for (auto const index: std::views::iota(std::size_t { 0 }, expected + 1))
             {
                 auto timeouts = std::make_shared<OptionsData>();
-                timeouts->firstByte = static_cast<Duration>(std::chrono::nanoseconds { 300ms }.count());
+                timeouts->firstByte = static_cast<Duration>(FirstByteTimeout.count());
                 auto const port = servers[index % caps.origins]->port();
                 auto request = world.request(RequestLine { .pathWithQuery = "/",
                                                            .scheme = Scheme { std::in_place_index<0> },
@@ -731,9 +747,17 @@ TEST_CASE("HttpMemory.manyRequestsInFlight")
             accepts += server->accepts;
         CHECK(accepts == expected);
         // Each send in flight may hold its connection's read buffer and a response head.
-        CHECK(peak <= expected * (limits.maxReadChunk + limits.maxHeadBytes));
+        CHECK(peak
+              <= expected
+                     * (limits.maxReadChunk + heldByWaitingRead(limits.maxReadChunk) + limits.maxHeadBytes));
         // Every send ends at its first-byte timeout, the store and its connections released.
-        turnFor(world.loop, 1s);
+        std::ignore = turnUntil(
+            world.loop,
+            [&] {
+                return std::ranges::all_of(std::span { outcomes }.first(expected),
+                                           [](auto const& outcome) { return outcome.has_value(); });
+            },
+            10s);
         for (auto const& outcome: std::span { outcomes }.first(expected))
         {
             REQUIRE(outcome.has_value());

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <expected>
 #include <format>
 #include <memory>
 #include <optional>
@@ -23,6 +26,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
@@ -266,6 +270,57 @@ TEST_CASE("ComponentSymbols.showATrapOfTheComponentModel")
           == Texts {
               "drops | call 1 | Operands not readable | Globals i32=5 f64=0.5 | unknown handle index 77" });
     CHECK_FALSE(client.hasReturned());
+}
+
+TEST_CASE("ComponentSymbols.betweenTwoTurnsAFrameHasAPlaceAndNoValues")
+{
+    constexpr auto Waits = std::string_view { R"((component
+      (core func $yield (canon thread.yield))
+      (core module $m
+        (import "" "yield" (func $yield (result i32)))
+        (memory 1)
+        (global $count (mut i32) (i32.const 5))
+        (func (export "waits") (result i32) (call $yield)))
+      (core instance $i (instantiate $m (with "" (instance (export "yield" (func $yield))))))
+      (func (export "waits") async (result u32) (canon lift (core func $i "waits")))
+    ))" };
+    auto guest = testing::DebuggedComponent { isoline::api::availableDispatches().front(), {} };
+    auto const config =
+        ComponentConfig { .features =
+                              runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Interpreter)
+                                  .features.with(ComponentFeature::Threading)
+                                  .with(ComponentFeature::MoreAsyncBuiltins),
+                          .debugger = &guest.debugger };
+    auto const component = guest.load(runtime::testing::componentOfText(Waits), config);
+    auto store = ComponentStore::create(guest.engine, guest.allocator, config);
+    REQUIRE(store.has_value());
+    auto linker = Linker { config };
+    auto const instance = testing::instanceOf(store->instantiate(component, linker));
+    auto const function = testing::lookup(instance, "waits");
+    REQUIRE(function.has_value());
+    auto arguments = instance.argumentsFor(*function);
+    REQUIRE(arguments.has_value());
+    auto const built = arguments->finish();
+    REQUIRE(built.has_value());
+    auto const pending = store->callAsync(*function, *built);
+    REQUIRE(pending.has_value());
+
+    auto const waiting = guest.debugger.suspended();
+    REQUIRE(waiting.size() == 1);
+    auto stack = symbols::PausedGuestStack { waiting.front(), component.coreModules().front() };
+    auto const frames = std::views::iota(uint32_t { 0 }, stack.count());
+    auto const place =
+        std::ranges::find_if(frames, [&](uint32_t frame) { return stack.locationOf(frame).has_value(); });
+    REQUIRE(place != frames.end());
+    auto& nothing = stack.guest(*place);
+    CHECK(&nothing == &stack.guest(*place));
+    auto bytes = std::array<std::byte, 4> {};
+    CHECK(nothing.readMemory(0, bytes) == std::unexpected { symbols::ReadError::NoMemory });
+    CHECK(nothing.writeMemory(0, bytes) == std::unexpected { symbols::WriteError::ReadOnly });
+    CHECK_FALSE(nothing.readWasm(symbols::WasmSpace::Local, 0).has_value());
+    CHECK(nothing.writeWasm(symbols::WasmSpace::Local, 0, { .size = 4 })
+          == std::unexpected { symbols::WriteError::ReadOnly });
+    CHECK_FALSE(nothing.functionAt(0).has_value());
 }
 
 } // namespace isoline::component::api

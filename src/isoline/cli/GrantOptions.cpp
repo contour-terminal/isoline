@@ -3,6 +3,7 @@
 
 #include <core/Utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <format>
@@ -72,15 +73,27 @@ namespace
     }
 } // namespace
 
+std::optional<wasi::DirectoryAccess> accessOf(VerbOption option) noexcept
+{
+    auto const row = std::ranges::find(DirectoryOptionRows, option, &DirectoryOptionRow::option);
+    return row == DirectoryOptionRows.end() ? std::nullopt : std::optional { row->access };
+}
+
+std::vector<std::string> guestArgumentsOf(VerbArguments const& arguments, std::string_view componentPath)
+{
+    auto const component = core::pathFromUtf8(componentPath);
+    auto guest =
+        std::vector { component ? core::pathToUtf8(component->filename()) : std::string { componentPath } };
+    guest.insert(guest.end(), arguments.trailing.begin(), arguments.trailing.end());
+    return guest;
+}
+
 std::expected<wasi::Grants, std::string> grantsFrom(VerbArguments const& arguments,
                                                     ::core::Environment const* environment,
                                                     std::string_view componentPath)
 {
     auto grants = wasi::Grants {};
-    auto const component = core::pathFromUtf8(componentPath);
-    grants.arguments.push_back(component ? core::pathToUtf8(component->filename())
-                                         : std::string { componentPath });
-    grants.arguments.insert(grants.arguments.end(), arguments.trailing.begin(), arguments.trailing.end());
+    grants.arguments = guestArgumentsOf(arguments, componentPath);
     for (auto const& row: DirectoryOptionRows)
         for (auto const& text: arguments.values(row.option))
         {

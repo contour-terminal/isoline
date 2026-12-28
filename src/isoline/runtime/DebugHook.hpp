@@ -64,7 +64,9 @@ class IDebuggedInvocation
     /// Valid only while IDebugHook::onStop() or onTrap() runs, for the invocation it is told of or for one in
     /// progress below it, which waits for the host function that invoked the guest again: its newest frame
     /// stands at its call of that function, or of the function whose frame a tail call of the host function
-    /// replaced.
+    /// replaced. Valid then, and while no guest code of the store runs, also for one that is suspended on
+    /// another stack: its newest frame stands likewise at its call of the function it waits in, or at the
+    /// memory.atomic.wait it waits in itself. What the frames hold can be read with it.
     /// @param frame The frame, below frameCount() (checked).
     /// @return Its position.
     [[nodiscard]] virtual DebugPosition position(uint32_t frame) const = 0;

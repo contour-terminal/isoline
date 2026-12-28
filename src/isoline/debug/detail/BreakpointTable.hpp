@@ -105,6 +105,12 @@ class BreakpointTable
     /// @return Whether it does.
     [[nodiscard]] bool isSetAt(runtime::DebugPosition const& position) const;
 
+    /// Whether the instruction at a position in an instance the table has (checked) is one a thread waits in
+    /// itself, and not in a host function it calls: memory.atomic.wait32 or wait64.
+    /// @param position The position.
+    /// @return Whether it is.
+    [[nodiscard]] bool waitsAt(runtime::DebugPosition const& position) const;
+
     /// Which instruction that throws stops at a position in an instance the table has (checked).
     /// @param position The position.
     /// @return It; nothing at any other instruction, and nowhere where throws do not stop.

@@ -95,7 +95,7 @@ feature added as one row, and which probes run with which flags.
   below), so its interface asks every consumer, the tests and an installed package's included, for the
   contract-consumer row's standard: `cxx_std_26`, which enables contracts on GCC 16.2 without a flag. No
   flag and no semantic is asked. On the fallback path the compile feature stays `cxx_std_23`, and consumers
-  compile as C++23. `isoline_dwarf`, `isoline_json` and `isoline_symbols` compile the same way, though they
+  compile as C++23. `isoline_dwarf`, `isoline_json`, `isoline_symbols` and `isoline_dap` compile the same way, though they
   have no check of their own yet. The C API's two libraries, `isoline_c_shared` and `isoline_c_static`, compile with the same flags, but their headers are C: a library whose header set holds headers, none of them a `.hpp`, asks
   its consumers for no C++ standard (their interface keeps `c_std_11`), which `tests/c/CMakeLists.txt` checks
   at configure through the transitive link interface. The link still asks what it must: a static
@@ -530,7 +530,7 @@ runtime picks a row at startup ([compiler.md](compiler.md#bulk-memory)).
 ## The installed headers stay C++23
 
 `isoline_apply_language_features()` records every target it is given, on either path, in the global
-property `ISOLINE_LANGUAGE_FEATURE_TARGETS`. Today those are `isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols` and the C API's two
+property `ISOLINE_LANGUAGE_FEATURE_TARGETS`. Today those are `isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols`, `isoline_dap` and the C API's two
 libraries (whose C headers the check, which reads `.hpp` files, leaves to `tests/c/`); another library is one
 call.
 After all of them are defined, the top-level `CMakeLists.txt` adds one check over all of them,
@@ -692,7 +692,7 @@ error: static assertion failed: EnumTables.def: component::binary::DefinitionSec
 ### Discovery
 
 Each check compiles one generated umbrella header, which includes every `.hpp` of the header sets of its
-scope's libraries (`isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols` and `isoline_cli` for the core one, `isoline_component` and
+scope's libraries (`isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols`, `isoline_dap` and `isoline_cli` for the core one, `isoline_component` and
 `isoline_component_text` for the component model's, `isoline_wasi` and `isoline_wasi_http` for the WASI host's,
 the four `isoline_wit*` libraries for the WIT tools', and `isoline_c_static` for the C API's; an X-macro `.def` is
 left out), and every other `.hpp` under their sources: the private headers, but not `testing/`,
@@ -718,7 +718,7 @@ therefore reached without a row. Over those headers it asserts, from its scope's
 
 `DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `compiler` (with its
 `intermediate`, `machine`, `optimization`, `registerallocation`, `translation` and `x86_64`, and that one's
-`emitters` and `requirements`), `config`, `dwarf`, `execution`, `garbagecollection`, `interpreter`, `json`, `runtime`, `symbols`, `text` and `validate`.
+`emitters` and `requirements`), `config`, `dap`, `dwarf`, `execution`, `garbagecollection`, `interpreter`, `json`, `runtime`, `symbols`, `text` and `validate`.
 
 Each discovery check builds its message once, as a static string (`std::define_static_string`), which the
 assertion prints as it is. A message built as a `std::string` inside the `static_assert` took GCC 16 past
@@ -780,12 +780,26 @@ and one that deletes a registered table's row, which must fail.
 - `cache/DirectoryCacheStorage.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to the storage's errors, read by the file alone
 - `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
 - `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
+- `dap/detail/BreakpointRequests.cpp`: `Texts`, no enum: the members of a breakpoint that are texts, read by the file alone
+- `dap/detail/Breakpoints.cpp`: `Refusals`, keyed by the debugger's error code: what a person is told of a refused breakpoint, read by messageOf() alone
+- `dap/detail/Console.cpp`: `ConsoleCommands`, indexed by ConsoleVerb: the debug console's commands, read by the file alone
+- `dap/detail/EngineHandlers.cpp`: `Granularities`, keyed by the protocol's name: what a step's `granularity` is here, read by step() alone
+- `dap/detail/EngineHandlers.cpp`: `Rows`, EngineHandlers::rows()'s, keyed by Command, a subset: the requests the handlers answer, by private member functions
+- `dap/detail/HitCondition.cpp`: `Operators`, keyed by its text: the operators of a condition on hits, read by HitCondition::read() alone
+- `dap/detail/SessionLogic.cpp`: `Rows`, ownRequests()'s, keyed by Command, a subset: the requests the session's logic answers itself, by private member functions
+- `dap/detail/SessionLogic.cpp`: `stops`, setExceptionBreakpoints()'s local, indexed by ExceptionFilter: which filters the request names
+- `dap/detail/Variables.cpp`: `AddedNames`, no enum: the names of what the server adds to the children of a value, read by the file alone
+- `dap/detail/Variables.cpp`: `Contexts`, keyed by the protocol's name: what a context of `evaluate` allows, read by evaluate() alone
+- `dap/detail/Variables.cpp`: `ScopeRows`, keyed by symbols::ScopeKind: how a scope and its variables are shown, read by rowOf() alone
 - `dwarf/Unit.cpp`: `IndexTables`, keyed by the attribute of a unit's root that gives its base, a subset of At; where each offset table lies and what it holds, read by the file's Unit members alone
 - `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
 - `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read
 - `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
 - `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
+- `cli/GrantOptions.cpp`: `DirectoryOptionRows`, keyed by VerbOption, a subset: what the guest may do in the directory that an option grants, read by the file alone
+- `cli/LaunchArguments.cpp`: `LaunchOptionRows`, keyed by VerbOption, a subset: the options whose key in a launch or whose path differs from the rest, read by the file alone
+- `cli/LaunchArguments.cpp`: `OptionWordsRows`, keyed by VerbOption, a subset, which the file asserts to be the options a launch takes: how each is described there, read by the file alone
 - `component/runtime/ComponentPlan.cpp`: `StoredImmediates`, keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
 - `reference/Aggregates.cpp`: `AggregateTable`, one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads
@@ -937,12 +951,20 @@ and one that deletes a registered table's row, which must fail.
 - `symbols/detail/UnitIndex.cpp`: `ScopeTable`, keyed by dwarf::Tag, a subset: what names below an entry belong to it, read by the file alone
 - `symbols/detail/UnitIndex.cpp`: `NamedTags`, a set of dwarf::Tag, no row struct: entries whose scope the index keeps
 - `symbols/detail/UnitIndex.cpp`: `OtherTypeTags`, a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name
+- `symbols/detail/UnitIndex.cpp`: `KnownTags`, a set of dwarf::Tag, no row struct: entries whose names need no notice of their own; any other kind is UnitIndex::others()
+- `symbols/detail/UnitIndex.cpp`: `ImportTags`, a set of dwarf::Tag, no row struct: what `using` and an alias of a namespace make
 - `symbols/detail/Names.cpp`: `Modifiers`, keyed by dwarf::Tag, a subset: what each writes into a declarator, read by the file alone
 - `symbols/detail/Names.cpp`: `Nameless`, keyed by dwarf::Tag, a subset: what a thing without a name is called, read by the file alone
 - `symbols/detail/Names.cpp`: `TypesWithArguments`, a set of dwarf::Tag, no row struct: the types that have template arguments, or are named by those of others
 - `symbols/detail/Names.cpp`: `ArgumentTags`, a set of dwarf::Tag, no row struct: the entries whose type is a template's argument, or a function type's parameter
 - `symbols/detail/Names.cpp`: `Transparent`, a set of dwarf::Tag, no row struct: what stands for another type and is looked through
 - `symbols/detail/DwarfValue.cpp`: `FixedForms`, keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone
+- `symbols/detail/ExpressionParser.cpp`: `Unclosed`, isAboutTheEnd()'s, a set of ExpressionErrorCode, no row struct: the errors found at the end of the text that tell where the opening one is
+- `symbols/detail/ExpressionTokens.cpp`: `IntegerTypes`, searched in C's order by rank, sign and size: the IntegerType a literal has, read by the file alone
+- `symbols/detail/ExpressionTokens.cpp`: `IntegerSuffixes`, keyed by its text: what a suffix says of the integer before it, read by the file alone
+- `symbols/detail/Variables.cpp`: `WithoutName`, roleOf()'s, a set of dwarf::Tag, no row struct: the entries in a block that bring it no name
+- `symbols/detail/Variables.cpp`: `WithOthers`, roleOf()'s, a set of dwarf::Tag, no row struct: the entries that may bring a block names beside their own
+- `symbols/detail/Variables.cpp`: `WithTheirOwn`, roleOf()'s, a set of dwarf::Tag, no row struct: the entries that may have a name for a block, and without one bring it none
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
 - `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met

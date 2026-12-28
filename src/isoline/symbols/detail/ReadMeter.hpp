@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <concepts>
 #include <cstdint>
 #include <numeric>
 
@@ -27,6 +28,17 @@ class ReadMeter
     {
         auto const read = total() - _before;
         return read < _budget ? _budget - read : 0;
+    }
+
+    /// Reads something that does not count, as what is made once for all questions.
+    /// @param read What reads it.
+    /// @return What @p read returns.
+    [[nodiscard]] auto uncounted(std::invocable auto const& read)
+    {
+        auto const before = total();
+        auto result = read();
+        _before += total() - before;
+        return result;
     }
 
   private:

@@ -61,7 +61,61 @@ namespace
     });
 
     /// Tags beside those of ScopeTable whose entries have a name that belongs to a scope.
-    constexpr auto NamedTags = std::to_array<Tag>({ Tag::Typedef, Tag::TemplateAlias, Tag::Variable });
+    constexpr auto NamedTags = std::to_array<Tag>(
+        { Tag::Typedef, Tag::TemplateAlias, Tag::Variable, Tag::ImportedDeclaration, Tag::ImportedModule });
+
+    /// Tags of entries whose names, if they have one, are told by what they are in, are asked for elsewhere,
+    /// or hide no other. Any other kind is UnitIndex::others().
+    constexpr auto KnownTags = std::to_array<Tag>({ Tag::CompileUnit,
+                                                    Tag::PartialUnit,
+                                                    Tag::SkeletonUnit,
+                                                    Tag::Namespace,
+                                                    Tag::ClassType,
+                                                    Tag::StructureType,
+                                                    Tag::UnionType,
+                                                    Tag::EnumerationType,
+                                                    Tag::InterfaceType,
+                                                    Tag::Subprogram,
+                                                    Tag::Typedef,
+                                                    Tag::BaseType,
+                                                    Tag::Variable,
+                                                    Tag::ImportedDeclaration,
+                                                    Tag::ImportedModule,
+                                                    Tag::ImportedUnit,
+                                                    Tag::Enumerator,
+                                                    Tag::Member,
+                                                    Tag::Inheritance,
+                                                    Tag::Friend,
+                                                    Tag::FormalParameter,
+                                                    Tag::UnspecifiedParameters,
+                                                    Tag::TemplateTypeParameter,
+                                                    Tag::TemplateValueParameter,
+                                                    Tag::GNUTemplateTemplateParam,
+                                                    Tag::GNUTemplateParameterPack,
+                                                    Tag::GNUFormalParameterPack,
+                                                    Tag::Variant,
+                                                    Tag::VariantPart,
+                                                    Tag::SubrangeType,
+                                                    Tag::GenericSubrange,
+                                                    Tag::PointerType,
+                                                    Tag::ReferenceType,
+                                                    Tag::RvalueReferenceType,
+                                                    Tag::PtrToMemberType,
+                                                    Tag::ArrayType,
+                                                    Tag::SubroutineType,
+                                                    Tag::ConstType,
+                                                    Tag::VolatileType,
+                                                    Tag::RestrictType,
+                                                    Tag::AtomicType,
+                                                    Tag::UnspecifiedType,
+                                                    Tag::DwarfProcedure,
+                                                    Tag::LexicalBlock,
+                                                    Tag::Label,
+                                                    Tag::LLVMAnnotation,
+                                                    Tag::LLVMPtrauthType });
+
+    /// Tags of what `using` and `namespace A = B` make.
+    constexpr auto ImportTags = std::to_array<Tag>({ Tag::ImportedDeclaration, Tag::ImportedModule });
 
     /// Tags of types beside those of ScopeTable that a type can be looked up by.
     constexpr auto OtherTypeTags = std::to_array<Tag>({ Tag::Typedef, Tag::BaseType });
@@ -132,8 +186,12 @@ void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, Wi
     auto const role = roleOf(tag);
     // DWARF 4 declares a static member as a member.
     auto const isStaticMember = tag == Tag::Member && hasFlag(entry, At::Declaration);
+    auto const isOther =
+        within == Within::Unit && !std::ranges::contains(KnownTags, tag) && !nameOf(entry).empty();
+    if (isOther)
+        _others.push_back(offset);
     if (scope.has_value()
-        && (role != ScopeRole::None || isStaticMember || std::ranges::contains(NamedTags, tag)))
+        && (role != ScopeRole::None || isStaticMember || isOther || std::ranges::contains(NamedTags, tag)))
         _scopes.push_back({ .from = offset, .to = *scope });
 
     if (role == ScopeRole::Type || std::ranges::contains(OtherTypeTags, tag))
@@ -141,6 +199,12 @@ void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, Wi
         if (!nameOf(entry).empty())
             (hasFlag(entry, At::Declaration) ? _declaredTypes : _types).push_back(offset);
     }
+    if (tag == Tag::EnumerationType && !hasFlag(entry, At::Declaration))
+        _enumerations.push_back(offset);
+    if (role == ScopeRole::Namespace)
+        _namespaces.push_back(offset);
+    if (within == Within::Unit && std::ranges::contains(ImportTags, tag))
+        _imports.push_back(offset);
     if (tag != Tag::Variable || hasFlag(entry, At::Declaration))
         return;
     auto const specification = entry.attribute(At::Specification);
@@ -202,8 +266,11 @@ void UnitIndex::nameInlineNamespaces(std::span<uint32_t const> places)
 
 uint64_t UnitIndex::keptBytes() const noexcept
 {
-    auto total = sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
-                 + ((_statics.capacity() + _types.capacity() + _declaredTypes.capacity()) * sizeof(uint32_t));
+    auto total =
+        sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
+        + ((_statics.capacity() + _types.capacity() + _declaredTypes.capacity() + _enumerations.capacity()
+            + _namespaces.capacity() + _imports.capacity() + _others.capacity())
+           * sizeof(uint32_t));
     for (auto const& name: _inlineNamespaces)
         total += sizeof(std::string) + name.capacity();
     return total;

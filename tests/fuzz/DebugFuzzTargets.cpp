@@ -286,6 +286,8 @@ std::expected<void, std::string> runSymbols(std::span<std::byte const> input)
         options.memoryBudget = uint64_t { 1 } << (10U + (seed / 8 % 12));
     if (seed % 8 == 3)
         options.readBudget = uint64_t { 1 } << (4U + (seed / 8 % 16));
+    if (seed % 8 == 4)
+        options.lookupBudget = uint64_t { 1 } << (4U + (seed / 8 % 16));
     return asked(parts, options);
 }
 
