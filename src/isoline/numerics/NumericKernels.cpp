@@ -81,20 +81,22 @@ namespace
         return evaluateRelaxed(Operator, Choice, operands);
     }
 
+    /// What evaluates a kernel of its operands.
+    using Evaluator = V128 (*)(std::span<V128 const>) noexcept;
+
+    /// Every kernel's evaluator, at its NumericKernel's index.
+    constexpr auto Evaluators = std::to_array<Evaluator>({
+#define ISOLINE_NUMERIC_KERNEL(Name, Symbol, Operands, OperandBits, ResultBits, Evaluate) Evaluate,
+#include <isoline/numerics/NumericKernels.def>
+#undef ISOLINE_NUMERIC_KERNEL
+    });
+
 } // namespace
 
 V128 applyNumericKernel(NumericKernel kernel, std::span<V128 const> operands) noexcept
 {
     ISOLINE_PRECONDITION(operands.size() == numericKernelRow(kernel).operands);
-    switch (kernel)
-    {
-#define ISOLINE_NUMERIC_KERNEL(Name, Symbol, Operands, OperandBits, ResultBits, Evaluate) \
-    case NumericKernel::Name: return Evaluate(operands);
-#include <isoline/numerics/NumericKernels.def>
-#undef ISOLINE_NUMERIC_KERNEL
-    }
-    ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
-    return {};                // uncovered(exhaustive-switch)
+    return Evaluators[std::to_underlying(kernel)](operands);
 }
 
 } // namespace isoline::numerics

@@ -298,7 +298,7 @@ ISOLINE_ARM64_SELECTION(CallStub,           CallStub,          Any,             
 ISOLINE_ARM64_SELECTION(TrapIfCompare,      TrapIf,            CompareIntoBranch,      Baseline, 2,  steps(arm64::StepRowId::TrapIfCompare))
 ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,            Any,                    Baseline, 2,  steps(arm64::StepRowId::TrapIf))
 ISOLINE_ARM64_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  steps(arm64::StepRowId::CaughtValue))
-// Garbage collection (P20b Task 24; LoweringAggregates.cpp): the heap's accesses checked against its bound
+// Garbage collection (P20b Task 24; steps in StepRows.def): the heap's accesses checked against its bound
 // (D12) and addressed as base + uxtw(offset), an element's index clamped by csel (and csdb under
 // SpeculationBarrier::AfterClamp), allocations and bulk operations through their stubs, casts by a kind mask
 // or the supertype display. writeBarrier is BarrierKind::None's: nothing.

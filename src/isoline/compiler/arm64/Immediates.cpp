@@ -167,8 +167,8 @@ namespace
     /// What LogicalThenMovk searches, built once: @p form's table against a register of @p target.
     [[nodiscard]] std::span<PartialAgreement const> partialAgreements(OperandWidth form, OperandWidth target)
     {
-        if (target == OperandWidth::W32)
-            return {}; // two halfwords: an agreement in both is the value itself
+        // synthesize() asks for no 32-bit register: movz and movk make its two halfwords as cheaply.
+        Require(target == OperandWidth::X64);
         static auto const wideInWide = buildPartialAgreements(OperandWidth::X64, OperandWidth::X64);
         static auto const wordInWide = buildPartialAgreements(OperandWidth::W32, OperandWidth::X64);
         return form == OperandWidth::X64 ? wideInWide : wordInWide;
@@ -210,8 +210,8 @@ namespace
                 if (found == agreement.byKept.end()
                     || (table[*found].value & agreement.mask) != (value & agreement.mask))
                     continue;
-                if (!best || differing < best->differing
-                    || (differing == best->differing && table[*found].value < best->row->value))
+                // Past the break above, what is not fewer is as many: the smaller value wins.
+                if (!best || differing < best->differing || table[*found].value < best->row->value)
                     best = NearestLogical { .row = &table[*found], .form = form, .differing = differing };
             }
         }

@@ -96,7 +96,7 @@ struct ConventionRef
 inline constexpr auto HostConvention = ConventionRef {};
 
 /// @return A reference to the target's own convention @p row.
-[[nodiscard]] constexpr ConventionRef conventionOf(ConventionRow const& row) noexcept
+[[nodiscard]] consteval ConventionRef conventionOf(ConventionRow const& row) noexcept
 {
     return ConventionRef { .row = &row };
 }
@@ -259,7 +259,7 @@ struct ContractConstraints
 namespace contract
 {
     /// An operand not read: an Immediate's, a label's.
-    [[nodiscard]] constexpr ContractOperand notRead() noexcept
+    [[nodiscard]] consteval ContractOperand notRead() noexcept
     {
         return ContractOperand {};
     }
@@ -290,7 +290,7 @@ namespace contract
     }
 
     /// A memory operand whose registers are read: an access the expansion makes.
-    [[nodiscard]] constexpr ContractOperand memory() noexcept
+    [[nodiscard]] consteval ContractOperand memory() noexcept
     {
         return operand(OperandConstraint {
             .role = OperandRole::Use, .registerClass = RegisterClass::General, .memory = AllowsMemory::Yes });
@@ -304,7 +304,7 @@ namespace contract
     }
 
     /// @p convention's argument registers of @p files, each a fixed Use.
-    [[nodiscard]] constexpr ContractOperand arguments(ConventionRef convention, RegisterFiles files) noexcept
+    [[nodiscard]] consteval ContractOperand arguments(ConventionRef convention, RegisterFiles files) noexcept
     {
         return ContractOperand { .kind = ContractOperandKind::Arguments,
                                  .convention = convention,
@@ -312,20 +312,20 @@ namespace contract
     }
 
     /// @p convention's result area pointer, a fixed Use.
-    [[nodiscard]] constexpr ContractOperand resultAreaPointer(ConventionRef convention) noexcept
+    [[nodiscard]] consteval ContractOperand resultAreaPointer(ConventionRef convention) noexcept
     {
         return ContractOperand { .kind = ContractOperandKind::ResultAreaPointer, .convention = convention };
     }
 
     /// The clobber position.
-    [[nodiscard]] constexpr ContractOperand clobber() noexcept
+    [[nodiscard]] consteval ContractOperand clobber() noexcept
     {
         return ContractOperand { .kind = ContractOperandKind::Clobber,
                                  .constraint = OperandConstraint { .role = OperandRole::Clobber } };
     }
 
     /// @p convention's result registers of @p files, each a fixed Def.
-    [[nodiscard]] constexpr ContractOperand results(ConventionRef convention, RegisterFiles files) noexcept
+    [[nodiscard]] consteval ContractOperand results(ConventionRef convention, RegisterFiles files) noexcept
     {
         return ContractOperand { .kind = ContractOperandKind::Results,
                                  .convention = convention,
@@ -333,7 +333,7 @@ namespace contract
     }
 
     /// An operand of @p role fixed to @p convention's result register @p index of @p registerClass.
-    [[nodiscard]] constexpr ContractOperand result(OperandRole role,
+    [[nodiscard]] consteval ContractOperand result(OperandRole role,
                                                    ConventionRef convention,
                                                    RegisterClass registerClass,
                                                    uint8_t index) noexcept
@@ -352,7 +352,7 @@ namespace contract
     }
 
     /// Clobbers no register beyond its operands.
-    [[nodiscard]] constexpr ContractClobbers noClobbers() noexcept
+    [[nodiscard]] consteval ContractClobbers noClobbers() noexcept
     {
         return ContractClobbers {};
     }
@@ -379,7 +379,7 @@ namespace contract
     }
 
     /// Calls the execution state's helpers @p helpers through their fields, no stub (#541's L7).
-    [[nodiscard]] constexpr ContractStubs callsHelpers(
+    [[nodiscard]] consteval ContractStubs callsHelpers(
         std::initializer_list<ExecutionStateField> helpers) noexcept
     {
         auto contract = ContractStubs {};

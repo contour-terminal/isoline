@@ -13,32 +13,6 @@
 namespace isoline::compiler::arm64
 {
 
-namespace
-{
-    using machine::MachineOperand;
-    using runtime::TrapCode;
-
-    [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
-    {
-        return machine::Immediate { .value = value };
-    }
-
-    [[nodiscard]] MachineOperand conditionOperand(ConditionCode condition) noexcept
-    {
-        return immediate(std::to_underlying(condition));
-    }
-
-    [[nodiscard]] MachineOperand codeOperand(TrapCode code) noexcept
-    {
-        return immediate(std::to_underlying(code));
-    }
-} // namespace
-
-void Writer::emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const
-{
-    emitTrap(pseudo, std::span { operands.begin(), operands.size() });
-}
-
 void Writer::emitTrap(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const
 {
     Require(pseudo == Pseudo::Trap || pseudo == Pseudo::TrapIf || pseudo == Pseudo::TrapIfSubject
@@ -53,11 +27,6 @@ void Writer::emitTrap(Pseudo pseudo, std::span<machine::MachineOperand const> op
     std::ranges::copy(operands, withCountdown.begin());
     withCountdown[operands.size()] = use(*_trapCountdown);
     emit(pseudo, std::span { withCountdown }.first(operands.size() + 1));
-}
-
-void trapIf(Writer const& writer, ConditionCode condition, TrapCode code)
-{
-    writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), codeOperand(code) });
 }
 
 } // namespace isoline::compiler::arm64

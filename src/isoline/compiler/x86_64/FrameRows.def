@@ -145,7 +145,7 @@ ISOLINE_X86_64_FRAME_SEQUENCE(Prologue,
 // Past the entry's checks: the callee-saved registers pushed below the frame pointer, each recorded (so the unwinder
 // pops them; Windows can describe no save below a frame pointer established before it), r14 first into the context
 // slot of a module that reloads its context (contextSlot(), [rbp − 8], P5b Decision D7); then the rest of the frame
-// allocated in one instruction that moves rsp (allocateStack()'s shape): past a page, every page touched first, top
+// allocated in one instruction that moves rsp: past a page, every page touched first, top
 // down, through rax a page at a time, r11 the count (Windows' guard pages, on every OS row); rsp moves once, so an
 // unwinder stopped in the loop finds it where the pushes left it, and one record describes the whole allocation.
 // Below the frame a poll's slow path takes its area and a call pushes its return address before any of it is

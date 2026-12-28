@@ -51,7 +51,7 @@ namespace frameRows
 
     /// @p steps, each emitted only where @p facts hold too.
     template <std::size_t Count>
-    constexpr std::array<machine::ExpansionStep, Count> under(machine::ExpansionFacts facts,
+    consteval std::array<machine::ExpansionStep, Count> under(machine::ExpansionFacts facts,
                                                               std::array<machine::ExpansionStep, Count> steps)
     {
         for (auto& step: steps)
@@ -61,7 +61,7 @@ namespace frameRows
 
     /// @p first, then @p second, then @p third.
     template <std::size_t First, std::size_t Second, std::size_t Third>
-    constexpr std::array<machine::ExpansionStep, First + Second + Third> joined(
+    consteval std::array<machine::ExpansionStep, First + Second + Third> joined(
         std::array<machine::ExpansionStep, First> const& first,
         std::array<machine::ExpansionStep, Second> const& second,
         std::array<machine::ExpansionStep, Third> const& third)

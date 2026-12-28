@@ -512,7 +512,7 @@ namespace
     /// @return Whether the stub rows from @p first on are those of @p table's opcodes, in its order, each of
     ///         @p stub.
     template <typename Table>
-    [[nodiscard]] constexpr bool stubRowsFollow(StubRowId first,
+    [[nodiscard]] consteval bool stubRowsFollow(StubRowId first,
                                                 RuntimeStub stub,
                                                 Table const& table) noexcept
     {
@@ -2155,16 +2155,6 @@ namespace
             return value >= std::numeric_limits<int8_t>::min() && value <= std::numeric_limits<int8_t>::max();
         }
 
-        /// A copy of @p value of @p type in a register of its own: an I32's low 32 bits zero-extended (mov
-        /// r32), for a reader of the whole register.
-        [[nodiscard]] VirtualRegister copyOf(ValueId value, Type type)
-        {
-            auto const copy = _writer.general();
-            _writer.emit(type == Type::I32 ? Mnemonic::Mov32RR : Mnemonic::Mov64RR,
-                         { _writer.def(copy), _writer.use(registerOf(value)) });
-            return copy;
-        }
-
         /// A comparison folded into its user: the form, the condition its result is, and its two operands.
         struct FoldedComparison
         {
@@ -2292,15 +2282,6 @@ namespace
         {
             return static_cast<int64_t>(copyOffsetSpanOf(
                 std::min(memoryMinimumOf(destination).value_or(0), memoryMinimumOf(source).value_or(0))));
-        }
-
-        /// The field @p field of a record @p record points at, at 64 or 32 bits.
-        [[nodiscard]] VirtualRegister fieldOf(VirtualRegister record, std::size_t offset, IntegerWidth width)
-        {
-            auto const value = _writer.general();
-            _writer.emit(width == IntegerWidth::Bits32 ? Mnemonic::Mov32RM : Mnemonic::Mov64RM,
-                         { _writer.def(value), _writer.at(record, static_cast<int64_t>(offset)) });
-            return value;
         }
 
         [[nodiscard]] std::pmr::vector<Type> resultTypesOf(uint32_t index) const
@@ -2806,9 +2787,8 @@ namespace
             return facts;
         }
 
-        /// The facts of the static offset of the access or memory check at @p index, of those @p named holds;
-        /// none of any other instruction (factsOf()).
-        [[nodiscard]] machine::Facts offsetFactsOf(uint32_t index, machine::Facts named) const
+        /// The facts of the static offset of the access or memory check at @p index, of those @p named holds.
+        [[nodiscard]] machine::Facts offsetFactsOf(uint32_t index, machine::Facts named) const noexcept
         {
             using machine::Fact;
             using machine::Facts;
@@ -2821,8 +2801,7 @@ namespace
             auto const operation = _function.instruction(index).operation;
             auto const offsetOperation =
                 std::ranges::find(OffsetOperations, operation, &OffsetOperation::operation);
-            if (offsetOperation == OffsetOperations.end())
-                return facts;
+            ISOLINE_INVARIANT(offsetOperation != OffsetOperations.end()); // its rows alone name these facts
             auto const immediates = immediatesOf(index);
             auto const offset = immediates[offsetOperation->offset];
             if (offset == 0)
@@ -3474,8 +3453,8 @@ namespace
                     });
                     Require(found != LoadFormTable.end());
                     emitter.form = found->form;
-                }
                     return;
+                }
                 case FormChoice::FieldStore: {
                     // A Ref field is its word, stored as an I64's.
                     auto const valueType = _function.typeOf(operands[2]);
@@ -3488,13 +3467,13 @@ namespace
                     emitter.form = valueFormOf(_function.typeOf(operands[0])).store;
                     return;
                 // A select's, which has no immediates: chosen before the switch.
-                case FormChoice::FoldedComparison:
-                case FormChoice::FoldedComparisonFirst:
-                case FormChoice::CopySpan:
-                case FormChoice::FillSpan: break; // uncovered(exhaustive-switch)
+                case FormChoice::FoldedComparison:      // uncovered(exhaustive-switch)
+                case FormChoice::FoldedComparisonFirst: // uncovered(exhaustive-switch)
+                case FormChoice::CopySpan:              // uncovered(exhaustive-switch)
+                case FormChoice::FillSpan: break;       // uncovered(exhaustive-switch)
             }
-            Require(false); // uncovered(exhaustive-switch)
-        }
+            Require(false);
+        } // uncovered(exhaustive-switch)
 
         /// The operands a row's steps read in place of the instruction's, where its pattern folds an
         /// operand's definition: the lea's base and index, and its scale.
@@ -3518,14 +3497,14 @@ namespace
                     Require(folded.has_value()); // AddOfAddConst matched it
                     return PatternOperands { .values = { folded->base, folded->index, operands[1] },
                                              .count = 3 };
-                }
+                } // uncovered(case-return-brace)
                 case Pattern::ScaledIndexAdd: {
                     auto const scaled = scaledIndexOf(index);
                     Require(scaled.has_value()); // ScaledIndexAdd matched it
                     return PatternOperands { .values = { operands[1 - scaled->position], scaled->index },
                                              .count = 2,
                                              .scale = scaled->scale };
-                }
+                } // uncovered(case-return-brace)
                 case Pattern::StoredReadModifyWrite:
                 case Pattern::StoredReadModifyWriteConst: {
                     auto const stored = storedReadModifyWriteOf(index);
@@ -4345,8 +4324,8 @@ namespace
                                                .relative = registerAt(machine::Slot::General1),
                                                .reach = access.reach,
                                                .length = std::nullopt } });
-            }
                 return;
+            }
             default: return;
         }
     }

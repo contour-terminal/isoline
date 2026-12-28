@@ -102,55 +102,55 @@ struct StubCallRow
 namespace stubWords
 {
     /// The row's parameter.
-    [[nodiscard]] constexpr StubWord parameter() noexcept
+    [[nodiscard]] consteval StubWord parameter() noexcept
     {
         return { .kind = StubWordKind::Parameter };
     }
 
     /// The instruction's operand @p index, its register.
-    [[nodiscard]] constexpr StubWord operand(uint8_t index) noexcept
+    [[nodiscard]] consteval StubWord operand(uint8_t index) noexcept
     {
         return { .kind = StubWordKind::Operand, .index = index };
     }
 
     /// The instruction's immediate @p index.
-    [[nodiscard]] constexpr StubWord immediate(uint8_t index) noexcept
+    [[nodiscard]] consteval StubWord immediate(uint8_t index) noexcept
     {
         return { .kind = StubWordKind::Immediate, .index = index };
     }
 
     /// The constant @p value.
-    [[nodiscard]] constexpr StubWord constant(uint64_t value) noexcept
+    [[nodiscard]] consteval StubWord constant(uint64_t value) noexcept
     {
         return { .kind = StubWordKind::Constant, .value = value };
     }
 
     /// The low half of the instruction's v128 operand @p index.
-    [[nodiscard]] constexpr StubWord operandLow(uint8_t index) noexcept
+    [[nodiscard]] consteval StubWord operandLow(uint8_t index) noexcept
     {
         return { .kind = StubWordKind::OperandLow, .index = index };
     }
 
     /// The high half of the instruction's v128 operand @p index.
-    [[nodiscard]] constexpr StubWord operandHigh(uint8_t index) noexcept
+    [[nodiscard]] consteval StubWord operandHigh(uint8_t index) noexcept
     {
         return { .kind = StubWordKind::OperandHigh, .index = index };
     }
 
     /// The half of the instruction's v128 operand @p index the call is for.
-    [[nodiscard]] constexpr StubWord operandHalf(uint8_t index) noexcept
+    [[nodiscard]] consteval StubWord operandHalf(uint8_t index) noexcept
     {
         return { .kind = StubWordKind::OperandHalf, .index = index };
     }
 
     /// The bits of the instruction's float operand @p index, in a General register.
-    [[nodiscard]] constexpr StubWord operandBits(uint8_t index) noexcept
+    [[nodiscard]] consteval StubWord operandBits(uint8_t index) noexcept
     {
         return { .kind = StubWordKind::OperandBits, .index = index };
     }
 
     /// How many operands the instruction has.
-    [[nodiscard]] constexpr StubWord operandCount() noexcept
+    [[nodiscard]] consteval StubWord operandCount() noexcept
     {
         return { .kind = StubWordKind::OperandCount };
     }
@@ -158,7 +158,7 @@ namespace stubWords
 
 /// The row @p name: a call of @p stub passing @p words, its parameter @p parameter, its value @p result.
 /// @return The row; its count above MaxStubWords where @p words are too many, which isWellFormed() refuses.
-[[nodiscard]] constexpr StubCallRow stubCallRowOf(std::string_view name,
+[[nodiscard]] consteval StubCallRow stubCallRowOf(std::string_view name,
                                                   RuntimeStub stub,
                                                   uint64_t parameter,
                                                   StubResult result,
@@ -278,7 +278,7 @@ template <typename Register, typename OperandRegister, typename Materialize>
 /// @param unless The facts none of which may hold.
 /// @return The step; its count above MaxStepOperands where @p words are too many, which isWellFormed()
 ///         refuses.
-[[nodiscard]] constexpr Step stubCallStep(RuntimeStub stub,
+[[nodiscard]] consteval Step stubCallStep(RuntimeStub stub,
                                           std::initializer_list<StepOperand> words,
                                           Slot result = Slot::None,
                                           Facts when = {},

@@ -87,7 +87,7 @@ namespace
                     else
                         _writer.emit(form, operandsOf(step, 0));
                     return;
-                }
+                } // uncovered(case-return-brace)
                 case StepKind::Pseudo:
                     if (spreads(step))
                         emitSpread(static_cast<Pseudo>(step.form), step);
@@ -136,14 +136,14 @@ namespace
                     Require(step.count == 0);
                     _writer.function().setEdges(_writer.block(), {});
                     return;
-                case StepKind::Copy:
-                case StepKind::ForEach:
-                case StepKind::EndForEach: break;
+                case StepKind::Copy:              // uncovered(exhaustive-switch)
+                case StepKind::ForEach:           // uncovered(exhaustive-switch)
+                case StepKind::EndForEach: break; // uncovered(exhaustive-switch)
             }
             // No arm64 row has a Copy step yet (StepRows.hpp: appliesEveryStepOf()); emitSteps() runs a loop
             // by loop().
             Require(false);
-        }
+        } // uncovered(exhaustive-switch)
 
         /// emit() of @p step, a step the interpreter reads at run time: one copy of what emit() inlines,
         /// which the interpreter's walk and its loops call, apart from the compiled rows' copies of their
@@ -418,13 +418,13 @@ namespace
                 case machine::SlotKind::Vector: return _writer.createVector();
                 case machine::SlotKind::Float: return _writer.create(machine::RegisterClass::Float);
                 case machine::SlotKind::General: return _writer.create(machine::RegisterClass::General);
-                case machine::SlotKind::Result:
-                case machine::SlotKind::Operand:
-                case machine::SlotKind::Entry:
-                case machine::SlotKind::Value: break;
+                case machine::SlotKind::Result:       // uncovered(exhaustive-switch)
+                case machine::SlotKind::Operand:      // uncovered(exhaustive-switch)
+                case machine::SlotKind::Entry:        // uncovered(exhaustive-switch)
+                case machine::SlotKind::Value: break; // uncovered(exhaustive-switch)
             }
-            Require(false); // uncovered(exhaustive-switch)
-            return _writer.create(machine::RegisterClass::General);
+            Require(false);
+            return _writer.create(machine::RegisterClass::General); // uncovered(exhaustive-switch)
         }
 
         /// The machine operand of @p operand.
@@ -510,7 +510,8 @@ namespace
                     Require(operand.a <= size);
                     return machine::Immediate { .value = static_cast<int64_t>(size - operand.a) };
                 }
-                case Slot::None: Require(false); return {}; // no arm64 row names one yet
+                // No arm64 row names one yet.
+                case Slot::None: Require(false); return {}; // uncovered(step-form-no-row-uses)
                 default: break;
             }
             auto const reg = registerOf(operand.slot, operand.role);
@@ -868,11 +869,7 @@ namespace
                 if (!machine::appliesUnder(Current, facts))
                     return;
             }
-            constexpr auto Emits =
-                (Current.kind == StepKind::Instruction || Current.kind == StepKind::Pseudo)
-                && std::ranges::none_of(std::span { Current.operands }.first(Current.count),
-                                        machine::isSpread);
-            if constexpr (Emits)
+            if constexpr (machine::emitsItsOperands(Current))
                 emission.template emitCompiled<Source, Position>();
             else
                 emission.emit(Current);
@@ -1041,24 +1038,24 @@ TableForms tableFormsOf(FormTable table,
             auto const isDoubleword = width.registers == OperandWidth::X64 ? 1U : 0U;
             return { .form = row.lse[static_cast<std::size_t>(std::countr_zero(immediates[1]))],
                      .alternate = row.lseTransform ? (*row.lseTransform)[isDoubleword] : Mnemonic::Brk };
-        }
-        case FormTable::GlobalLoad:
-        case FormTable::GlobalStore:
-        case FormTable::Load:
-        case FormTable::Store:
-        case FormTable::LoadRegisterOffset:
-        case FormTable::StoreRegisterOffset:
-        case FormTable::VectorLoad:
-        case FormTable::LaneLoad:
-        case FormTable::LaneStore:
-        case FormTable::FieldLoad:
-        case FormTable::FieldStore:
-        case FormTable::BitTestBranch:
-        case FormTable::ZeroTestBranch:
-        case FormTable::None: break;
+        } // uncovered(case-return-brace)
+        case FormTable::GlobalLoad:          // uncovered(exhaustive-switch)
+        case FormTable::GlobalStore:         // uncovered(exhaustive-switch)
+        case FormTable::Load:                // uncovered(exhaustive-switch)
+        case FormTable::Store:               // uncovered(exhaustive-switch)
+        case FormTable::LoadRegisterOffset:  // uncovered(exhaustive-switch)
+        case FormTable::StoreRegisterOffset: // uncovered(exhaustive-switch)
+        case FormTable::VectorLoad:          // uncovered(exhaustive-switch)
+        case FormTable::LaneLoad:            // uncovered(exhaustive-switch)
+        case FormTable::LaneStore:           // uncovered(exhaustive-switch)
+        case FormTable::FieldLoad:           // uncovered(exhaustive-switch)
+        case FormTable::FieldStore:          // uncovered(exhaustive-switch)
+        case FormTable::BitTestBranch:       // uncovered(exhaustive-switch)
+        case FormTable::ZeroTestBranch:      // uncovered(exhaustive-switch)
+        case FormTable::None: break;         // uncovered(exhaustive-switch)
     }
-    ISOLINE_INVARIANT(false); // a row of its own forms reads no table
-    return {};
+    ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch): a row of its own forms reads no table
+    return {};                // uncovered(exhaustive-switch)
 }
 
 bool transformsItsOperand(binary::AtomicOperation operation) noexcept

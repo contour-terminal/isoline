@@ -24,6 +24,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::binary
 {
@@ -424,8 +425,7 @@ namespace
             auto const missing = std::ranges::find_if(FeatureTable, [&](FeatureRow const& row) {
                 return required.has(row.feature) && !_features.has(row.feature);
             });
-            if (missing == FeatureTable.end())
-                return std::nullopt;
+            ISOLINE_INVARIANT(missing != FeatureTable.end()); // a feature without a row has no bit to miss
             return missing->feature;
         }
 

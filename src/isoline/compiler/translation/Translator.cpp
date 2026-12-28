@@ -3570,7 +3570,8 @@ namespace
             accesses.push_back(
                 fieldAccessOf(field.storage, offsets.next(garbagecollection::storageKindOf(field.storage))));
         // From the last field down, and the header last: the first store's bound check reaches the object's
-        // end, so that a selector's per-object check (extendObjectReach()) adds none for the later ones.
+        // end, so that a selector's per-object check (machine::Fact::ReachGrows) adds none for the later
+        // ones.
         for (auto const index: std::views::iota(std::size_t { 0 }, accesses.size()) | std::views::reverse)
         {
             auto const& access = accesses[index];

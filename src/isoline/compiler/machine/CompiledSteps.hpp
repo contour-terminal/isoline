@@ -27,7 +27,7 @@ template <auto const& Steps>
 struct ArraySteps
 {
     /// @return Its steps.
-    [[nodiscard]] static constexpr std::span<Step const> steps() noexcept { return Steps; }
+    [[nodiscard]] static consteval std::span<Step const> steps() noexcept { return Steps; }
 };
 
 /// @return The body of the ForEach at @p position of @p steps: its steps up to its EndForEach.

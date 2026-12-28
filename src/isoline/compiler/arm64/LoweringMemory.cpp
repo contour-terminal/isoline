@@ -45,9 +45,6 @@ namespace
                                           .role = role };
     }
 
-    /// The largest value an int64_t holds, as an unsigned count.
-    constexpr auto Int64Maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
-
     /// The trap codes whose trap names the guarded index as its subject (runtime::Trap::subject).
     constexpr auto SubjectTrapCodes =
         std::to_array({ TrapCode::UndefinedElement, TrapCode::UninitializedElement });
@@ -111,9 +108,6 @@ namespace
         { .bytes = 8, .scaled = Mnemonic::LdrX, .registerOffset = Mnemonic::LdrXRegister },
     });
 
-    /// The highest displacement an unscaled access (ldur, stur) encodes: its signed 9-bit immediate's.
-    constexpr auto UnscaledHighest = uint64_t { 255 };
-
     /// How many of its units a scaled unsigned offset reaches.
     constexpr auto ScaledOffsetUnits = uint64_t { 4095 };
 } // namespace
@@ -170,64 +164,6 @@ machine::Facts memoryCheckFactsOf(MemoryCheck const& check,
     if (check.barrier == SpeculationBarrier::AfterClamp)
         facts = facts.with(Fact::SpeculationBarrier);
     return facts;
-}
-
-IndexedOperand indexedAccess(Writer const& writer,
-                             IndexedAddress const& address,
-                             uint32_t memory,
-                             uint8_t size)
-{
-    auto access = IndexedOperand { .operand = {}, .form = AccessForm::RegisterOffset };
-    if (address.offset == 0)
-    {
-        access.operand = std::get<machine::MemoryOperand>(writer.indexed(address.base, address.index, 1));
-        access.operand.extension = machine::IndexExtension::ZeroExtend32;
-    }
-    else
-    {
-        auto sum = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::AddExtendedX,
-                    { writer.def(sum),
-                      writer.use(address.base),
-                      writer.use(address.index),
-                      immediate(UnsignedExtendWord) });
-        auto displacement = static_cast<int64_t>(address.offset);
-        access.form = AccessForm::Unscaled;
-        if (address.offset > UnscaledHighest)
-        {
-            if (address.offset % size == 0 && address.offset / size <= ScaledOffsetUnits)
-                access.form = AccessForm::Scaled;
-            else
-            {
-                sum = addConstant(writer, sum, address.offset);
-                displacement = 0;
-            }
-        }
-        access.operand = std::get<machine::MemoryOperand>(writer.at(sum, displacement));
-    }
-    access.operand.faultMode = FaultMode::MayFault;
-    access.operand.memory = memory;
-    access.operand.countdown = writer.trapCountdownName();
-    return access;
-}
-
-VirtualRegister addConstant(Writer const& writer, VirtualRegister value, uint64_t constant)
-{
-    auto const result = writer.create(RegisterClass::General);
-    auto const encoded =
-        constant <= Int64Maximum ? encodeArithmeticImmediate(static_cast<int64_t>(constant)) : std::nullopt;
-    if (encoded && encoded->sign == ImmediateSign::AsIs)
-    {
-        writer.emit(Mnemonic::AddImmediateX,
-                    { writer.def(result),
-                      writer.use(value),
-                      immediate(encoded->immediate12),
-                      immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-        return result;
-    }
-    writer.emit(Mnemonic::AddX,
-                { writer.def(result), writer.use(value), writer.use(constantOf(writer, constant)) });
-    return result;
 }
 
 LoadForm const& loadFormOf(intermediate::Type type, uint8_t size, intermediate::Extension extension) noexcept

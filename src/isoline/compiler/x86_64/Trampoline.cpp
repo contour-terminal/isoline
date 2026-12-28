@@ -235,10 +235,11 @@ namespace
                 case machine::ExpansionIteration::Parameters: return parameters;
                 case machine::ExpansionIteration::ResultCells: return results;
                 case machine::ExpansionIteration::RegisterMoves: return moves;
-                default: break;
+                default: break; // uncovered(frame-operand-of-no-row)
             }
-            ISOLINE_INVARIANT(false); // no routine row iterates another list
-            return {};
+            // No routine row iterates another list.
+            ISOLINE_INVARIANT(false); // uncovered(frame-operand-of-no-row)
+            return {};                // uncovered(frame-operand-of-no-row)
         }
     };
 
@@ -380,13 +381,10 @@ namespace
         [[nodiscard]] machine::CodeLabel functionLabel(machine::FunctionLabel label,
                                                        uint8_t /*index*/) const noexcept
         {
-            auto const named = [&]() -> std::optional<machine::CodeLabel> {
-                if (label == machine::FunctionLabel::TrapExit)
-                    return _labels.trapExit;
-                if (label == machine::FunctionLabel::TrampolineReturn)
-                    return _labels.trampolineReturn;
-                return std::nullopt;
-            }();
+            ISOLINE_PRECONDITION(label == machine::FunctionLabel::TrapExit
+                                 || label == machine::FunctionLabel::TrampolineReturn);
+            auto const& named =
+                label == machine::FunctionLabel::TrapExit ? _labels.trapExit : _labels.trampolineReturn;
             ISOLINE_PRECONDITION(named.has_value()); // a label its routine was given
             return *named;
         }
@@ -534,7 +532,8 @@ std::expected<void, CompileError> X64Target::emitEntryAdapter(binary::FuncType c
     auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
     auto const frameBytes = static_cast<uint64_t>(layout.frameBytes);
     // Past a page, every page is touched first; then the new rsp too where the rest and the return address
-    // of the call into the function below it reach past a page (allocateStack()'s rule).
+    // of the call into the function below it reach past a page (the prologue's rule, FrameRows.def): of these
+    // frames, multiples of 16 bytes, the one of exactly a page.
     Require(frameBytes <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()));
     auto const pages = frameBytes > ProbePageBytes ? frameBytes / ProbePageBytes : 0;
     auto const rest = frameBytes - (pages * ProbePageBytes);
@@ -972,7 +971,7 @@ namespace
         auto const returned = std::get<PhysicalRegister>(call.host.results.locations[0]);
         row.set(RoutineElement::Source, operandOf(returned));
         if (target != returned)
-            row.add(machine::ExpansionFact::ElementMoves);
+            row.add(machine::ExpansionFact::ElementMoves); // uncovered(vector-result-in-xmm0)
         return row;
     }
 } // namespace
@@ -1029,7 +1028,7 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     if (keepsRecord)
         Require(std::ranges::contains(saves.general, KeptRecord)
                 && WasmInternalConvention.calleeSaved.contains(physical(KeptRecord)));
-    // The area is one allocation within a page: no probe (allocateStack()'s rule), TypedEntryAreaLimit.
+    // The area is one allocation within a page: no probe (the prologue's rule), TypedEntryAreaLimit.
     Require(direct
             || (area > 0 && static_cast<uint64_t>(area) + X64StackRule.returnAddressBytes <= ProbePageBytes));
     auto values = RoutineValues {};
