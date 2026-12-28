@@ -779,38 +779,49 @@ namespace detail
 
     /// The evaluator's recursion over the nodes of one meaning: each node it reaches computed once, so that
     /// a node shared by many parents (a DAG's) is not computed again for each.
-    struct Evaluation
+    class Evaluation
     {
-        std::span<MeaningNode const> nodes;
-        std::span<BitVector const> variables;
-        std::span<uint8_t const> memory;
-        /// What an Apply node's kernel computes; none for evaluate(), which refuses Apply.
-        KernelEvaluator kernels = nullptr;
-        /// Each node's value once computed, one slot per node. Sized where the evaluation is made, not by a
-        /// default member initializer reading nodes: MSVC's constant evaluation leaves such a vector empty in
-        /// an aggregate's designated initialization (C2131 at its first index).
-        std::vector<std::optional<BitVector>> computed;
+      public:
+        /// The evaluation sizes its slots itself, in a constructor and not as an aggregate: MSVC 14.44's
+        /// constant evaluation leaves a vector member empty where `auto evaluation = Evaluation { ... }`
+        /// initializes an aggregate, whatever initializes the member (C2131 at its first use).
+        /// @param nodes The meaning's nodes, children before parents.
+        /// @param variables The values of its variables, by index.
+        /// @param memory The memory its Load nodes read, from address 0.
+        /// @param kernels What an Apply node's kernel computes; none for evaluate(), which refuses Apply.
+        constexpr Evaluation(std::span<MeaningNode const> nodes,
+                             std::span<BitVector const> variables,
+                             std::span<uint8_t const> memory,
+                             KernelEvaluator kernels):
+            _nodes { nodes },
+            _variables { variables },
+            _memory { memory },
+            _kernels { kernels },
+            _computed(nodes.size())
+        {
+        }
 
         /// @return The value of node @p index, computed the first time it is reached.
         [[nodiscard]] constexpr BitVector at(uint16_t index)
         {
-            Require(index < nodes.size() && computed.size() == nodes.size());
-            auto& value = computed[index];
+            Require(index < _nodes.size());
+            auto& value = _computed[index];
             if (!value.has_value())
                 value = computedAt(index);
             return *value;
         }
 
+      private:
         /// @return The value of node @p index, from its children's.
         [[nodiscard]] constexpr BitVector computedAt(uint16_t index)
         {
-            auto const& node = nodes[index];
+            auto const& node = _nodes[index];
             auto const width = node.width;
             switch (node.op)
             {
                 case MeaningOp::Variable: {
-                    Require(node.literal < variables.size());
-                    auto const& value = variables[node.literal];
+                    Require(node.literal < _variables.size());
+                    auto const& value = _variables[node.literal];
                     return truncated(value.low, value.high, width);
                 }
                 case MeaningOp::Constant: return truncated(node.literal, 0, width);
@@ -911,10 +922,10 @@ namespace detail
                 case MeaningOp::Load: {
                     auto const address = at(node.lhs);
                     auto const bytes = node.literal;
-                    Require(address.high == 0 && address.low <= memory.size()
-                            && bytes <= memory.size() - address.low);
+                    Require(address.high == 0 && address.low <= _memory.size()
+                            && bytes <= _memory.size() - address.low);
                     auto value = BitVector { .width = width };
-                    for (auto const byte: memory.subspan(address.low, bytes) | std::views::reverse)
+                    for (auto const byte: _memory.subspan(address.low, bytes) | std::views::reverse)
                         value = ored(shiftedLeft(value, 8), BitVector { .low = byte, .width = width });
                     return value;
                 }
@@ -935,7 +946,7 @@ namespace detail
                 case MeaningOp::Apply: {
                     // Uninterpreted: evaluate() has no kernels, so that a meaning applying one is no constant
                     // expression (and fails this precondition at run time).
-                    Require(kernels != nullptr);
+                    Require(_kernels != nullptr);
                     auto const kernel = static_cast<numerics::NumericKernel>(node.literal);
                     auto const count = numerics::numericKernelRow(kernel).operands;
                     auto operands = std::array<BitVector, 3> {};
@@ -944,7 +955,7 @@ namespace detail
                                                                        std::pair { 2U, node.third } })
                         if (position < count)
                             operands[position] = at(operand);
-                    auto const value = kernels(kernel, std::span<BitVector const>(operands).first(count));
+                    auto const value = _kernels(kernel, std::span<BitVector const>(operands).first(count));
                     return truncated(value.low, value.high, width);
                 }
                 case MeaningOp::Call:
@@ -956,6 +967,13 @@ namespace detail
             Require(false);
             return {};
         }
+
+        std::span<MeaningNode const> _nodes;
+        std::span<BitVector const> _variables;
+        std::span<uint8_t const> _memory;
+        KernelEvaluator _kernels;
+        /// Each node's value once computed, one slot per node.
+        std::vector<std::optional<BitVector>> _computed;
     };
 } // namespace detail
 
@@ -970,11 +988,7 @@ namespace detail
                                            std::span<BitVector const> variables,
                                            std::span<uint8_t const> memory)
 {
-    auto evaluation = detail::Evaluation { .nodes = nodes,
-                                           .variables = variables,
-                                           .memory = memory,
-                                           .kernels = nullptr,
-                                           .computed = std::vector<std::optional<BitVector>>(nodes.size()) };
+    auto evaluation = detail::Evaluation { nodes, variables, memory, nullptr };
     return evaluation.at(root);
 }
 
@@ -993,11 +1007,7 @@ namespace detail
                                                 KernelEvaluator kernels)
 {
     Require(kernels != nullptr);
-    auto evaluation = detail::Evaluation { .nodes = nodes,
-                                           .variables = variables,
-                                           .memory = memory,
-                                           .kernels = kernels,
-                                           .computed = std::vector<std::optional<BitVector>>(nodes.size()) };
+    auto evaluation = detail::Evaluation { nodes, variables, memory, kernels };
     return evaluation.at(root);
 }
 
@@ -1150,12 +1160,7 @@ constexpr void applyEffects(std::span<MeaningNode const> nodes,
     };
     auto writes = std::vector<Write>();
     {
-        auto evaluation =
-            detail::Evaluation { .nodes = nodes,
-                                 .variables = variables,
-                                 .memory = memory,
-                                 .kernels = nullptr,
-                                 .computed = std::vector<std::optional<BitVector>>(nodes.size()) };
+        auto evaluation = detail::Evaluation { nodes, variables, memory, nullptr };
         for (auto const& effect: effects)
         {
             auto const address = evaluation.at(effect.address);
