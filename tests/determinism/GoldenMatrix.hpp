@@ -8,6 +8,8 @@
 // golden.
 #pragma once
 
+#include <core/Environment.hpp>
+#include <core/Utils.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
@@ -15,6 +17,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
+#include <optional>
+#include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -190,6 +195,92 @@ struct CorpusBinary
     auto guests = binariesUnder(sourceDirectory / "benchmarks" / "guests", sourceDirectory);
     std::ranges::move(guests, std::back_inserter(binaries));
     return binaries;
+}
+
+/// One of the equal parts a ctest entry takes the corpus in, so that no entry compiles all of it within one
+/// time limit: every count-th binary, from the index-th on.
+struct CorpusPart
+{
+    std::size_t index = 0; ///< Which part, below count.
+    std::size_t count = 1; ///< How many there are; 1 is the whole corpus.
+};
+
+/// The part @p text spells as `<index>/<count>`.
+/// @return It; or nothing where the text is no part.
+[[nodiscard]] inline std::optional<CorpusPart> parseCorpusPart(std::string_view text)
+{
+    auto const slash = text.find('/');
+    if (slash == std::string_view::npos)
+        return std::nullopt;
+    auto const index = core::toInteger<10, std::size_t>(text.substr(0, slash));
+    auto const count = core::toInteger<10, std::size_t>(text.substr(slash + 1));
+    if (!index || !count || *index >= *count)
+        return std::nullopt;
+    return CorpusPart { .index = *index, .count = *count };
+}
+
+/// The part this process was given in ISOLINE_CROSSHOST_PART: the whole corpus where it is not set.
+/// @return It; or nothing where the variable holds no part.
+[[nodiscard]] inline std::optional<CorpusPart> givenCorpusPart()
+{
+    auto const text = core::LiveEnvironment {}.get("ISOLINE_CROSSHOST_PART");
+    return text ? parseCorpusPart(*text) : CorpusPart {};
+}
+
+/// The binaries of @p part, in @p binaries' order.
+[[nodiscard]] inline std::vector<CorpusBinary> partOf(std::vector<CorpusBinary> binaries, CorpusPart part)
+{
+    auto taken = std::vector<CorpusBinary> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, binaries.size()))
+        if (index % part.count == part.index)
+            taken.push_back(std::move(binaries[index]));
+    return taken;
+}
+
+/// The name of the binary @p line of a golden is about: digests or a refusal, two spaces, the name.
+/// @return It; empty where the line names none.
+[[nodiscard]] inline std::string_view nameInGoldenLine(std::string_view line)
+{
+    constexpr auto Separator = std::string_view { "  " };
+    auto const separator = line.rfind(Separator);
+    return separator == std::string_view::npos ? std::string_view {}
+                                               : line.substr(separator + Separator.size());
+}
+
+/// The first line of @p golden that no part would compare as the whole text does: one that names no binary of
+/// @p corpus, or one out of the corpus' order. A binary may have no line.
+/// @return It; or nothing where there is none.
+[[nodiscard]] inline std::optional<std::string> strayGoldenLine(std::string_view golden,
+                                                                std::span<CorpusBinary const> corpus)
+{
+    for (auto const range: std::views::split(golden, '\n'))
+    {
+        auto const line = std::string_view { range.begin(), range.end() };
+        if (line.empty())
+            continue;
+        auto const named = std::ranges::find(corpus, nameInGoldenLine(line), &CorpusBinary::name);
+        if (named == corpus.end())
+            return std::string { line };
+        corpus = corpus.subspan(static_cast<std::size_t>(named - corpus.begin()) + 1);
+    }
+    return std::nullopt;
+}
+
+/// The lines of @p golden that name one of @p binaries, in the golden's order.
+[[nodiscard]] inline std::string goldenLinesOf(std::string_view golden,
+                                               std::span<CorpusBinary const> binaries)
+{
+    auto names = std::set<std::string_view> {};
+    for (auto const& binary: binaries)
+        names.insert(binary.name);
+    auto lines = std::string {};
+    for (auto const range: std::views::split(golden, '\n'))
+    {
+        auto const line = std::string_view { range.begin(), range.end() };
+        if (names.contains(nameInGoldenLine(line)))
+            lines.append(line).push_back('\n');
+    }
+    return lines;
 }
 
 } // namespace isoline::goldens

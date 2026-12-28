@@ -261,15 +261,21 @@ TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAll")
     // of compiled code, and its exits with every stub call that may unwind, CallHost among them. Its site
     // tables are records only, which StackMaps.noTablesWithoutExceptionHandling pins; its exits are code,
     // which X86_64Exceptions.stubExitRecordsFrameAndReturn pins.
-    auto const binaries = isoline::goldens::corpusBinaries(sourceDirectory());
-    REQUIRE(binaries.size() > 1'000);
+    // ctest runs the corpus in parts (ISOLINE_CROSSHOST_PART), each held to its own lines of the golden.
+    auto const part = isoline::goldens::givenCorpusPart();
+    REQUIRE(part.has_value());
+    auto corpus = isoline::goldens::corpusBinaries(sourceDirectory());
+    REQUIRE(corpus.size() > 1'000);
+    auto const whole = readText(sourceDirectory() / "tests" / "determinism" / "x64-systemv.sha256");
+    CHECK(isoline::goldens::strayGoldenLine(whole, corpus) == std::nullopt);
+    auto const binaries = isoline::goldens::partOf(std::move(corpus), *part);
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
     auto const text = goldenTextOf(binaries,
                                    OperatingSystemAbi::SystemV,
                                    BaselineConfig,
                                    isoline::compiler::plannedFeatures(),
                                    isoline::compiler::testing::ExceptionRecords::Kept);
-    auto const golden = readText(sourceDirectory() / "tests" / "determinism" / "x64-systemv.sha256");
+    auto const golden = isoline::goldens::goldenLinesOf(whole, binaries);
     REQUIRE_FALSE(golden.empty());
     INFO(firstDifference(text, golden));
     CHECK(text == golden);

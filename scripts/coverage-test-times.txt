@@ -3,7 +3,12 @@
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 430.60 isoline_fuzz_test
 449.29 wasi-suite-http
-363.57 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+86.35 isoline_crosshost_test.corpus.0
+86.35 isoline_crosshost_test.corpus.1
+86.35 isoline_crosshost_test.corpus.2
+86.35 isoline_crosshost_test.corpus.3
+18.18 isoline_crosshost_test
 354.71 isoline_crosshost_matrix.arm64-lse-cssc
 354.22 isoline_crosshost_matrix.arm64-polls
 354.08 isoline_crosshost_test.linux
@@ -32,7 +37,12 @@
 310.04 isoline_crosshost_matrix.x64-zen5-guard-capped
 308.28 isoline_crosshost_matrix.x64-sse4.1
 308.24 isoline_crosshost_matrix.x64-polls
-308.01 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+76.23 isoline_crosshost_x64_test.corpus.0
+76.23 isoline_crosshost_x64_test.corpus.1
+76.23 isoline_crosshost_x64_test.corpus.2
+76.23 isoline_crosshost_x64_test.corpus.3
+3.08 isoline_crosshost_x64_test
 307.73 isoline_crosshost_matrix.x64-spectre-off
 297.30 isoline_fuzz_test_guardpages.out-of-bounds.1
 295.73 isoline_crosshost_matrix.x64-zen5-guard-parity

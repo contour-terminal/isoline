@@ -31,6 +31,19 @@ set_tests_properties(determinism-names-its-refusal PROPERTIES
 # Every cross-host entry compiles the whole spec suite for its row. Under ASan + UBSan they took 720-790 s on the
 # desktop runner with the machine otherwise quiet, and timed out at the presets' 900 s under load (#551's runs).
 set(isolineCrossHostTimeout 1800)
+# A filter that excludes two cases quotes both names: unquoted, Catch2 reads them as one name.
+# The case that compiles the corpus with every planned feature runs in parts, an entry each: whole, it took
+# 1765 s of that limit on CI's arm64 runner, and passed it on others.
+set(isolineCorpusParts 4)
+function(isoline_add_corpus_parts test case)
+    math(EXPR last "${isolineCorpusParts} - 1")
+    foreach(part RANGE ${last})
+        add_test(NAME ${test}.corpus.${part} COMMAND ${test} "${case}")
+        set_tests_properties(${test}.corpus.${part} PROPERTIES
+                             LABELS unit TIMEOUT ${isolineCrossHostTimeout}
+                             ENVIRONMENT "ISOLINE_CROSSHOST_PART=${part}/${isolineCorpusParts}")
+    endforeach()
+endfunction()
 add_executable(isoline_crosshost_x64_test CrossHostX64_test.cpp)
 target_link_libraries(isoline_crosshost_x64_test PRIVATE isoline::core core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -51,7 +64,8 @@ foreach(row IN LISTS isolineCrossHostX64MatrixRows)
     set_tests_properties(isoline_crosshost_matrix.x64-${row} PROPERTIES
                          LABELS "unit;goldens" TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
 endforeach()
-add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test "~CrossHost.x64CodeIsIdenticalOnEveryHost")
+isoline_add_corpus_parts(isoline_crosshost_x64_test "Compiler.p5CorpusIsByteIdenticalAtAll")
+add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test "~\"CrossHost.x64CodeIsIdenticalOnEveryHost\"~\"Compiler.p5CorpusIsByteIdenticalAtAll\"")
 string(REPLACE ";" "," isolineCrossHostX64RowList "${isolineCrossHostX64Rows};${isolineCrossHostX64MatrixRows}")
 set_tests_properties(isoline_crosshost_x64_test PROPERTIES
                      LABELS unit TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostX64RowList}")
@@ -84,7 +98,8 @@ foreach(row IN LISTS isolineCrossHostMatrixRows)
     set_tests_properties(isoline_crosshost_matrix.arm64-${row} PROPERTIES
                          LABELS "unit;goldens" TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
 endforeach()
-add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~CrossHost.arm64CodeIsIdenticalOnEveryHost")
+isoline_add_corpus_parts(isoline_crosshost_test "Compiler.p5CorpusIsByteIdenticalAtAllOnArm64")
+add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~\"CrossHost.arm64CodeIsIdenticalOnEveryHost\"~\"Compiler.p5CorpusIsByteIdenticalAtAllOnArm64\"")
 string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows};${isolineCrossHostMatrixRows}")
 set_tests_properties(isoline_crosshost_test PROPERTIES
                      LABELS unit TIMEOUT ${isolineCrossHostTimeout} ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostRowList}")

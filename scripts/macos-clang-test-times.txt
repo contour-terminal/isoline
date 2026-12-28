@@ -106,7 +106,11 @@
 30.77 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
 29.97 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 29.20 isoline_component_memory_test
-9.37 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+2.32 isoline_crosshost_x64_test.corpus.0
+2.32 isoline_crosshost_x64_test.corpus.1
+2.32 isoline_crosshost_x64_test.corpus.2
+2.32 isoline_crosshost_x64_test.corpus.3
 27.58 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 26.65 isoline_text_linear_time_test
 25.85 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
@@ -177,7 +181,11 @@
 5.39 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge.Production
 5.27 isoline_test.Disassembler
 5.22 isoline_test.Liveness
-5.21 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+1.24 isoline_crosshost_test.corpus.0
+1.24 isoline_crosshost_test.corpus.1
+1.24 isoline_crosshost_test.corpus.2
+1.24 isoline_crosshost_test.corpus.3
 5.09 isoline_component_test.0
 4.90 isoline_test.Encoder
 4.60 isoline_test.Target

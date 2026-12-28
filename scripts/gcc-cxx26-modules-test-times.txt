@@ -11,7 +11,12 @@
 266.51 isoline_crosshost_matrix.x64-avx512-full
 265.46 isoline_crosshost_matrix.x64-scalar-gfni
 263.38 isoline_crosshost_matrix.x64-avx2
-262.88 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+65.06 isoline_crosshost_x64_test.corpus.0
+65.06 isoline_crosshost_x64_test.corpus.1
+65.06 isoline_crosshost_x64_test.corpus.2
+65.06 isoline_crosshost_x64_test.corpus.3
+2.63 isoline_crosshost_x64_test
 262.72 isoline_crosshost_matrix.x64-sse4.2
 259.60 isoline_crosshost_matrix.x64-zen5-guard-capped
 259.59 isoline_crosshost_x64_test.systemv
@@ -407,7 +412,12 @@
 1.01 spec.interpreter-stress.threaded.wasm3.core.f32_cmp
 # Estimated, not measured, on 2026-12-27: entries of a shard that was cancelled or left no log. Each is the C++26 lane's
 # measured time (run 52049296094), scaled by this build's median ratio to it over the entry's executable.
-306.02 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+72.68 isoline_crosshost_test.corpus.0
+72.68 isoline_crosshost_test.corpus.1
+72.68 isoline_crosshost_test.corpus.2
+72.68 isoline_crosshost_test.corpus.3
+15.30 isoline_crosshost_test
 291.22 isoline_crosshost_matrix.arm64-lse
 288.43 isoline_crosshost_test.apple
 287.96 isoline_crosshost_test.windows

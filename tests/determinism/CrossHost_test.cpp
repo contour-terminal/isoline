@@ -26,6 +26,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <ios>
 #include <iterator>
 #include <map>
@@ -576,15 +577,59 @@ TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAllOnArm64")
     // of compiled code, as records only (StackMaps.noTablesWithoutExceptionHandling), and every stub that may
     // unwind records the exit frame and takes Resume, a host path's CallHost among them, in every module of
     // an engine with the feature (Arm64Exceptions pins that code).
-    auto const binaries = specBinaries();
-    REQUIRE(binaries.size() > 1'000);
+    // ctest runs the corpus in parts (ISOLINE_CROSSHOST_PART), each held to its own lines of the golden.
+    auto const part = isoline::goldens::givenCorpusPart();
+    REQUIRE(part.has_value());
+    auto corpus = specBinaries();
+    REQUIRE(corpus.size() > 1'000);
+    auto const whole = readText(sourceDirectory() / "tests" / "determinism" / "arm64-linux.sha256");
+    CHECK(isoline::goldens::strayGoldenLine(whole, corpus) == std::nullopt);
+    auto const binaries = isoline::goldens::partOf(std::move(corpus), *part);
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
     auto const text = goldenTextOf(binaries,
                                    OperatingSystemAbi::SystemV,
                                    BaselineConfig,
                                    isoline::compiler::plannedFeatures(),
                                    isoline::compiler::testing::ExceptionRecords::Kept);
-    auto const golden = readText(sourceDirectory() / "tests" / "determinism" / "arm64-linux.sha256");
+    auto const golden = isoline::goldens::goldenLinesOf(whole, binaries);
     REQUIRE_FALSE(golden.empty());
     CHECK(text == golden);
+}
+
+TEST_CASE("CrossHost.corpusPartsAreTheCorpus")
+{
+    using isoline::goldens::CorpusBinary;
+    using isoline::goldens::CorpusPart;
+    auto const named = [](std::initializer_list<std::string_view> names) {
+        auto binaries = std::vector<CorpusBinary> {};
+        for (auto const name: names)
+            binaries.push_back(CorpusBinary { .name = std::string { name }, .bytes = {} });
+        return binaries;
+    };
+    auto const corpus = named({ "a.wasm", "b.wasm", "c.wasm" });
+    constexpr auto Golden = std::string_view { "1 2  a.wasm\nrefused  b.wasm\n3 4  c.wasm\n" };
+    auto const linesOfPart = [&](CorpusPart part) {
+        return isoline::goldens::goldenLinesOf(Golden, isoline::goldens::partOf(corpus, part));
+    };
+    CHECK(linesOfPart({ .index = 0, .count = 1 }) == Golden);
+    CHECK(linesOfPart({ .index = 0, .count = 2 }) == "1 2  a.wasm\n3 4  c.wasm\n");
+    CHECK(linesOfPart({ .index = 1, .count = 2 }) == "refused  b.wasm\n");
+
+    using isoline::goldens::strayGoldenLine;
+    CHECK(strayGoldenLine(Golden, corpus) == std::nullopt);
+    CHECK(strayGoldenLine("1 2  a.wasm\n3 4  c.wasm\n", corpus) == std::nullopt);
+    CHECK(strayGoldenLine("1 2  a.wasm\n5 6  gone.wasm\n", corpus) == "5 6  gone.wasm");
+    CHECK(strayGoldenLine("refused  b.wasm\n1 2  a.wasm\n", corpus) == "1 2  a.wasm");
+    CHECK(strayGoldenLine("1 2  a.wasm\n1 2  a.wasm\n", corpus) == "1 2  a.wasm");
+    CHECK(strayGoldenLine("no separator\n", corpus) == "no separator");
+
+    auto const parsed = isoline::goldens::parseCorpusPart("3/4");
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->index == 3);
+    CHECK(parsed->count == 4);
+    for (auto const* const text: { "", "1", "1/", "/4", "4/4", "0/0", "-1/4", "1/4x" })
+    {
+        INFO(text);
+        CHECK_FALSE(isoline::goldens::parseCorpusPart(text).has_value());
+    }
 }

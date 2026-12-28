@@ -52,7 +52,7 @@ and the runners stay free for the other pull requests' runs.
     `c-api-require-reach`.
   - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except those the quick
     lane keeps whatever they cost (`QUICK_KEEP_ENTRIES`): the threads lanes' rest and their race-free case, the
-    default goldens (`isoline_crosshost_test` and `isoline_crosshost_x64_test`, but not
+    default goldens (`isoline_crosshost_test` and `isoline_crosshost_x64_test`, their corpus parts included, but not
     `isoline_crosshost_test.linux`), and `install-core-cpp` and `install-examples`. Tests that share a fixture are
     left out together, so either of those two would take every install test with it. The shard's log names each entry
     left out for its cost.

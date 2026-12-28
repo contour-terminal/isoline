@@ -9,7 +9,12 @@
 190.45 isoline_crosshost_matrix.x64-zen5-guard-capped
 190.32 isoline_crosshost_x64_test.windows
 189.51 isoline_crosshost_matrix.x64-polls
-189.17 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+46.82 isoline_crosshost_x64_test.corpus.0
+46.82 isoline_crosshost_x64_test.corpus.1
+46.82 isoline_crosshost_x64_test.corpus.2
+46.82 isoline_crosshost_x64_test.corpus.3
+1.89 isoline_crosshost_x64_test
 189.08 isoline_crosshost_matrix.x64-sse4.2
 188.25 isoline_crosshost_matrix.x64-spectre-off
 175.16 isoline_fuzz_test_guardpages.out-of-bounds.1
@@ -368,7 +373,12 @@
 # measured time (run 52049296094), scaled by this build's median ratio to it over the entry's executable.
 220.73 isoline_fuzz_test
 302.55 isoline_benchmark_javascript_test.0
-224.02 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+53.20 isoline_crosshost_test.corpus.0
+53.20 isoline_crosshost_test.corpus.1
+53.20 isoline_crosshost_test.corpus.2
+53.20 isoline_crosshost_test.corpus.3
+11.20 isoline_crosshost_test
 213.92 isoline_crosshost_matrix.arm64-windows-lse
 213.19 isoline_crosshost_matrix.arm64-lse
 211.87 isoline_crosshost_matrix.arm64-lse-cssc
