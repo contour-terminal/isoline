@@ -56,7 +56,11 @@
 25.62 isoline_benchmark_javascript_test.1
 25.62 isoline_benchmark_javascript_test.2
 25.62 isoline_benchmark_javascript_test.3
-8.50 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+2.10 isoline_crosshost_x64_test.corpus.0
+2.10 isoline_crosshost_x64_test.corpus.1
+2.10 isoline_crosshost_x64_test.corpus.2
+2.10 isoline_crosshost_x64_test.corpus.3
 24.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 23.93 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 23.88 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
@@ -166,7 +170,6 @@
 3.42 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.nested_blocks.Production
 3.42 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Deterministic
 3.42 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Production
-3.36 isoline_crosshost_test
 3.18 isoline_test.Arm64Lowering
 3.15 isoline_component_contour_test
 3.07 isoline_memory_test

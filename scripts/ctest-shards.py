@@ -80,7 +80,7 @@ QUICK_SKIP_ENTRIES = re.compile(
     r"|c-api-require-reach$)")
 QUICK_KEEP_ENTRIES = re.compile(
     r"^(isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?|install-(core-cpp|examples)"
-    r"|isoline_crosshost_(x64_)?test(\.(apple|windows|systemv))?)$")
+    r"|isoline_crosshost_(x64_)?test(\.(apple|windows|systemv|corpus\.[0-9]+))?)$")
 
 LANES = ("full", "quick")
 

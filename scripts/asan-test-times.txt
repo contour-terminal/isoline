@@ -716,7 +716,12 @@
 # had far too low. No ASan log holds them, so each is the C++26 lane's measured time (run 52049296094), scaled by this
 # table's ratio to it over the hostile entries both have.
 953.22 isoline_fuzz_test
-888.93 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+211.12 isoline_crosshost_test.corpus.0
+211.12 isoline_crosshost_test.corpus.1
+211.12 isoline_crosshost_test.corpus.2
+211.12 isoline_crosshost_test.corpus.3
+44.45 isoline_crosshost_test
 858.74 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call_indirect
 848.85 isoline_crosshost_matrix.arm64-windows-lse
 845.96 isoline_crosshost_matrix.arm64-lse
@@ -744,7 +749,12 @@
 749.00 isoline_crosshost_x64_test.windows
 748.75 isoline_crosshost_matrix.x64-spectre-off
 744.28 isoline_crosshost_matrix.x64-sse4.1
-743.21 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+183.94 isoline_crosshost_x64_test.corpus.0
+183.94 isoline_crosshost_x64_test.corpus.1
+183.94 isoline_crosshost_x64_test.corpus.2
+183.94 isoline_crosshost_x64_test.corpus.3
+7.43 isoline_crosshost_x64_test
 739.44 isoline_crosshost_matrix.x64-polls
 719.13 isoline_crosshost_matrix.x64-zen5-guard-parity
 680.00 isoline_hostile.manyDistinctShufflesWithinTheArtifactCap

@@ -151,11 +151,12 @@ class CtestShardsTest(unittest.TestCase):
 
     def test_theQuickLaneKeepsTheDefaultGoldensAndTheInstallTestsWhateverTheyCost(self):
         names = ["isoline_crosshost_test", "isoline_crosshost_test.apple", "isoline_crosshost_x64_test.systemv",
+                 "isoline_crosshost_test.corpus.0", "isoline_crosshost_x64_test.corpus.3",
                  "install-core-cpp", "install-examples", "isoline_crosshost_test.linux",
                  "isoline_crosshost_matrix.x64-avx2"]
         times = {name: ctestShards.QUICK_MAX_SECONDS * 5 for name in names}
         kept, leftOut = ctestShards.quickSelection(names, times, [["install-core-cpp", "install-examples"]])
-        self.assertEqual((kept, leftOut), (names[:5], names[5:]))
+        self.assertEqual((kept, leftOut), (names[:7], names[7:]))
 
     def test_theQuickLaneSamplesTheStatesOfDebugCode(self):
         names = ["spec.debug-compare.switch.wasm3.core.fac", "spec.debug-step-stress.switch.wasm3.core.fac",

@@ -325,7 +325,12 @@
 # Estimated, not measured, on 2026-12-27: entries of a shard that was cancelled or left no log. Each is the C++26 lane's
 # measured time (run 52049296094), scaled by this build's median ratio to it over the entry's executable.
 1558.57 isoline_fuzz_test
-957.98 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+227.52 isoline_crosshost_test.corpus.0
+227.52 isoline_crosshost_test.corpus.1
+227.52 isoline_crosshost_test.corpus.2
+227.52 isoline_crosshost_test.corpus.3
+47.90 isoline_crosshost_test
 914.78 isoline_crosshost_matrix.arm64-windows-lse
 911.66 isoline_crosshost_matrix.arm64-lse
 906.04 isoline_crosshost_matrix.arm64-lse-cssc
@@ -339,7 +344,12 @@
 883.44 isoline_crosshost_test.linux
 882.55 isoline_crosshost_matrix.arm64-apple-lse-guard-parity
 838.02 isoline_crosshost_matrix.x64-avx2-gfni-avxvnni
-800.93 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+198.23 isoline_crosshost_x64_test.corpus.0
+198.23 isoline_crosshost_x64_test.corpus.1
+198.23 isoline_crosshost_x64_test.corpus.2
+198.23 isoline_crosshost_x64_test.corpus.3
+8.01 isoline_crosshost_x64_test
 796.87 isoline_crosshost_matrix.x64-polls
 774.98 isoline_crosshost_matrix.x64-zen5-guard-parity
 190.14 spec.debug-sample.switch.wasm3.core.return_call_ref

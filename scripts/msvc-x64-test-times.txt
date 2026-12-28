@@ -2,7 +2,12 @@
 # over the shards' logs); scripts/ctest-shards.py shard balances the msvc-x64 shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 551.04 isoline_fuzz_test
-425.16 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+100.98 isoline_crosshost_test.corpus.0
+100.98 isoline_crosshost_test.corpus.1
+100.98 isoline_crosshost_test.corpus.2
+100.98 isoline_crosshost_test.corpus.3
+21.26 isoline_crosshost_test
 405.35 isoline_crosshost_matrix.arm64-polls
 404.46 isoline_crosshost_test.linux
 401.22 isoline_crosshost_matrix.arm64-cssc
@@ -20,7 +25,12 @@
 364.08 isoline_crosshost_matrix.x64-avx512-full
 363.62 isoline_crosshost_matrix.x64-avx2-gfni-avxvnni
 361.90 isoline_crosshost_matrix.x64-avx2
-361.11 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+89.37 isoline_crosshost_x64_test.corpus.0
+89.37 isoline_crosshost_x64_test.corpus.1
+89.37 isoline_crosshost_x64_test.corpus.2
+89.37 isoline_crosshost_x64_test.corpus.3
+3.61 isoline_crosshost_x64_test
 359.78 isoline_crosshost_matrix.x64-polls
 358.81 isoline_crosshost_x64_test.windows
 358.46 isoline_crosshost_matrix.x64-spectre-off

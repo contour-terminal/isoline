@@ -720,7 +720,12 @@
 # table's ratio to it over the hostile entries both have.
 1460.64 isoline_fuzz_test
 1676.18 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call_indirect
-1284.40 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+305.05 isoline_crosshost_test.corpus.0
+305.05 isoline_crosshost_test.corpus.1
+305.05 isoline_crosshost_test.corpus.2
+305.05 isoline_crosshost_test.corpus.3
+64.22 isoline_crosshost_test
 1226.48 isoline_crosshost_matrix.arm64-windows-lse
 1222.30 isoline_crosshost_matrix.arm64-lse
 1214.77 isoline_crosshost_matrix.arm64-lse-cssc
@@ -747,7 +752,12 @@
 1082.20 isoline_crosshost_x64_test.windows
 1081.85 isoline_crosshost_matrix.x64-spectre-off
 1075.39 isoline_crosshost_matrix.x64-sse4.1
-1073.84 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+265.78 isoline_crosshost_x64_test.corpus.0
+265.78 isoline_crosshost_x64_test.corpus.1
+265.78 isoline_crosshost_x64_test.corpus.2
+265.78 isoline_crosshost_x64_test.corpus.3
+10.74 isoline_crosshost_x64_test
 1068.40 isoline_crosshost_matrix.x64-polls
 1039.05 isoline_crosshost_matrix.x64-zen5-guard-parity
 982.51 isoline_hostile.manyDistinctShufflesWithinTheArtifactCap

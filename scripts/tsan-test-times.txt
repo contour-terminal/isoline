@@ -211,7 +211,12 @@
 # Estimated, not measured, on 2026-12-27: entries of a shard that was cancelled or left no log. Each is the C++26 lane's
 # measured time (run 52049296094), scaled by this build's median ratio to it over the entry's executable.
 1089.49 isoline_fuzz_test
-1085.05 isoline_crosshost_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_test's time by the share of its corpus case, in four parts.
+257.70 isoline_crosshost_test.corpus.0
+257.70 isoline_crosshost_test.corpus.1
+257.70 isoline_crosshost_test.corpus.2
+257.70 isoline_crosshost_test.corpus.3
+54.25 isoline_crosshost_test
 1036.13 isoline_crosshost_matrix.arm64-windows-lse
 1032.59 isoline_crosshost_matrix.arm64-lse
 1026.23 isoline_crosshost_matrix.arm64-lse-cssc
@@ -237,7 +242,12 @@
 914.24 isoline_crosshost_x64_test.windows
 913.94 isoline_crosshost_matrix.x64-spectre-off
 908.49 isoline_crosshost_matrix.x64-sse4.1
-907.17 isoline_crosshost_x64_test
+# Estimated, not measured, on 2026-12-28: isoline_crosshost_x64_test's time by the share of its corpus case, in four parts.
+224.52 isoline_crosshost_x64_test.corpus.0
+224.52 isoline_crosshost_x64_test.corpus.1
+224.52 isoline_crosshost_x64_test.corpus.2
+224.52 isoline_crosshost_x64_test.corpus.3
+9.07 isoline_crosshost_x64_test
 902.58 isoline_crosshost_matrix.x64-polls
 877.79 isoline_crosshost_matrix.x64-zen5-guard-parity
 700.09 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
