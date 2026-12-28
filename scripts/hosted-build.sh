@@ -16,14 +16,30 @@
 # nor the room made. The script logs the room alone, and stops the command, as a failure, when the disk is nearly full:
 # a runner whose disk fills is lost with its log. After it, the log says what in out/ takes the most.
 #
+# With --make-room, and no command, the script only removes the preinstalled trees, waits until they are gone, and logs
+# the room before and after: for a job that unpacks a build tree rather than making one. Elsewhere it does nothing.
+#
 # ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed and for the cgroup, and turns the swap off.
 
 set -u
 
-isTests=no
-if [ "${1:-}" = --tests ]; then isTests=yes; shift; fi
-[ $# -gt 0 ] || { echo "usage: scripts/hosted-build.sh [--tests] <command> [<argument>...]" >&2; exit 2; }
-[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exec "$@"
+usage() {
+    echo "usage: scripts/hosted-build.sh [--tests] <command> [<argument>...] | --make-room" >&2
+    exit 2
+}
+
+mode=build
+case "${1:-}" in
+    --tests) mode=tests; shift ;;
+    --make-room) mode=room; shift ;;
+esac
+if [ "$mode" = room ]; then
+    [ $# -eq 0 ] || usage
+    [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exit 0
+else
+    [ $# -gt 0 ] || usage
+    [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exec "$@"
+fi
 
 # The preinstalled trees no job running this script uses (codeql.yml does, so does not run it), about 18 GB, one a line.
 # A container job reaches those its `volumes` mount under /host.
@@ -55,6 +71,15 @@ room() {
                      kb["MemAvailable:"] / 1048576, kb["MemTotal:"] / 1048576,
                      (kb["SwapTotal:"] - kb["SwapFree:"]) / 1048576, kb["SwapTotal:"] / 1048576, disk / 1048576 }
         ' /proc/meminfo
+}
+
+# Empties the unused trees. A file that cannot be removed stays, and fails nothing.
+removeUnused() {
+    local tree
+    while IFS= read -r tree; do
+        # What a tree holds, not the tree: a mount point cannot be removed.
+        if [ -d "$root$tree" ]; then asRoot find "$root$tree" -mindepth 1 -delete; fi
+    done <<< "$unused" > /dev/null 2>&1
 }
 
 # Runs the tests' command beside a watch on the disk, and returns its status.
@@ -123,10 +148,18 @@ yielding() (
     exec nice -n 10 "$@"
 )
 
-if [ "$isTests" = yes ]; then
-    runTests "$@"
-    exit
-fi
+case "$mode" in
+    tests)
+        runTests "$@"
+        exit
+        ;;
+    room)
+        room
+        removeUnused
+        room
+        exit 0
+        ;;
+esac
 
 # A container may not add swap, and its host's cannot be reached from it.
 if [ -z "$root" ] && [ ! -e /.dockerenv ] && [ ! -e "$swapFile" ]; then
@@ -144,10 +177,7 @@ if [ -n "$root" ] || [ ! -e /.dockerenv ]; then
 fi
 
 # Beside the build, which needs the space only near its end: the removal takes about two minutes.
-while IFS= read -r tree; do
-    # What a tree holds, not the tree: a mount point cannot be removed.
-    if [ -d "$root$tree" ]; then asRoot find "$root$tree" -mindepth 1 -delete; fi
-done <<< "$unused" > /dev/null 2>&1 &
+removeUnused &
 removal=$!
 
 # Ninja, every preset's generator, stops at the first failing step unless told otherwise.

@@ -298,7 +298,8 @@ configuration, and GCC has a debug and a release one. Coverage has an x86-64 and
 - **A restore** downloads through `scripts/fetch-artifact.py`, in up to three attempts. Each ends after ten minutes, or
   after one without a byte, and the next goes on from what has arrived. The whole is held to the digest GitHub recorded.
   `actions/download-artifact` has no such limit: twice on 2026-12-27 it hung until the step's 30 minutes were over
-  (jobs 161038902086 and 161164530000). The step has 45 now, for three attempts and the unpacking.
+  (jobs 161038902086 and 161164530000). The step has 45 now, for three attempts and the unpacking, and on a hosted Linux runner
+  the removal of the SDKs before them, up to 2 minutes ("Room for a hosted build").
 - **No tree at all**, after a failed build, fails the shard at once, and so does a token without the right. A rate limit
   of the API is a failed attempt, told in GitHub's words. The next waits as long as GitHub asks, within the ten minutes.
 - The script asks GitHub's API with the job's token, so a job that restores a tree names `actions: read` in its
@@ -325,7 +326,7 @@ its interpreter by a path that holds the whole version (`…/Python/3.15.3/x64/p
 a runner image, two jobs of one run can get images with different ones: every test run by Python then ends as
 *Not Run* in the shard.
 
-**Room for a hosted build.** A GitHub-hosted Linux runner has 4 processors, 16 GB of memory and about 84 GB of free
+**Room for a hosted build.** A GitHub-hosted Linux runner has 4 processors, 16 GB of memory and about 85 GB of free
 disk. One that runs out of memory or disk is shut down in the middle of a step: the job ends with exit 143 and "The runner
 has received a shutdown signal", or with "lost communication", and none of its later steps runs. Until 2026-12-26 this
 ended most of the full lane's builds. The test executables come up for linking together, at the build's end; the largest
@@ -339,8 +340,8 @@ its runner:
   tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
   `cmake --build` `-- -k 0`, so that a failing build reports every error in one run and not the first alone. There it also
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
-  container job mounts those under `/host`. A debug tree takes 51 GB, and a shard's tests write more. Elsewhere it only
-  runs the command.
+  container job mounts those under `/host`. The largest tree, clang-asan's, took 77.0 GB on x86-64 and 84.2 GB on arm64
+  on 2026-12-28 (below), and a shard's tests write more. Elsewhere it only runs the command.
 - **The build yields to the runner.** On a hosted runner the script runs the build at `nice` 10 and as the kernel's first
   choice to kill (`oom_score_adj` 1000). It also puts it in a cgroup of its own, whose memory limit is 2 GiB below the
   machine's. A build that outgrows its memory and the swap then loses a compiler or a linker, not its runner: the log has
@@ -356,10 +357,25 @@ its runner:
   arm64, whose build passed, 4.9 GiB went to swap within a minute around the GNU ld link of `libisoline_c.so`, beside
   three compiles. That memory was the cause on x86-64 is likely, not proven, and what lld saves is not measured yet. Our
   runners keep their linker.
+- **Those lld links compress their debug information** (`-Wl,--compress-debug-sections=zstd`, the workflow's
+  `HOSTED_LLD_LINK_FLAGS`), since 2026-12-28. Since #563 the clang-asan tree takes 77.0 GB on x86-64 and 84.2 GB on
+  arm64 (run 52186388481), where it took 53.2 and 55.6 (run 52146417035). The build left 16 and 18 GB of the disk, of
+  which packing the tree takes 14.0 and 15.7. With more tests the arm64 job's disk filled while it packed ("No space left
+  on device", run 52203383830), and its log was lost with the runner. Of the 77 GB, 59 are 247 linked executables, 11 the
+  objects and 6 the archives. Debug sections are 589 MB of the `isoline` executable's 1234, which zstd reduces to about
+  87 (zlib to 167), and 185 of `isoline_memory_test`'s 510, reduced to 37. Those figures come from compressing the
+  sections offline. Run 52231752920 (2026-12-28), with more tests than master has, measured the compressed tree at
+  59.95 GB on x86-64 and 66.41 on arm64. Its archives stay about the same, 14.06 and 15.84 GB, and 32.8 and 39.2 GiB of
+  the disk were free at the least during those builds. The line numbers of ASan's reports stay.
+- **A shard makes room before it downloads its tree.** It has the archive and the unpacked tree on disk at once, and an
+  x86-64 shard starts with about 85 GB free and has about 103 after `--make-room`. On a hosted Linux runner, `restore` of
+  `.github/actions/build-tree` therefore first runs `scripts/hosted-build.sh --make-room`, which deletes the SDKs the
+  build jobs delete and does nothing else. It waits for the removal, about two minutes. No job that restores a tree uses
+  them.
 
-The two points before that one are from 2026-12-27 as well. With the link pool and the swap in place, the `gcc-debug`
-build still lost its runner after 82 minutes ("lost communication", run 52049296094), and its log with it. That three
-compiles beside an 8.4 GB link starved the runner of memory is the likely cause, not a proven one.
+The points on yielding and on the GCC links are from 2026-12-27, as the one on lld is. With the link pool and the swap
+in place, the `gcc-debug` build still lost its runner after 82 minutes ("lost communication", run 52049296094), and its
+log with it. That three compiles beside an 8.4 GB link starved the runner of memory is the likely cause, not a proven one.
 
 The script logs the memory, swap and disk left every 30 seconds, and `free` and `df` after the build, failed or not. It
 does so in the build's own step, because a runner that is shut down runs no other: read the last `[room]` lines first.

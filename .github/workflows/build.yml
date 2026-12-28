@@ -81,6 +81,9 @@ env:
   # A hosted runner's debug GCC links leave the objects' debug information out: less memory a link, and less disk an
   # executable (docs/ci.md, "Room for a hosted build").
   HOSTED_GCC_LINK_FLAGS: "-Wl,--strip-debug"
+  # A hosted runner's lld links, the ASan builds', compress the debug information they keep: about half of an
+  # executable is debug sections (docs/ci.md, "Room for a hosted build").
+  HOSTED_LLD_LINK_FLAGS: "-Wl,--compress-debug-sections=zstd"
   # The MSVC build's and its shards' Python, to the patch: the build tree names the interpreter by a path that
   # holds its whole version, and two runner images of one rollout carry different ones (docs/ci.md, "What a shard
   # installs").
@@ -227,14 +230,18 @@ jobs:
       - name: Configure
         # A hosted runner links with the LLVM's own lld, which llvm.sh installs beside clang: a GNU ld link of an ASan
         # debug binary fills its memory (docs/ci.md, "Room for a hosted build"). The debug information stays, for the
-        # line numbers of the shards' reports. The compiles, and so the compile cache, are the same either way.
+        # line numbers of the shards' reports, compressed. The compiles, and so the compile cache, are the same either
+        # way.
         env:
           LINKER_TYPE: ${{ runner.environment == 'github-hosted' && 'LLD' || 'DEFAULT' }}
+          LINK_FLAGS: ${{ runner.environment == 'github-hosted' && env.HOSTED_LLD_LINK_FLAGS || '' }}
         run: >
           cmake --preset clang-asan
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
           -DCMAKE_LINKER_TYPE="$LINKER_TYPE"
+          -DCMAKE_EXE_LINKER_FLAGS="$LINK_FLAGS"
+          -DCMAKE_SHARED_LINKER_FLAGS="$LINK_FLAGS"
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
@@ -313,7 +320,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py); on a hosted runner, the
+        # removal of the preinstalled SDKs before them, up to 2 minutes.
         timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
@@ -722,7 +730,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py); on a hosted runner, the
+        # removal of the preinstalled SDKs before them, up to 2 minutes.
         timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
@@ -1060,7 +1069,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
-        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py); on a hosted runner, the
+        # removal of the preinstalled SDKs before them, up to 2 minutes.
         timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
@@ -1132,7 +1142,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
       - name: Restore the build tree
-        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py).
+        # Three attempts of ten minutes, and the unpacking (scripts/fetch-artifact.py); on a hosted runner, the
+        # removal of the preinstalled SDKs before them, up to 2 minutes.
         timeout-minutes: 45
         uses: ./.github/actions/build-tree
         with:
@@ -2194,7 +2205,8 @@ jobs:
         # must give for its skip, so that the branch taken is checked, not assumed. `units`, what the build
         # builds: empty for every target, `modules` for the module translation units alone
         # (scripts/tidy-selection.py --modules); `testRegex`, the tests' names, beside or instead of `testLabels`; and
-        # `linkerType`, CMake's CMAKE_LINKER_TYPE, where it is not the default: the ASan row's LLD, as the ASan job's.
+        # `linkerType`, CMake's CMAKE_LINKER_TYPE, where it is not the default: the ASan row's LLD, as the ASan job's,
+        # whose HOSTED_LLD_LINK_FLAGS an LLD row takes too.
         include:
           # The sanitizer build of the whole suite. It took 63 to 105 minutes with clang-tidy (2026-12-04 and
           # 06), past the 120-minute cap with its tests on a slow runner, of which clang-tidy was most; so the
@@ -2318,6 +2330,7 @@ jobs:
           TIDY: ${{ matrix.tidy }}
           STDLIB: ${{ matrix.stdlib }}
           LLVM: ${{ matrix.llvm }}
+          LINK_FLAGS: ${{ matrix.linkerType == 'LLD' && env.HOSTED_LLD_LINK_FLAGS || '' }}
         run: |
           tidyArguments=(-DISOLINE_CLANG_TIDY=OFF)
           if [ -n "$TIDY" ]; then tidyArguments=("-DISOLINE_CLANG_TIDY_EXE=$LLVM_BIN/$TIDY"); fi
@@ -2333,6 +2346,8 @@ jobs:
             -DCMAKE_CXX_COMPILER="$LLVM_BIN/${{ matrix.compiler }}" \
             -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$LLVM_BIN/${{ matrix.scanDeps }}" \
             -DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="$LINK_FLAGS" \
+            -DCMAKE_SHARED_LINKER_FLAGS="$LINK_FLAGS" \
             "${tidyArguments[@]}" "${stdlibArguments[@]}" \
             -DISOLINE_EXPECT_IMPORT_STD="${{ matrix.expectImportStd }}" \
             -DISOLINE_FETCH_DEPS=ON

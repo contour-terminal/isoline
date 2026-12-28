@@ -1504,6 +1504,33 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIn("- row: clang-22-asan\n            preset: clang-modules\n            linkerType: LLD\n", modules)
         self.assertIn('''-DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" ''', modules)
 
+    def test_theHostedLldLinksCompressTheirDebugInformation(self):
+        # docs/ci.md, "Room for a hosted build". One definition, for the hosted runners' lld links alone: the others'
+        # linker may not know zstd.
+        workflow = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^.*--compress-debug-sections.*$", workflow, re.M),
+                         ['  HOSTED_LLD_LINK_FLAGS: "-Wl,--compress-debug-sections=zstd"'])
+        jobs = workflowJobs("build.yml")
+        for name, condition in (("linux-clang-asan-build", "runner.environment == 'github-hosted'"),
+                                ("linux-clang-modules", "matrix.linkerType == 'LLD'")):
+            text = jobs[name]["text"]
+            with self.subTest(job=name):
+                self.assertIn(f"LINK_FLAGS: ${{{{ {condition} && env.HOSTED_LLD_LINK_FLAGS || '' }}}}\n", text)
+            for kind in ("EXE", "SHARED"):
+                with self.subTest(job=name, kind=kind):
+                    self.assertRegex(text, rf'-DCMAKE_{kind}_LINKER_FLAGS="\$LINK_FLAGS"(?: \\)?\n')
+
+    def test_aHostedShardMakesRoomBeforeItsTree(self):
+        # docs/ci.md, "Room for a hosted build": it holds the archive and the unpacked tree at once.
+        action = (WORKFLOWS.parent / "actions" / "build-tree" / "action.yml").read_text(encoding="utf-8")
+        steps = re.split(r"\n    - name: ", action)[1:]
+        names = [step.splitlines()[0] for step in steps]
+        makeRoom = names.index("Make room for the build tree")
+        self.assertLess(makeRoom, names.index("Download the build tree"))
+        self.assertIn("\n      if: inputs.step == 'restore' && runner.os == 'Linux' && "
+                      "runner.environment == 'github-hosted'\n", steps[makeRoom])
+        self.assertIn('/scripts/hosted-build.sh" --make-room', steps[makeRoom])
+
     def test_theContainerLanesRunEveryShardTheyCount(self):
         # Their matrices are the workflow's own: a list shorter than its count would leave a share of the tests out.
         for name in ("linux-gcc-cxx26", "linux-gcc-modules"):
