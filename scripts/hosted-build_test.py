@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests hosted-build.sh: that it returns its command's status, what it removes and keeps, that it logs the room left
 while the command runs and after it, that the build yields to the runner's own processes, and that it only runs the
-command on every machine but a GitHub-hosted runner. With --tests, that it watches the disk and
-does nothing else. That the workflows' builds go through it is ci-plan_test.py's."""
+command on every machine but a GitHub-hosted runner. With --tests, that it watches the disk and does nothing else; with
+--make-room, that it removes the unused trees and nothing else. That the workflows' builds go through it is
+ci-plan_test.py's."""
 
 import os
 import pathlib
@@ -37,14 +38,16 @@ class HostedBuildTest(unittest.TestCase):
         return subprocess.run([str(SCRIPT), *arguments], env=variables, capture_output=True, text=True,
                               timeout=DEADLINE)
 
-    def leftOf(self, environment):
-        """The files left of UNUSED and USED after a run."""
+    def leftOf(self, environment, command="true", output=r"[\s\S]*"):
+        """The files left of UNUSED and USED after a run of @p command, whose whole output matches @p output."""
         with tempfile.TemporaryDirectory() as root:
             for name in UNUSED + USED:
                 path = pathlib.Path(root) / name
                 path.parent.mkdir(parents=True)
                 path.touch()
-            self.assertEqual(self.run_(environment, "true", root).returncode, 0)
+            finished = self.run_(environment, command, root)
+            self.assertEqual(finished.returncode, 0)
+            self.assertRegex(finished.stdout, rf"\A{output}\Z")
             # The trees' own directories stay: in a container they are mount points.
             self.assertTrue((pathlib.Path(root) / "host" / "android").is_dir())
             return [name for name in UNUSED + USED if (pathlib.Path(root) / name).exists()]
@@ -56,6 +59,24 @@ class HostedBuildTest(unittest.TestCase):
         for environment in ("self-hosted", "", None):
             with self.subTest(environment=environment):
                 self.assertEqual(self.leftOf(environment), UNUSED + USED)
+
+    def test_makesRoomWithoutACommand(self):
+        # The room before and after, and none of a build's settings: no cgroup, no warning.
+        self.assertEqual(self.leftOf("github-hosted", ["--make-room"], r"(?:\[room\] memory available .*\n){2}"), USED)
+
+    def test_makesNoRoomOnAnyOtherMachine(self):
+        for environment in ("self-hosted", "", None):
+            with self.subTest(environment=environment):
+                self.assertEqual(self.leftOf(environment, ["--make-room"], ""), UNUSED + USED)
+
+    def test_refusesACommandItWouldNotRun(self):
+        with tempfile.TemporaryDirectory() as root:
+            for environment in ("github-hosted", "self-hosted"):
+                for arguments in (["--make-room", "true"], ["--tests"], []):
+                    with self.subTest(environment=environment, arguments=arguments):
+                        finished = self.run_(environment, arguments, root)
+                        self.assertEqual((finished.returncode, finished.stdout), (2, ""))
+                        self.assertIn("usage: ", finished.stderr)
 
     def test_returnsTheCommandsStatus(self):
         with tempfile.TemporaryDirectory() as root:

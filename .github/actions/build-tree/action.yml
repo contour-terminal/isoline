@@ -61,6 +61,13 @@ runs:
         if-no-files-found: error
         # A re-run of the build job replaces its tree.
         overwrite: true
+    - name: Make room for the build tree
+      # A shard holds the archive and the unpacked tree at once (docs/ci.md, "Room for a hosted build"). In the
+      # foreground, about two minutes: the unpacking needs the space at once. Our runners keep what they have.
+      if: inputs.step == 'restore' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        "$GITHUB_WORKSPACE/scripts/hosted-build.sh" --make-room
     - name: Download the build tree
       if: inputs.step == 'restore'
       # Not actions/download-artifact: a transfer that hangs holds it until the step's limit.
