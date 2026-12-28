@@ -2,7 +2,8 @@
 // The x86-64 instruction meanings (Meanings.def) held to the CPU (#536): each form encoded by the encoder,
 // run on 256 inputs from the edge set by machine/testing/ExecuteOne.hpp, and what it writes, CF, ZF, SF and
 // OF (each its meaning states) and the registers it does not write compared with what its meaning evaluates
-// to. Run where the host runs x86-64 code; elsewhere skipped.
+// to. Run where the host runs x86-64 code; elsewhere skipped. A form of an extension the CPU lacks is left
+// out, and counted.
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -28,6 +29,7 @@
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
+#include <isoline/compiler/x86_64/testing/FormFeatures.hpp>
 #include <isoline/compiler/x86_64/testing/Meanings.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 
@@ -277,6 +279,38 @@ std::vector<uint8_t> bytesOf(Mnemonic mnemonic, std::span<MachineOperand const> 
 
 } // namespace
 
+TEST_CASE("X86_64Meanings.formsNeedWhatTheirRowsRequire")
+{
+    // What the executed cases leave out on a CPU without a feature, on any host: of ExecutedForms the bit
+    // counts, andn and rorx alone, each by its selection rows' requirement; of the vector forms beyond their
+    // prefix's AVX or AVX-512, those of a further extension.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    using isoline::compiler::x86_64::testing::featuresNeededBy;
+    auto const gated = std::ranges::count_if(
+        ExecutedForms, [](auto const& form) { return featuresNeededBy(form.mnemonic) != CpuFeatures {}; });
+    CHECK(gated == 10);
+    auto const needsJust = [](Mnemonic form, CpuFeature feature) {
+        return featuresNeededBy(form) == CpuFeatures {}.with(feature);
+    };
+    CHECK(needsJust(Mnemonic::Popcnt32RR, CpuFeature::Popcnt));
+    CHECK(needsJust(Mnemonic::Popcnt64RR, CpuFeature::Popcnt));
+    CHECK(needsJust(Mnemonic::Lzcnt32RR, CpuFeature::Lzcnt));
+    CHECK(needsJust(Mnemonic::Lzcnt64RR, CpuFeature::Lzcnt));
+    CHECK(needsJust(Mnemonic::Tzcnt32RR, CpuFeature::Bmi1));
+    CHECK(needsJust(Mnemonic::Tzcnt64RR, CpuFeature::Bmi1));
+    CHECK(needsJust(Mnemonic::Andn32RRR, CpuFeature::Bmi1));
+    CHECK(needsJust(Mnemonic::Andn64RRR, CpuFeature::Bmi1));
+    CHECK(needsJust(Mnemonic::Rorx32RRI, CpuFeature::Bmi2));
+    CHECK(needsJust(Mnemonic::Rorx64RRI, CpuFeature::Bmi2));
+    CHECK(featuresNeededBy(Mnemonic::VpopcntbRR).contains(CpuFeature::Avx512Bitalg));
+    CHECK(featuresNeededBy(Mnemonic::VpdpwssdRRR).contains(CpuFeature::Avx512Vnni));
+    CHECK(featuresNeededBy(Mnemonic::VpdpwssdVexRRR).contains(CpuFeature::AvxVnni));
+    CHECK(featuresNeededBy(Mnemonic::Vgf2p8affineqbRRRI).contains(CpuFeature::Gfni));
+    CHECK(featuresNeededBy(Mnemonic::Vpermi2bRRR).contains(CpuFeature::Avx512Vbmi));
+    CHECK(featuresNeededBy(Mnemonic::PaddbRR) == CpuFeatures {});
+}
+
 TEST_CASE("X86_64Meanings.agreeWithTheCpu")
 {
     if (isoline::HostArchitecture != Architecture::X64)
@@ -284,8 +318,15 @@ TEST_CASE("X86_64Meanings.agreeWithTheCpu")
     auto const edges = edgeSet();
     REQUIRE(edges.size() == 64);
     auto state = uint64_t { 536 };
+    auto const host = isoline::execution::UncappedHostCpuFeatureProbe {}.features();
+    auto leftOut = 0U;
     for (auto const& form: ExecutedForms)
     {
+        if (!host.containsAll(isoline::compiler::x86_64::testing::featuresNeededBy(form.mnemonic)))
+        {
+            ++leftOut;
+            continue;
+        }
         auto const meaning = meaningOf(form.mnemonic);
         CAPTURE(isoline::compiler::x86_64::EncodingTable[static_cast<std::size_t>(form.mnemonic)].name);
         REQUIRE(meaning.has_value());
@@ -359,6 +400,8 @@ TEST_CASE("X86_64Meanings.agreeWithTheCpu")
         }
         CHECK(failures == 0);
     }
+    if (leftOut != 0)
+        WARN(leftOut << " of " << ExecutedForms.size() << " forms need a CPU feature this host lacks");
 }
 
 namespace
@@ -438,8 +481,9 @@ TEST_CASE("X86_64Meanings.spotValues")
 namespace
 {
 
-/// The CPU features a vector form needs on the host, roughly by its prefix: a legacy SSE form SSE4.2 and
-/// SSSE3, a VEX one AVX, an EVEX one AVX-512 F, VL, BW and DQ; and the extensions of the few that need more.
+/// The CPU features a vector form needs on the host: roughly by its prefix, a legacy SSE form SSE4.2 and
+/// SSSE3, a VEX one AVX, an EVEX one AVX-512 F, VL, BW and DQ; and what the rows that select it require
+/// (AVX-512's BITALG, VBMI and VNNI, AVX-VNNI, GFNI).
 isoline::compiler::machine::CpuFeatures hostFeaturesFor(Mnemonic form)
 {
     using isoline::compiler::machine::CpuFeature;
@@ -454,14 +498,7 @@ isoline::compiler::machine::CpuFeatures hostFeaturesFor(Mnemonic form)
                        .with(CpuFeature::Avx512Vl)
                        .with(CpuFeature::Avx512Bw)
                        .with(CpuFeature::Avx512Dq);
-    switch (form)
-    {
-        case Mnemonic::VpopcntbRR: return features.with(CpuFeature::Avx512Bitalg);
-        case Mnemonic::VpdpwssdRRR: return features.with(CpuFeature::Avx512Vnni);
-        case Mnemonic::VpdpwssdVexRRR: return features.with(CpuFeature::AvxVnni);
-        case Mnemonic::Vgf2p8affineqbRRRI: return features.with(CpuFeature::Gfni);
-        default: return features;
-    }
+    return features.with(isoline::compiler::x86_64::testing::featuresNeededBy(form));
 }
 
 } // namespace
@@ -574,8 +611,10 @@ TEST_CASE("X86_64Meanings.vectorAgreeWithTheCpu")
         CHECK(failures == 0);
         ++checked;
     }
-    CAPTURE(skipped);
+    CAPTURE(checked, skipped);
     CHECK(checked > 0);
+    if (skipped != 0)
+        WARN(skipped << " vector forms need a CPU feature this host lacks; " << checked << " ran");
 }
 
 namespace

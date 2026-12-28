@@ -35,6 +35,7 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/StepInterpreter.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
+#include <isoline/compiler/arm64/testing/FormFeatures.hpp>
 #include <isoline/compiler/arm64/testing/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -56,6 +57,7 @@ using isoline::compiler::arm64::encodingRow;
 using isoline::compiler::arm64::Mnemonic;
 using isoline::compiler::arm64::SelectionRowId;
 using isoline::compiler::arm64::StepRowId;
+using isoline::compiler::arm64::testing::emissionsOf;
 using isoline::compiler::arm64::testing::SelectionOptions;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::operationVariableOf;
@@ -515,104 +517,6 @@ void checkRoles(machine::Step const& step, Mnemonic form)
         if (machine::isRegisterSlot(operand.slot) || operand.slot == isoline::compiler::arm64::ZeroSlot)
             CHECK(roleOfStep(operand.role) == isoline::compiler::arm64::registerRoleOf(encoding, position));
     }
-}
-
-/// Every emission a steps selection row @p selection takes, in each form its form table gives it: an atomic's
-/// every width and operation, a global's every type, a load's or a store's every form in each column, a
-/// field's every form, a branch test's every form (a VectorLoad's are checked by shape, not here).
-/// @return Its emissions.
-std::vector<isoline::compiler::arm64::Emission> emissionsOf(
-    isoline::compiler::arm64::SelectionRow const& selection)
-{
-    auto const forms = selection.emitter.forms;
-    auto emitters = std::vector { selection.emitter };
-    if (forms == isoline::compiler::arm64::FormTable::GlobalLoad
-        || forms == isoline::compiler::arm64::FormTable::GlobalStore)
-    {
-        emitters.clear();
-        for (auto const type: { isoline::compiler::intermediate::Type::I32,
-                                isoline::compiler::intermediate::Type::I64,
-                                isoline::compiler::intermediate::Type::F32,
-                                isoline::compiler::intermediate::Type::F64,
-                                isoline::compiler::intermediate::Type::V128 })
-        {
-            auto const formsOfType = isoline::compiler::arm64::tableFormsOf(forms, {}, type);
-            emitters.push_back(isoline::compiler::arm64::Emission { .form = formsOfType.form,
-                                                                    .alternate = formsOfType.alternate });
-        }
-    }
-    else if (forms == isoline::compiler::arm64::FormTable::Load
-             || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset
-             || forms == isoline::compiler::arm64::FormTable::Store
-             || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
-    {
-        // A load's or a store's every form of its table, in each column an address takes.
-        emitters.clear();
-        using isoline::compiler::arm64::AccessForm;
-        for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset })
-        {
-            for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
-                if (forms == isoline::compiler::arm64::FormTable::Load
-                    || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset)
-                    emitters.push_back(isoline::compiler::arm64::Emission {
-                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-            for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
-                if (forms == isoline::compiler::arm64::FormTable::Store
-                    || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
-                    emitters.push_back(isoline::compiler::arm64::Emission {
-                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-        }
-    }
-    else if (forms == isoline::compiler::arm64::FormTable::FieldLoad
-             || forms == isoline::compiler::arm64::FormTable::FieldStore)
-    {
-        // A field's every form, unscaled and scaled; a V128 field's ldur q and ldr q.
-        emitters.clear();
-        using isoline::compiler::arm64::AccessForm;
-        for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled })
-        {
-            if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
-                for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
-                    emitters.push_back(isoline::compiler::arm64::Emission {
-                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-            else
-                for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
-                    emitters.push_back(isoline::compiler::arm64::Emission {
-                        .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
-        }
-        if (forms == isoline::compiler::arm64::FormTable::FieldLoad)
-            for (auto const form: { Mnemonic::LdurQ, Mnemonic::LdrQ })
-                emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
-    }
-    else if (forms == isoline::compiler::arm64::FormTable::BitTestBranch
-             || forms == isoline::compiler::arm64::FormTable::ZeroTestBranch)
-    {
-        // A branch test's every form the selector gives it (#541's L1): tbz and tbnz; cbz and cbnz at
-        // either width.
-        emitters.clear();
-        auto const branchForms =
-            forms == isoline::compiler::arm64::FormTable::BitTestBranch
-                ? std::vector { Mnemonic::Tbz, Mnemonic::Tbnz }
-                : std::vector { Mnemonic::CbzW, Mnemonic::CbzX, Mnemonic::CbnzW, Mnemonic::CbnzX };
-        for (auto const form: branchForms)
-            emitters.push_back(isoline::compiler::arm64::Emission { .form = form });
-    }
-    else if (forms != isoline::compiler::arm64::FormTable::None)
-    {
-        emitters.clear();
-        for (auto const bytes: { 1U, 2U, 4U, 8U })
-            for (auto const operation: std::views::iota(
-                     uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Add) },
-                     uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Exchange) } + 1))
-            {
-                auto const immediates = std::to_array<uint64_t>({ 0, bytes, operation });
-                auto const formsOfWidth = isoline::compiler::arm64::tableFormsOf(
-                    forms, immediates, isoline::compiler::intermediate::Type::I32);
-                emitters.push_back(isoline::compiler::arm64::Emission {
-                    .form = formsOfWidth.form, .alternate = formsOfWidth.alternate });
-            }
-    }
-    return emitters;
 }
 
 } // namespace

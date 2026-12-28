@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The arm64 instruction meanings (Meanings.def) held to the CPU (#536): each form encoded by the encoder, run
 // on 256 inputs from the edge set by machine/testing/ExecuteOne.hpp, and its result, NZCV and the registers
-// it does not write compared with what its meaning evaluates to. Run where the host runs arm64 code.
+// it does not write compared with what its meaning evaluates to. Run where the host runs arm64 code; a form
+// of an extension the CPU lacks (FEAT_LSE's on an ARMv8.0 core) is left out, and counted.
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -22,11 +23,14 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/testing/FormFeatures.hpp>
 #include <isoline/compiler/arm64/testing/InstructionMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::compiler::arm64::EncodeLabels;
 using isoline::compiler::arm64::FlagsVariable;
@@ -35,9 +39,12 @@ using isoline::compiler::arm64::InstructionVariables;
 using isoline::compiler::arm64::meaningOf;
 using isoline::compiler::arm64::Mnemonic;
 using isoline::compiler::arm64::OperandWidth;
+using isoline::compiler::arm64::testing::featuresNeededBy;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::BitVector;
 using isoline::compiler::machine::CodeBuffer;
+using isoline::compiler::machine::CpuFeature;
+using isoline::compiler::machine::CpuFeatures;
 using isoline::compiler::machine::evaluate;
 using isoline::compiler::machine::Immediate;
 using isoline::compiler::machine::MachineOperand;
@@ -332,7 +339,77 @@ std::optional<std::size_t> memoryDestinationOf(isoline::compiler::arm64::Instruc
     return std::nullopt;
 }
 
+/// What a table holds for a FormCensus to check.
+struct ExpectedForms
+{
+    unsigned atLeast = 0;  ///< The forms it has at least, run or left out.
+    unsigned gated = 0;    ///< How many of them need a feature beyond ARMv8.0's.
+    CpuFeatures needed {}; ///< The features those need: on a CPU with them every form runs.
+};
+
+/// The forms of a table that ran on this CPU, and those left out because it lacks a feature they need.
+class FormCensus
+{
+  public:
+    /// Counts @p form as run or as left out, by the features it needs and this CPU's own, uncapped: a test
+    /// build's cap limits what is selected, not what the CPU runs.
+    /// @return Whether this CPU runs @p form.
+    [[nodiscard]] bool admits(Mnemonic form)
+    {
+        auto const isRunnable = _host.containsAll(featuresNeededBy(form));
+        ++(isRunnable ? _ran : _leftOut);
+        return isRunnable;
+    }
+
+    /// Checks that every form of the table ran on a CPU with the features they need, and every form but the
+    /// gated ones on one without; says so where some were left out.
+    void check(ExpectedForms const& expected) const
+    {
+        CAPTURE(_ran, _leftOut);
+        CHECK(_ran + _leftOut >= expected.atLeast);
+        CHECK(_leftOut == (_host.containsAll(expected.needed) ? 0U : expected.gated));
+        if (_leftOut != 0)
+            WARN(_leftOut << " forms need a CPU feature this host lacks; " << _ran << " ran");
+    }
+
+  private:
+    CpuFeatures _host = isoline::execution::UncappedHostCpuFeatureProbe {}.features();
+    unsigned _ran = 0;     ///< The forms that ran.
+    unsigned _leftOut = 0; ///< The forms whose features this CPU lacks.
+};
+
+/// The memory forms of FEAT_LSE: ldaddal, ldclral, ldeoral, ldsetal, swpal and casal, of four widths each.
+constexpr auto LseForms = 24U;
+
 } // namespace
+
+TEST_CASE("Arm64Meanings.formsNeedWhatTheirSelectionRowsRequire")
+{
+    // What the executed cases leave out on a CPU without a feature, on any host: of the forms with a meaning,
+    // exactly FEAT_LSE's, which its selection rows require; not the baseline forms those rows emit beside
+    // them (the address's add, the operand's transform, casal's copy), nor the LL/SC loop's, which no
+    // selection row emits.
+    auto const lse = CpuFeatures {}.with(CpuFeature::Lse);
+    auto gated = 0U;
+    for (auto const& row: isoline::compiler::arm64::InstructionMeaningTable)
+    {
+        auto const needed = featuresNeededBy(row.mnemonic);
+        if (needed == CpuFeatures {})
+            continue;
+        CAPTURE(isoline::compiler::arm64::encodingRow(row.mnemonic).name);
+        CHECK(needed == lse);
+        CHECK(isMemoryForm(row));
+        ++gated;
+    }
+    CHECK(gated == LseForms);
+    for (auto const form: { Mnemonic::LdaddalB, Mnemonic::LdclralH, Mnemonic::SwpalW, Mnemonic::CasalX })
+        CHECK(featuresNeededBy(form) == lse);
+    for (auto const form: { Mnemonic::CntW, Mnemonic::CntX, Mnemonic::CtzW, Mnemonic::CtzX })
+        CHECK(featuresNeededBy(form) == CpuFeatures {}.with(CpuFeature::Cssc));
+    for (auto const form:
+         { Mnemonic::OrrX, Mnemonic::SubX, Mnemonic::OrnW, Mnemonic::LdaxrB, Mnemonic::StlxrX })
+        CHECK(featuresNeededBy(form) == CpuFeatures {});
+}
 
 TEST_CASE("Arm64Meanings.agreeWithTheCpu")
 {
@@ -413,11 +490,11 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
         SKIP("the code is arm64's");
     auto const vectors = isoline::compiler::intermediate::testing::simdTestVectors(60, 5376);
     auto state = uint64_t { 5377 };
-    auto checked = 0U;
+    auto census = FormCensus {};
     for (auto const& row: isoline::compiler::arm64::InstructionMeaningTable)
     {
         auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
-        if (!isVectorRegisterForm(row))
+        if (!isVectorRegisterForm(row) || !census.admits(row.mnemonic))
             continue;
         CAPTURE(encoding.name);
         auto failures = 0U;
@@ -462,9 +539,8 @@ TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
             }
         }
         CHECK(failures == 0);
-        ++checked;
     }
-    CHECK(checked > 130);
+    census.check({ .atLeast = 131, .gated = 0, .needed = {} });
 }
 
 TEST_CASE("Arm64Meanings.memoryAgreeWithTheCpu")
@@ -475,6 +551,7 @@ TEST_CASE("Arm64Meanings.memoryAgreeWithTheCpu")
     // destination (a load's transfer register, stlxr's status, casal's comparand, an LSE form's transfer
     // register), every other register and the buffer are compared with its meaning, the buffer its memory
     // from address 0. stlxr runs with no reservation, so its monitor's verdict is 0.
+    // FEAT_LSE's forms run where the CPU has it.
     using isoline::compiler::arm64::Field;
     using isoline::compiler::arm64::FloatRegister;
     using isoline::compiler::arm64::OperandRole;
@@ -484,11 +561,11 @@ TEST_CASE("Arm64Meanings.memoryAgreeWithTheCpu")
         SKIP("the code is arm64's");
     constexpr auto AccessOffset = uint64_t { 16 };
     auto state = uint64_t { 5400 };
-    auto checked = 0U;
+    auto census = FormCensus {};
     for (auto const& row: isoline::compiler::arm64::InstructionMeaningTable)
     {
         auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
-        if (!isMemoryForm(row))
+        if (!isMemoryForm(row) || !census.admits(row.mnemonic))
             continue;
         CAPTURE(encoding.name);
         auto const operandFields = operandFieldsOf(row);
@@ -577,7 +654,6 @@ TEST_CASE("Arm64Meanings.memoryAgreeWithTheCpu")
             }
         }
         CHECK(failures == 0);
-        ++checked;
     }
-    CHECK(checked >= 90);
+    census.check({ .atLeast = 90, .gated = LseForms, .needed = CpuFeatures {}.with(CpuFeature::Lse) });
 }
