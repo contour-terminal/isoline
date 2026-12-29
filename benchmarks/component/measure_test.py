@@ -389,6 +389,13 @@ class ContextSlotsTest(unittest.TestCase):
             ("sin", 1.11, 1.0, 5, 5, "missed"),
             ("malloc", 1.10, 1.0, 50, 5, "held"),
             ("malloc", 1.11, 1.0, 5, 5, "missed"),
+            # No loop takes no time, or less: such a time is noise, on either side, and judges nothing.
+            ("get", -0.5, 1.0, 5, 5, "open"),
+            ("get", 0.0, 1.0, 5, 5, "open"),
+            ("get", 0.5, 0.0, 5, 5, "open"),
+            ("get", -0.5, -1.0, 5, 5, "open"),
+            ("get", -0.5, 1.0, 6, 5, "missed"),
+            ("sin", 1.0, 0.0, 5, 5, "open"),
         ]
         for phase, time, otherTime, count, otherCount, expected in rows:
             other = "wasmtime-component" if phase in ("get", "getset") else "isoline-core"
@@ -444,9 +451,10 @@ class ContextSlotsTest(unittest.TestCase):
                   unittest.mock.patch.object(measure.shutil, "which", lambda name: valgrind),
                   unittest.mock.patch.object(measure, "run", lambda command, prefix=(): checksum(command)),
                   unittest.mock.patch.object(measure, "countedInstructions",
-                                             lambda commandAt, row, label, scratch, **_: (count(label), 21.0)),
+                                             lambda commandAt, row, label, scratch, options, readChecksum:
+                                             (count(label), readChecksum(checksum(commandAt(1))))),
                   unittest.mock.patch.object(measure, "timeRows",
-                                             lambda commandsAt, *_: {name: row for name in commandsAt}),
+                                             lambda commandsAt, *_, **__: {name: row for name in commandsAt}),
                   unittest.mock.patch.object(measure, "idlestCore", lambda: 3),
                   unittest.mock.patch.object(measure.subprocess, "run", lambda *args, **kwargs: completed),
                   contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout)):
@@ -479,10 +487,36 @@ class ContextSlotsTest(unittest.TestCase):
         self.assertIn("get: missed", output)
 
     def testRunnersThatDisagreeOnTheChecksumAreRefused(self):
-        status, output, _ = self.main("run", "--benchmark", "context-slots",
-                                      checksum=lambda command: "22\n" if "--invoke" in command else "checksum 21\n")
-        self.assertEqual(status, 1)
-        self.assertIn("disagree on sqrt's checksum", output)
+        # Counted, by the counted runs' own checksums; without valgrind, by a pass of their own.
+        for valgrind in ("/usr/bin/valgrind", None):
+            with self.subTest(valgrind=valgrind):
+                status, output, _ = self.main(
+                    "run", "--benchmark", "context-slots", valgrind=valgrind,
+                    checksum=lambda command: "22\n" if "--invoke" in command else "checksum 21\n")
+                self.assertEqual(status, 1)
+                self.assertIn("disagree on sqrt's checksum", output)
+
+    def testACountedRunRunsNoCellAgainForItsChecksum(self):
+        with unittest.mock.patch.object(measure, "agreeOnContextSlots") as separatePass:
+            self.assertEqual(self.main("run", "--benchmark", "context-slots")[0], 0)
+            separatePass.assert_not_called()
+            self.assertEqual(self.main("run", "--benchmark", "context-slots", valgrind=None)[0], 0)
+            separatePass.assert_called_once()
+
+    def testATimedRunsCountFitsTheGuestsInt(self):
+        # 0.2 ns an iteration would take 5e9 of them to reach 1 s: more than the guest's int holds.
+        largest = {}
+
+        def timed(command, core):
+            n = int(command[-1])
+            name = "core" if "--invoke" in command else "component"
+            largest[name] = max(n, largest.get(name, 0))
+            return 1 + 0.2e-9 * n, ""
+
+        with (unittest.mock.patch.object(measure, "timed", timed), contextlib.redirect_stdout(io.StringIO())):
+            times = measure.measureContextSlotTimes(self.PROGRAMS, measure.CONTEXT_SLOT_RUNNERS, None, 1, 1.0)
+        self.assertEqual(largest, {"core": 2**31 - 1, "component": 2**31 - 1})
+        self.assertAlmostEqual(times["get"]["wasmtime-component"]["per_call"], 0.2e-9, delta=1e-13)
 
     def testACheckReportsTheRowsWithoutPinsOrTimes(self):
         with (unittest.mock.patch.object(measure, "tablesOf", lambda tree: {}),
@@ -561,6 +595,16 @@ class TimedTest(unittest.TestCase):
         with unittest.mock.patch.object(measure, "timed", stalled):
             iterations = measure.calibrate(lambda n: [str(n)], 0, None, 0.5)
         self.assertAlmostEqual(iterations / 5e8, 1.0, delta=1e-3)
+
+    def testOnlyACappedCalibrationStopsAtItsMost(self):
+        # 0.2 ns an iteration, and a loop that takes no time at all, whose probe would grow for ever.
+        for perIteration, most, expected in [(0.2e-9, 1100, 1000), (0.2e-9, None, 5_000_000_000), (0.0, 1100, 1000)]:
+            with (self.subTest(perIteration=perIteration, most=most),
+                  unittest.mock.patch.object(measure, "timed",
+                                             lambda command, core: (1 + perIteration * int(command[0]), ""))):
+                capped = {} if most is None else {"most": most}
+                iterations = measure.calibrate(lambda n: [str(n)], 100, None, 1.0, **capped)
+                self.assertAlmostEqual(iterations / expected, 1.0, delta=1e-3)
 
     def testASpreadAroundNoTimeIsNotQuiet(self):
         # Two medians that cancel out, or are negative, are noise: the report must flag them.

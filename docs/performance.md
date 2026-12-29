@@ -449,8 +449,9 @@ machine under load: a load average of 38 before and 25 after), Release at `528d4
 
 `sqrt` keeps no stack frame and costs the same in both; `sin` costs 28 times the core module's and `malloc` + `free`
 24 times. Wasmtime's `get` and `getset` loops take one cycle per iteration on the M1 Max, and in them it keeps the slot's
-address outside the loop.
-Instructions are not counted yet: callgrind does not run on macOS.
+address outside the loop. Both engines ran with explicit bounds checks and no guard pages, and Wasmtime with epoch
+interruption on (`timeout=86400s`), so its times may differ from those at its defaults. Instructions are not counted yet:
+callgrind does not run on macOS.
 
 ### Typed host functions (issue #416, 2026-12-19): every row beats Wasmtime, by time and by instructions
 

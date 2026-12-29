@@ -47,10 +47,11 @@ out/component-async-benchmark.json unless --json names another file. `report --j
 `run --benchmark context-slots` measures what a component pays for the C stack pointer that wasi-sdk 34 keeps in
 context slot 0 (issue #576, context-slots/README.md): five loops of a committed wasm32-wasip3 guest, run by the
 tree's `isoline`, against the same loops as a core module and against the pinned Wasmtime. Times and counts are per
-loop iteration, taken as above. A runner whose program is absent skips its rows, a machine without valgrind counts
-no instructions, and one without taskset (macOS) times unpinned: each says so. The bars (CONTEXT_SLOT_BARS) are
-reported, not enforced. It writes out/component-context-slots-benchmark.json unless --json names another file;
-`check` counts the same rows' instructions and reports them too.
+loop iteration, taken as above. The runners' checksums are compared at one count they share, the instruction count's
+W + N, as each runner's timed runs have an N of their own. A runner whose program is absent skips its rows, a machine
+without valgrind counts no instructions, and one without taskset (macOS) times unpinned: each says so. The bars
+(CONTEXT_SLOT_BARS) are reported, not enforced. It writes out/component-context-slots-benchmark.json unless --json
+names another file; `check` counts the same rows' instructions and reports them too.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -466,21 +467,25 @@ def timed(command, core):
     return time.perf_counter() - start, output
 
 
-def calibrate(commandAt, warmup, core, target):
-    """The N whose t(W + N) - t(W), of the runs commandAt(n) makes, takes about target seconds."""
+def calibrate(commandAt, warmup, core, target, most=math.inf):
+    """The N whose t(W + N) - t(W), of the runs commandAt(n) makes, takes about target seconds, or the one whose W + N
+    is most, the largest n a run takes, where that is fewer."""
     def fastest(n, runs):
         return min(timed(commandAt(n), core)[0] for _ in range(runs))
 
+    limit = most - warmup
     time0 = fastest(warmup, 3)
-    probe = 16
+    probe = min(16, limit)
     while True:
         elapsed = fastest(warmup + probe, 1) - time0
         if elapsed >= CALIBRATION_SECONDS:
             # Again, as one run that a busy machine stalled would pass for a slow loop and give a far too small N.
             elapsed = min(elapsed, fastest(warmup + probe, 2) - time0)
         if elapsed >= CALIBRATION_SECONDS:
-            return iterationsFor(elapsed / probe, target)
-        probe *= 4
+            return min(iterationsFor(elapsed / probe, target), limit)
+        if probe == limit:
+            return limit
+        probe = min(probe * 4, limit)
 
 
 def series(commandsAt, warmup, counts, core, runs):
@@ -498,9 +503,10 @@ def series(commandsAt, warmup, counts, core, runs):
     return pairs
 
 
-def timeRows(commandsAt, warmup, core, runs, target):
-    """{name: {per_call, iterations, aa_spread}} of commandsAt's {name: commandAt}, timed against each other."""
-    counts = {name: calibrate(commandAt, warmup, core, target) for name, commandAt in commandsAt.items()}
+def timeRows(commandsAt, warmup, core, runs, target, most=math.inf):
+    """{name: {per_call, iterations, aa_spread}} of commandsAt's {name: commandAt}, timed against each other, no run at
+    more than most iterations."""
+    counts = {name: calibrate(commandAt, warmup, core, target, most) for name, commandAt in commandsAt.items()}
     first = series(commandsAt, warmup, counts, core, runs)
     second = series(commandsAt, warmup, counts, core, runs)
     rows = {}
@@ -566,6 +572,9 @@ CONTEXT_SLOT_PHASES = (
     ("sin", 50_000, 10_000, EVERY_GUEST),
     ("malloc", 50_000, 10_000, EVERY_GUEST),
 )
+# The most iterations a run takes: the loops count in an int, and `isoline run --invoke` wraps a larger number to a
+# negative one, whose loop runs no iteration and still succeeds.
+CONTEXT_SLOT_MOST = 2**31 - 1
 # The runner every bar judges.
 CONTEXT_SLOT_JUDGED = "isoline-component"
 
@@ -637,27 +646,36 @@ def contextSlotChecksum(output):
         raise Refused(f"no checksum in {output!r}") from None
 
 
+def requireAgreement(phase, checksums):
+    """Refused unless the phase's {runner: checksum}, all of one count of iterations, are alike."""
+    if len(set(checksums.values())) > 1:
+        raise Refused(f"the runners disagree on {phase}'s checksum: {checksums}")
+
+
 def agreeOnContextSlots(programs, runners):
-    """Refuses a phase whose runners disagree on its result at the instruction count's W + N."""
+    """Refuses a phase whose runners disagree on its result at the instruction count's W + N, for a run that counts no
+    instructions: measureContextSlotInstructions() compares them itself."""
     for phase, iterations, warmup, _ in CONTEXT_SLOT_PHASES:
         more, _ = countedRuns(iterations, warmup)
         checksums = {runner.name: contextSlotChecksum(run(contextSlotCommandOf(programs, runner, phase, more)))
                      for runner in contextSlotRunnersOf(phase, runners)}
-        if len(set(checksums.values())) > 1:
-            raise Refused(f"the runners disagree on {phase}'s checksum: {checksums}")
+        requireAgreement(phase, checksums)
 
 
 def measureContextSlotInstructions(programs, runners, scratch):
-    """{phase: {runner: instructions per iteration}}."""
+    """{phase: {runner: instructions per iteration}}, refusing a phase the runners disagree on."""
     counts = {}
     for phase, iterations, warmup, _ in CONTEXT_SLOT_PHASES:
+        checksums = {}
         for runner in contextSlotRunnersOf(phase, runners):
             def commandAt(n, runner=runner):
                 return contextSlotCommandOf(programs, runner, phase, n, counted=True)
-            count, _ = countedInstructions(commandAt, (iterations, warmup), f"context-slots.{phase}.{runner.name}",
-                                           scratch, options=runner.callgrindOptions, readChecksum=contextSlotChecksum)
+            count, checksums[runner.name] = countedInstructions(
+                commandAt, (iterations, warmup), f"context-slots.{phase}.{runner.name}", scratch,
+                options=runner.callgrindOptions, readChecksum=contextSlotChecksum)
             counts.setdefault(phase, {})[runner.name] = count
             print(f"instructions {phase} {runner.name}: {count:.1f} per iteration", flush=True)
+        requireAgreement(phase, checksums)
     return counts
 
 
@@ -667,7 +685,7 @@ def measureContextSlotTimes(programs, runners, core, runs, target):
     for phase, _, warmup, _ in CONTEXT_SLOT_PHASES:
         commandsAt = {runner.name: lambda n, runner=runner: contextSlotCommandOf(programs, runner, phase, n)
                       for runner in contextSlotRunnersOf(phase, runners)}
-        times[phase] = timeRows(commandsAt, warmup, core, runs, target)
+        times[phase] = timeRows(commandsAt, warmup, core, runs, target, most=CONTEXT_SLOT_MOST)
         for name, row in times[phase].items():
             print(f"time {phase} {name}: {row['per_call'] * 1e9:.2f} ns per iteration (N={row['iterations']}, "
                   f"A/A {row['aa_spread'] * 100:.2f} %)", flush=True)
@@ -677,7 +695,8 @@ def measureContextSlotTimes(programs, runners, core, runs, target):
 def contextSlotVerdicts(seconds, instructions):
     """[(bar, verdict, what was measured)] for CONTEXT_SLOT_BARS, over {phase: {runner: seconds}} and
     {phase: {runner: instructions}}, either None where it was not measured. "missed" is a part that does not hold,
-    "held" is every part measured and holding, and "open" is the rest."""
+    "held" is every part measured and holding, and "open" is the rest. A time that is not above zero is noise, and
+    counts as not measured."""
     def both(measured, bar):
         cells = (measured or {}).get(bar.phase, {})
         if not {CONTEXT_SLOT_JUDGED, bar.over} <= cells.keys():
@@ -689,6 +708,8 @@ def contextSlotVerdicts(seconds, instructions):
         parts = []
         found = []
         times = both(seconds, bar)
+        if times and min(times) <= 0:
+            times = None
         parts.append(times and bar.timeHolds(times[0] / times[1], bar.limit))
         found.append(f"time {times[0] / times[1]:.3f} of {bar.over}'s" if times else "time not measured")
         if bar.countsToo:
@@ -745,13 +766,13 @@ def runContextSlots(arguments):
     if not programs["isoline"]:
         raise Refused(f"{tree} has no {ISOLINE_CLI}")
     runners = contextSlotRunnersPresent(programs)
-    agreeOnContextSlots(programs, runners)
     valgrind = instructions = None
     if shutil.which("valgrind"):
         valgrind = subprocess.run(["valgrind", "--version"], capture_output=True, text=True).stdout.strip()
         instructions = measureContextSlotInstructions(programs, runners, scratch)
     else:
         print("context-slots: instructions not counted: no valgrind", flush=True)
+        agreeOnContextSlots(programs, runners)
     core = arguments.core
     if core is None and shutil.which("taskset"):
         core = idlestCore()
@@ -772,7 +793,6 @@ def checkContextSlots(tree, scratch):
     enforced yet, so that only a run that fails, or a wrong result, fails the check."""
     programs = contextSlotPrograms(tree)
     runners = contextSlotRunnersPresent(programs)
-    agreeOnContextSlots(programs, runners)
     instructions = measureContextSlotInstructions(programs, runners, scratch)
     for line in contextSlotBarLines(None, instructions):
         print(f"measure.py check: context-slots, reported, not enforced: {line}")
