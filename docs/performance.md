@@ -431,6 +431,27 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 (`f7dca180` and the merge `dfcfae0b`; the fastest runs 1'009.3 and 1'005.6 ms, +0.4 %); its object 0.67 % larger,
 4'834'547 bytes against 4'802'542, with every byte of the code before it master's.
 
+### Context slots (issue #576, 2026-12-29): the baseline, before inline access
+
+wasi-sdk 34 keeps the C stack pointer of `wasm32-wasip3` in context slot 0, so every function with a stack frame calls
+`context.get` and `context.set`, which Isoline's compiled code makes as host calls. Nanoseconds per iteration of the
+loops of `benchmarks/component/context-slots/`, on the M1 Max, by
+`measure.py run --benchmark context-slots` (10 pairs per series, twice, every A/A spread under 2 %, not pinned, on a
+machine under load: a load average of 38 before and 25 after), Release at `528d4166f`, against Wasmtime 50.0.3:
+
+| loop | Isoline, component | Isoline, core module | Wasmtime, component |
+|---|---:|---:|---:|
+| get | 46.70 | | 0.32 |
+| getset | 92.55 | | 0.31 |
+| sqrt | 4.99 | 4.97 | 5.45 |
+| sin | 331.69 | 11.83 | 11.90 |
+| malloc + free | 385.89 | 16.28 | 27.10 |
+
+`sqrt` keeps no stack frame and costs the same in both; `sin` costs 28 times the core module's and `malloc` + `free`
+24 times. Wasmtime's `get` and `getset` loops take one cycle per iteration on the M1 Max, and in them it keeps the slot's
+address outside the loop.
+Instructions are not counted yet: callgrind does not run on macOS.
+
 ### Typed host functions (issue #416, 2026-12-19): every row beats Wasmtime, by time and by instructions
 
 A guest's call of a host function made with `makeTypedHostFunction()` ([typed-host-functions.md](design/typed-host-functions.md))

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
 """Self-test of measure.py's pinned counts (`check`): which cells moved, when a tree is skipped, and what a tree
-names as its compiler and build type."""
+names as its compiler and build type; and of its async and context-slots benchmarks, their programs faked."""
 
 import contextlib
 import importlib.util
@@ -329,6 +329,244 @@ class AsyncTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("kept", kept)
         self.assertIn("async", stderr.getvalue())
+
+
+class ContextSlotsTest(unittest.TestCase):
+    """The context-slots benchmark (issue #576): its commands, its bars and its report, against made-up numbers,
+    and a run and a check around a fake counter and clock, so that no valgrind and no built tree is needed."""
+
+    COMPONENT = str(HERE / "context-slots" / "component.wasm")
+    CORE = str(HERE / "context-slots" / "core.wasm")
+    PROGRAMS = {"isoline": "isoline", "wasmtime": "wasmtime"}
+    EVERY_RUNNER = ["isoline-component", "isoline-core", "wasmtime-component"]
+
+    def runner(self, name):
+        return next(runner for runner in measure.CONTEXT_SLOT_RUNNERS if runner.name == name)
+
+    def test_context_slot_commands(self):
+        expected = {
+            "isoline-component": ["isoline", "run", "--no-cache", "--bounds", "explicit", self.COMPONENT, "sin",
+                                  "1000"],
+            "isoline-core": ["isoline", "run", "--no-cache", "--bounds", "explicit", self.CORE, "--invoke", "loop_sin",
+                             "1000"],
+            "wasmtime-component": ["wasmtime", "run", "-W", "component-model-async=y,timeout=86400s", "-S", "p3=y",
+                                   "-O", "memory-reservation=0", "-O", "memory-guard-size=0", self.COMPONENT, "sin",
+                                   "1000"],
+        }
+        self.assertEqual([runner.name for runner in measure.CONTEXT_SLOT_RUNNERS], self.EVERY_RUNNER)
+        for name, command in expected.items():
+            with self.subTest(runner=name):
+                self.assertEqual(measure.contextSlotCommandOf(self.PROGRAMS, self.runner(name), "sin", 1000), command)
+
+    def testACountedWasmtimeCompilesOnItsOwnThread(self):
+        # Its pool's idle threads spin, which no loop of the guest does (scripts/benchmark.py's callgrind-jit).
+        wasmtime = self.runner("wasmtime-component")
+        command = measure.contextSlotCommandOf(self.PROGRAMS, wasmtime, "get", 7, counted=True)
+        self.assertEqual(command[-5:], ["-C", "parallel-compilation=n", self.COMPONENT, "get", "7"])
+
+    def testTheCoreModuleHasNoContextSlots(self):
+        self.assertEqual([name for name, *_ in measure.CONTEXT_SLOT_PHASES], ["get", "getset", "sqrt", "sin", "malloc"])
+        for phase, *_ in measure.CONTEXT_SLOT_PHASES:
+            names = [runner.name for runner in measure.contextSlotRunnersOf(phase, measure.CONTEXT_SLOT_RUNNERS)]
+            core = [] if phase in ("get", "getset") else ["isoline-core"]
+            self.assertEqual(names, ["isoline-component", *core, "wasmtime-component"])
+
+    def verdict(self, phase, times, instructions=None):
+        """The verdict on one phase's bar, over {runner: number} of its times and instructions."""
+        judged = measure.contextSlotVerdicts({phase: times}, {phase: instructions} if instructions else None)
+        return next(verdict for bar, verdict, _ in judged if bar.phase == phase)
+
+    def test_context_slot_bars(self):
+        # (phase, Isoline's time, the other's, Isoline's instructions, the other's, verdict)
+        rows = [
+            ("get", 0.99, 1.0, 5, 5, "held"),
+            ("get", 1.00, 1.0, 5, 5, "missed"),
+            ("get", 1.01, 1.0, 5, 5, "missed"),
+            ("get", 0.99, 1.0, 6, 5, "missed"),
+            ("getset", 0.99, 1.0, 5, 5, "held"),
+            ("getset", 0.99, 1.0, 6, 5, "missed"),
+            ("sin", 1.10, 1.0, 50, 5, "held"),
+            ("sin", 1.11, 1.0, 5, 5, "missed"),
+            ("malloc", 1.10, 1.0, 50, 5, "held"),
+            ("malloc", 1.11, 1.0, 5, 5, "missed"),
+        ]
+        for phase, time, otherTime, count, otherCount, expected in rows:
+            other = "wasmtime-component" if phase in ("get", "getset") else "isoline-core"
+            with self.subTest(phase=phase, time=time, count=count):
+                self.assertEqual(self.verdict(phase, {"isoline-component": time, other: otherTime},
+                                              {"isoline-component": count, other: otherCount}), expected)
+
+    def testABarIsOpenUntilAllItNeedsIsMeasured(self):
+        times = {"isoline-component": 0.5, "wasmtime-component": 1.0}
+        self.assertEqual(self.verdict("get", times), "open")  # no valgrind
+        self.assertEqual(self.verdict("get", {"isoline-component": 0.5}), "open")  # no Wasmtime
+        self.assertEqual(self.verdict("get", {**times, "isoline-component": 2.0}), "missed")  # whatever it counts
+        self.assertEqual(self.verdict("sin", {"isoline-component": 1.0, "isoline-core": 1.0}), "held")
+
+    def testAStartUpsVaryingCountIsNoExtraInstruction(self):
+        times = {"isoline-component": 0.5, "wasmtime-component": 1.0}
+        self.assertEqual(self.verdict("get", times, {"isoline-component": 5.04, "wasmtime-component": 4.98}), "held")
+
+    def testChecksumsAreReadAsNumbers(self):
+        # The guest's own line, and what `isoline run --invoke` prints of the same loop's result.
+        self.assertEqual(measure.contextSlotChecksum("checksum 1839.3433863759381\n"),
+                         measure.contextSlotChecksum("1839.343386375938\n"))
+        self.assertEqual(measure.contextSlotChecksum("checksum 7999998000000\n"),
+                         measure.contextSlotChecksum("7.999998e+12\n"))
+        for output in ("", "usage\n"):
+            with self.subTest(output=output), self.assertRaises(measure.Refused):
+                measure.contextSlotChecksum(output)
+
+    def testAnAbsentProgramSkipsItsRowsWithAMessage(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            runners = measure.contextSlotRunnersPresent({"isoline": "isoline", "wasmtime": None})
+        self.assertEqual([runner.name for runner in runners], ["isoline-component", "isoline-core"])
+        self.assertIn("wasmtime-component skipped", stdout.getvalue())
+
+    def main(self, *arguments, valgrind="/usr/bin/valgrind", wasmtime="wasmtime", checksum=None, count=None):
+        """main() on a tree with an isoline in it, its programs, callgrind and clock faked: (status, stdout, json)."""
+        checksum = checksum or (lambda command: "checksum 21\n")
+        count = count or (lambda label: 1234.0)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            isoline = root / "tree" / measure.ISOLINE_CLI
+            isoline.parent.mkdir(parents=True)
+            isoline.touch()
+            (root / "tree" / "CMakeCache.txt").write_text("CMAKE_BUILD_TYPE:STRING=Release\n")
+            written = root / "context-slots.json"
+            completed = unittest.mock.Mock(stdout="valgrind-3.99\n")
+            row = {"iterations": 1000, "per_call": 2e-9, "aa_spread": 0.01}
+            stdout = io.StringIO()
+            with (unittest.mock.patch.object(measure, "ROOT", root),
+                  unittest.mock.patch.object(measure, "DEFAULT_CONTEXT_SLOTS_JSON", written),
+                  unittest.mock.patch.object(measure, "wasmtimePath", lambda: wasmtime),
+                  unittest.mock.patch.object(measure.shutil, "which", lambda name: valgrind),
+                  unittest.mock.patch.object(measure, "run", lambda command, prefix=(): checksum(command)),
+                  unittest.mock.patch.object(measure, "countedInstructions",
+                                             lambda commandAt, row, label, scratch, **_: (count(label), 21.0)),
+                  unittest.mock.patch.object(measure, "timeRows",
+                                             lambda commandsAt, *_: {name: row for name in commandsAt}),
+                  unittest.mock.patch.object(measure, "idlestCore", lambda: 3),
+                  unittest.mock.patch.object(measure.subprocess, "run", lambda *args, **kwargs: completed),
+                  contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout)):
+                status = measure.main([*arguments, "--tree", str(root / "tree")])
+            result = measure.json.loads(written.read_text()) if written.is_file() else None
+        return status, stdout.getvalue(), result
+
+    def testARunMeasuresEveryRow(self):
+        status, _, result = self.main("run", "--benchmark", "context-slots")
+        self.assertEqual(status, 0)
+        for measured in (result["times"], result["instructions"]):
+            self.assertEqual(list(measured), ["get", "getset", "sqrt", "sin", "malloc"])
+            self.assertEqual(list(measured["get"]), ["isoline-component", "wasmtime-component"])
+            self.assertEqual(list(measured["sin"]), self.EVERY_RUNNER)
+
+    def testARunWithoutValgrindReportsTimesAlone(self):
+        # No taskset either: the run is not pinned, and says so.
+        status, output, result = self.main("run", "--benchmark", "context-slots", valgrind=None)
+        self.assertEqual(status, 0)
+        self.assertIsNone(result["instructions"])
+        self.assertIsNone(result["core"])
+        self.assertIn("instructions not counted: no valgrind", output)
+        self.assertIn("not pinned", output)
+
+    def testARunMissingABarStillSucceeds(self):
+        # Reported, not enforced: Isoline's get counts more than Wasmtime's.
+        status, output, _ = self.main("run", "--benchmark", "context-slots",
+                                      count=lambda label: 9.0 if "isoline" in label else 5.0)
+        self.assertEqual(status, 0)
+        self.assertIn("get: missed", output)
+
+    def testRunnersThatDisagreeOnTheChecksumAreRefused(self):
+        status, output, _ = self.main("run", "--benchmark", "context-slots",
+                                      checksum=lambda command: "22\n" if "--invoke" in command else "checksum 21\n")
+        self.assertEqual(status, 1)
+        self.assertIn("disagree on sqrt's checksum", output)
+
+    def testACheckReportsTheRowsWithoutPinsOrTimes(self):
+        with (unittest.mock.patch.object(measure, "tablesOf", lambda tree: {}),
+              unittest.mock.patch.object(measure, "measureCells", lambda *_: {}),
+              unittest.mock.patch.object(measure, "pinsSkipReason", lambda *_: None),
+              unittest.mock.patch.object(measure, "compilerOf", lambda tree: ""),
+              unittest.mock.patch.object(measure, "architectureOf", lambda tree: ""),
+              tempfile.TemporaryDirectory() as scratch):
+            path = pathlib.Path(scratch) / "baseline.json"
+            path.write_text(measure.json.dumps(baselineOf({})))
+            status, output, _ = self.main("check", "--baseline", str(path),
+                                          count=lambda label: 9.0 if "isoline" in label else 5.0)
+        self.assertEqual(status, 0)
+        self.assertIn("instructions sin isoline-core: 9.0 per iteration", output)
+        self.assertIn("get: missed", output)
+        self.assertIn("sin: open", output)
+
+    def result(self):
+        """A run's json: every loop 2 ns and 5 instructions an iteration on every runner, sin 20 ns in the component."""
+        def cells(phase, value):
+            return {runner.name: value for runner in measure.contextSlotRunnersOf(phase, measure.CONTEXT_SLOT_RUNNERS)}
+        phases = [phase for phase, *_ in measure.CONTEXT_SLOT_PHASES]
+        times = {phase: cells(phase, {"iterations": 1000, "per_call": 2e-9, "aa_spread": 0.01}) for phase in phases}
+        times["sin"]["isoline-component"] = {"iterations": 1000, "per_call": 20e-9, "aa_spread": 0.03}
+        return {"machine": "m", "tree": "t", "valgrind": "v", "core": None, "runs": 5, "load": [4.0, 6.0],
+                "tables": {"runners": self.EVERY_RUNNER}, "times": times,
+                "instructions": {phase: cells(phase, 5.0) for phase in phases}}
+
+    def testTheReportCommandReadsTheContextSlotsJson(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "context-slots.json"
+            path.write_text(measure.json.dumps(self.result()))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
+                status = measure.main(["report", "--json", str(path)])
+                withDoc = measure.main(["report", "--json", str(path), "--doc", str(path)])
+        report = stdout.getvalue()
+        self.assertEqual((status, withDoc), (0, 1))
+        self.assertIn("| get | 2.00 ns |  | 2.00 ns | 1.00 % |", report)
+        self.assertIn("| sin | 20.00 ns | 2.00 ns | 2.00 ns | 3.00 % (not quiet) |", report)
+        self.assertIn("| sin | 5.0 | 5.0 | 5.0 |", report)
+        self.assertIn("sin: missed", report)
+        self.assertIn("load average 4.0 before and 6.0 after", report)
+
+
+class TimedTest(unittest.TestCase):
+    """A run is pinned to a core where there is one to pin it to; macOS has no taskset."""
+
+    def testPinnedOnlyToANamedCore(self):
+        for core, prefix in [(3, ("taskset", "-c", "3")), (None, ())]:
+            with self.subTest(core=core):
+                prefixes = []
+                with unittest.mock.patch.object(measure, "run", lambda command, prefix=(): prefixes.append(prefix)):
+                    measure.timed(["true"], core)
+                self.assertEqual(prefixes, [prefix])
+
+    def testARowIsTheMedianDifferenceOverItsIterations(self):
+        # A fake clock: 1 s of start, then 2 ns an iteration of `slow` and 1 ns of `fast`.
+        perCall = {"slow": 2e-9, "fast": 1e-9}
+        with unittest.mock.patch.object(measure, "timed",
+                                        lambda command, core: (1 + perCall[command[0]] * int(command[1]), "")):
+            rows = measure.timeRows({name: lambda n, name=name: [name, str(n)] for name in perCall}, 100, None, 3, 0.5)
+        for name, seconds in perCall.items():
+            self.assertAlmostEqual(rows[name]["per_call"], seconds, delta=seconds * 1e-3)
+            self.assertAlmostEqual(rows[name]["aa_spread"], 0.0)
+
+    def testAStalledProbeDoesNotEndTheCalibration(self):
+        # 1 s of start and 1 ns an iteration; the machine stalls the first probe for 0.2 s, which reads as a loop slow
+        # enough to be calibrated on.
+        seen = []
+
+        def stalled(command, core):
+            seen.append(int(command[0]))
+            return 1 + 1e-9 * seen[-1] + (0.2 if len(seen) == 4 else 0), ""
+
+        with unittest.mock.patch.object(measure, "timed", stalled):
+            iterations = measure.calibrate(lambda n: [str(n)], 0, None, 0.5)
+        self.assertAlmostEqual(iterations / 5e8, 1.0, delta=1e-3)
+
+    def testASpreadAroundNoTimeIsNotQuiet(self):
+        # Two medians that cancel out, or are negative, are noise: the report must flag them.
+        for first, second in [(1e-3, -1e-3), (-1e-3, -1e-3)]:
+            with self.subTest(first=first, second=second):
+                self.assertGreater(measure.aaSpread(first, second), measure.AA_SPREAD_LIMIT)
 
 
 if __name__ == "__main__":
