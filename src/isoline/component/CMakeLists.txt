@@ -27,6 +27,7 @@ target_sources(isoline_component
         runtime/ElementTypes.cpp
         runtime/HandleTable.cpp
         runtime/ComponentPlan.cpp
+        runtime/ContextSlotImports.cpp
         runtime/Forwarding.cpp
         runtime/Resources.cpp
         runtime/Completions.cpp
@@ -73,6 +74,7 @@ target_sources(isoline_component
             runtime/ElementTypes.hpp
             runtime/HandleTable.hpp
             runtime/ComponentPlan.hpp
+            runtime/ContextSlotImports.hpp
             runtime/Forwarding.hpp
             runtime/Resources.hpp
             runtime/Completions.hpp
