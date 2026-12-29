@@ -2204,7 +2204,8 @@ jobs:
         # `importStdSkip`, where `import std;` is not expected, is the reason install-import-std-consumer
         # must give for its skip, so that the branch taken is checked, not assumed. `units`, what the build
         # builds: empty for every target, `modules` for the module translation units alone
-        # (scripts/tidy-selection.py --modules); `testRegex`, the tests' names, beside or instead of `testLabels`; and
+        # (scripts/tidy-selection.py --modules); `testRegex`, the tests' names, beside or instead of `testLabels`;
+        # `testExclude`, the names of the tests the row leaves out; and
         # `linkerType`, CMake's CMAKE_LINKER_TYPE, where it is not the default: the ASan row's LLD, as the ASan job's,
         # whose HOSTED_LLD_LINK_FLAGS an LLD row takes too.
         include:
@@ -2261,6 +2262,10 @@ jobs:
             ninjaVersion: ""
             expectImportStd: "ON"
             importStdSkip: ""
+            # Two scans compile the sources and run no binary of the build; the ASan job and the clang-22-asan row
+            # run them. They were about 92 of the 134 minutes of tests when run 52394609269 (2026-12-29), after 215
+            # of build, was cancelled at the 350 minutes with 9238 of 9402 tests done.
+            testExclude: "^(enum-tables-current[.].*|c-api-require-reach)$"
           # The Clang modules floor, 19.1.0 (LLVM's release archive), and the Ninja floor, 1.11.1 (Ubuntu
           # 24.04's), with the runner's libstdc++, which has no std module: CMake 4.3 claims one all the
           # same, and the consumer's guard of that defect (tests/consumer/CMakeLists.txt) is the skip.
@@ -2366,9 +2371,11 @@ jobs:
         env:
           TEST_LABELS: ${{ matrix.testLabels }}
           TEST_REGEX: ${{ matrix.testRegex }}
+          TEST_EXCLUDE: ${{ matrix.testExclude }}
         run: >
           ctest --preset "${{ matrix.preset }}" --output-on-failure --no-tests=error
           ${TEST_LABELS:+--label-regex "$TEST_LABELS"} ${TEST_REGEX:+--tests-regex "$TEST_REGEX"}
+          ${TEST_EXCLUDE:+--exclude-regex "$TEST_EXCLUDE"}
       - name: Check why import std was skipped
         if: ${{ matrix.importStdSkip != '' }}
         env:
