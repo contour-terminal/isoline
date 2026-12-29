@@ -4,7 +4,7 @@
 
 **Goal:** A `wasm32-wasip3` component's `context.get` and `context.set` compile to memory accesses, so that it runs at about core-module speed (#576).
 
-**Architecture:** The component's plans tell, per embedded core module, which function imports are always bound to a context built-in. That list travels through the loader into the compiler, which emits a load or store through `ExecutionState::contextSlots` instead of a call. The scheduler publishes the current thread's slots at every switch. Every other way to reach the built-ins goes through one uncharged host path shared by all engines.
+**Architecture:** The component's plans tell, per embedded core module, which function imports are always bound to a context built-in. That list travels through the loader into the compiler, which emits a load or store of `ExecutionState::contextSlots` instead of a call. The state holds the current thread's two slots, copied out and in at every switch. Every other way to reach the built-ins goes through one uncharged host path shared by all engines.
 
 **Tech Stack:** C++23, Catch2 v3, CMake presets, wasi-sdk 34, Wasmtime 50.0.3, callgrind.
 
@@ -136,6 +136,8 @@ void callContextSlot(Store&, ContextSlotAccess, std::span<Value const> args, std
 - [ ] **Step 3: Decide by the bars in Global Constraints.** Both hold: go on. One misses: repeat with the two slots stored in `ExecutionState` itself, copied out and in by the publishing. If that holds, change the spec's section 4 and Tasks 5 and 7 to it before going on. If it misses too: stop and bring the owner the numbers.
 - [ ] **Step 4:** Post the numbers on #576, signed as the protocol says.
 
+**Outcome (2026-12-30):** the slots live in `ExecutionState` itself (spec, section 4). `sin` and `malloc` + `free` hold; bare get and getset miss because of the back-edge poll, which Task 9 takes on. **The order is 4, 5, 7a, 6, 7b, 8, 9**, where 7a is Task 7's Instantiate and Contract tests with their implementation, and 7b its AsyncBuiltins test, Step 4 and Step 5: Task 6 makes components emit inline accesses, which need the state's slots filled.
+
 ### Task 4: Which imports qualify
 
 **Files:**
@@ -172,7 +174,7 @@ void callContextSlot(Store&, ContextSlotAccess, std::span<Value const> args, std
 
 **Interfaces:**
 - Consumes: `runtime::ContextSlotImport`.
-- Produces: `uint64_t* ExecutionState::contextSlots = nullptr;` as the last field, `ExecutionStateField::ContextSlots` as the last enumerator. `Compiler::compile(module, std::span<runtime::ContextSlotImport const> contextSlots)` and the overload with a sealer; `TranslationInput::contextSlots`; `std::vector<runtime::ContextSlotImport> CompiledCode::contextSlots`. Operations `ContextSlotGet32`, `ContextSlotGet64`, `ContextSlotSet32`, `ContextSlotSet64`, each with the slot as its one immediate.
+- Produces: `std::array<uint64_t, runtime::ContextSlotCount> ExecutionState::contextSlots {};` as the last field, `ExecutionStateField::ContextSlots` as the last enumerator. `Compiler::compile(module, std::span<runtime::ContextSlotImport const> contextSlots)` and the overload with a sealer; `TranslationInput::contextSlots`; `std::vector<runtime::ContextSlotImport> CompiledCode::contextSlots`. Operations `ContextSlotGet32`, `ContextSlotGet64`, `ContextSlotSet32`, `ContextSlotSet64`, each with the slot as its one immediate.
 
 - [ ] **Step 1: Write the failing tests.**
   - `ContextLayout_test.cpp`: the new golden row; every earlier row unchanged.
@@ -181,7 +183,7 @@ void callContextSlot(Store&, ContextSlotAccess, std::span<Value const> args, std
   - `Translator.accessesAreNotMergedAcrossCalls`: get, call, get gives two gets after optimization; get, set, get never returns the first get's value.
   - Meanings and steps on both architectures: all four operations in both slots. `Set32` stores 64 bits with a zero high half, and `Get32` yields the low 32.
 - [ ] **Step 2: Run** `isoline_test "ContextLayout.*,Translator.*,X86_64Steps.*,Arm64Steps.*"`. Expected: FAIL.
-- [ ] **Step 3: Implement it.** In `Translation::call()`, look the callee up in the list before anything is stored or reserved for a call. The step rows load `ContextSlots` as `InterruptFlagAddress` loads its field, then access `8 * slot` from it; `Set32` zero-extends its operand's register first. Give the operations an effect class that calls, polls and each other order against, and no trap: they are neither safepoints nor fault sites. A list must name function imports of matching type (`Require`).
+- [ ] **Step 3: Implement it.** In `Translation::call()`, look the callee up in the list before anything is stored or reserved for a call. The step rows access `ContextSlots + 8 * slot` from the state register, in one memory instruction. `Set32` stores 64 bits: it zero-extends its operand's register first, unless `isZeroExtendedI32()` knows it is clean. `Get32` must yield a clean i32 also when the slot's high half is set; if it loads 64 bits, it must not join `AlwaysWWrittenI32Operations`. Each operation needs rows for both architectures, and those without a result an entry in `ResultlessStepRows`. Give the operations an effect class that calls, polls and each other order against, and no trap: they are neither safepoints nor fault sites. A list must name function imports of matching type (`Require`).
 - [ ] **Step 4: Run again** (PASS), **then the cross-host goldens** (unchanged).
 - [ ] **Step 5: Commit:** `feat(compiler): context slot imports compile to a load or a store (#576)`.
 
@@ -236,9 +238,10 @@ struct CoreModuleContextSlotsMismatch { uint32_t ordinal; };          // a Compo
 - [ ] **Step 1: Write the failing tests.**
   - `Instantiate.refusesAContextSlotImportBoundOtherwise`: code that lists get i32 0, given an ordinary host function, a module function, get i32 1, get i64 0 and set i32 0: `ContextSlotMismatch` at that import's index each time, and nothing allocated. Given the right one: it instantiates.
   - `Contract.stateFollowsTheStoresContextSlots`: slots set before the executor's first use and changed after it are both what generated code reads.
+  - `Contract.unboundExecutorWritesTheSlotsBack`: slots changed by generated code are in the thread's storage after the executor is unbound or destroyed before its store.
   - `AsyncBuiltins.inlineAndHostPathsShareTheSlots`: one component reads and writes the same slot by direct calls and through a table, in both orders, i32 and i64, high half included.
 - [ ] **Step 2: Run** `isoline_test "Instantiate.*,Contract.*"` and `isoline_component_test "AsyncBuiltins.*"`. Expected: FAIL.
-- [ ] **Step 3: Implement it.** `instantiate()` checks the list once the imports are resolved, before `admitModule()`. The core store's publishing sets `Store::setContextSlots()`, then calls `contextSlotsChanged()`; the compiled executor writes its state if it has a binding, and `StoreBinding`'s constructor starts from `store.contextSlots()`. A store's built-ins read that store's own slots, so one made for another store needs no check of its own (this replaces the spec's "of this store").
+- [ ] **Step 3: Implement it.** `instantiate()` checks the list once the imports are resolved, before `admitModule()`. The core store's publishing tells the executor through `contextSlotsChanged()`; the compiled executor, if it has a binding, copies the state's slots out to the old thread's storage and the new thread's in. `StoreBinding`'s constructor copies the current ones in, its end copies them out. `callContextSlot()` must reach the live copy in every engine. The old thread's storage must be alive at each publish: check every place where a thread ends. `Store::addFunction` checks that a context slot function has the type its access needs. A store's built-ins read that store's own slots, so one made for another store needs no check of its own (this replaces the spec's "of this store").
 - [ ] **Step 4: Run again** (PASS), **then every thread test of Task 2,** which now runs inline code on the compiled engine.
 - [ ] **Step 5: Prove that no call is left.** `Component.contextSlotAccessesLeaveNoCall` loads a component of the `wit-component` wiring whose one function gets, sets and returns, and asserts on its core module's compiled code that the function has no call site and no host-call path. (`isoline_inspect` reads core modules only, and loads them with an empty list, so it cannot show this.)
 - [ ] **Step 6: Commit:** `perf(component): compiled code reads and writes context slots inline (#576)`.
@@ -248,8 +251,21 @@ struct CoreModuleContextSlotsMismatch { uint32_t ordinal; };          // a Compo
 **Files:** Modify `benchmarks/component/measure.py`, `baseline-instructions.json`, `docs/performance.md`, `docs/compiler.md`, `docs/design/component-model.md`, and the spec's status line.
 
 - [ ] **Step 1:** Run `measure.py run --benchmark context-slots --runs 15` on the Mac. For x86-64, label the pull request `needs:x86-64`, with the head's SHA and that command.
-- [ ] **Step 2:** Hold the rows to the bars, enforce them in `check`, and pin the instruction counts. A miss goes to the owner with its numbers; it is not hidden by moving the bar.
+- [ ] **Step 2:** Enforce the `sin` and `malloc` + `free` bars in `check` and pin the instruction counts. The get and getset bars stay reported until Task 9. Also time a loop of thread switches before and after, since each now copies the slots.
 - [ ] **Step 3:** Write the results into `docs/performance.md`, and the operation and state field into `docs/compiler.md`.
 - [ ] **Step 4:** Run the sanitizer lanes on the component areas (ASan + UBSan, and TSan for `AsyncThreads.*`), the cross-host goldens, `x86_64` tests under Rosetta, and the pre-push gates. List in the pull request anything not run.
-- [ ] **Step 5: Commit** `docs(performance): context slots measured inline (#576)`, push, and open the pull request with "Closes #576".
+- [ ] **Step 5: Commit** `docs(performance): context slots measured inline (#576)`, push, and open the pull request with "Part of #576".
 - [ ] **Step 6:** File the follow-up issue on Isoline's core-module code for `sin` and `malloc` (11.8 against Wasmtime's 7.7 ns, 16.7 against about 7.7), with the commands that measured them.
+
+---
+
+# Pull request 3: the back-edge poll (branch `perf/576-back-edge-poll`, from pull request 2's head)
+
+### Task 9: A loop's poll costs no more than Wasmtime's
+
+The owner asked for the best performance possible (2026-12-30), so the get and getset bars stay. This task changes the code of every loop, core modules included, so it moves the cross-host goldens on purpose.
+
+- [ ] **Step 1: Design.** Compare ways to spend at most 3 instructions a back edge on both architectures (`compiler/translation/BackEdgePolls.hpp`, `Translation::backEdge()`), each with its cost and its effect on step counts and interruption latency. Prototype the best, time it on the context-slots loops and on the core benchmarks, and write it down in `docs/superpowers/specs/`.
+- [ ] **Step 2: Hold the contract.** Step totals, the step at which a limit traps, interruption from another thread, poll observers and all engines' agreement stay exactly as they are, proved by the existing tests and new ones for whatever the design touches.
+- [ ] **Step 3: Implement it on both architectures,** regenerate the goldens, enforce the get and getset bars in `check`, and pin the counts. A miss goes to the owner with its numbers.
+- [ ] **Step 4:** Run Task 8 Step 4's gates and open the pull request with "Closes #576".
