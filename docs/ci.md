@@ -287,6 +287,11 @@ build and the shards.
 - **Two scans are left out** by the `clang-coverage` test preset: `enum-tables-current` and `c-api-require-reach` compile
   the sources for minutes and run no binary of the build, so they cover no line. The full lane's ASan and
   `linux-arm64-clang` jobs run both.
+  - The modules lane's `clang-22-libc++-install` row leaves them out too (`testExclude`); its `clang-22-asan` row runs
+    both. In the nightly run 52394609269 (2026-12-29) the row was cancelled at its 350 minutes, after 215 of build and
+    134 of tests, with 9238 of 9402 tests done and none failed. Its runner was about 1.4 times slower than the one of
+    run 52310837691 (145 and 98 minutes), where the two scans took 61 of the 98. GitHub ends a hosted job at 360, so
+    the limit cannot follow.
 
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64

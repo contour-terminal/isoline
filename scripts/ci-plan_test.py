@@ -1504,6 +1504,25 @@ class WorkflowsTest(unittest.TestCase):
         self.assertIn("- row: clang-22-asan\n            preset: clang-modules\n            linkerType: LLD\n", modules)
         self.assertIn('''-DCMAKE_LINKER_TYPE="${{ matrix.linkerType || 'DEFAULT' }}" ''', modules)
 
+    def test_theLibcxxModulesRowAloneLeavesOutTheScans(self):
+        # docs/ci.md, "Build once, test in shards": the scans run no binary of the build, and other lanes run them.
+        modules = workflowJobs("build.yml")["linux-clang-modules"]["text"]
+        rows = {row.split("\n", 1)[0]: row for row in re.split(r"^          - row: ", modules, flags=re.M)[1:]}
+        excludes = {name: found[1] for name, row in rows.items()
+                    if (found := re.search(r'^            testExclude: "(.*)"$', row, re.M))}
+        self.assertEqual(list(excludes), ["clang-22-libc++-install"])
+        exclude = excludes["clang-22-libc++-install"]
+        for name, isLeftOut in (("enum-tables-current.0", True), ("enum-tables-current.merge", True),
+                                ("c-api-require-reach", True), ("c-api-require-reach-selftest", False),
+                                ("check-enum-tables-selftest", False)):
+            with self.subTest(name=name):
+                self.assertEqual(re.search(exclude, name) is not None, isLeftOut)
+        presets = json.loads((SCRIPTS.parent / "CMakePresets.json").read_text(encoding="utf-8"))["testPresets"]
+        coverage = next(preset for preset in presets if preset["name"] == "clang-coverage")
+        self.assertEqual(exclude, coverage["filter"]["exclude"]["name"])
+        self.assertIn("          TEST_EXCLUDE: ${{ matrix.testExclude }}\n", modules)
+        self.assertIn(' ${TEST_EXCLUDE:+--exclude-regex "$TEST_EXCLUDE"}\n', modules)
+
     def test_theHostedLldLinksCompressTheirDebugInformation(self):
         # docs/ci.md, "Room for a hosted build". One definition, for the hosted runners' lld links alone: the others'
         # linker may not know zstd.
