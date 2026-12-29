@@ -1460,6 +1460,17 @@ class WorkflowsTest(unittest.TestCase):
         # Whether it writes a store at all stays the plan's choice: master's runs alone (test_onlyMasterSavesACache).
         self.assertIn("\n          save: ${{ needs.plan.outputs.store_save != '' }}\n", save)
 
+    def test_codeqlScansABuildWithoutTests(self):
+        # docs/ci.md: with the tests, the build and analysis outlast any hosted job.
+        analyze = workflowJobs("codeql.yml")["analyze"]["text"]
+        configure = re.search(r"- name: Configure\n(.*?)\n      - name: ", analyze, re.S)[1]
+        self.assertIn("-DISOLINE_TESTING=OFF", configure.split())
+
+    def test_theWebsiteJobHasTwiceItsSlowestRun(self):
+        # docs/ci.md, "Twice the slowest": the slowest completed run took 56 minutes.
+        site = workflowJobs("pages.yml")["site"]["text"]
+        self.assertGreaterEqual(int(re.search(r"^    timeout-minutes: (\d+)$", site, re.M)[1]), 112)
+
     def test_everyWholeTreeLinuxBuildHasRoomOnAHostedRunner(self):
         # docs/ci.md, "Room for a hosted build": a hosted runner out of memory or disk is shut down (exit 143) and its
         # job says nothing, so every job of build.yml whose Build step builds a whole tree does it through
