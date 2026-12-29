@@ -89,8 +89,7 @@ namespace isoline::runtime
 /// step and no observer sees it; it charges no frame, so it cannot fail; and it runs no code of the host.
 ///
 /// Precondition (checked): a component thread's code runs (Store::contextSlots() is not null), and @p args
-/// and
-/// @p results are as wide as the access's core type.
+/// and @p results are as wide as the access's core type.
 /// @param store The store it runs in, whose current thread's slots it accesses.
 /// @param access The access.
 /// @param args Its arguments: a set's value; none for a get.

@@ -243,8 +243,10 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     /// Invokes a function, within an invocation already open (checked).
     ///
     /// A host function polls at FunctionEntry, then runs through runtime::callHostFunction(), the embedder
-    /// its caller. A module function's arguments go into RawValue cells, the store's budget is lent, the
-    /// module's trampoline calls the function's adapter, and the budget is settled again however it ended.
+    /// its caller; but a `context.get` or `context.set` polls nowhere, its access made by
+    /// runtime::callContextSlot(). A module function's arguments go into RawValue cells, the store's budget
+    /// is lent, the module's trampoline calls the function's adapter, and the budget is settled again however
+    /// it ended.
     ///
     /// Precondition (checked): an invocation is open on @p store; @p store is the one it serves; @p function
     /// is a host function or a function of an instance it prepared; @p args are of its parameter types and

@@ -283,6 +283,8 @@ TEST_CASE("Scheduler.unwindAllUnwindsBlockedThreads")
     harness.scheduler().unwindAll();
     CHECK(unwound == std::vector { TrapCode::Unwound, TrapCode::Unwound });
     CHECK(harness.scheduler().liveThreads() == 0);
+    // The unwound threads' slots are gone with them.
+    CHECK(harness.switcher().contextSlots() == nullptr);
 }
 
 TEST_CASE("Scheduler.instanceLoopRunsOnlyThreadsThatEntered")
@@ -367,6 +369,8 @@ TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnItsResumer")
         [](Thread&) -> std::expected<void, CallError> { throw std::runtime_error { "at once" }; });
     CHECK(thrownBy([&] { std::ignore = harness.scheduler().resume(atOnce); }) == "at once");
     CHECK(harness.scheduler().liveThreads() == 0);
+    // An escaped exception publishes the return to the host too: the slots left behind would dangle.
+    CHECK(harness.switcher().contextSlots() == nullptr);
     auto& later = harness.thread([](Thread& self) -> std::expected<void, CallError> {
         if (auto yielded = self.yield(Cancellable::No); !yielded)
             return outcomeOf(std::move(yielded));
@@ -375,6 +379,7 @@ TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnItsResumer")
     REQUIRE(harness.scheduler().resume(later).has_value());
     CHECK(thrownBy([&] { std::ignore = harness.scheduler().tick(); }) == "later");
     CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(harness.switcher().contextSlots() == nullptr);
     CHECK(harness.scheduler().tick() == TickOutcome::Idle);
     // At teardown nobody is left to rethrow it to: unwindAll() drops it.
     auto& atTeardown = harness.thread([](Thread& self) -> std::expected<void, CallError> {
@@ -384,6 +389,7 @@ TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnItsResumer")
     REQUIRE(harness.scheduler().resume(atTeardown).has_value());
     harness.scheduler().unwindAll();
     CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(harness.switcher().contextSlots() == nullptr);
 }
 
 TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnAFiberResumer")

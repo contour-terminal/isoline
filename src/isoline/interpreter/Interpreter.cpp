@@ -905,12 +905,13 @@ class Invocation final: public garbagecollection::IRootSource
     {
         ISOLINE_PRECONDITION(function.contextSlot.has_value());
         auto const& type = *function.type;
-        _storage->hostArguments.resize(type.params.size());
-        _storage->hostResults.resize(type.results.size());
-        loadValues(type.params, arguments, _storage->hostArguments);
-        runtime::callContextSlot(
-            _context.store, *function.contextSlot, _storage->hostArguments, _storage->hostResults);
-        storeValues(type.results, _storage->hostResults, results);
+        auto argument = std::array<Value, 1> {};
+        auto result = std::array<Value, 1> {};
+        auto const values = std::span { argument }.first(type.params.size());
+        auto const produced = std::span { result }.first(type.results.size());
+        loadValues(type.params, arguments, values);
+        runtime::callContextSlot(_context.store, *function.contextSlot, values, produced);
+        storeValues(type.results, produced, results);
     }
 
     /// Returns from the current frame (returnFromFunction()).

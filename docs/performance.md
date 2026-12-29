@@ -434,10 +434,10 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 ### Context slots (issue #576, 2026-12-29): the baseline, before inline access
 
 wasi-sdk 34 keeps the C stack pointer of `wasm32-wasip3` in context slot 0, so every function with a stack frame calls
-`context.get` and `context.set`, which Isoline's compiled code makes as host calls. Nanoseconds per iteration of the
-loops of `benchmarks/component/context-slots/`, on the M1 Max, by
-`measure.py run --benchmark context-slots` (10 pairs per series, twice, every A/A spread under 2 %, not pinned, on a
-machine under load: a load average of 38 before and 25 after), Release at `528d4166f`, against Wasmtime 50.0.3:
+`context.get` and `context.set`, which at this baseline Isoline's compiled code made as host calls. Nanoseconds per
+iteration of the loops of `benchmarks/component/context-slots/`, on the M1 Max, by `measure.py run --benchmark
+context-slots` (10 pairs per series, twice, every A/A spread under 2 %, not pinned, on a machine under load: a load
+average of 38 before and 25 after), Release at `528d4166f`, against Wasmtime 50.0.3:
 
 | loop | Isoline, component | Isoline, core module | Wasmtime, component |
 |---|---:|---:|---:|

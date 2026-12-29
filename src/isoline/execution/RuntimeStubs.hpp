@@ -354,7 +354,8 @@ runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
 compiler::StubResult typedHostFailed(compiler::ExecutionState* state,
                                      compiler::InstanceContext const* context) noexcept;
 
-/// CallHost: the FunctionEntry poll, then host function @p function through runtime::callHostFunction(),
+/// CallHost: the FunctionEntry poll, then host function @p function through runtime::callHostFunction()
+/// (but a `context.get` or `context.set` is made by runtime::callContextSlot(), with no poll and no frame),
 /// its arguments decoded from ExecutionState::hostScratch, its results encoded back into it once the scratch
 /// covers whatever host function the host added (coverHostScratch()). The arguments and results live in a
 /// buffer of the call's own, never shared with the calls a host nests; the host memory that takes past its

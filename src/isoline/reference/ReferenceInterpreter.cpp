@@ -566,7 +566,8 @@ namespace
         {
             auto const& type = _store.type(function.typeId);
             auto const paramCount = type.params.size();
-            auto results = std::vector<Value>(type.results.size());
+            auto result = std::array<Value, 1> {};
+            auto const results = std::span { result }.first(type.results.size());
             runtime::callContextSlot(_store, access, std::span { _values }.last(paramCount), results);
             _values.resize(_values.size() - paramCount);
             _values.insert(_values.end(), results.begin(), results.end());

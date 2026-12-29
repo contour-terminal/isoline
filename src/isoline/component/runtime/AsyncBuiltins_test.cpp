@@ -1372,7 +1372,7 @@ TEST_CASE("AsyncBuiltins.contextSlotsAreNoPoll")
 {
     // A poll observer sees neither built-in, and still every poll of the code around them.
     isoline::fiber::testing::requireFiberBackends();
-    auto const engine = GENERATE(from_range(Engines));
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
     CAPTURE(engine);
     auto polls = isoline::runtime::testing::PollCounter {};
     auto options = threadingOptions(engine);
