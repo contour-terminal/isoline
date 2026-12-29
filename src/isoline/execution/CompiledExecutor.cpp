@@ -331,6 +331,11 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     Require(runtime::checkValues(store, args, type.params).has_value());
     Require(results.size() == type.results.size());
     auto& gate = binding.gate;
+    if (auto const access = callee.contextSlot)
+    {
+        runtime::callContextSlot(store, *access, args, results);
+        return {};
+    }
     if (callee.isHost())
     {
         // The callee's entry in the reference's order: the FunctionEntry poll, then the host frame.

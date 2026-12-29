@@ -513,8 +513,8 @@ class ForwarderKey
 
 /// The key to what the component runtime's scheduler and event loops alone do to a store (P12 D6, D12), a
 /// passkey made through ComponentRuntimeAccess: run a fiber on its own execution context
-/// (Store::resumeFiber()), wait as the store waits (waitEnvironment()), and count the host code a loop runs
-/// (enterHostWork()).
+/// (Store::resumeFiber()), say whose context slots its guest code reads (setContextSlots()), wait as the
+/// store waits (waitEnvironment()), and count the host code a loop runs (enterHostWork()).
 class ExecutionContextKey
 {
   private:
@@ -859,6 +859,16 @@ class Store
     [[nodiscard]] runtime::ExecutionContext fiberContext(ExecutionContextKey key,
                                                          fiber::FiberStack const& stack,
                                                          std::optional<uint32_t> nestingCap) const noexcept;
+
+    /// Sets the context slots guest code of this store reads and writes from now on
+    /// (runtime::Store::setContextSlots()).
+    /// @param key The caller's key: the component runtime's.
+    /// @param slots The slots of the component thread whose code runs, valid until the next call; null for
+    ///        none.
+    void setContextSlots([[maybe_unused]] ExecutionContextKey key, uint64_t* slots) noexcept
+    {
+        _runtime.setContextSlots(slots);
+    }
 
     /// What the store's waits park through (StoreOptions::waitEnvironment, or the store's default): a
     /// component store's fiber environment, whose event loop waits for its host's completions through the

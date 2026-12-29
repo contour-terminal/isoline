@@ -59,7 +59,15 @@ Task* Scheduler::currentTask() const noexcept
 Thread* Scheduler::exchangeInnermost(Thread* seatless) noexcept
 {
     ISOLINE_PRECONDITION(seatless == nullptr || std::holds_alternative<Seatless>(seatless->_body));
-    return std::exchange(_current != nullptr ? _current->_innermost : _hostThread, seatless);
+    auto* const enclosing = std::exchange(_current != nullptr ? _current->_innermost : _hostThread, seatless);
+    publishInnermost();
+    return enclosing;
+}
+
+void Scheduler::publishInnermost() noexcept
+{
+    auto* const thread = innermostThread();
+    _switcher->publishContextSlots(thread != nullptr ? thread->storage().data() : nullptr);
 }
 
 std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createThread(Task& task, ThreadEntry entry)
@@ -224,8 +232,10 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
         current._life = Thread::Life::Started;
         current._resumer = _current;
         auto* const previous = std::exchange(_current, &current);
+        publishInnermost();
         auto const state = _switcher->resume(current._seat->context, *current._seat->fiber, signal);
         _current = previous;
+        publishInnermost();
         signal = fiber::ResumeSignal::Continue;
         next = std::exchange(current._switchTo, nullptr);
         if (state == fiber::FiberState::Finished)

@@ -28,6 +28,7 @@
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -200,6 +201,9 @@ struct FunctionInstance
     /// the types never move, and a function's is always a function type, which the store checks once here
     /// rather than at every call.
     binary::FuncType const* type = nullptr;
+    /// A host function that reads or writes a context slot: its access (IHostFunction::contextSlot()), which
+    /// the store copies as it adds the function, so that a call tells one without asking the implementation.
+    std::optional<ContextSlotAccess> contextSlot = std::nullopt;
 
     /// Whether this is a host function.
     /// @return Whether host is set.
@@ -1322,6 +1326,15 @@ class Store
     ///         path; else Open.
     [[nodiscard]] CallsIn callsIn() const noexcept { return _callsIn; }
 
+    /// Sets whose context slots guest code reads and writes from now on (`context.get`, `context.set`): the
+    /// component runtime's scheduler, wherever the thread whose code runs changes.
+    /// @param slots That thread's ContextSlotCount slots, valid until the next call; null for no thread.
+    void setContextSlots(uint64_t* slots) noexcept { _contextSlots = slots; }
+
+    /// The context slots of the component thread whose code runs now (setContextSlots()).
+    /// @return Its ContextSlotCount slots; null for no thread, as in a store of core modules alone.
+    [[nodiscard]] uint64_t* contextSlots() const noexcept { return _contextSlots; }
+
     /// Whether an outermost host entry's step budget is running: an invocation in progress on the thread's
     /// context, or a held one (isStepBudgetHeld()). What an invocation on a fiber's context requires, since
     /// it charges that budget (P12 D6).
@@ -1814,8 +1827,9 @@ class Store
     uint64_t _steps = 0;            ///< The steps the latest outermost invocation took.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
     CallsIn _callsIn = CallsIn::Open;     ///< Whether the store takes calls into it (callsIn()).
-    uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
-    uint64_t _callableGeneration = 1;     ///< Every function and tag added (callableGeneration()).
+    uint64_t* _contextSlots = nullptr; ///< The current thread's context slots (contextSlots()). Non-owning.
+    uint64_t _chargedStackValues = 0;  ///< The static costs of the frames in progress.
+    uint64_t _callableGeneration = 1;  ///< Every function and tag added (callableGeneration()).
     /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry
     /// point that changes the store tolerates.
     FrameAdmission _frameAdmission;

@@ -602,6 +602,7 @@ target_sources(isoline_core
             runtime/AtomicKernels.hpp
             runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
+            runtime/ContextSlot.hpp
             runtime/CountingArena.hpp
             runtime/ExecutionContext.hpp
             runtime/FloatEnvironment.hpp

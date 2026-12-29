@@ -25,6 +25,7 @@
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/fiber/Fiber.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Waiting.hpp>
@@ -507,7 +508,10 @@ class Thread
     /// @return Its index in its instance's thread table, once registered.
     [[nodiscard]] std::optional<uint32_t> index() const noexcept { return _index; }
     /// @return Its two context slots (`context.get`/`context.set`).
-    [[nodiscard]] std::array<uint64_t, 2>& storage() noexcept { return _storage; }
+    [[nodiscard]] std::array<uint64_t, isoline::runtime::ContextSlotCount>& storage() noexcept
+    {
+        return _storage;
+    }
     /// @return Whether a cancellation may wake it: Yes while it is blocked cancellable, No otherwise
     ///         (definitions.py's Thread.cancellable).
     [[nodiscard]] Cancellable cancellable() const noexcept { return _cancellable; }
@@ -651,8 +655,8 @@ class Thread
     std::expected<std::optional<Park>, CallError> _outcome {};
     /// What its body threw out of its fiber's entry, until the loop that resumed it rethrows it.
     std::exception_ptr _escaped {};
-    std::optional<uint32_t> _index {};          ///< Its index in its instance's thread table.
-    std::array<uint64_t, 2> _storage {};        ///< Its context slots.
+    std::optional<uint32_t> _index {}; ///< Its index in its instance's thread table.
+    std::array<uint64_t, isoline::runtime::ContextSlotCount> _storage {}; ///< Its context slots.
     Cancellable _cancellable = Cancellable::No; ///< Whether a cancellation may wake it, while it blocks.
     Life _life = Life::Fresh;                   ///< Whether its fiber ever ran.
 };

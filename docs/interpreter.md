@@ -155,7 +155,7 @@ reference does, at every `PollSiteTable` site:
   `br_if.loop`, the fused comparisons' loop twins, `br_table`'s entries) and a `catch` clause whose label is a
   loop's (`LoopPoll::Yes`);
 - **BulkGranule**, before each granule of a bulk operation;
-- **HostReturn**, after every host call;
+- **HostReturn**, after every host call (a `context.get` or `context.set` is none: Calls, below);
 - **Unwind**, at every `UnwindPollItems` items of an unwind, and **Collection**, at every `CollectionPollItems`
   units of a collection's work.
 
@@ -398,6 +398,16 @@ charge `hostFrameCost`, escape every argument (`Store::markEscaped()`), call und
 countdown before and reloads it after, since the host frame charges, polls and may invoke the guest through
 the store. The embedder's own invocation of a host function polls at FunctionEntry and runs it the same way,
 with no caller instance.
+
+**`context.get` and `context.set` are no host call.** The store records, as it adds a function, whether it is one of
+the two (`FunctionInstance::contextSlot`), and every engine asks before the FunctionEntry poll, wherever it may
+reach a host callee: a call through the store, a tail call, and the embedder's own invocation. Such a callee runs
+through `runtime::callContextSlot()`, the one routine of every engine, which reads or writes a slot of the
+component thread whose code runs (`Store::contextSlots()`): no poll, no step, no frame, and nothing that could
+fail, collect or grow a memory. A tail call of one ends its caller's frame as any does. The component scheduler
+publishes the slots wherever the innermost thread changes (`Scheduler::publishInnermost()`): at a resume, a switch,
+the begin and end of a call on its caller's stack, and the return to the host. A callee resolved through a table or
+a reference traps first, as before every call.
 
 **The slot stack is per invocation and chunked.** A callee's frame begins at its arguments, in the caller's
 frame, where the whole frame fits in the caller's chunk; otherwise it starts the next chunk, and its arguments,

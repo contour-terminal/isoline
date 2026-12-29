@@ -5,7 +5,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -17,7 +19,9 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/canonical/Layout.hpp>
@@ -36,6 +40,13 @@
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/HostCall.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/PollCounter.hpp>
 
 using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
@@ -47,8 +58,6 @@ using isoline::component::runtime::BuiltinBinding;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::CancelHandle;
 using isoline::component::runtime::ComponentStore;
-using isoline::component::runtime::contextGet;
-using isoline::component::runtime::contextSet;
 using isoline::component::runtime::FiberPolicy;
 using isoline::component::runtime::GuestImplementor;
 using isoline::component::runtime::InstantiationFailureKind;
@@ -62,6 +71,7 @@ using isoline::component::runtime::StoreState;
 using isoline::component::runtime::taskCancel;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::TaskId;
+using isoline::component::runtime::TaskInProgress;
 using isoline::component::runtime::taskReturn;
 using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
@@ -69,11 +79,13 @@ using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::CoreStore;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::Engines;
+using isoline::component::runtime::testing::enginesWithCompiled;
 using isoline::component::runtime::testing::FakeBuiltinHost;
 using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::importsOf;
+using isoline::component::runtime::testing::liftedExport;
 using isoline::component::runtime::testing::SchedulerHarness;
 using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
@@ -1124,9 +1136,14 @@ TEST_CASE("AsyncBuiltins.foreignDestructorHasItsImplementorsThread")
 TEST_CASE("AsyncBuiltins.contextIsPerThread")
 {
     // definitions.py's canon_context_get/set: the slots are the current thread's (Thread.storage), so two
-    // threads of one task each read their own.
+    // threads of one task each read their own, whichever's the core store was given last.
+    using isoline::runtime::ContextSlotAccess;
+    using isoline::runtime::ContextSlotDirection;
+    using isoline::runtime::ContextSlotWidth;
     auto harness = SchedulerHarness {};
-    auto host = FakeBuiltinHost {};
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    auto store = isoline::runtime::Store { isoline::runtime::StoreLimits {},
+                                           isoline::runtime::StoreServices { .allocator = allocator } };
     auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
     auto const idle = [](isoline::component::runtime::Thread&) -> std::expected<void, CallError> {
         return {};
@@ -1135,17 +1152,30 @@ TEST_CASE("AsyncBuiltins.contextIsPerThread")
     auto second = harness.scheduler().createThread(task, idle);
     REQUIRE(first.has_value());
     REQUIRE(second.has_value());
+    auto const accessOf = [](ContextSlotDirection direction, uint8_t slot) {
+        return ContextSlotAccess { .direction = direction, .width = ContextSlotWidth::Bits32, .slot = slot };
+    };
+    auto const set = [&](uint8_t slot, uint32_t value) {
+        auto const argument =
+            std::array { isoline::runtime::Value { isoline::runtime::I32 { .bits = value } } };
+        isoline::runtime::callContextSlot(store, accessOf(ContextSlotDirection::Set, slot), argument, {});
+    };
+    auto const get = [&](uint8_t slot) {
+        auto result = std::array<isoline::runtime::Value, 1> {};
+        isoline::runtime::callContextSlot(store, accessOf(ContextSlotDirection::Get, slot), {}, result);
+        return std::get<isoline::runtime::I32>(result[0]).bits;
+    };
 
-    host.thread = &first->get();
-    contextSet(host, 0, 7);
-    host.thread = &second->get();
-    contextSet(host, 0, 9);
-    contextSet(host, 1, 11);
-    CHECK(contextGet(host, 0) == 9U);
-    CHECK(contextGet(host, 1) == 11U);
-    host.thread = &first->get();
-    CHECK(contextGet(host, 0) == 7U);
-    CHECK(contextGet(host, 1) == 0U);
+    store.setContextSlots(first->get().storage().data());
+    set(0, 7);
+    store.setContextSlots(second->get().storage().data());
+    set(0, 9);
+    set(1, 11);
+    CHECK(get(0) == 9U);
+    CHECK(get(1) == 11U);
+    store.setContextSlots(first->get().storage().data());
+    CHECK(get(0) == 7U);
+    CHECK(get(1) == 0U);
 }
 
 TEST_CASE("AsyncBuiltins.contextIsPerGuestThread")
@@ -1157,6 +1187,319 @@ TEST_CASE("AsyncBuiltins.contextIsPerGuestThread")
     auto harness = Harness { componentOfText(ThreadsReadTheirOwnContext), threadingOptions(engine) };
     CHECK(u32Result(call(*harness.store, harness.instance(), "f")) == (7U << 8U));
     CHECK(harness.store->scheduler().liveThreads() == 0);
+}
+
+namespace
+{
+
+/// How guest code reaches `context.get` and `context.set`.
+struct ContextRoute
+{
+    std::string_view name; ///< Its name, for a failure's message.
+    std::string_view set;  ///< Sets the slot to local $n.
+    std::string_view get;  ///< Reads the slot: an i32.
+};
+
+/// Every way a guest calls a function it imports.
+constexpr auto ContextRoutes = std::to_array<ContextRoute>({
+    { .name = "call", .set = "(call $set (local.get $n))", .get = "(call $get)" },
+    { .name = "call_indirect",
+      .set = "(call_indirect (type $setter) (local.get $n) (i32.const 1))",
+      .get = "(call_indirect (type $getter) (i32.const 0))" },
+    { .name = "call_ref",
+      .set = "(call_ref $setter (local.get $n) (ref.func $set))",
+      .get = "(call_ref $getter (ref.func $get))" },
+    { .name = "return_call", .set = "(call $tail-set (local.get $n))", .get = "(call $tail-get)" },
+    { .name = "return_call_indirect",
+      .set = "(call $tail-set-indirect (local.get $n))",
+      .get = "(call $tail-get-indirect)" },
+    { .name = "return_call_ref",
+      .set = "(call $tail-set-ref (local.get $n))",
+      .get = "(call $tail-get-ref)" },
+});
+
+/// The same guest code with the calls of the built-ins removed: a global in place of the slot, its frames of
+/// the same static cost.
+constexpr auto WithoutContextCalls =
+    ContextRoute { .name = "none", .set = "(global.set $slot (local.get $n))", .get = "(global.get $slot)" };
+
+/// WithoutContextCalls through two functions of the module's own, as the tail-calling routes go.
+constexpr auto WithoutContextCallsInTails =
+    ContextRoute { .name = "none", .set = "(call $plain-set (local.get $n))", .get = "(call $plain-get)" };
+
+/// The rounds of contextRounds()'s `f`.
+constexpr auto ContextRounds = uint32_t { 100 };
+
+/// A component whose `f` sets slot 0 to each of 0 to ContextRounds - 1 by @p route, reads it back after each,
+/// and returns the sum of what it read; and whose `deep` recurses its argument deep, sets slot 0 to 0 there
+/// by @p route and returns 5 plus what it reads. `get` is `context.get` itself, lifted.
+[[nodiscard]] std::string contextRounds(ContextRoute const& route)
+{
+    auto text = std::string { R"((component
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core module $m
+    (type $getter (func (result i32)))
+    (type $setter (func (param i32)))
+    (import "" "get" (func $get (type $getter)))
+    (import "" "set" (func $set (type $setter)))
+    (table 2 funcref)
+    (elem (i32.const 0) func $get $set)
+    (global $slot (mut i32) (i32.const 0))
+    (func $tail-get (result i32) (return_call $get))
+    (func $tail-set (param i32) (return_call $set (local.get 0)))
+    (func $tail-get-indirect (result i32) (return_call_indirect (type $getter) (i32.const 0)))
+    (func $tail-set-indirect (param i32)
+      (return_call_indirect (type $setter) (local.get 0) (i32.const 1)))
+    (func $tail-get-ref (result i32) (return_call_ref $getter (ref.func $get)))
+    (func $tail-set-ref (param i32) (return_call_ref $setter (local.get 0) (ref.func $set)))
+    (func $plain-get (result i32) (global.get $slot))
+    (func $plain-set (param i32) (global.set $slot (local.get 0)))
+    (func (export "f") (result i32) (local $n i32) (local $sum i32)
+      (loop $again
+        SET
+        (local.set $sum (i32.add (local.get $sum) GET))
+        (br_if $again (i32.lt_u (local.tee $n (i32.add (local.get $n) (i32.const 1))) (i32.const ROUNDS))))
+      (local.get $sum))
+    (func $deep (export "deep") (param $left i32) (result i32) (local $n i32)
+      (if (local.get $left)
+        (then (return (call $deep (i32.sub (local.get $left) (i32.const 1))))))
+      SET
+      (i32.add (i32.const 5) GET)))
+  (core instance $i (instantiate $m (with "" (instance (export "get" (func $get)) (export "set" (func $set))))))
+  (func (export "f") (result u32) (canon lift (core func $i "f")))
+  (func (export "deep") (param "left" u32) (result u32) (canon lift (core func $i "deep")))
+  (func (export "get") (result u32) (canon lift (core func $get))))
+)" };
+    auto const rounds = std::to_string(ContextRounds);
+    for (auto const& [name, value]: std::to_array<std::pair<std::string_view, std::string_view>>(
+             { { "SET", route.set }, { "GET", route.get }, { "ROUNDS", rounds } }))
+        for (auto at = text.find(name); at != std::string::npos; at = text.find(name, at + value.size()))
+            text.replace(at, name.size(), value);
+    return text;
+}
+
+/// What a core call ended with, and the steps it took.
+struct CoreOutcome
+{
+    std::expected<uint32_t, isoline::api::TrapCode> result; ///< Its i32, or its trap.
+    uint64_t steps = 0;                                     ///< Its steps.
+};
+
+/// Calls the core function of the export @p name of @p harness's component instance @p instance with
+/// @p args, under a task and thread of its own, on a budget of @p steps.
+[[nodiscard]] CoreOutcome coreCallWithin(Harness& harness,
+                                         uint32_t instance,
+                                         std::string_view name,
+                                         std::vector<isoline::api::Value> const& args,
+                                         uint64_t steps)
+{
+    auto& store = *harness.store;
+    auto& core = store.coreStore();
+    auto& runtime = isoline::api::testing::RuntimeAccess::runtimeOf(core);
+    auto const& function = liftedExport(store, instance, name).core;
+    auto const task =
+        TaskInProgress::begin(store.resources().tasks(), store.scheduler(), store.instanceState(instance));
+    REQUIRE(task.has_value());
+    auto const invocation = core.openInvocation();
+    auto const budget = isoline::runtime::StepBudgetScope { runtime, steps };
+    auto const before = core.used(isoline::api::Limit::Steps);
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto const called = core.call(function, args, results);
+    auto const taken = core.used(isoline::api::Limit::Steps) - before;
+    if (called)
+        return CoreOutcome { .result = std::get<isoline::api::I32>(results[0]).bits, .steps = taken };
+    auto const* const trap = std::get_if<isoline::api::Trap>(&called.error().detail);
+    REQUIRE(trap != nullptr);
+    return CoreOutcome { .result = std::unexpected { trap->code }, .steps = taken };
+}
+
+/// More steps than any call here takes.
+constexpr auto ManySteps = uint64_t { 1'000'000 };
+
+} // namespace
+
+TEST_CASE("AsyncBuiltins.contextSlotsCostNoStep")
+{
+    // context.get and context.set take no step in any engine, however the guest reaches them: the code that
+    // calls them takes the steps of the same code without the calls, and traps at every lower limit.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    auto const route = GENERATE(from_range(ContextRoutes));
+    CAPTURE(engine, route.name);
+    auto const& without =
+        route.name.starts_with("return_") ? WithoutContextCallsInTails : WithoutContextCalls;
+    auto plain = Harness { componentOfText(contextRounds(without)),
+                           threadingOptions(isoline::api::ExecutionEngine::Reference) };
+    auto const oracle = coreCallWithin(plain, plain.instance(), "f", {}, ManySteps);
+    auto const sum = ContextRounds * (ContextRounds - 1) / 2;
+    REQUIRE(oracle.result == sum);
+    REQUIRE(oracle.steps >= ContextRounds);
+
+    auto harness = Harness { componentOfText(contextRounds(route)), threadingOptions(engine) };
+    auto const instance = harness.instance();
+    auto const unlimited = coreCallWithin(harness, instance, "f", {}, ManySteps);
+    CHECK(unlimited.result == sum);
+    CHECK(unlimited.steps == oracle.steps);
+    for (auto const limit: std::views::iota(uint64_t { 0 }, oracle.steps + 1))
+    {
+        CAPTURE(limit);
+        auto const outcome = coreCallWithin(harness, instance, "f", {}, limit);
+        CHECK(outcome.steps == limit);
+        if (limit < oracle.steps)
+            CHECK(outcome.result == std::unexpected { isoline::api::TrapCode::StepLimitExceeded });
+        else
+            CHECK(outcome.result == sum);
+    }
+}
+
+TEST_CASE("AsyncBuiltins.contextSlotCalledByTheHostCostsNoStep")
+{
+    // The embedder's own entry into a built-in: one lifted as it is.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    CAPTURE(engine);
+    auto harness =
+        Harness { componentOfText(contextRounds(ContextRoutes.front())), threadingOptions(engine) };
+    auto const instance = harness.instance();
+    auto const outcome = coreCallWithin(harness, instance, "get", {}, 0);
+    CHECK(outcome.result == 0U);
+    CHECK(outcome.steps == 0);
+    CHECK(u32Result(call(*harness.store, instance, "get")) == 0);
+}
+
+TEST_CASE("AsyncBuiltins.contextSlotsAreNoPoll")
+{
+    // A poll observer sees neither built-in, and still every poll of the code around them.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    CAPTURE(engine);
+    auto polls = isoline::runtime::testing::PollCounter {};
+    auto options = threadingOptions(engine);
+    options.observer = &polls;
+    auto harness = Harness { componentOfText(contextRounds(ContextRoutes.front())), options };
+    auto const instance = harness.instance();
+    auto const entriesBefore = polls.count(isoline::runtime::PollSite::FunctionEntry);
+    auto const returnsBefore = polls.count(isoline::runtime::PollSite::HostReturn);
+    auto const edgesBefore = polls.count(isoline::runtime::PollSite::LoopBackEdge);
+    REQUIRE(coreCallWithin(harness, instance, "f", {}, ManySteps).result.has_value());
+    CHECK(polls.count(isoline::runtime::PollSite::FunctionEntry) == entriesBefore + 1); // f's own
+    CHECK(polls.count(isoline::runtime::PollSite::HostReturn) == returnsBefore);
+    CHECK(polls.count(isoline::runtime::PollSite::LoopBackEdge) == edgesBefore + ContextRounds - 1);
+}
+
+TEST_CASE("AsyncBuiltins.contextSlotsNeedNoFrame")
+{
+    // At the deepest call maxCallDepth permits, with exactly the stack values its frames take left, an access
+    // succeeds: it charges no frame. The tail-calling routes need a frame of the module's own and are left
+    // out.
+    isoline::fiber::testing::requireFiberBackends();
+    constexpr auto Depth = uint32_t { 4 };
+    auto const args = std::vector<isoline::api::Value> { isoline::api::I32 { Depth } };
+    auto const deepWithin = [&](ContextRoute const& route,
+                                isoline::api::ExecutionEngine engine,
+                                uint64_t stackValues,
+                                uint32_t callDepth) {
+        auto options = threadingOptions(engine);
+        options.storeLimits.maxCallDepth = callDepth;
+        options.storeLimits.maxStackValues = stackValues;
+        auto harness = Harness { componentOfText(contextRounds(route)), options };
+        return coreCallWithin(harness, harness.instance(), "deep", args, ManySteps).result;
+    };
+    // The least the frames need, measured without the built-ins.
+    auto const reference = isoline::api::ExecutionEngine::Reference;
+    auto const candidates = std::views::iota(uint64_t { 1 }, uint64_t { 200 });
+    auto const least = std::ranges::find_if(candidates, [&](uint64_t values) {
+        return deepWithin(WithoutContextCalls, reference, values, Depth + 1).has_value();
+    });
+    REQUIRE(least != candidates.end());
+
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    CAPTURE(engine, *least);
+    for (auto const& route: ContextRoutes | std::views::filter([](ContextRoute const& each) {
+                                return !each.name.starts_with("return_");
+                            }))
+    {
+        CAPTURE(route.name);
+        CHECK(deepWithin(route, engine, *least, Depth + 1) == 5U);
+        CHECK(deepWithin(route, engine, *least, Depth)
+              == std::unexpected { isoline::api::TrapCode::CallStackExhausted });
+        CHECK(deepWithin(route, engine, *least - 1, Depth + 1)
+              == std::unexpected { isoline::api::TrapCode::CallStackExhausted });
+    }
+}
+
+namespace
+{
+
+/// A component whose `f` sets its thread's context slot 0 to 42, calls G's `text`, whose string its `realloc`
+/// lowers, reads the slot, drops an own whose destructor runs, reads the slot again, and returns the first
+/// reading << 8 | the second. The realloc sets its own thread's slot 0 to 99 and the destructor its own's to
+/// 98, each counting its runs, which `runs` returns: the reallocs << 8 | the destructors.
+constexpr auto ReallocAndDestructorSetContext = std::string_view { R"((component
+  (component $G
+    (core module $m
+      (memory (export "mem") 1)
+      (data (i32.const 16) "\18\00\00\00\03\00\00\00abc")
+      (func (export "text") (result i32) (i32.const 16)))
+    (core instance $i (instantiate $m))
+    (func (export "text") (result string) (canon lift (core func $i "text") (memory (core memory $i "mem")))))
+  (instance $g (instantiate $G))
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core module $inner
+    (import "" "set" (func $set (param i32)))
+    (memory (export "mem") 1)
+    (global $runs (mut i32) (i32.const 0))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (call $set (i32.const 99))
+      (global.set $runs (i32.add (global.get $runs) (i32.const 256)))
+      (i32.const 64))
+    (func (export "dtor") (param i32)
+      (call $set (i32.const 98))
+      (global.set $runs (i32.add (global.get $runs) (i32.const 1))))
+    (func (export "runs") (result i32) (global.get $runs)))
+  (core instance $inner (instantiate $inner (with "" (instance (export "set" (func $set))))))
+  (alias core export $inner "mem" (core memory $mem))
+  (alias core export $inner "realloc" (core func $realloc))
+  (type $r (resource (rep i32) (dtor (core func $inner "dtor"))))
+  (core func $new (canon resource.new $r))
+  (core func $drop (canon resource.drop $r))
+  (core func $text (canon lower (func $g "text") (memory $mem) (realloc $realloc)))
+  (core module $m
+    (import "" "get" (func $get (result i32)))
+    (import "" "set" (func $set (param i32)))
+    (import "" "new" (func $new (param i32) (result i32)))
+    (import "" "drop" (func $drop (param i32)))
+    (import "" "text" (func $text (param i32)))
+    (func (export "f") (result i32) (local $first i32)
+      (call $set (i32.const 42))
+      (call $text (i32.const 0))
+      (local.set $first (call $get))
+      (call $drop (call $new (i32.const 1)))
+      (i32.or (i32.shl (local.get $first) (i32.const 8)) (call $get))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "get" (func $get)) (export "set" (func $set)) (export "new" (func $new))
+    (export "drop" (func $drop)) (export "text" (func $text))))))
+  (func (export "f") (result u32) (canon lift (core func $i "f")))
+  (func (export "runs") (result u32) (canon lift (core func $inner "runs"))))
+)" };
+
+} // namespace
+
+TEST_CASE("AsyncBuiltins.reallocAndDestructorKeepTheCallersSlots")
+{
+    // Both run on their caller's stack, nested in its call, under threads of their own: what they set is
+    // gone with them, and the caller goes on with its own slots.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    auto const fibers = GENERATE(FiberPolicy::Static, FiberPolicy::Always);
+    CAPTURE(engine);
+    auto harness =
+        Harness { componentOfText(ReallocAndDestructorSetContext), threadingOptions(engine, fibers) };
+    auto const instance = harness.instance();
+    CHECK(u32Result(call(*harness.store, instance, "f")) == ((42U << 8U) | 42U));
+    CHECK(u32Result(call(*harness.store, instance, "runs")) == ((1U << 8U) | 1U));
 }
 
 TEST_CASE("AsyncBuiltins.newIndirectInDestructor")

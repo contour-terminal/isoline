@@ -1735,6 +1735,7 @@ set(isolineContractRows
     "Contract.Validator.unrunnableWithinTheDefault|UnrunnableProposals\\.includes\\(unrunnable\\)"
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
+    "Contract.HostCall.contextSlotWithoutAThread|slots != nullptr"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
     "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"

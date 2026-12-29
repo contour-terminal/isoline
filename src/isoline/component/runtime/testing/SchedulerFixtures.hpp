@@ -40,8 +40,9 @@ namespace isoline::component::runtime::testing
     return {};
 }
 
-/// Runs a fiber with no context switch, counting how deep its resumes nest on the host's stack; its fibers'
-/// contexts belong to a bare store of its own, which no resume switches.
+/// Runs a fiber with no context switch, counting how deep its resumes nest on the host's stack, and records
+/// the context slots published; its fibers' contexts belong to a bare store of its own, which no resume
+/// switches.
 class FakeSwitcher final: public IStackSwitcher
 {
   public:
@@ -62,8 +63,12 @@ class FakeSwitcher final: public IStackSwitcher
         return state;
     }
 
+    void publishContextSlots(uint64_t* slots) noexcept override { _contextSlots = slots; }
+
     /// @return The deepest the resumes nested.
     [[nodiscard]] int maxDepth() const noexcept { return _maxDepth; }
+    /// @return The context slots published last; null for none.
+    [[nodiscard]] uint64_t const* contextSlots() const noexcept { return _contextSlots; }
 
   private:
     isoline::runtime::HeapMemoryAllocator _allocator {};
@@ -71,6 +76,7 @@ class FakeSwitcher final: public IStackSwitcher
                                      isoline::runtime::StoreServices { .allocator = _allocator } };
     int _depth = 0;
     int _maxDepth = 0;
+    uint64_t const* _contextSlots = nullptr;
 };
 
 /// A host whose completions a test scripts: what a drain runs, how many are outstanding, and what happens

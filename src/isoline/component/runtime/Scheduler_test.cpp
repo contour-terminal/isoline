@@ -900,6 +900,101 @@ TEST_CASE("Scheduler.currentTaskIsTheInnermostCall")
     harness.tasks().end(own.id());
 }
 
+TEST_CASE("Scheduler.publishesTheInnermostThreadsSlots")
+{
+    // context.get and context.set read the slots published last, so wherever the innermost thread changes,
+    // its slots are published: a resume, a switch between threads, a seatless call's begin and end, and the
+    // return to the host's stack.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& scheduler = harness.scheduler();
+    auto& borrowed = harness.tasks().begin(0, TaskExclusivity::Exclusive);
+    auto seatless = std::optional<Thread> {};
+    seatless.emplace(scheduler, borrowed, ThreadBody { std::in_place_type<Seatless> });
+    auto published = std::vector<uint64_t const*> {};
+    auto const note = [&] {
+        published.push_back(harness.switcher().contextSlots());
+    };
+    Thread* second = nullptr;
+    auto& first = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
+        note();
+        auto* const enclosing = scheduler.exchangeInnermost(&*seatless);
+        note();
+        std::ignore = scheduler.exchangeInnermost(enclosing);
+        note();
+        auto const switched = self.suspendThenResume(*second, Cancellable::No);
+        note();
+        return outcomeOf(switched);
+    });
+    second = &harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        note();
+        return {};
+    });
+    // Read while both live: a thread is released as it exits.
+    auto const* const ofFirst = first.storage().data();
+    auto const* const ofSecond = second->storage().data();
+    auto const* const ofSeatless = seatless->storage().data();
+    CHECK(harness.switcher().contextSlots() == nullptr);
+    REQUIRE(scheduler.resume(first));
+    CHECK(published == std::vector { ofFirst, ofSeatless, ofFirst, ofSecond });
+    CHECK(harness.switcher().contextSlots() == nullptr);
+    published.clear();
+    REQUIRE(scheduler.resume(first));
+    CHECK(published == std::vector { ofFirst });
+    CHECK(harness.switcher().contextSlots() == nullptr);
+    // On the host's stack a seatless call is the only thread there is.
+    CHECK(scheduler.exchangeInnermost(&*seatless) == nullptr);
+    CHECK(harness.switcher().contextSlots() == ofSeatless);
+    CHECK(scheduler.exchangeInnermost(nullptr) == &*seatless);
+    CHECK(harness.switcher().contextSlots() == nullptr);
+    seatless.reset();
+    harness.tasks().end(borrowed.id());
+}
+
+TEST_CASE("Scheduler.resumedFiberGetsItsSeatlessThreadsSlots")
+{
+    // A fiber never suspends under a seatless call itself (Thread::block() refuses it, BlockSync), but it
+    // waits there while a loop nested in the call runs other threads: each time one of them suspends or
+    // exits, the fiber goes on in the seatless call, with that call's slots, not its own thread's.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& scheduler = harness.scheduler();
+    auto& borrowed = harness.tasks().begin(0, TaskExclusivity::Exclusive);
+    auto seatless = std::optional<Thread> {};
+    seatless.emplace(scheduler, borrowed, ThreadBody { std::in_place_type<Seatless> });
+    auto published = std::vector<uint64_t const*> {};
+    auto const note = [&] {
+        published.push_back(harness.switcher().contextSlots());
+    };
+    auto& nested = harness.thread([&](Thread& self) {
+        note();
+        auto const suspended = self.suspend(Cancellable::No);
+        note();
+        return outcomeOf(suspended);
+    });
+    auto& outer = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        auto* const enclosing = scheduler.exchangeInnermost(&*seatless);
+        // Until it suspends, then until it exits.
+        for ([[maybe_unused]] auto const run: std::views::iota(0, 2))
+        {
+            if (auto resumed = scheduler.resume(nested); !resumed)
+                return resumed;
+            note();
+        }
+        std::ignore = scheduler.exchangeInnermost(enclosing);
+        note();
+        return {};
+    });
+    auto const* const ofNested = nested.storage().data();
+    auto const* const ofOuter = outer.storage().data();
+    auto const* const ofSeatless = seatless->storage().data();
+    REQUIRE(scheduler.resume(outer));
+    CHECK(published == std::vector { ofNested, ofSeatless, ofNested, ofSeatless, ofOuter });
+    CHECK(harness.switcher().contextSlots() == nullptr);
+    seatless.reset();
+    harness.tasks().end(borrowed.id());
+}
+
 namespace
 {
 

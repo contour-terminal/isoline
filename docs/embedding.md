@@ -1999,7 +1999,8 @@ What a component store takes from the core store under it, and what it gives bac
   N hops nests N + 1 invocations, against the lower of `ComponentLimits::maxNestedCalls` and the engine's
   `StoreLimits::maxNestedInvocations` (Calls and re-entrancy, above; Stack per hop for the thread's stack).
 - **Steps.** One component call runs in one invocation scope, so its argument `realloc`s, the callee, its
-  `post-return` and every hop it nests share the one step budget (`maxSteps`) the outermost call opened.
+  `post-return` and every hop it nests share the one step budget (`maxSteps`) the outermost call opened. The
+  guest's `context.get` and `context.set` take none of it.
   One `instantiate` is one invocation too: every core instantiation and start function in it shares one
   budget, beside `maxInstantiationSteps`, which counts the plan's own steps.
 - **Memory provision.** A store on an allocator that provides one memory (Memory provision, above) holds
@@ -2116,6 +2117,13 @@ its budget runs out, in the same order:
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
 store (`StoreOptions::observer`) sees every poll, on the executing thread, before the interrupt is
 checked; poll-counting tests and profilers use it.
+
+**A component's `context.get` and `context.set` are no poll site.** They are functions a guest imports, but no
+host function runs for one: every engine reads or writes the current thread's context slot itself, however the
+guest reaches the function (a direct, indirect, reference or tail call) and where the host calls it. Such an access
+takes no step, no observer sees it, and it charges no stack values, so it succeeds at the deepest call the limits
+permit. The code around it still polls, at its loops and function entries, and so stays interruptible. Every other
+canonical built-in is a host callee and polls as one.
 
 Every poll charges its step where the list says, in every mode. In Production code compiled without observer
 polls, a loop back edge that a call of a function the module defines covers on every path through the loop's

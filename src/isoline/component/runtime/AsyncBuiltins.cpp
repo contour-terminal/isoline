@@ -29,6 +29,8 @@
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/HostCall.hpp>
 
 namespace isoline::component::runtime
 {
@@ -257,20 +259,6 @@ std::expected<void, CallError> taskCancel(IBuiltinHost& host, uint32_t instance)
     if (function == nullptr || function->options.abi == canonical::AsyncOption::Sync)
         return std::unexpected { CallError { trapOf(TrapCode::TaskSynchronous, "task.cancel") } };
     return task->cancel();
-}
-
-uint64_t contextGet(IBuiltinHost& host, uint32_t slot) noexcept
-{
-    auto const& storage = currentThreadOf(host).storage();
-    ISOLINE_PRECONDITION(slot < storage.size());
-    return storage[slot];
-}
-
-void contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value) noexcept
-{
-    auto& storage = currentThreadOf(host).storage();
-    ISOLINE_PRECONDITION(slot < storage.size());
-    storage[slot] = value;
 }
 
 std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
@@ -574,11 +562,23 @@ namespace
                    : CoreI32;
     }
 
-    /// The slot of a `context.get` or `context.set`: its second immediate, 0 or 1 (validated).
-    [[nodiscard]] uint32_t contextSlotOf(BuiltinBinding const& binding) noexcept
+    /// The core function of a `context.get` or `context.set`, @p direction: its type @p type, and its slot,
+    /// its second immediate, 0 or 1 (validated). It reaches the current thread's slots through the core
+    /// store, where the scheduler publishes them (IStackSwitcher::publishContextSlots()), and takes no host
+    /// call.
+    [[nodiscard]] BuiltinFunction makeContextAccess(BuiltinBinding const& binding,
+                                                    isoline::runtime::ContextSlotDirection direction,
+                                                    isoline::api::FuncType type)
     {
-        ISOLINE_PRECONDITION(binding.immediates.size() == 2);
-        return binding.immediates[1];
+        auto const isWide = contextTypeOf(binding).kind == isoline::api::ValueKind::I64;
+        return BuiltinFunction {
+            .type = std::move(type),
+            .function = isoline::runtime::makeContextSlotFunction(isoline::runtime::ContextSlotAccess {
+                .direction = direction,
+                .width = isWide ? isoline::runtime::ContextSlotWidth::Bits64
+                                : isoline::runtime::ContextSlotWidth::Bits32,
+                .slot = static_cast<uint8_t>(binding.immediates[1]) }),
+        };
     }
 
     /// Whether a `subtask.cancel` takes `async`: its one immediate.
@@ -632,23 +632,16 @@ BuiltinFunction makeTaskCancel(BuiltinBinding const& binding)
 
 BuiltinFunction makeContextGet(BuiltinBinding const& binding)
 {
-    return asyncBuiltin(
-        binding,
-        isoline::api::FuncType { .params = {}, .results = { contextTypeOf(binding) } },
-        [&host = binding.host, slot = contextSlotOf(binding)](
-            auto) -> std::expected<std::optional<uint64_t>, CallError> { return contextGet(host, slot); });
+    return makeContextAccess(binding,
+                             isoline::runtime::ContextSlotDirection::Get,
+                             isoline::api::FuncType { .params = {}, .results = { contextTypeOf(binding) } });
 }
 
 BuiltinFunction makeContextSet(BuiltinBinding const& binding)
 {
-    return asyncBuiltin(
-        binding,
-        isoline::api::FuncType { .params = { contextTypeOf(binding) }, .results = {} },
-        [&host = binding.host, slot = contextSlotOf(binding)](
-            std::span<isoline::api::Value const> args) -> std::expected<std::optional<uint64_t>, CallError> {
-            contextSet(host, slot, bitsOf(args[0]));
-            return std::optional<uint64_t> {};
-        });
+    return makeContextAccess(binding,
+                             isoline::runtime::ContextSlotDirection::Set,
+                             isoline::api::FuncType { .params = { contextTypeOf(binding) }, .results = {} });
 }
 
 BuiltinFunction makeSubtaskCancel(BuiltinBinding const& binding)

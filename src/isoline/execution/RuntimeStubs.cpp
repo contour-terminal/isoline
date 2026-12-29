@@ -35,6 +35,7 @@
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/reference/Aggregates.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -780,6 +781,28 @@ namespace
       private:
         ExecutionState* _state;
     };
+
+    /// CallHost of @p function, a `context.get` or `context.set` that makes @p access, through
+    /// runtime::callContextSlot(), the one routine of every engine: its argument from the host scratch of
+    /// @p state, or its result to it. With no poll and no frame, and no code run that could switch the stack.
+    [[nodiscard]] StubResult accessContextSlot(StubCall const& call,
+                                               ExecutionState const& state,
+                                               runtime::FunctionInstance const& function,
+                                               runtime::ContextSlotAccess access) noexcept
+    {
+        auto const& type = *function.type;
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        auto argument = std::array<runtime::Value, 1> {};
+        auto result = std::array<runtime::Value, 1> {};
+        auto const arguments = std::span { argument }.first(type.params.size());
+        auto const results = std::span { result }.first(type.results.size());
+        if (!arguments.empty())
+            arguments[0] = runtime::decodeValue(scratch[0], type.params[0]);
+        runtime::callContextSlot(call.store(), access, arguments, results);
+        if (!results.empty())
+            scratch[0] = runtime::encodeValue(results[0]);
+        return StubCall::done();
+    }
 } // namespace
 
 StubResult callHost(ExecutionState* state, InstanceContext const* context, uint64_t function) noexcept
@@ -787,11 +810,13 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     auto const exit = SpentExitFrame { *state };
     auto const call = StubCall { *state, RuntimeStub::CallHost };
     auto& store = call.store();
+    auto const& host = store.function(static_cast<runtime::FuncAddr>(function));
+    if (auto const access = host.contextSlot)
+        return accessContextSlot(call, *state, host, *access);
     // The callee's entry in the reference's order: the FunctionEntry poll, then the host frame
     // (runtime::callHostFunction() charges it, calls, and polls at HostReturn).
     if (auto const polled = call.poll(runtime::PollSite::FunctionEntry); !polled)
         return call.pending(runtime::Abrupt { polled.error() });
-    auto const& host = store.function(static_cast<runtime::FuncAddr>(function));
     auto const& type = store.type(host.typeId);
     ISOLINE_INVARIANT(std::max(type.params.size(), type.results.size()) <= state->hostScratchCapacity);
     auto const& instanceCode = call.record().instanceCode;
