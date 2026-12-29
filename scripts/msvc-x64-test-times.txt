@@ -153,7 +153,14 @@
 43.75 isoline_hostile.eachWeightClassStaysWithinItsWeight.vector_sequence
 43.53 install-include-symbols-consumer
 43.23 wasi-coverage-junit-isoline_wasi_test
-43.03 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+2.52 isoline_test_memory.Bulk.granulesMatchReference.0
+2.52 isoline_test_memory.Bulk.granulesMatchReference.1
+2.52 isoline_test_memory.Bulk.granulesMatchReference.2
+16.74 isoline_test_memory.Exceptions.collectionPollsLikeReference
+16.31 isoline_test_memory.Exceptions.hostileShapesStayLinear
+2.41 isoline_test_memory
 42.54 isoline_test.Optimization
 42.15 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 42.05 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.reference_check

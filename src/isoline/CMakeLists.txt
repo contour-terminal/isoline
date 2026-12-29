@@ -1417,7 +1417,41 @@ if(ISOLINE_TESTING)
     set_tests_properties(identity-headers-std-only identity-headers-std-only.refusesTheEngine
                          identity-headers-std-only.refusesACHeader
                          identity-headers-std-only.refusesASourceReachingTheRuntime PROPERTIES LABELS lint)
-    isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
+    # The [memory] cases run under the build's memory cap. The heavy ones run an entry each: a row is the area,
+    # the case's name past the area's dot and, for a case that splits its own work, how many parts it runs in (as
+    # isolineTestAreaCases' rows). They are isoline_test_memory.<area>.<case>[.<part>]; isoline_test_memory runs
+    # every other [memory] case, a new one included. Whole, the entry took 283-589 s on CI's macOS runners and then
+    # ran past its 600 s, against 31 s for GCC's debug build. The likely cause, read from the sources and not measured
+    # there: an unoptimized libc++ constructs a vector's bytes one call each, and Bulk.granulesMatchReference makes 72
+    # vectors of 64 MiB per engine. The entries may run side by side: together they held 1.4 GB in an MSVC debug build.
+    set(isolineMemoryTestCases
+        "Bulk|granulesMatchReference|3"
+        "Exceptions|collectionPollsLikeReference"
+        "Exceptions|hostileShapesStayLinear")
+    set(isolineMemoryApart "")
+    foreach(row IN LISTS isolineMemoryTestCases)
+        if(NOT row MATCHES "^(${isolineTestName})\\|(${isolineTestName})(\\|([1-9][0-9]*))?$")
+            message(FATAL_ERROR "isolineMemoryTestCases: expected '<area>|<case>[|<parts>]', got '${row}'")
+        endif()
+        set(case "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+        set(parts "${CMAKE_MATCH_4}")
+        string(APPEND isolineMemoryApart "~\"${case}\"")
+        if(NOT parts)
+            isoline_add_capped_test(NAME isoline_test_memory.${case} TARGET isoline_test LABELS unit
+                                    ARGS "[memory] ${case}")
+            continue()
+        endif()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            isoline_add_capped_test(NAME isoline_test_memory.${case}.${part} TARGET isoline_test LABELS unit
+                                    ARGS "[memory] ${case}")
+            # Beside the cap's own variable, which isoline_add_capped_test() may have set.
+            set_property(TEST isoline_test_memory.${case}.${part} APPEND PROPERTY
+                         ENVIRONMENT "ISOLINE_TEST_PART=${part}" "ISOLINE_TEST_PARTS=${parts}")
+        endforeach()
+    endforeach()
+    isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit
+                            ARGS "[memory]${isolineMemoryApart}")
     # The [guardpages] cases reserve guard-page memories (Wasmtime parity: 4 GiB + 32 MiB of address space
     # each) and run apart, under the same cap and with the guardpages label, which a ThreadSanitizer run
     # excludes (CMakePresets.json): sanitizer jobs do not run guard mode.

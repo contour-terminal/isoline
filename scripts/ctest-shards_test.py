@@ -121,7 +121,8 @@ class CtestShardsTest(unittest.TestCase):
     def test_theQuickLaneLeavesOutTheHeavyExecutablesAndTheSlowEntries(self):
         names = ["isoline_test.Fast.case", "isoline_test.Slow.case", "isoline_hostile.budget",
                  "isoline_differential_test.spec-seeds.0", "isoline_fuzz_test", "isoline_benchmark_test",
-                 "isoline_test_memory", "isoline_text_memory_test", "isoline_test.MemoryTranslation.case",
+                 "isoline_test_memory", "isoline_test_memory.Bulk.granulesMatchReference.0",
+                 "isoline_text_memory_test", "isoline_test.MemoryTranslation.case",
                  "isoline_fuzz_tools_test", "spec.interpreter.i32", "isoline_crosshost_matrix.x64-avx2",
                  "isoline_crosshost_x64_test.systemv"]
         times = {"isoline_test.Slow.case": ctestShards.QUICK_MAX_SECONDS + 1.0,

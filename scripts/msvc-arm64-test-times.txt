@@ -106,7 +106,14 @@
 82.36 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
 82.06 isoline_hostile.eachWeightClassStaysWithinItsWeight.gc_access
 82.02 isoline_test.Arm64Frame
-81.36 isoline_test_memory
+# Estimated, not measured, on 2026-12-28: isoline_test_memory's time by the cases' shares of an MSVC
+# debug build's.
+4.77 isoline_test_memory.Bulk.granulesMatchReference.0
+4.77 isoline_test_memory.Bulk.granulesMatchReference.1
+4.77 isoline_test_memory.Bulk.granulesMatchReference.2
+31.65 isoline_test_memory.Exceptions.collectionPollsLikeReference
+30.84 isoline_test_memory.Exceptions.hostileShapesStayLinear
+4.56 isoline_test_memory
 81.16 isoline_hostile.eachWeightClassStaysWithinItsWeight.call
 81.08 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Production
 79.60 isoline_fuzz_test.ModuleGenerator.canonicalizeCoversVectorLanes.0
