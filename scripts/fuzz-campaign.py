@@ -11,16 +11,23 @@ credit, the checkpoint window, the extension, the replay presets, the corpus lim
         One fork-mode run, niced and capped per build kind, ending by the deadline when one is given. Every byte
         the fuzzer prints goes to out/fuzz/campaign/<row>/logs/, every file it writes to corpus/ and artifacts/
         beside it; the driver prints only a counts line and appends one to the ledger.
-    checkpoint --row R [--if-due]     replays the row's merged corpus through the coverage build; appends its edges
+                                      Fails, after its ledger line, when the fuzzer executed nothing or ended early.
+    checkpoint --row R --before DIR   replays the row's corpus of the corpora checkout DIR, as it was before the hours
+                                      it measures, and its merged corpus through one coverage build; appends both
+                                      edge counts
     merge --row R [--delta DIR]       replays the run's new entries under asan, quarantines what fails, then
                                       merges the rest into the corpora checkout (-merge=1); writes the delta only
-                                      within corpus-limit-mb
+                                      within corpus-limit-mb. Without --delta the checkout holds what the job found,
+                                      so its hours are credited; with it, ingest credits them once it took the delta
     measure --row R                   records the size of the row's corpus (after the owner minimized it)
     replay --row R|all --preset P     replays a row's merged corpus and its regressions; appends the failures count
     seal DIR --recipients FILE --output RUN.age
                                       one age bundle of a run's logs and artifacts; refuses without a real recipient
     finding open --row R --input F --kind crash|timeout|oom|leak|other [--security yes|no]
     finding fix --fingerprint SHA256 --commit C --regression PATH --unit-test NAME
+    triage --row R --job RUN_ID [--finding SHA256]... [--duplicates N]
+                                      what a job's findings, reports and quarantined entries came down to: findings
+                                      already opened, and N duplicates; until then the row is not done
     waive --row R --reference URL     the owner's written plateau waiver (D4.2)
     ingest [FILE...] [--deltas DIR...]
                                       appends counts lines (a campaign job's run, merge, checkpoint and replay
@@ -46,6 +53,7 @@ finding's fingerprint is an HMAC-SHA-256 keyed by ISOLINE_FUZZ_FINDING_KEY, the 
 
 import argparse
 import base64
+import concurrent.futures
 import dataclasses
 import hashlib
 import hmac
@@ -90,8 +98,13 @@ PRIORITY_WRAPPERS = (("nice", "-n", "19"), ("ionice", "-c", "3"))
 UNSET_ENVIRONMENT = ("CONTOUR_PANE", "CONTOUR_DAEMON", "CONTOUR_MUX")
 # A finding does not stop the campaign (D4).
 FORK_FLAGS = ("-ignore_crashes=1", "-ignore_timeouts=1", "-ignore_ooms=1", "-print_final_stats=1")
-# The files libFuzzer writes into -artifact_prefix, each a finding.
-ARTIFACT_PREFIXES = ("crash-", "timeout-", "oom-", "leak-", "slow-unit-")
+# The files libFuzzer writes into -artifact_prefix that are findings; its slow-unit- files are none (docs/fuzzing.md,
+# "A finding").
+ARTIFACT_PREFIXES = ("crash-", "timeout-", "oom-", "leak-")
+# The least share of the wall time asked of a run that it must have fuzzed: below it, the fuzzer died.
+MINIMUM_WALL_SHARE = 0.5
+# The corpus entries one replay process executes: a failing batch is halved until its failing entries are alone.
+REPLAY_BATCH = 64
 # A log line that opens a report: the target's, a sanitizer's, libFuzzer's.
 REPORT_LINE = re.compile(rb"ERROR:")
 # libFuzzer's status lines: "#1234: cov: ..." under -fork, "#1234\tNEW ..." without. The log is the fuzzer's text,
@@ -137,7 +150,7 @@ VALUE_PATTERNS = {
     "fingerprint": r"[0-9a-f]{64}",
     "time": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
     "url": r"https://[A-Za-z0-9./_#?=&%:~-]{1,300}",
-    "regression": r"tests/fuzz/regressions/[a-z0-9_]{1,64}/[A-Za-z0-9._-]{1,128}",
+    "regression": r"tests/fuzz/regressions/[a-z0-9_-]{1,64}/[A-Za-z0-9._-]{1,128}",
     "test": r"[A-Za-z0-9_.:]{1,128}",
     "host_kind": "|".join(HOST_KINDS),
     "arch": "|".join(fuzzTables.HOSTS),
@@ -147,6 +160,8 @@ VALUE_PATTERNS = {
     "run_id": r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}",
 }
 NUMBER = "number"
+# A list of fingerprints, the one field that holds more than one value.
+FINGERPRINTS = "fingerprints"
 # A count is a JSON number every reader holds exactly: finite, and below 2^53.
 COUNT_LIMIT = 1 << 53
 COMMON = {"type": "word", "time": "time"}
@@ -155,21 +170,32 @@ RECORD_SCHEMAS = {
             "arch": "arch", "cpu_seconds": NUMBER, "wall_seconds": NUMBER, "jobs": NUMBER, "executions": NUMBER,
             "corpus_files": NUMBER, "new_corpus_files": NUMBER, "findings": NUMBER, "reports": NUMBER,
             "run_id": "run_id"},
-    "checkpoint": {"row": "row", "commit": "commit", "cpu_hours": NUMBER, "edges": NUMBER, "corpus_files": NUMBER,
+    # The edges of the corpus before the hours it measures and of the corpus with them, by one build, and both
+    # corpora's namesDigest(): the next checkpoint must start from the corpus this one ended with.
+    "checkpoint": {"row": "row", "commit": "commit", "cpu_hours": NUMBER, "edges_before": NUMBER, "edges": NUMBER,
+                   "corpus_before": "fingerprint", "corpus": "fingerprint", "corpus_files": NUMBER,
                    "run_id": "run_id"},
-    "merge": {"row": "row", "commit": "commit", "replayed": NUMBER, "quarantined": NUMBER, "added": NUMBER,
-              "corpus_files": NUMBER, "corpus_bytes": NUMBER, "run_id": "run_id"},
+    # findings: what the -merge=1 pass itself wrote to artifacts/. delta: the namesDigest() of the added entries, by
+    # which ingest knows the job's delta.
+    "merge": {"row": "row", "commit": "commit", "replayed": NUMBER, "quarantined": NUMBER, "findings": NUMBER,
+              "added": NUMBER, "delta": "fingerprint", "corpus_files": NUMBER, "corpus_bytes": NUMBER,
+              "run_id": "run_id"},
+    # The corpora hold what the job named in `job` found: its runs before this line count (creditedRuns).
+    "credit": {"row": "row", "job": "run_id", "run_id": "run_id"},
     "replay": {"row": "row", "preset": "word", "commit": "commit", "inputs": NUMBER, "failures": NUMBER,
                "run_id": "run_id"},
     # The size of a row's corpus in the corpora repository: ingest's, after the jobs' deltas, or measure's.
     "corpus": {"row": "row", "corpus_bytes": NUMBER, "run_id": "run_id"},
+    # What the reports of a job came down to: findings of findings.jsonl, and duplicates of such.
+    "triage": {"row": "row", "job": "run_id", "findings": FINGERPRINTS, "duplicates": NUMBER},
     "waiver": {"row": "row", "reference": "url"},
     "finding": {"state": "word", "fingerprint": "fingerprint", "row": "row", "target": "target",
                 "kind": "finding_kind", "size": NUMBER, "security": "yesno"},
 }
 # The fields a fixed finding adds.
 FIXED_FINDING = {"fix_commit": "commit", "regression": "regression", "unit_test": "test"}
-# The records a campaign job writes, the only ones ingest takes from its counts: a waiver or a finding is the owner's.
+# The records a campaign job writes, the only ones ingest takes from its counts: a waiver, a triage or
+# a finding is the owner's, and a credit is ingest's own.
 JOB_RECORDS = ("run", "merge", "checkpoint", "replay")
 # The records that carry a row's corpus size: the latest one past corpus-limit-mb blocks the row (D5).
 CORPUS_SIZE_RECORDS = ("merge", "corpus")
@@ -201,6 +227,10 @@ def validateRecord(record):
             if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
                     or not 0 <= value < COUNT_LIMIT):
                 raise CampaignError(f"a {record['type']} record's {field} is no count")
+        elif kind == FINGERPRINTS:
+            if not isinstance(value, list) or not all(isinstance(item, str) and re.fullmatch(
+                    VALUE_PATTERNS["fingerprint"], item) for item in value):
+                raise CampaignError(f"a {record['type']} record's {field} are no fingerprints")
         elif not isinstance(value, str) or not re.fullmatch(VALUE_PATTERNS[kind], value):
             raise CampaignError(f"a {record['type']} record's {field} is no {kind}")
 
@@ -395,20 +425,30 @@ def rowFlags(row):
     return [flag for flag in fuzzTables.libFuzzerFlags(row) if not flag.startswith("-timeout=")]
 
 
+def regressionDirectories(row, source):
+    """The directories of @p source that hold @p row's committed inputs (fuzz-tables.py's regressionNames)."""
+    return [source / "tests" / "fuzz" / "regressions" / name for name in fuzzTables.regressionNames(row)]
+
+
 def inputDirectories(row, source, out, preset, corpora):
     """The directories a row's run reads beside its corpus: its regressions, its seeds (a `build:` one is written
-    by the build of @p preset), its merged corpus."""
-    directories = [source / "tests" / "fuzz" / "regressions" / row["inputs"]]
+    by the build of @p preset), its merged corpus. Refuses a seed directory that is missing: hours fuzzed without
+    the row's seeds are not the row's."""
+    directories = [directory for directory in regressionDirectories(row, source) if directory.is_dir()]
     if row["seeds"] != "-":
         for seed in row["seeds"].split("|"):
             if seed.startswith("build:"):
-                directories.append(out / preset / "tests" / "fuzz" / seed.removeprefix("build:"))
+                directory = out / preset / "tests" / "fuzz" / seed.removeprefix("build:")
             else:
-                directories.append(source / seed)
+                directory = source / seed
+            if not directory.is_dir():
+                raise CampaignError(f"row {row['row']} starts from the seeds {seed}, and there is no {directory}:"
+                                    f" build them first")
+            directories.append(directory)
     merged = corpora / row["row"]
     if merged.is_dir():
         directories.append(merged)
-    return [directory for directory in directories if directory.is_dir()]
+    return directories
 
 
 def kindsOf(row):
@@ -488,6 +528,38 @@ def credits(record, row, rowsByName, policy):
             and record["arch"] in row["hosts"].split("|"))
 
 
+def creditedRuns(records):
+    """The runs of @p records, in ledger order, whose corpus the corpora hold: a later `credit` line names the run's
+    row and job. Without one the hours do not count: what they found is lost, and a corpus that never received it
+    would read as a plateau."""
+    credited = set()
+    runs = []
+    for record in reversed(records):
+        if record["type"] == "credit":
+            credited.add((record["row"], record["job"]))
+        elif record["type"] == "run" and (record["row"], record["run_id"]) in credited:
+            runs.append(record)
+    return runs[::-1]
+
+
+# The counts of a run or merge line that a person must look at.
+TRIAGE_COUNTS = ("findings", "reports", "quarantined")
+
+
+def untriagedJobs(records):
+    """The jobs of one row's @p records whose reports nobody has triaged: job -> the sums of TRIAGE_COUNTS over its
+    run and merge lines after its last triage."""
+    pending = {}
+    for record in records:
+        if record["type"] == "triage":
+            pending.pop(record["job"], None)
+        elif record["type"] in ("run", "merge") and any(record.get(name, 0) for name in TRIAGE_COUNTS):
+            counts = pending.setdefault(record["run_id"], dict.fromkeys(TRIAGE_COUNTS, 0))
+            for name in TRIAGE_COUNTS:
+                counts[name] += record.get(name, 0)
+    return pending
+
+
 EPSILON = 1e-9
 
 
@@ -496,9 +568,18 @@ def corpusLimit(policy):
     return int(policy["corpus-limit-mb"]) << 20
 
 
+def namesDigest(names):
+    """The SHA-256 of a set of corpus entries, by their names: libFuzzer names an entry by its content's SHA-1."""
+    return hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()
+
+
 def plateauOf(checkpoints, window, plateauEdges):
     """(plateaued, edges added in the last window, the index of the window's base checkpoint) of a row's
-    checkpoints in ledger order (D4.2): the last against the latest one at least a window of hours before it."""
+    checkpoints in ledger order (D4.2). The window is every checkpoint after the latest one at least a window of
+    hours before the last. Each measured its old and its new corpus with one build, so the sum of their differences
+    is what the window added, whatever master did between them. A negative difference, a checkpoint without both
+    numbers, or one that did not start from the corpus its predecessor ended with (hours nobody measured) is no
+    plateau."""
     if not checkpoints:
         return False, None, None
     last = checkpoints[-1]
@@ -506,18 +587,28 @@ def plateauOf(checkpoints, window, plateauEdges):
              if checkpoint["cpu_hours"] <= last["cpu_hours"] - window + EPSILON]
     if not bases:
         return False, None, None
-    added = last["edges"] - checkpoints[bases[-1]]["edges"]
-    return added < plateauEdges, added, bases[-1]
+    base = bases[-1]
+    measured = checkpoints[base + 1:]
+    if any(checkpoint.get(name) is None for checkpoint in measured for name in ("edges_before", "edges")):
+        return False, None, base
+    differences = [checkpoint["edges"] - checkpoint["edges_before"] for checkpoint in measured]
+    unbroken = all(checkpoint["corpus_before"] == previous["corpus"]
+                   for previous, checkpoint in zip(checkpoints[base:], measured))
+    added = sum(differences)
+    return unbroken and min(differences) >= 0 and added < plateauEdges, added, base
 
 
 def rowStatus(row, rowsByName, policy, records, findings, isAncestor, commit):
-    """D4 for one row: its hours, its share, its plateau, its findings, its fixes and its replay."""
+    """D4 for one row: its hours, its share, its plateau, its findings and what awaits triage, its fixes and its
+    replay."""
     budget = float(row["budget-cpu-hours"])
     share = 0 if row["asan-share"] == "-" else int(row["asan-share"])
     plateauEdges = int(policy["default-plateau-edges"] if row["plateau-edges"] == "-" else row["plateau-edges"])
     window = budget * int(policy["checkpoint-percent"]) / 100
     extension = budget * int(policy["extension-percent"]) / 100
-    runs = [record for record in records if record["type"] == "run" and credits(record, row, rowsByName, policy)]
+    runs = [record for record in creditedRuns(records) if credits(record, row, rowsByName, policy)]
+    allHours = sum(record["cpu_seconds"] for record in records
+                   if record["type"] == "run" and credits(record, row, rowsByName, policy)) / 3600
     hours = sum(record["cpu_seconds"] for record in runs) / 3600
     asanHours = sum(record["cpu_seconds"] for record in runs if record["build_kind"] == "asan") / 3600
     own = [record for record in records if record.get("row") == row["row"]]
@@ -543,13 +634,14 @@ def rowStatus(row, rowsByName, policy, records, findings, isAncestor, commit):
     fixesCovered = bool(windowCommits) and all(isAncestor(fix, windowCommit) for fix in fixes
                                                for windowCommit in windowCommits) if fixes else True
 
-    # D4.5: the latest replay of each preset, after the last checkpoint, is clean and holds every fix.
+    # D4.5: the latest replay of each preset, after the last checkpoint, replayed something, is clean and holds
+    # every fix.
     after = own[checkpointIndices[-1] + 1:] if checkpointIndices else own
     cleanReplay = True
     for preset in policy["replay-presets"].split("|"):
         replays = [record for record in after if record["type"] == "replay" and record["preset"] == preset]
-        if not replays or replays[-1]["failures"] != 0 or not all(isAncestor(fix, replays[-1]["commit"])
-                                                                   for fix in fixes):
+        if not replays or replays[-1]["failures"] != 0 or replays[-1]["inputs"] == 0 or not all(
+                isAncestor(fix, replays[-1]["commit"]) for fix in fixes):
             cleanReplay = False
 
     blockers = []
@@ -561,6 +653,9 @@ def rowStatus(row, rowsByName, policy, records, findings, isAncestor, commit):
         blockers.append("plateau")
     if openFindings:
         blockers.append("open-findings")
+    untriaged = untriagedJobs(own)
+    if untriaged:
+        blockers.append("untriaged")
     if not fixesCovered:
         blockers.append("fixes-not-covered")
     if not all(isAncestor(fix, commit) for fix in fixes):
@@ -570,11 +665,12 @@ def rowStatus(row, rowsByName, policy, records, findings, isAncestor, commit):
     sizes = [record for record in own if record["type"] in CORPUS_SIZE_RECORDS]
     if sizes and sizes[-1]["corpus_bytes"] > corpusLimit(policy):
         blockers.append("corpus-limit")
-    return {"row": row["row"], "pair": pairOf(row), "cpu_hours": round(hours, 6), "budget": budget,
+    return {"row": row["row"], "pair": pairOf(row), "cpu_hours": round(hours, 6),
+            "uncredited_cpu_hours": round(allHours - hours, 6), "budget": budget,
             "required_cpu_hours": round(required, 6), "asan_share": share, "asan_cpu_hours": round(asanHours, 6),
             "edges_last_window": added, "plateaued": plateaued, "open_findings": openFindings,
-            "fixes_covered": fixesCovered, "clean_replay": cleanReplay, "waived": waived, "done": not blockers,
-            "blockers": blockers}
+            "untriaged_jobs": sorted(untriaged), "fixes_covered": fixesCovered, "clean_replay": cleanReplay,
+            "waived": waived, "done": not blockers, "blockers": blockers}
 
 
 def computeStatus(rows, policy, records, findings, isAncestor, commit, milestone):
@@ -615,7 +711,8 @@ def replayBuilds(row, rows, kinds, policy):
 def matrixFor(status, rows, kinds, policy, hoursPerJob):
     """The campaign workflow's matrix (D6): the canary, then shards of every row that is not done, sized to the
     hours and asan share it still needs, or a replay where only the replay is missing. A row with an open finding
-    waits for its fix."""
+    waits for its fix, and one past its corpus limit for the owner, as its deltas would be refused; one that awaits
+    triage goes on."""
     if not 0 < hoursPerJob <= JOB_WALL_LIMIT_HOURS - JOB_OVERHEAD_HOURS:
         raise CampaignError(f"--hours-per-job {hoursPerJob}: a hosted job fuzzes at most"
                             f" {JOB_WALL_LIMIT_HOURS - JOB_OVERHEAD_HOURS} hours beside its builds")
@@ -625,7 +722,7 @@ def matrixFor(status, rows, kinds, policy, hoursPerJob):
                 "runner": HOSTED_RUNNERS[canary["hosts"].split("|")[0]][0], "hours": CANARY_HOURS, "jobs": 1,
                 "builds": [f"{kinds['asan']['preset']}:{canary['target']}"]}]
     for rowState in status["rows"]:
-        if rowState["done"] or rowState["open_findings"]:
+        if rowState["done"] or rowState["open_findings"] or "corpus-limit" in rowState["blockers"]:
             continue
         row = rowsByName[rowState["row"]]
         runner, cores = HOSTED_RUNNERS[row["hosts"].split("|")[0]]
@@ -677,6 +774,13 @@ def filesIn(directory):
     return sorted(path for path in directory.iterdir() if path.is_file()) if directory.is_dir() else []
 
 
+def artifactStamps(directory):
+    """The findings among libFuzzer's files in @p directory, each with its time: a run's own are the ones that are
+    new or written again since an earlier look."""
+    return {(path.name, path.stat().st_mtime_ns) for path in filesIn(directory)
+            if path.name.startswith(ARTIFACT_PREFIXES)}
+
+
 @dataclasses.dataclass(frozen=True)
 class Config:
     """What a campaign works on: the source tree, the build trees' root, the corpora checkout, the tables, and the
@@ -694,6 +798,8 @@ class Config:
     runId: str = "local"
     # The owner's key of a security finding's fingerprint (ISOLINE_FUZZ_FINDING_KEY); none refuses one.
     findingKey: bytes | None = None
+    # The replay processes that run at once.
+    workers: int = min(MAX_FORK, os.cpu_count() or 1)
 
 
 class Campaign:
@@ -766,6 +872,7 @@ class Campaign:
         for directory in (paths.corpus, paths.artifacts, paths.logs):
             directory.mkdir(parents=True, exist_ok=True)
         before = {path.name for path in filesIn(paths.corpus)}
+        artifactsBefore = artifactStamps(paths.artifacts)
         command = commandFor(row, kind, self._config.source, self._config.corpora, paths, hours, jobs, scope,
                              self._config.environment)
         log = paths.logs / f"run-{kindName}-{int(self._clock.now())}.log"
@@ -773,7 +880,7 @@ class Campaign:
         after = filesIn(paths.corpus)
         data = log.read_bytes() if log.exists() else b""
         executions = [int(match) for match in EXECUTIONS_LINE.findall(data)]
-        findings = sum(1 for path in filesIn(paths.artifacts) if path.name.startswith(ARTIFACT_PREFIXES))
+        findings = len(artifactStamps(paths.artifacts) - artifactsBefore)
         reports = len(REPORT_LINE.findall(data))
         record = self.append({"type": "run", "row": rowName, "target": row["target"], "build_kind": kindName,
                               "commit": self._git.head(), "host_kind": hostKind, "arch": arch,
@@ -785,23 +892,51 @@ class Campaign:
         self.say(f"{rowName} {kindName} cpu_seconds={record['cpu_seconds']:.0f} executions={record['executions']}"
                  f" new_corpus_files={record['new_corpus_files']} findings={findings} reports={reports}"
                  f" exit_status={outcome.status}")
+        # The line is in the ledger first: what the run did is recorded, and its bundle sealed, either way. The exit
+        # status alone tells nothing: it is non-zero after an ignored crash too.
+        asked = max(1, round(hours * 3600))
+        if record["executions"] == 0 or outcome.wallSeconds < MINIMUM_WALL_SHARE * asked:
+            raise CampaignError(f"row {rowName}: the fuzzer executed {record['executions']} inputs in"
+                                f" {outcome.wallSeconds:.0f} of the {asked} seconds asked for, exit status"
+                                f" {outcome.status}: see its log under {paths.logs}")
         return record
 
-    def replayCommand(self, row, preset, inputs, libFuzzer):
+    def replayCommand(self, row, preset, inputs, libFuzzer, artifacts):
         """A replay of @p inputs by @p row's target in @p preset's tree: libFuzzer's executes them once (-runs=0
-        for a directory), the replay main takes only the row's -isoline_ flags (FuzzReplayMain.cpp)."""
+        for a directory) and writes what it finds to @p artifacts, never to the working directory; the replay main
+        takes only the row's -isoline_ flags (FuzzReplayMain.cpp)."""
         paths = RunPaths(self._config.out, row["row"])
         flags = rowFlags(row)
         if libFuzzer:
             kind = next(kind for kind in self._config.kinds.values() if kind["preset"] == preset)
             timeout = int(row["timeout-s"]) * int(kind["timeout-factor"])
-            flags = [f"-rss_limit_mb={row['rss-mb']}", f"-timeout={timeout}", "-runs=0", *flags]
+            artifacts.mkdir(parents=True, exist_ok=True)
+            flags = [f"-rss_limit_mb={row['rss-mb']}", f"-timeout={timeout}", f"-artifact_prefix={artifacts}/",
+                     "-runs=0", *flags]
             environment = environmentFor(row, kind, self._config.environment)
         else:
             flags = [flag for flag in flags if flag.startswith("-isoline_")]
             environment = environmentFor(row, {"cap-mechanism": "-"}, self._config.environment)
         return Command(prefix=[], argv=[str(paths.binary(preset, row["target"])), *flags, *map(str, inputs)],
                        environment=environment)
+
+    def failingEntries(self, entries, commandOf, logs, stem):
+        """The files of @p entries whose replay by commandOf(files) fails: replayed REPLAY_BATCH to a process, several
+        processes at once, a failing batch halved until each failing entry failed alone. A batch passes only when its
+        process executed every entry and exited 0. Each process has a log of its own, @p stem's, in @p logs."""
+        def failing(first, last):
+            log = logs / f"{stem}-{first}-{last}.log"
+            if self._runner.run(commandOf(entries[first:last]), log).status == 0:
+                return []
+            if last - first == 1:
+                return [entries[first]]
+            middle = (first + last) // 2
+            return failing(first, middle) + failing(middle, last)
+
+        starts = range(0, len(entries), REPLAY_BATCH)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self._config.workers) as pool:
+            batches = pool.map(lambda first: failing(first, min(first + REPLAY_BATCH, len(entries))), starts)
+            return [entry for batch in batches for entry in batch]
 
     def merge(self, rowName, delta=None, counts=None):
         row = self.row(rowName)
@@ -813,26 +948,28 @@ class Campaign:
         known = {path.name for path in filesIn(destination)}
         quarantine = paths.artifacts / "quarantine"
         entries = [path for path in filesIn(paths.corpus) if path.name not in known]
-        quarantined = 0
-        log = paths.logs / f"merge-{int(self._clock.now())}.log"
-        for entry in entries:
-            if self._runner.run(self.replayCommand(peer, preset, [entry], libFuzzer=True), log).status != 0:
-                quarantine.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(entry), str(quarantine / entry.name))
-                quarantined += 1
-        if len(entries) > quarantined:
-            command = self.replayCommand(peer, preset, [], libFuzzer=True)
+        artifactsBefore = artifactStamps(paths.artifacts)
+        stem = f"merge-{int(self._clock.now())}"
+        failed = self.failingEntries(entries, lambda batch: self.replayCommand(
+            peer, preset, batch, libFuzzer=True, artifacts=paths.artifacts), paths.logs, f"{stem}-replay")
+        for entry in failed:
+            quarantine.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(entry), str(quarantine / entry.name))
+        if len(entries) > len(failed):
+            command = self.replayCommand(peer, preset, [], libFuzzer=True, artifacts=paths.artifacts)
             argv = [argument for argument in command.argv if argument != "-runs=0"]
             argv += ["-merge=1", str(destination), str(paths.corpus)]
-            if self._runner.run(dataclasses.replace(command, argv=argv), log).status != 0:
+            if self._runner.run(dataclasses.replace(command, argv=argv), paths.logs / f"{stem}.log").status != 0:
                 raise CampaignError(f"the merge of row {rowName} failed: see its log under {paths.logs}")
         added = [path for path in filesIn(destination) if path.name not in known]
         corpusBytes = sum(path.stat().st_size for path in filesIn(destination))
         limit = corpusLimit(self._config.policy)
         # The record either way, so the ledger shows a row past its limit (a blocker); the delta only within it.
-        self.append({"type": "merge", "row": rowName, "commit": self._git.head(), "replayed": len(entries),
-                     "quarantined": quarantined, "added": len(added), "corpus_files": len(filesIn(destination)),
-                     "corpus_bytes": corpusBytes}, counts)
+        record = self.append({"type": "merge", "row": rowName, "commit": self._git.head(), "replayed": len(entries),
+                              "quarantined": len(failed),
+                              "findings": len(artifactStamps(paths.artifacts) - artifactsBefore),
+                              "added": len(added), "delta": namesDigest(path.name for path in added),
+                              "corpus_files": len(filesIn(destination)), "corpus_bytes": corpusBytes}, counts)
         if corpusBytes > limit:
             raise CampaignError(f"row {rowName}'s corpus holds {corpusBytes} bytes, past the {limit} of"
                                 f" corpus-limit-mb: minimize it (-merge=1 into an empty directory), then measure it")
@@ -840,53 +977,61 @@ class Campaign:
             delta.mkdir(parents=True, exist_ok=True)
             for path in added:
                 shutil.copy2(path, delta / path.name)
-        self.say(f"{rowName} merge replayed={len(entries)} quarantined={quarantined} added={len(added)}")
+        else:
+            self.append({"type": "credit", "row": rowName, "job": self._config.runId})
+        self.say(f"{rowName} merge replayed={len(entries)} quarantined={len(failed)} findings={record['findings']}"
+                 f" added={len(added)}")
 
-    def checkpoint(self, rowName, ifDue=False, counts=None):
-        row = self.row(rowName)
-        if row["budget-cpu-hours"] == "-":
-            raise CampaignError(f"row {rowName} has no budget, so no plateau to measure")
-        state = rowStatus(row, self._rowsByName, self._config.policy, self.records(), {}, self._git.isAncestor,
-                          self._git.head())
-        hours = state["cpu_hours"]
-        window = float(row["budget-cpu-hours"]) * int(self._config.policy["checkpoint-percent"]) / 100
-        checkpoints = [record for record in self.records() if record["type"] == "checkpoint"
-                       and record["row"] == rowName]
-        if ifDue and checkpoints and math.floor(hours / window + EPSILON) <= math.floor(
-                checkpoints[-1]["cpu_hours"] / window + EPSILON):
-            self.say(f"{rowName} checkpoint not due at {hours:.2f} CPU-hours")
-            return None
+    def coveredEdges(self, row, corpus, directory, log):
+        """The branches the coverage build covers over the corpus directory @p corpus and @p row's regressions, its
+        profiles kept in @p directory. A replay that fails measured only part of them, so it measures nothing."""
         kind = self.kind("coverage")
-        paths = RunPaths(self._config.out, rowName)
-        shutil.rmtree(paths.coverage, ignore_errors=True)
-        paths.coverage.mkdir(parents=True)
-        corpus = self._config.corpora / rowName
-        inputs = [directory for directory in (corpus, self._config.source / "tests" / "fuzz" / "regressions" /
-                                              row["inputs"]) if directory.is_dir()]
-        command = self.replayCommand(row, kind["preset"], inputs, libFuzzer=True)
-        command.environment["LLVM_PROFILE_FILE"] = str(paths.coverage / "%p-%m.profraw")
-        stamp = int(self._clock.now())
-        log = paths.logs / f"checkpoint-{stamp}.log"
-        self._runner.run(command, log)
-        profiles = sorted(str(path) for path in paths.coverage.glob("*.profraw"))
-        merged = paths.coverage / "merged.profdata"
+        artifacts = RunPaths(self._config.out, row["row"]).artifacts
+        directory.mkdir(parents=True)
+        inputs = [path for path in (corpus, *regressionDirectories(row, self._config.source)) if path.is_dir()]
+        command = self.replayCommand(row, kind["preset"], inputs, libFuzzer=True, artifacts=artifacts)
+        command.environment["LLVM_PROFILE_FILE"] = str(directory / "%p-%m.profraw")
+        if self._runner.run(command, log).status != 0:
+            raise CampaignError(f"row {row['row']}: the coverage replay failed: see {log}")
+        profiles = sorted(str(path) for path in directory.glob("*.profraw"))
+        merged = directory / "merged.profdata"
         tools = Command(prefix=[], argv=[self._config.llvmProfdata, "merge", "-sparse", *profiles, "-o", str(merged)],
                         environment=dict(self._config.environment))
         if not profiles or self._runner.run(tools, log).status != 0:
-            raise CampaignError(f"row {rowName}: the coverage replay wrote no profile: see {log}")
-        export = paths.coverage / "export.json"
+            raise CampaignError(f"row {row['row']}: the coverage replay wrote no profile: see {log}")
+        export = directory / "export.json"
         exporting = Command(prefix=[], argv=[self._config.llvmCov, "export", "-summary-only",
                                              f"-instr-profile={merged}", command.argv[0]],
                             environment=dict(self._config.environment))
         if self._runner.run(exporting, export, log).status != 0:
-            raise CampaignError(f"row {rowName}: llvm-cov export failed: see {log}")
+            raise CampaignError(f"row {row['row']}: llvm-cov export failed: see {log}")
         try:
-            edges = json.loads(export.read_text(encoding="utf-8"))["data"][0]["totals"]["branches"]["covered"]
+            return json.loads(export.read_text(encoding="utf-8"))["data"][0]["totals"]["branches"]["covered"]
         except (ValueError, KeyError, IndexError):
-            raise CampaignError(f"row {rowName}: llvm-cov export wrote no branch summary") from None
+            raise CampaignError(f"row {row['row']}: llvm-cov export wrote no branch summary") from None
+
+    def checkpoint(self, rowName, before, counts=None):
+        """Measures what the row's corpus gained over the one of @p before, a corpora checkout as it was before the
+        hours measured, both with this tree's one coverage build (D4.2)."""
+        row = self.row(rowName)
+        if row["budget-cpu-hours"] == "-":
+            raise CampaignError(f"row {rowName} has no budget, so no plateau to measure")
+        if not before.is_dir():
+            raise CampaignError(f"--before {before} is no corpora checkout: copy it before the run it measures")
+        hours = rowStatus(row, self._rowsByName, self._config.policy, self.records(), {}, self._git.isAncestor,
+                          self._git.head())["cpu_hours"]
+        paths = RunPaths(self._config.out, rowName)
+        shutil.rmtree(paths.coverage, ignore_errors=True)
+        log = paths.logs / f"checkpoint-{int(self._clock.now())}.log"
+        old, new = before / rowName, self._config.corpora / rowName
+        edgesBefore = self.coveredEdges(row, old, paths.coverage / "before", log)
+        edges = self.coveredEdges(row, new, paths.coverage / "after", log)
         self.append({"type": "checkpoint", "row": rowName, "commit": self._git.head(), "cpu_hours": hours,
-                     "edges": edges, "corpus_files": len(filesIn(corpus))}, counts)
-        self.say(f"{rowName} checkpoint cpu_hours={hours:.2f} edges={edges}")
+                     "edges_before": edgesBefore, "edges": edges,
+                     "corpus_before": namesDigest(path.name for path in filesIn(old)),
+                     "corpus": namesDigest(path.name for path in filesIn(new)),
+                     "corpus_files": len(filesIn(new))}, counts)
+        self.say(f"{rowName} checkpoint cpu_hours={hours:.2f} edges={edges} edges_before={edgesBefore}")
         return edges
 
     def replay(self, rowName, preset, counts=None):
@@ -898,11 +1043,13 @@ class Campaign:
             requireOracle(row, self._config.environment)
             libFuzzer = any(kind["preset"] == preset for kind in self._config.kinds.values())
             target = asanReplayRow(row, self._config.rows) if preset == self.kind("asan")["preset"] else row
-            inputs = filesIn(self._config.corpora / name) + filesIn(
-                self._config.source / "tests" / "fuzz" / "regressions" / row["inputs"])
-            log = RunPaths(self._config.out, name).logs / f"replay-{preset}-{int(self._clock.now())}.log"
-            failures = sum(1 for entry in inputs
-                           if self._runner.run(self.replayCommand(target, preset, [entry], libFuzzer), log).status)
+            inputs = filesIn(self._config.corpora / name)
+            for directory in regressionDirectories(row, self._config.source):
+                inputs += filesIn(directory)
+            paths = RunPaths(self._config.out, name)
+            failures = len(self.failingEntries(
+                inputs, lambda batch: self.replayCommand(target, preset, batch, libFuzzer, paths.artifacts),
+                paths.logs, f"replay-{preset}-{int(self._clock.now())}"))
             self.append({"type": "replay", "row": name, "preset": preset, "commit": self._git.head(),
                          "inputs": len(inputs), "failures": failures}, counts)
             self.say(f"{name} replay {preset} inputs={len(inputs)} failures={failures}")
@@ -966,7 +1113,8 @@ class Campaign:
         if finding is None or finding["state"] != "open":
             raise CampaignError(f"no open finding {fingerprint}")
         row = self.row(finding["row"])
-        expected = f"tests/fuzz/regressions/{row['inputs']}/"
+        # The last is the row's own, where one shares its target's inputs with rows of other flags.
+        expected = f"tests/fuzz/regressions/{fuzzTables.regressionNames(row)[-1]}/"
         if not regression.startswith(expected):
             raise CampaignError(f"the regression of a {finding['row']} finding lives in {expected}")
         path = self._config.source / regression
@@ -979,6 +1127,25 @@ class Campaign:
         self.append({**{key: value for key, value in finding.items() if key != "time"}, "state": "fixed",
                      "fix_commit": commit, "regression": regression, "unit_test": unitTest}, name=FINDINGS)
         self.say(f"finding {fingerprint} fixed")
+
+    def triage(self, rowName, job, fingerprints, duplicates):
+        """Records what the reports of @p job came down to: the findings @p fingerprints, opened before, and
+        @p duplicates. Together they account for every artifact and quarantined entry the job counted."""
+        self.row(rowName)
+        pending = untriagedJobs([record for record in self.records() if record.get("row") == rowName]).get(job)
+        if pending is None:
+            raise CampaignError(f"row {rowName} has no job of that name that awaits triage: see status --json")
+        known = currentFindings(self.findings())
+        if not known or any(known.get(fingerprint, {}).get("row") != rowName for fingerprint in fingerprints):
+            raise CampaignError(f"a triage names recorded findings of row {rowName}, and a duplicate is one of a"
+                                f" recorded finding: `finding open` comes first")
+        inputs = pending["findings"] + pending["quarantined"] or 1
+        if len(set(fingerprints)) + duplicates < inputs:
+            raise CampaignError(f"the job left {inputs} to triage: {len(set(fingerprints))} findings and"
+                                f" {duplicates} duplicates do not account for them")
+        self.append({"type": "triage", "row": rowName, "job": job, "findings": sorted(set(fingerprints)),
+                     "duplicates": duplicates})
+        self.say(f"{rowName} triaged findings={len(set(fingerprints))} duplicates={duplicates}")
 
     def waive(self, rowName, reference):
         self.row(rowName)
@@ -1003,23 +1170,37 @@ class Campaign:
                 raise CampaignError(f"a {record['type']} record is the owner's, never a job's")
         return records
 
-    def ingest(self, paths, deltas=()):
+    def warnUntriaged(self, rows):
+        """A workflow warning per row of @p rows that awaits triage: its counts alone, in a public log."""
+        records = self.records()
+        for name in sorted(rows):
+            jobs = untriagedJobs([record for record in records if record.get("row") == name])
+            if jobs:
+                totals = " ".join(f"{count}={sum(job[count] for job in jobs.values())}" for count in TRIAGE_COUNTS)
+                self.say(f"::warning::{name} awaits triage: jobs={len(jobs)} {totals}")
+
+    def ingest(self, paths, deltas=(), annotate=False):
         """Appends campaign jobs' counts lines to the ledger and their corpus deltas (each a directory of
         <row>/<libFuzzer's SHA-1 name> files, already ASan-replayed) to the corpora; returns what it refused.
 
         A counts file goes in whole or not at all, and a line already in the ledger is skipped (each names its job,
         so a collect run again takes nothing twice). A row's deltas go in together within corpus-limit-mb, or none
-        of them; either way the row's corpus size is recorded, and one past the limit blocks the row."""
+        of them; either way the row's corpus size is recorded, and one past the limit blocks the row. A job whose
+        merge line's delta went in gets a `credit` line, without which its hours do not count. With @p annotate,
+        it warns of what awaits triage."""
         refusals = []
         ledger = self._config.corpora / LEDGER
-        seen = {json.dumps(record, sort_keys=True) for record in readRecords(ledger)}
+        present = readRecords(ledger)
+        seen = {json.dumps(record, sort_keys=True) for record in present}
         records = []
+        merges = []
         for path in map(pathlib.Path, paths):
             try:
                 accepted = self.readCounts(path)
             except CampaignError as error:
                 refusals.append(f"{path.name}: {error}")
                 continue
+            merges += [record for record in accepted if record["type"] == "merge"]
             for record in accepted:
                 key = json.dumps(record, sort_keys=True)
                 if key not in seen:
@@ -1027,6 +1208,7 @@ class Campaign:
                     records.append(record)
 
         copies = {}
+        digests = {}
         for delta in map(pathlib.Path, deltas):
             for directory in sorted(path for path in delta.iterdir() if path.is_dir()) if delta.is_dir() else []:
                 if directory.name not in self._rowsByName:
@@ -1038,6 +1220,7 @@ class Campaign:
                     refusals.append(f"{directory}: a corpus entry is named by its SHA-1, not {misnamed[0][:48]}")
                     continue
                 copies.setdefault(directory.name, []).extend(entries)
+                digests.setdefault(directory.name, set()).add(namesDigest(entry.name for entry in entries))
 
         limit = corpusLimit(self._config.policy)
         merged = {}
@@ -1056,6 +1239,7 @@ class Campaign:
                                 f" its delta is not taken; minimize it (-merge=1 into an empty directory), then"
                                 f" `measure --row {row}`")
                 copies.pop(row, None)
+                digests.pop(row, None)
         for row, entries in copies.items():
             for entry in entries:
                 target = self._config.corpora / row / entry.name
@@ -1068,6 +1252,19 @@ class Campaign:
                 file.write(json.dumps(record) + "\n")
         for row, size in sizes.items():
             self.append({"type": "corpus", "row": row, "corpus_bytes": size})
+        # By the delta itself, not by the job's word: a delta that was lost or refused credits nothing, and a merge
+        # that added nothing lost nothing. A job credited before owes no line, so a collect run again adds none.
+        complete = present + records
+        credited = {id(record) for record in creditedRuns(complete)}
+        owed = {(record["row"], record["run_id"]) for record in complete
+                if record["type"] == "run" and id(record) not in credited}
+        for merge in merges:
+            job = (merge["row"], merge["run_id"])
+            if job in owed and (merge["added"] == 0 or merge["delta"] in digests.get(merge["row"], ())):
+                owed.remove(job)
+                self.append({"type": "credit", "row": merge["row"], "job": merge["run_id"]})
+        if annotate:
+            self.warnUntriaged({record["row"] for record in records})
         self.say(f"ingested {len(records)} records and {sum(map(len, copies.values()))} corpus entries;"
                  f" refused {len(refusals)}")
         return refusals
@@ -1078,6 +1275,8 @@ def printStatus(status, stdout):
         print(f"{row['row']:30} {row['pair']:40} {row['cpu_hours']:8.2f}/{row['required_cpu_hours']:6.2f} CPU-h"
               f" asan {row['asan_cpu_hours']:6.2f} edges {row['edges_last_window']}"
               f" open {row['open_findings']} {'done' if row['done'] else ' '.join(row['blockers'])}", file=stdout)
+        for job in row["untriaged_jobs"]:
+            print(f"  awaits triage: {job}", file=stdout)
     print(f"{status['milestone']}: {'done' if status['done'] else 'not done'} at {status['commit']}", file=stdout)
 
 
@@ -1101,7 +1300,8 @@ def parseArguments(argv):
     run.add_argument("--deadline", type=float, help="the epoch second by which the run ends")
     checkpoint = commands.add_parser("checkpoint", parents=[common])
     checkpoint.add_argument("--row", required=True)
-    checkpoint.add_argument("--if-due", action="store_true")
+    checkpoint.add_argument("--before", type=pathlib.Path, required=True,
+                            help="the corpora checkout as it was before the hours measured")
     merge = commands.add_parser("merge", parents=[common])
     merge.add_argument("--row", required=True)
     merge.add_argument("--delta", type=pathlib.Path)
@@ -1127,12 +1327,18 @@ def parseArguments(argv):
     fixing.add_argument("--commit", required=True)
     fixing.add_argument("--regression", required=True)
     fixing.add_argument("--unit-test", required=True)
+    triage = commands.add_parser("triage", parents=[common])
+    triage.add_argument("--row", required=True)
+    triage.add_argument("--job", required=True, help="the run_id of the job's ledger lines")
+    triage.add_argument("--finding", action="append", default=[], help="the fingerprint of a recorded finding")
+    triage.add_argument("--duplicates", type=int, default=0)
     waive = commands.add_parser("waive", parents=[common])
     waive.add_argument("--row", required=True)
     waive.add_argument("--reference", required=True)
     ingest = commands.add_parser("ingest", parents=[common])
     ingest.add_argument("files", nargs="*", type=pathlib.Path)
     ingest.add_argument("--deltas", nargs="*", type=pathlib.Path, default=[])
+    ingest.add_argument("--annotate", action="store_true", help="a ::warning:: per row that awaits triage")
     status = commands.add_parser("status", parents=[common])
     status.add_argument("--json", action="store_true")
     status.add_argument("--milestone", default="m-contour")
@@ -1175,7 +1381,7 @@ def main(argv):
             driver.run(arguments.row, arguments.build_kind, arguments.hours, arguments.jobs, arguments.host_kind,
                        arguments.scope, counts=arguments.counts, deadline=arguments.deadline)
         elif command == "checkpoint":
-            driver.checkpoint(arguments.row, arguments.if_due, arguments.counts)
+            driver.checkpoint(arguments.row, arguments.before, arguments.counts)
         elif command == "merge":
             driver.merge(arguments.row, arguments.delta, arguments.counts)
         elif command == "measure":
@@ -1188,10 +1394,12 @@ def main(argv):
             driver.openFinding(arguments.row, arguments.input, arguments.kind, arguments.security)
         elif command == "finding":
             driver.fixFinding(arguments.fingerprint, arguments.commit, arguments.regression, arguments.unit_test)
+        elif command == "triage":
+            driver.triage(arguments.row, arguments.job, arguments.finding, arguments.duplicates)
         elif command == "waive":
             driver.waive(arguments.row, arguments.reference)
         elif command == "ingest":
-            refusals = driver.ingest(arguments.files, arguments.deltas)
+            refusals = driver.ingest(arguments.files, arguments.deltas, arguments.annotate)
             for refusal in refusals:
                 print(f"fuzz-campaign.py: ingest refused {refusal}", file=sys.stderr)
             return 1 if refusals else 0

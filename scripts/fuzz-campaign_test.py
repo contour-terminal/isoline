@@ -71,29 +71,62 @@ class FakeClock:
 
 
 class FakeRunner:
-    """Records each command; @p effect(command) does what the process would and returns its exit status."""
+    """Records each command, which prints @p output (a fork-mode status line) and takes the wall time its
+    -max_total_time asks for, or @p wallSeconds; @p effect(command) does what else the process would and returns its
+    exit status."""
 
-    def __init__(self, cpuSeconds=0.0, wallSeconds=1.0, effect=None):
+    def __init__(self, cpuSeconds=0.0, wallSeconds=None, effect=None, output=b"#1: cov: 1\n"):
         self.commands = []
         self._cpuSeconds = cpuSeconds
         self._wallSeconds = wallSeconds
         self._effect = effect
+        self._output = output
 
     def run(self, command, outputPath, errorPath=None):
         self.commands.append(command)
-        status = self._effect(command) if self._effect else 0
         outputPath.parent.mkdir(parents=True, exist_ok=True)
-        with outputPath.open("ab"):
-            pass
-        return campaign.Outcome(status=status or 0, cpuSeconds=self._cpuSeconds, wallSeconds=self._wallSeconds)
+        for path in filter(None, (outputPath, errorPath)):
+            with path.open("ab") as output:
+                output.write(self._output)
+        status = self._effect(command) if self._effect else 0
+        asked = [float(argument.split("=")[1]) for argument in command.argv if argument.startswith("-max_total_time=")]
+        return campaign.Outcome(status=status or 0, cpuSeconds=self._cpuSeconds,
+                                wallSeconds=self._wallSeconds or (asked or [1.0])[0])
+
+
+class CoverageRunner(FakeRunner):
+    """The coverage build and its tools: a replay writes a profile, and llvm-cov export covers a branch per entry of
+    the first directory replayed, or @p edges in turn; @p output is what every process prints."""
+
+    def __init__(self, edges=None, output=b""):
+        super().__init__(output=output)
+        self._edges = iter(edges) if edges is not None else None
+        self._entries = 0
+
+    def run(self, command, outputPath, errorPath=None):
+        if "export" in command.argv:
+            self.commands.append(command)
+            covered = next(self._edges) if self._edges is not None else self._entries
+            outputPath.write_text(json.dumps({"data": [{"totals": {"branches": {"covered": covered}}}]}),
+                                  encoding="utf-8")
+            with errorPath.open("ab") as error:
+                error.write(self._output)
+            return campaign.Outcome(status=0, cpuSeconds=0.0, wallSeconds=1.0)
+        if "LLVM_PROFILE_FILE" in command.environment:
+            pathlib.Path(command.environment["LLVM_PROFILE_FILE"].replace("%p-%m", "1-1")).write_bytes(b"profile")
+            directories = [argument for argument in command.argv[1:] if not argument.startswith("-")]
+            self._entries = len(list(pathlib.Path(directories[0]).iterdir()))
+        return super().run(command, outputPath, errorPath)
 
 
 class UnwrappedRunner:
-    """The real runner without the command's wrappers (nice, ionice, prlimit: Linux's), for any host."""
+    """The real runner without the command's wrappers (nice, ionice, prlimit: Linux's), for any host. The fake fuzzer
+    ends at once, so its wall time is what a run asks for."""
 
     def run(self, command, outputPath, errorPath=None):
-        return campaign.RusageRunner().run(campaign.Command(prefix=[], argv=command.argv,
-                                                           environment=command.environment), outputPath)
+        outcome = campaign.RusageRunner().run(campaign.Command(prefix=[], argv=command.argv,
+                                                              environment=command.environment), outputPath)
+        return campaign.dataclasses.replace(outcome, wallSeconds=3600.0)
 
 
 class XorSealer:
@@ -139,9 +172,28 @@ def runRecord(row, hours, kind="asan", commit=HEAD):
             "findings": 0, "reports": 0, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
 
 
-def checkpointRecord(row, hours, edges, commit=HEAD):
-    return {"type": "checkpoint", "row": row, "commit": commit, "cpu_hours": float(hours), "edges": edges,
-            "corpus_files": 1, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
+def creditRecord(row, job=RUN_ID):
+    return {"type": "credit", "row": row, "job": job, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
+
+
+def mergeRecord(row, added=(), **values):
+    return {"type": "merge", "row": row, "commit": HEAD, "replayed": 1, "quarantined": 0, "findings": 0,
+            "added": len(added), "delta": campaign.namesDigest(added), "corpus_files": 1, "corpus_bytes": 1,
+            "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z", **values}
+
+
+def findingRecord(row, fingerprint="1" * 64):
+    return {"type": "finding", "state": "open", "fingerprint": fingerprint, "row": row,
+            "target": BY_NAME[row]["target"], "kind": "crash", "size": 3, "security": "no",
+            "time": "2026-12-20T00:00:00Z"}
+
+
+def checkpointRecord(row, hours, edges, commit=HEAD, before=0, previous=0):
+    """A checkpoint at @p hours: @p before edges of the corpus of the checkpoint at @p previous hours, @p edges now."""
+    return {"type": "checkpoint", "row": row, "commit": commit, "cpu_hours": float(hours), "edges_before": before,
+            "edges": edges, "corpus_before": campaign.namesDigest([str(float(previous))]),
+            "corpus": campaign.namesDigest([str(float(hours))]), "corpus_files": 1, "run_id": RUN_ID,
+            "time": "2026-12-20T00:00:00Z"}
 
 
 def replayRecords(row, commit=HEAD, failures=0):
@@ -150,9 +202,11 @@ def replayRecords(row, commit=HEAD, failures=0):
 
 
 def completeRow(row="interpreter-deterministic", lastEdges=1004, commit=HEAD):
-    """A row that meets D4: 50 CPU-hours (12.5 of them asan), checkpoints that plateau, a clean replay."""
+    """A row that meets D4: 50 CPU-hours (12.5 of them asan) whose corpus went in, checkpoints that plateau, a clean
+    replay."""
     return [runRecord(row, 37.5, "unsanitized", commit), runRecord(row, 12.5, "asan", commit),
-            checkpointRecord(row, 45, 1000, commit), checkpointRecord(row, 50, lastEdges, commit),
+            creditRecord(row), checkpointRecord(row, 45, 1000, commit),
+            checkpointRecord(row, 50, lastEdges, commit, before=1000, previous=45),
             *replayRecords(row, commit)]
 
 
@@ -249,8 +303,8 @@ class CommandLine(unittest.TestCase):
 
 class Hours(Workspace):
     def test_cpu_seconds_come_from_rusage(self):
-        # Eight processes for ten seconds of wall time, but the children's getrusage says 1234.5 CPU-seconds.
-        runner = FakeRunner(cpuSeconds=1234.5, wallSeconds=10.0)
+        # Eight processes for 36 seconds of wall time, but the children's getrusage says 1234.5 CPU-seconds.
+        runner = FakeRunner(cpuSeconds=1234.5, wallSeconds=36.0)
         self.campaignWith(runner).run("compiled-arm64-deterministic", "asan", hours=0.01, jobs=8, hostKind="local",
                                       scope="none", arch="arm64")
         [record] = self.ledger()
@@ -272,7 +326,8 @@ class Hours(Workspace):
                                                 hostKind="local", scope="none", arch="arm64")
 
     def test_credit_per_pair_counts_one_pair(self):
-        records = [runRecord("interpreter-deterministic", 10), runRecord("differential", 30)]
+        records = [runRecord("interpreter-deterministic", 10), runRecord("differential", 30),
+                   creditRecord("interpreter-deterministic"), creditRecord("differential")]
         status = statusOf(records)
         self.assertEqual(rowOf(status, "interpreter-deterministic")["cpu_hours"], 10)
         self.assertEqual(rowOf(status, "interpreter-production")["cpu_hours"], 0)
@@ -283,9 +338,9 @@ class Hours(Workspace):
         threeWay = dict(BY_NAME["interpreter-deterministic"], row="three-way", milestone="-",
                         participants="reference,interpreter,compiled-explicit")
         rows = [*ROWS, threeWay]
-        record = dict(runRecord("interpreter-deterministic", 6), row="three-way")
-        perPair = statusOf([record], rows=rows)
-        everyPair = statusOf([record], rows=rows, policy=dict(POLICY, **{"hour-credit": "every-pair"}))
+        records = [dict(runRecord("interpreter-deterministic", 6), row="three-way"), creditRecord("three-way")]
+        perPair = statusOf(records, rows=rows)
+        everyPair = statusOf(records, rows=rows, policy=dict(POLICY, **{"hour-credit": "every-pair"}))
         self.assertEqual(rowOf(perPair, "interpreter-deterministic")["cpu_hours"], 0)
         self.assertEqual(rowOf(everyPair, "interpreter-deterministic")["cpu_hours"], 6)
         self.assertEqual(rowOf(everyPair, "compiled-x86-64-deterministic")["cpu_hours"], 6)
@@ -293,8 +348,9 @@ class Hours(Workspace):
 
     def test_asan_share_is_enforced(self):
         row = "interpreter-deterministic"
-        short = [runRecord(row, 50, "unsanitized"), runRecord(row, 10, "asan"),
-                 checkpointRecord(row, 50, 1000), checkpointRecord(row, 60, 1001), *replayRecords(row)]
+        short = [runRecord(row, 50, "unsanitized"), runRecord(row, 10, "asan"), creditRecord(row),
+                 checkpointRecord(row, 50, 1000), checkpointRecord(row, 60, 1001, before=1000, previous=50),
+                 *replayRecords(row)]
         status = rowOf(statusOf(short), row)
         self.assertFalse(status["done"])
         self.assertIn("asan-share", status["blockers"])
@@ -323,11 +379,11 @@ class Done(unittest.TestCase):
         self.assertEqual(status["required_cpu_hours"], 62.5, "the budget extends by 25 %")
         # A checkpoint a window later that adds 3 edges plateaus it once the extension's hours are in.
         more = [*completeRow(lastEdges=1012), runRecord(row, 12.5, "unsanitized"),
-                checkpointRecord(row, 62.5, 1015), *replayRecords(row)]
+                creditRecord(row), checkpointRecord(row, 62.5, 1015, before=1012, previous=50), *replayRecords(row)]
         self.assertTrue(rowOf(statusOf(more), row)["done"])
         # One checkpoint is no plateau.
-        single = [runRecord(row, 37.5, "unsanitized"), runRecord(row, 12.5, "asan"), checkpointRecord(row, 50, 9),
-                  *replayRecords(row)]
+        single = [runRecord(row, 37.5, "unsanitized"), runRecord(row, 12.5, "asan"), creditRecord(row),
+                  checkpointRecord(row, 50, 9), *replayRecords(row)]
         self.assertFalse(rowOf(statusOf(single), row)["plateaued"])
 
     def test_open_finding_blocks_done(self):
@@ -424,13 +480,14 @@ class Findings(Workspace):
                 for entry in paths.corpus.iterdir():
                     shutil.copy(entry, destination / entry.name)
                 return 0
-            return 1 if pathlib.Path(command.argv[-1]).name == "bad" else 0
+            return 1 if any(pathlib.Path(argument).name == "bad" for argument in command.argv) else 0
 
         runner = FakeRunner(effect=effect)
         delta = self.root / "delta"
         self.campaignWith(runner).merge("interpreter-deterministic", delta=delta)
-        replayed = [command.argv[-1] for command in runner.commands if "-merge=1" not in command.argv]
-        self.assertEqual(sorted(pathlib.Path(name).name for name in replayed), ["bad", "good"], "known is skipped")
+        replayed = {pathlib.Path(argument).name for command in runner.commands if "-merge=1" not in command.argv
+                    for argument in command.argv[1:] if not argument.startswith("-")}
+        self.assertEqual(replayed, {"bad", "good"}, "known is skipped")
         self.assertTrue(all("clang-fuzz-asan" in command.argv[0] for command in runner.commands))
         self.assertTrue((paths.artifacts / "quarantine" / "bad").exists())
         self.assertFalse((paths.corpus / "bad").exists())
@@ -612,6 +669,330 @@ with open(os.path.join(corpus, "entry"), "wb") as entry:
         self.assertFalse((self.corpora / "interpreter-deterministic" / ("1" * 40)).exists())
 
 
+class Earned(Workspace):
+    """What `done` must rest on: hours whose corpus went in, a plateau one build measured over an unbroken window, a
+    fuzzer that ran, from its row's seeds, and nothing found that nobody looked at."""
+
+    ROW = "interpreter-deterministic"
+
+    def runOf(self, runner, **values):
+        arguments = {"hours": 0.01, "jobs": 1, "hostKind": "local", "scope": "none", "arch": "x86-64", **values}
+        return self.campaignWith(runner).run(self.ROW, "asan", **arguments)
+
+    def status(self, records, **values):
+        return rowOf(statusOf(records, **values), self.ROW)
+
+    # --- untriaged findings
+
+    def test_what_nobody_triaged_blocks_done(self):
+        for name, record in (("findings", dict(runRecord(self.ROW, 0), findings=7)),
+                             ("reports", dict(runRecord(self.ROW, 0), reports=1)),
+                             ("quarantined", mergeRecord(self.ROW, quarantined=5)),
+                             ("the merge pass's", mergeRecord(self.ROW, findings=1))):
+            with self.subTest(name=name):
+                row = self.status([record, *completeRow()])
+                self.assertEqual((row["done"], row["blockers"]), (False, ["untriaged"]))
+                self.assertEqual(row["untriaged_jobs"], [RUN_ID])
+        triage = {"type": "triage", "row": self.ROW, "job": RUN_ID, "findings": [], "duplicates": 7,
+                  "time": "2026-12-20T00:00:00Z"}
+        campaign.validateRecord(triage)
+        found = dict(runRecord(self.ROW, 0), findings=7)
+        self.assertTrue(self.status([found, triage, *completeRow()])["done"])
+        self.assertIn("untriaged", self.status([found, dict(triage, job="another"), *completeRow()])["blockers"])
+        self.assertIn("untriaged", self.status([triage, found, *completeRow()])["blockers"], "a later line's")
+        # The row goes on fuzzing.
+        status = statusOf([found])
+        entries = campaign.matrixFor(status, ROWS, KINDS, POLICY, hoursPerJob=5.0)
+        self.assertTrue([entry for entry in entries if entry["row"] == self.ROW])
+
+    def test_triage_accounts_for_everything_the_job_left(self):
+        (self.corpora / "ledger.jsonl").write_text("".join(json.dumps(record) + "\n" for record in (
+            dict(runRecord(self.ROW, 1), findings=2, reports=9), mergeRecord(self.ROW, quarantined=1))),
+            encoding="utf-8")
+        driver = self.campaignWith(FakeRunner())
+        with self.assertRaises(campaign.CampaignError):
+            driver.triage(self.ROW, RUN_ID, [], 3)  # duplicates of nothing
+        minimized = self.root / "minimized"
+        minimized.write_bytes(MARKER)
+        fingerprint = driver.openFinding(self.ROW, minimized, "crash", security="no")
+        for job, fingerprints, duplicates in (("no-such-job", [fingerprint], 2), (RUN_ID, ["2" * 64], 2),
+                                              (RUN_ID, [fingerprint], 1), (RUN_ID, [fingerprint] * 3, 0)):
+            with self.subTest(job=job, fingerprints=fingerprints, duplicates=duplicates):
+                with self.assertRaises(campaign.CampaignError):
+                    driver.triage(self.ROW, job, fingerprints, duplicates)
+        driver.triage(self.ROW, RUN_ID, [fingerprint], 2)
+        record = self.ledger()[-1]
+        self.assertEqual({key: record[key] for key in ("type", "row", "job", "findings", "duplicates")},
+                         {"type": "triage", "row": self.ROW, "job": RUN_ID, "findings": [fingerprint],
+                          "duplicates": 2})
+        self.assertEqual(self.status(self.ledger())["untriaged_jobs"], [])
+        for bad in ([MARKER.decode()], "1" * 64, [1]):
+            with self.subTest(bad=bad), self.assertRaises(campaign.CampaignError):
+                campaign.validateRecord(dict(record, findings=bad))
+
+    def test_ingest_warns_with_counts_alone(self):
+        counts = self.root / "job.counts.jsonl"
+        counts.write_text(json.dumps(dict(runRecord(self.ROW, 1), findings=2, reports=3)) + "\n", encoding="utf-8")
+        driver = self.campaignWith(FakeRunner())
+        driver.ingest([counts], annotate=True)
+        [warning] = [line for line in self.stdout.getvalue().splitlines() if line.startswith("::warning::")]
+        self.assertEqual(warning, f"::warning::{self.ROW} awaits triage: jobs=1 findings=2 reports=3 quarantined=0")
+
+    def test_findings_are_this_runs_and_no_slow_units(self):
+        artifacts = campaign.RunPaths(self.out, self.ROW).artifacts
+        artifacts.mkdir(parents=True)
+        (artifacts / "crash-old").write_bytes(b"an earlier run's")
+
+        def effect(command):
+            (artifacts / "slow-unit-1").write_bytes(b"slow")
+            (artifacts / "timeout-1").write_bytes(b"found")
+            return 0
+
+        self.assertEqual(self.runOf(FakeRunner(effect=effect))["findings"], 1)
+        self.assertEqual(self.runOf(FakeRunner())["findings"], 0)
+
+    # --- hours whose corpus went in
+
+    def test_hours_without_their_corpus_do_not_count(self):
+        records = [record for record in completeRow() if record["type"] != "credit"]
+        row = self.status(records)
+        self.assertEqual((row["cpu_hours"], row["uncredited_cpu_hours"]), (0, 50))
+        self.assertIn("hours", row["blockers"])
+        # A credit reaches the runs before it, never the ones after it.
+        later = [*records[:1], creditRecord(self.ROW), *records[1:]]
+        self.assertEqual(self.status(later)["cpu_hours"], 37.5)
+
+    def test_ingest_credits_a_job_whose_delta_it_took(self):
+        entry = "1" * 40
+        counts = self.root / "job.counts.jsonl"
+        counts.write_text("".join(json.dumps(record) + "\n" for record in (
+            runRecord(self.ROW, 2), mergeRecord(self.ROW, [entry]))), encoding="utf-8")
+        driver = self.campaignWith(FakeRunner(), policy=SMALL_LIMIT)
+        # The delta never arrived; then it does, as another one; then past the limit; then whole.
+        driver.ingest([counts])
+        self.assertEqual(self.status(self.ledger())["cpu_hours"], 0)
+        for name, size, hours in (("2" * 40, 1, 0), (entry, MIB + 1, 0), (entry, 1, 2)):
+            delta = self.root / f"delta-{name[:1]}-{size}"
+            (delta / self.ROW).mkdir(parents=True)
+            (delta / self.ROW / name).write_bytes(bytes(size))
+            driver.ingest([counts], deltas=[delta])
+            with self.subTest(name=name, size=size):
+                self.assertEqual(self.status(self.ledger())["cpu_hours"], hours)
+        driver.ingest([counts], deltas=[delta])
+        self.assertEqual(len([record for record in self.ledger() if record["type"] == "credit"]), 1)
+        # A run whose merge failed wrote no merge line.
+        lost = self.root / "lost.counts.jsonl"
+        lost.write_text(json.dumps(dict(runRecord(self.ROW, 2), run_id="lost")) + "\n", encoding="utf-8")
+        driver.ingest([lost], deltas=[delta])
+        self.assertEqual(self.status(self.ledger())["cpu_hours"], 2)
+        # A credit is ingest's own, never a job's claim.
+        claim = self.root / "claim.counts.jsonl"
+        claim.write_text(json.dumps(creditRecord(self.ROW, "lost")) + "\n", encoding="utf-8")
+        self.assertEqual(len(driver.ingest([claim])), 1)
+
+    def test_a_merge_credits_only_what_the_checkout_holds(self):
+        self.runOf(FakeRunner(cpuSeconds=3600.0))
+        self.campaignWith(FakeRunner()).merge(self.ROW, delta=self.root / "delta")
+        self.assertEqual(self.status(self.ledger())["cpu_hours"], 0, "ingest's to credit")
+        self.campaignWith(FakeRunner()).merge(self.ROW)
+        self.assertEqual(self.status(self.ledger())["cpu_hours"], 1)
+
+    def test_a_merge_replays_in_batches_and_splits_a_failing_one(self):
+        paths = campaign.RunPaths(self.out, self.ROW)
+        paths.corpus.mkdir(parents=True)
+        count = 3 * campaign.REPLAY_BATCH + 1
+        for index in range(count):
+            (paths.corpus / f"{index:040x}").write_bytes(b"x")
+        bad = {f"{index:040x}" for index in (0, 70, 71, count - 1)}
+
+        def effect(command):
+            return int(any(pathlib.Path(argument).name in bad for argument in command.argv))
+
+        def replays(runner):
+            return [command for command in runner.commands if "-merge=1" not in command.argv]
+
+        runner = FakeRunner(effect=effect)
+        self.campaignWith(runner).merge(self.ROW)
+        self.assertEqual({path.name for path in (paths.artifacts / "quarantine").iterdir()}, bad)
+        self.assertEqual(self.ledger()[0]["quarantined"], len(bad))
+        self.assertLess(len(replays(runner)), 50, "no process per entry")
+        passed = {pathlib.Path(argument).name for command in replays(runner) if not effect(command)
+                  for argument in command.argv[1:]}
+        for path in paths.corpus.iterdir():
+            self.assertIn(path.name, passed, "every entry that goes on passed in a batch that passed")
+        # No failing batch, no split.
+        clean = FakeRunner()
+        self.campaignWith(clean).merge(self.ROW)
+        self.assertEqual(len(replays(clean)), 3)
+
+    def test_a_row_past_its_corpus_limit_is_not_fuzzed(self):
+        size = {"type": "corpus", "row": self.ROW, "corpus_bytes": MIB + 1, "run_id": RUN_ID,
+                "time": "2026-12-20T00:00:00Z"}
+        entries = campaign.matrixFor(statusOf([size], policy=SMALL_LIMIT), ROWS, KINDS, SMALL_LIMIT, hoursPerJob=5.0)
+        self.assertFalse([entry for entry in entries if entry["row"] == self.ROW])
+
+    def test_a_replay_of_nothing_is_not_clean(self):
+        records = [*completeRow(), *(dict(record, inputs=0) for record in replayRecords(self.ROW))]
+        self.assertEqual(self.status(records)["blockers"], ["replay"])
+
+    # --- the plateau
+
+    def window(self, *checkpoints):
+        """The row's status with @p checkpoints after one at 40 hours, each (hours, edges before, edges, previous)."""
+        records = [record for record in completeRow() if record["type"] in ("run", "credit")]
+        records.append(checkpointRecord(self.ROW, 40, 1000))
+        records += [checkpointRecord(self.ROW, hours, edges, before=before, previous=previous)
+                    for hours, before, edges, previous in checkpoints]
+        return self.status([*records, *replayRecords(self.ROW)])
+
+    def test_the_plateau_sums_what_each_build_measured(self):
+        # The second build covers 600 branches fewer: no difference of one build.
+        row = self.window((47, 1000, 1002, 40), (50, 400, 402, 47))
+        self.assertEqual((row["edges_last_window"], row["plateaued"], row["done"]), (4, True, True))
+        self.assertFalse(self.window((47, 1000, 1003, 40), (50, 400, 402, 47))["plateaued"], "3 + 2")
+        self.assertFalse(self.window((50, 1000, 400, 40))["plateaued"], "a negative difference")
+        self.assertFalse(self.window((47, 1000, 1003, 40), (50, 1003, 1002, 47))["plateaued"], "one of two")
+        self.assertFalse(self.window((50, 1000, 1000, 45))["plateaued"], "hours nobody measured before it")
+
+    def test_a_checkpoint_without_both_numbers_is_no_plateau(self):
+        for name in ("edges_before", "edges"):
+            records = completeRow()
+            del records[4][name]
+            with self.subTest(name=name):
+                self.assertFalse(self.status(records)["plateaued"])
+                with self.assertRaises(campaign.CampaignError):
+                    campaign.validateRecord(records[4])
+
+    def test_a_checkpoint_measures_both_corpora_with_one_build(self):
+        before = self.root / "before"
+        for root, entries in ((before, "a"), (self.corpora, "abc")):
+            (root / self.ROW).mkdir(parents=True)
+            for entry in entries:
+                (root / self.ROW / (entry * 40)).write_bytes(b"x")
+        runner = CoverageRunner()
+        self.campaignWith(runner).checkpoint(self.ROW, before)
+        [record] = self.ledger()
+        self.assertEqual((record["edges_before"], record["edges"]), (1, 3))
+        self.assertEqual(record["corpus_before"], campaign.namesDigest(["a" * 40]))
+        self.assertEqual(record["corpus"], campaign.namesDigest([entry * 40 for entry in "abc"]))
+        replays = [command for command in runner.commands if "LLVM_PROFILE_FILE" in command.environment]
+        self.assertEqual(len({command.argv[0] for command in replays}), 1)
+        with self.assertRaisesRegex(campaign.CampaignError, "--before"):
+            self.campaignWith(CoverageRunner()).checkpoint(self.ROW, self.root / "none")
+        # A replay that failed covered only part of its corpus: no measurement.
+        with self.assertRaises(campaign.CampaignError):
+            self.campaignWith(FakeRunner(effect=lambda command: 1)).checkpoint(self.ROW, before)
+        self.assertEqual(len(self.ledger()), 1)
+
+    # --- a fuzzer that ran, from its seeds
+
+    def test_a_fuzzer_that_never_ran_fails_after_its_ledger_line(self):
+        for name, runner in (("no input", FakeRunner(output=b"unknown flag\n", effect=lambda command: 2)),
+                             ("killed early", FakeRunner(wallSeconds=0.4 * 3600))):
+            with self.subTest(name=name):
+                before = len(self.ledger())
+                with self.assertRaisesRegex(campaign.CampaignError, self.ROW):
+                    self.runOf(runner, hours=1)
+                self.assertEqual(len(self.ledger()), before + 1, "what it did is recorded")
+        # A non-zero exit alone is an ignored crash's.
+        self.runOf(FakeRunner(effect=lambda command: 77), hours=1)
+
+    def test_a_missing_seed_directory_is_named(self):
+        for row, seeds in (("object", "object-seeds"), ("component-text", "component_text")):
+            driver = self.campaignWith(FakeRunner())
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(campaign.CampaignError, seeds):
+                    driver.run(row, "asan", hours=0.01, jobs=1, hostKind="local", scope="none", arch="x86-64")
+                self.assertEqual(self.ledger(), [])
+        runner = FakeRunner()
+        directory = self.out / KINDS["asan"]["preset"] / "tests" / "fuzz" / "object-seeds"
+        directory.mkdir(parents=True)
+        self.campaignWith(runner).run("object", "asan", hours=0.01, jobs=1, hostKind="local", scope="none",
+                                      arch="x86-64")
+        self.assertIn(str(directory), runner.commands[-1].argv)
+
+    # --- a GC finding's regression
+
+    def test_a_gc_finding_closes_with_its_own_regression(self):
+        source = self.root / "source"
+        for name in ("differential", "differential-gc"):
+            (source / "tests" / "fuzz" / "regressions" / name).mkdir(parents=True)
+            (source / "tests" / "fuzz" / "regressions" / name / "finding").write_bytes(b"gc")
+        (source / "src").mkdir()
+        (source / "src" / "Thing_test.cpp").write_text('TEST_CASE("Thing.fixed")\n', encoding="utf-8")
+        minimized = self.root / "minimized"
+        minimized.write_bytes(b"gc")
+        runner = FakeRunner()
+        driver = self.campaignWith(runner, source=source)
+        fingerprint = driver.openFinding("gc-compiled-x86-64", minimized, "crash", security="no")
+        with self.assertRaises(campaign.CampaignError):
+            driver.fixFinding(fingerprint, FIX, "tests/fuzz/regressions/differential/finding", "Thing.fixed")
+        driver.fixFinding(fingerprint, FIX, "tests/fuzz/regressions/differential-gc/finding", "Thing.fixed")
+        self.assertEqual(campaign.readRecords(self.corpora / "findings.jsonl")[-1]["state"], "fixed")
+        # The row starts from it and replays it.
+        driver.run("gc-compiled-x86-64", "asan", hours=0.01, jobs=1, hostKind="local", scope="none", arch="x86-64")
+        self.assertIn(str(source / "tests" / "fuzz" / "regressions" / "differential-gc"), runner.commands[-1].argv)
+        driver.replay("gc-compiled-x86-64", "clang-release")
+        self.assertEqual(self.ledger()[-1]["inputs"], 2)
+
+    # --- custody beyond run and seal
+
+    def test_merge_checkpoint_and_replay_print_no_output(self):
+        # Every process prints the marker and fails where it may: neither what the driver prints, nor an error it
+        # raises, nor its ledger holds it, and every libFuzzer process writes its artifacts beside the run's.
+        row = "guard-x86-64-deterministic"
+        paths = campaign.RunPaths(self.out, row)
+        paths.corpus.mkdir(parents=True)
+        for name in ("good", "bad"):
+            (paths.corpus / name).write_bytes(b"x")
+        before = self.root / "before"
+        before.mkdir()
+        spellings = b"\n".join(campaign.markerSpellings(MARKER)) + b"\n"
+
+        def quarantines(command):
+            return int(any(pathlib.Path(argument).name == "bad" for argument in command.argv))
+
+        def fails(command):
+            return 1
+
+        def driven(runner, call):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stderr):
+                try:
+                    call(self.campaignWith(runner))
+                    raised = ""
+                except campaign.CampaignError as error:
+                    raised = str(error)
+            for text in (self.stdout.getvalue(), stderr.getvalue(), raised):
+                for spelling in campaign.markerSpellings(MARKER):
+                    self.assertNotIn(spelling.decode(), text)
+            self.assertTrue(runner.commands)
+            for command in runner.commands:
+                if any(argument.startswith("-rss_limit_mb=") for argument in command.argv):
+                    self.assertIn(f"-artifact_prefix={paths.artifacts}/", command.argv)
+            return raised
+
+        def merging(driver):
+            driver.merge(row, delta=self.root / "delta")
+
+        def checking(driver):
+            driver.checkpoint(row, before)
+
+        def replaying(driver):
+            for preset in POLICY["replay-presets"].split("|"):
+                driver.replay(row, preset)
+
+        self.assertEqual(driven(FakeRunner(effect=quarantines, output=spellings), merging), "")
+        self.assertTrue(driven(FakeRunner(effect=lambda command: int("-merge=1" in command.argv), output=spellings),
+                               merging))
+        self.assertEqual(driven(CoverageRunner(output=spellings), checking), "")
+        self.assertTrue(driven(FakeRunner(effect=fails, output=spellings), checking))
+        self.assertTrue(driven(FakeRunner(output=spellings), checking), "no profile")
+        self.assertEqual(driven(FakeRunner(effect=fails, output=spellings), replaying), "")
+        self.assertEqual(campaign.custodyCheck(self.corpora, MARKER), [])
+        self.assertTrue(campaign.custodyCheck(paths.logs, MARKER), "the logs hold it, for the bundle")
+
+
 class ReviewFixes(Workspace):
     """The review findings of #444: the corpus limit, ingest's idempotence and allowlist, the counts' range, the
     keyed fingerprints, the custody check's evidence and the run's deadline."""
@@ -676,21 +1057,22 @@ class ReviewFixes(Workspace):
 
     def test_a_shard_over_the_limit_blocks_its_row(self):
         row = "interpreter-deterministic"
-        merge = {"type": "merge", "row": row, "commit": HEAD, "replayed": 1, "quarantined": 0, "added": 1,
-                 "corpus_files": 1, "corpus_bytes": MIB + 1, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
+        merge = mergeRecord(row, ["1" * 40], corpus_bytes=MIB + 1)
         self.campaignWith(FakeRunner(), policy=SMALL_LIMIT).ingest([self.countsOf("shard", [merge])])
         self.assertIn("corpus-limit", rowOf(statusOf(self.ledger(), policy=SMALL_LIMIT), row)["blockers"])
 
     def test_ingest_is_idempotent(self):
         row = "interpreter-deterministic"
-        counts = self.countsOf("shard", [runRecord(row, 2), checkpointRecord(row, 2, 10)])
+        counts = self.countsOf("shard", [runRecord(row, 2), mergeRecord(row), checkpointRecord(row, 2, 10)])
         driver = self.campaignWith(FakeRunner())
         driver.ingest([counts])
         driver.ingest([counts])
-        self.assertEqual([record["type"] for record in self.ledger()], ["run", "checkpoint"])
+        self.assertEqual([record["type"] for record in self.ledger()],
+                         ["run", "merge", "checkpoint", "corpus", "credit"])
         self.assertEqual(rowOf(statusOf(self.ledger()), row)["cpu_hours"], 2)
         # Another job's identical counts are its own lines.
-        driver.ingest([self.countsOf("other", [dict(runRecord(row, 2), run_id="12345-1-other-shard")])])
+        driver.ingest([self.countsOf("other", [dict(record, run_id="12345-1-other-shard")
+                                               for record in (runRecord(row, 2), mergeRecord(row))])])
         self.assertEqual(rowOf(statusOf(self.ledger()), row)["cpu_hours"], 4)
         # A run_id is required, and holds no other text.
         for bad in ({key: value for key, value in runRecord(row, 1).items() if key != "run_id"},
@@ -734,7 +1116,7 @@ class ReviewFixes(Workspace):
         def effect(command):
             log = pathlib.Path(self.out / "fuzz" / "campaign" / "interpreter-deterministic" / "logs")
             for path in log.glob("run-*.log"):
-                path.write_bytes(b"#99999999999999999999: cov: 1\n#77: cov: 2\n")
+                path.write_bytes(b"#99999999999999999999: cov: 1\n#77: cov: 2\n")  # over the runner's own line
             return 0
 
         record = self.campaignWith(FakeRunner(effect=effect)).run("interpreter-deterministic", "asan", hours=0.01,

@@ -237,6 +237,9 @@ class Workflow(unittest.TestCase):
         code = withoutComments(checkpoint)
         ingest = code.index("fuzz-campaign.py ingest")
         self.assertLess(ingest, code.index("fuzz-campaign.py checkpoint"), "it ingests every shard first")
+        # Against the corpora as they were before the run, in every run: an unmeasured increment is no plateau's.
+        self.assertLess(code.index('cp -r "$CORPORA" "$RUNNER_TEMP/before"'), ingest)
+        self.assertIn('--before "$RUNNER_TEMP/before"', code)
         self.assertIn("checkpoint", needsOf(JOBS["collect"]))
         collect = withoutComments(JOBS["collect"])
         self.assertRegex(collect, r'ingest "\$\{counts\[@\]\}" "\$\{checkpoints\[@\]\}"',
@@ -257,6 +260,16 @@ class Workflow(unittest.TestCase):
         self.assertIsNotNone(timeoutOf(checkpoint, 4))
         for name in ("Build", "Checkpoint"):
             self.assertIsNotNone(timeoutOf(stepNamed(checkpoint, name), 8), name)
+
+    def test_a_failed_fuzzer_is_still_sealed_and_uploaded(self):
+        # The driver fails the Fuzz step when the fuzzer never ran: its log is in the bundle.
+        for name in ("Seal", "Upload"):
+            self.assertRegex(stepNamed(JOBS["campaign"], name), r"(?m)^        if: always\(\)$", name)
+
+    def test_only_collect_warns_of_what_awaits_triage(self):
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                self.assertEqual("--annotate" in withoutComments(job), name == "collect")
 
     def test_the_fuzzed_binaries_run_without_credentials(self):
         for name in ("campaign", "checkpoint"):

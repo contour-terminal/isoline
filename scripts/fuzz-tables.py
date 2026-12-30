@@ -37,7 +37,7 @@ class TableError(Exception):
 TARGET_COLUMNS = (
     "row", "target", "source", "main", "depends", "inputs", "bounds", "kind", "milestone", "feature-set",
     "participants", "lane", "hosts", "build-kinds", "smoke", "max-len", "timeout-s", "rss-mb", "budget-cpu-hours",
-    "asan-share", "plateau-edges", "asan-options", "flags", "dictionary", "seeds",
+    "asan-share", "plateau-edges", "asan-options", "flags", "dictionary", "seeds", "regressions",
 )
 
 # The columns that describe the target, not the run: every row of one target agrees on them.
@@ -228,6 +228,12 @@ def sourceSeeds(row):
     if row["seeds"] == "-":
         return []
     return [seed for seed in row["seeds"].split("|") if not seed.startswith("build:")]
+
+
+def regressionNames(row):
+    """The directories under tests/fuzz/regressions/ that @p row starts from and replays: its target's inputs, then
+    its own where it has one. The last is where the regression of its findings goes."""
+    return [row[column] for column in ("inputs", "regressions") if row[column] != "-"]
 
 
 def buildPresetTargets():

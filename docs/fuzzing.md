@@ -466,49 +466,65 @@ which its docstring lists in full, are the only way campaign hours are counted:
 
 | Subcommand | What it does |
 |---|---|
-| `run --row R --build-kind K --hours H [--jobs J] [--deadline EPOCH]` | One `-fork=J` run (J ≤ 8) under `nice -n 19 ionice -c 3`, the kind's cap (`build-kinds.txt`) and, with `--scope user` or `system`, a systemd scope of J × `rss-mb` + headroom with no swap; `-ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1`, so a finding does not stop it; with `--deadline`, it ends by that epoch second. Prints one counts line. |
-| `merge --row R [--delta DIR]` | Replays the run's new corpus entries under `asan` (a guard row through its explicit-bounds peer row), moves a failing one to `artifacts/quarantine/`, merges the rest with `-merge=1` into the corpora checkout, and records the corpus size; past `corpus-limit-mb` it writes no delta and fails |
+| `run --row R --build-kind K --hours H [--jobs J] [--deadline EPOCH]` | One `-fork=J` run (J ≤ 8) under `nice -n 19 ionice -c 3`, the kind's cap (`build-kinds.txt`) and, with `--scope user` or `system`, a systemd scope of J × `rss-mb` + headroom with no swap; `-ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1`, so a finding does not stop it; with `--deadline`, it ends by that epoch second. Prints one counts line, and fails after it when the fuzzer executed nothing or ran for less than half the time asked. Refuses a row whose seed directory is missing |
+| `merge --row R [--delta DIR]` | Replays the run's new corpus entries under `asan` (a guard row through its explicit-bounds peer row), 64 to a process and several processes at once, a failing batch halved until each failing entry failed alone; moves a failing one to `artifacts/quarantine/`, merges the rest with `-merge=1` into the corpora checkout, and records the corpus size; past `corpus-limit-mb` it writes no delta and fails. Without `--delta` the checkout holds the entries, so it credits the job's hours |
 | `measure --row R` | Records the size of the row's corpus, after the owner minimized one past its limit |
-| `ingest FILE... --deltas DIR...` | Appends campaign jobs' counts to the ledger (only `run`, `merge`, `checkpoint` and `replay` records; a file with any other or invalid line is refused whole; a line already in the ledger is skipped) and their corpus deltas to the corpora (a row's all together within `corpus-limit-mb`, or none of them, recorded either way); exits 1 when it refused anything |
-| `checkpoint --row R [--if-due]` | Replays the row's merged corpus through the `coverage` build kind (`clang-fuzz-coverage`) and records the covered branches (`llvm-cov export -summary-only`): the row's edges |
+| `ingest FILE... --deltas DIR...` | Appends campaign jobs' counts to the ledger (only `run`, `merge`, `checkpoint` and `replay` records; a file with any other or invalid line is refused whole; a line already in the ledger is skipped) and their corpus deltas to the corpora (a row's all together within `corpus-limit-mb`, or none of them, recorded either way); credits the hours of each job whose merge line's delta went in; with `--annotate`, warns of each row that awaits triage, counts alone; exits 1 when it refused anything |
+| `checkpoint --row R --before DIR` | Replays the row's corpus of the corpora checkout `DIR`, a copy from before the hours measured, and its merged corpus through the one `coverage` build (`clang-fuzz-coverage`), and records the branches each covers (`llvm-cov export -summary-only`): the row's edges before and after |
 | `replay --row R --preset P` | The merged corpus and the row's regressions through one preset; `campaign-policy.txt`'s `replay-presets` must all be clean |
-| `finding open` / `finding fix` | A finding by the SHA-256 of its minimized input and its size, or with `--security yes` by an HMAC-SHA-256 keyed by `ISOLINE_FUZZ_FINDING_KEY` and no size; `fix` needs that input committed in `tests/fuzz/regressions/<inputs>/` and names an existing unit test |
+| `finding open` / `finding fix` | A finding by the SHA-256 of its minimized input and its size, or with `--security yes` by an HMAC-SHA-256 keyed by `ISOLINE_FUZZ_FINDING_KEY` and no size; `fix` needs that input committed in the row's directory under `tests/fuzz/regressions/` (its `inputs`, or its own `regressions` where it has one, as the GC rows' `differential-gc`) and names an existing unit test |
+| `triage --row R --job RUN_ID [--finding SHA256]... [--duplicates N]` | What a job's findings, reports and quarantined entries came down to: findings already opened, and N duplicates of recorded ones; together they account for every artifact and quarantined entry the job counted |
 | `waive --row R --reference URL` | The owner's written plateau waiver: the URL of the line |
 | `status [--json] [--milestone M] [--commit SHA]` | D4 per row, per engine pair and overall |
 
 Runs on a workstation are local hours (`--host-kind local`, Linux: the wrappers are `nice`, `ionice`, `prlimit` and
 `systemd-run`); emulated arm64 never counts. An oracle row (`gc-wasmtime`) runs and replays only with `ISOLINE_WASMTIME`
-naming the pinned Wasmtime, without which it would compare nothing. Build the row's trees first, then, for instance:
+naming the pinned Wasmtime, without which it would compare nothing. A row starts only with its seeds: `object`
+(`build:object-seeds`) and `component-text` (`build:seeds/component_text`) name directories that building the fuzz
+target does not write, and neither the driver nor the workflow builds them, so `run` refuses these rows until somebody
+has put the directories under the tree's `tests/fuzz/`. Settle that before a 1.0 campaign; no M-Contour row names a
+seed. Build the row's trees first, then, for instance:
 
 ```sh
 cmake --preset clang-fuzz-asan && cmake --build --preset clang-fuzz-asan --target isoline_differential_fuzzer
+mkdir -p out/fuzz && rm -rf out/fuzz/corpora-before
+cp -r ~/.cache/isoline/isoline-fuzz-corpora out/fuzz/corpora-before  # what the checkpoint measures against
 scripts/fuzz-campaign.py run --row interpreter-deterministic --build-kind asan --hours 1 --jobs 8
 scripts/fuzz-campaign.py merge --row interpreter-deterministic
-scripts/fuzz-campaign.py checkpoint --row interpreter-deterministic --if-due
+scripts/fuzz-campaign.py checkpoint --row interpreter-deterministic --before out/fuzz/corpora-before
 scripts/fuzz-campaign.py status
 ```
 
 `--corpora` (or `ISOLINE_FUZZ_CORPORA`; by default `~/.cache/isoline/isoline-fuzz-corpora`) is a checkout of the
 corpora repository: one directory per row, `ledger.jsonl` and `findings.jsonl`. It is public, so every line the
 driver appends is checked against a schema of counts, names, commits and fingerprints; an input's bytes or a
-report's text fit no field, and a count is a finite number below 2^53. Every `run`, `merge`, `checkpoint`, `replay` and
-`corpus` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; `local` by default; the
-workflow's is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs.
+report's text fit no field, and a count is a finite number below 2^53. Every `run`, `merge`, `checkpoint`, `replay`,
+`corpus` and `credit` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; `local` by
+default; the workflow's is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs.
 
 **When a row is done** (D4). All of these hold:
 
 1. **Hours.** The ledger's CPU-hours, from the children's `getrusage` (never processes × wall time), reach the
-   required hours, and the `asan` ones the row's `asan-share` of them. An hour counts toward the one engine pair its
+   required hours, and the `asan` ones the row's `asan-share` of them. A run's hours count once a `credit` line after it
+   says that the corpora took what its job found (`merge` or `ingest` writes it); a failed merge, or a delta that was
+   lost or refused, leaves them in `uncredited_cpu_hours`. An hour counts toward the one engine pair its
    row compares (`campaign-policy.txt`'s `hour-credit per-pair`); with `every-pair`, an owner's choice, an hour of a
    row of more engines counts toward each pair it holds in its lane and feature set.
-2. **Plateau.** The last checkpoint added fewer than `plateau-edges` edges over the latest checkpoint at least a
-   window (`checkpoint-percent` of the budget) before it. Until it has, the required hours grow by
+2. **Plateau.** The checkpoints after the latest one at least a window (`checkpoint-percent` of the budget) before the
+   last together added fewer than `plateau-edges` edges. Each measures its old and its new corpus with one build, so
+   a change of master between two checkpoints adds and removes nothing. A checkpoint that lost edges, or that did not
+   start from the corpus its predecessor ended with (both name theirs by a digest), is no plateau: a checkpoint nobody
+   took, or a corpus minimized since, starts the window anew. Until the row has plateaued, the required hours grow by
    `extension-percent` of the budget at a time, unless the owner waives the plateau in writing.
-3. **No open finding** of the row.
+3. **No open finding** of the row, and **none untriaged**: a `run` or `merge` line that counts findings, reports or
+   quarantined entries blocks the row (`untriaged`) until a later `triage` line names its job. The row goes on fuzzing
+   meanwhile. A `slow-unit-` file is no finding.
 4. **Fixes covered.** The runs and checkpoints of the plateau window ran on commits that hold every fix commit.
-5. **Clean replay** under each of `replay-presets`, after the last checkpoint, on a commit that holds every fix.
+5. **Clean replay** under each of `replay-presets`, after the last checkpoint, on a commit that holds every fix. A
+   replay of no input is not clean.
 6. **Corpus within its limit.** The row's latest corpus size (a `merge` or a `corpus` line) is at most
-   `corpus-limit-mb`; past it, the blocker is `corpus-limit` until the owner minimizes the corpus and `measure`s it.
+   `corpus-limit-mb`; past it, the blocker is `corpus-limit` until the owner minimizes the corpus and `measure`s it, and
+   `matrix` plans no job for the row.
 
 `status --json` is the contract P9 reads (schema 1; pre-1.0, so it may change, and P9 pins the Isoline commit it
 reads). `--commit SHA` is done only if every fixed finding's fix commit is an ancestor of `SHA`:
@@ -516,8 +532,10 @@ reads). `--commit SHA` is done only if every fixed finding's fix commit is an an
 ```json
 {"schema": 1, "milestone": "m-contour", "commit": "<sha>", "hour_credit": "per-pair", "done": false,
  "rows": [{"row": "interpreter-deterministic", "pair": "interpreter/reference@x86-64", "cpu_hours": 12.5,
-           "budget": 50.0, "required_cpu_hours": 50.0, "asan_share": 25, "asan_cpu_hours": 12.5,
-           "edges_last_window": null, "plateaued": false, "open_findings": 0, "fixes_covered": true,
+           "uncredited_cpu_hours": 0.0, "budget": 50.0, "required_cpu_hours": 50.0,
+           "asan_share": 25, "asan_cpu_hours": 12.5,
+           "edges_last_window": null, "plateaued": false, "open_findings": 0,
+           "untriaged_jobs": [], "fixes_covered": true,
            "clean_replay": false, "waived": false, "done": false, "blockers": ["hours", "plateau", "replay"]}],
  "pairs": [{"pair": "interpreter/reference@x86-64", "rows": ["interpreter-deterministic", "interpreter-production"],
             "cpu_hours": 12.5, "budget": 100.0, "done": false}]}
@@ -528,17 +546,19 @@ reads). `--commit SHA` is done only if every fixed finding's fix commit is an an
 `.github/workflows/fuzz-campaign.yml` runs a milestone's campaign on GitHub's hosted runners, dispatched
 (`gh workflow run fuzz-campaign.yml -f milestone=m-contour -f hours-per-job=5`) or nightly while a row of it is not
 done. Its `matrix` job asks `fuzz-campaign.py matrix` for the jobs still needed: the canary, then for each row that is
-not done and has no open finding enough jobs of `hours-per-job` hours on four cores for its missing hours and asan
-share (`ubuntu-24.04` for x86-64 rows, `ubuntu-24.04-arm` for arm64 ones), or one replay job where only the replay is
-missing. Each `campaign` job builds what its entry names, runs, merges and seals within 345 minutes: the fuzzer ends
-at a deadline that leaves `TAIL_MINUTES` for the merge, the seal and the upload. Then one `checkpoint` job per fuzzed
-row ingests every shard's counts and delta into its own clone and measures the row when due, so its CPU-hours and edges
-are the whole run's; `collect` appends the jobs' counts (the checkpoints after the runs) to the ledger and their corpus
-deltas to the corpora and pushes both with the deploy key, rebasing and retrying up to five times when another
-milestone's run pushed first (the JSON-lines files merge as a union); and `custody-check` runs last. A refused counts
-file or delta fails `collect` after the push, so the rest of the run is kept. The jobs of one run start from the same
-corpora, so keep `hours-per-job` × 4 near a checkpoint window (5 CPU-hours for a 50-hour row) when a row nears its
-plateau.
+not done, has no open finding and is within its corpus limit enough jobs of `hours-per-job` hours on four cores for
+its missing hours and asan share (`ubuntu-24.04` for x86-64 rows, `ubuntu-24.04-arm` for arm64 ones), or one replay
+job where only the replay is missing. Each `campaign` job builds what its entry names, runs, merges and seals within
+345 minutes: the fuzzer ends at a deadline that leaves `TAIL_MINUTES` for the merge, the seal and the upload. Then one
+`checkpoint` job per fuzzed row copies the corpora, ingests every shard's counts and delta into its own clone and
+measures the row's corpus before and after with its one build, so its CPU-hours and edges are the whole run's;
+`collect` appends the jobs' counts (the checkpoints after the runs) to the ledger and their corpus deltas to the
+corpora and pushes both with the deploy key, rebasing and retrying up to five times when another milestone's run
+pushed first (the JSON-lines files merge as a union); and `custody-check` runs last. A refused counts file or delta
+fails `collect` after the push, so the rest of the run is kept; a row whose jobs left something to triage gets a
+warning there, counts alone. A fuzzer that executed nothing or died early fails its job, whose bundle is sealed and
+uploaded all the same. The jobs of one run start from the same corpora, so keep `hours-per-job` × 4 near a checkpoint
+window (5 CPU-hours for a 50-hour row) when a row nears its plateau.
 
 ### Crash custody
 
@@ -804,9 +824,9 @@ To make a finding smaller before committing it:
 
 Every finding becomes a committed input and a unit test in the task that owns the code:
 
-- The input goes to `tests/fuzz/regressions/<target>/`, under a name that says what it is (for example,
-  `timeout-reentry-fanout.bin`). `FuzzRegressions.everyInputPasses` and `<target>.replay` replay it in every
-  unit run, and every later run starts from it.
+- The input goes to `tests/fuzz/regressions/<target>/` (a GC row's of the differential target to `differential-gc/`),
+  under a name that says what it is (for example, `timeout-reentry-fanout.bin`). `FuzzRegressions.everyInputPasses`
+  and `<target>.replay` replay it in every unit run, and every later run starts from it.
 - An input of the `differential` or `compile` target names its feature set: an `input <target>/<file> <set>` line
   in `tests/fuzz/regressions/pinned-features.txt` (below), the set the fuzzer drew from where it was found.
   `FuzzRegressions.everyInputPasses` fails for an input of those targets without one.

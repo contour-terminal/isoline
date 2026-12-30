@@ -178,15 +178,17 @@ jobs:
           done
       - name: Fuzz
         # One fork-mode run under the row's caps in a system memory scope, ending by the deadline; the driver prints
-        # a counts line.
+        # a counts line, and fails after it when the fuzzer executed nothing or died early (no Merge then, so its hours
+        # are not credited; Seal and the upload run whatever happened).
         if: matrix.task == 'fuzz' || matrix.task == 'canary'
         run: >
           python3 -I scripts/fuzz-campaign.py run --row "$ROW" --build-kind "$KIND" --hours "$HOURS"
           --jobs "$JOBS" --host-kind hosted --scope system --deadline "$DEADLINE"
           --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
       - name: Merge
-        # The new entries replayed under ASan (a failing one stays in the bundle's artifacts), then -merge=1. Past
-        # corpus-limit-mb it records the size and writes no delta. The checkpoint job measures the row after it.
+        # The new entries replayed under ASan, in batches over every core (a failing one stays in the bundle's
+        # artifacts), then -merge=1. Past corpus-limit-mb it records the size and writes no delta. The job's hours
+        # count only when ingest finds its merge line's delta. The checkpoint job measures the row after it.
         if: matrix.task == 'fuzz'
         timeout-minutes: 30
         run: >
@@ -261,12 +263,14 @@ jobs:
           path: ${{ runner.temp }}/campaign
       - name: Ingest every shard
         # Into a read-only clone of the corpora, never pushed: collect pushes the same ingest. A refusal (a row past
-        # its corpus limit) is collect's to report; the checkpoint measures what was taken.
+        # its corpus limit) is collect's to report; the checkpoint measures what was taken, against the corpora as
+        # they were before the run, kept beside.
         timeout-minutes: 10
         run: |
           set -euo pipefail
           mkdir -p "$UPLOAD"
           git clone --quiet --depth 1 "https://github.com/$CORPORA_REPOSITORY" "$CORPORA"
+          cp -r "$CORPORA" "$RUNNER_TEMP/before"
           mapfile -t counts < <(find "$RUNNER_TEMP/campaign" -name '*.counts.jsonl' ! -name canary.counts.jsonl | sort)
           mapfile -t deltas < <(find "$RUNNER_TEMP/campaign" -type d -name delta | sort)
           python3 -I scripts/fuzz-campaign.py ingest "${counts[@]}" --deltas "${deltas[@]}" --corpora "$CORPORA" \
@@ -282,11 +286,12 @@ jobs:
             scripts/hosted-build.sh cmake --build --preset "$preset" --target "${build#*:}"
           done
       - name: Checkpoint
-        # The merged corpus through the coverage build, when the row's hours crossed a checkpoint window (D4).
-        timeout-minutes: 60
+        # The corpus before the run and the merged one, both through this job's one coverage build (D4): in every run,
+        # as an increment nobody measured breaks the plateau's window.
+        timeout-minutes: 90
         run: >
           LLVM_PROFDATA="llvm-profdata-$LLVM_VERSION" LLVM_COV="llvm-cov-$LLVM_VERSION"
-          python3 -I scripts/fuzz-campaign.py checkpoint --row "$ROW" --if-due
+          python3 -I scripts/fuzz-campaign.py checkpoint --row "$ROW" --before "$RUNNER_TEMP/before"
           --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
       - name: Upload the counts
         if: always()
@@ -323,7 +328,8 @@ jobs:
         # The counts lines through the ledger's schema (a job's run, merge, checkpoint and replay records, each line
         # once), the deltas into each row's corpus within its limit, pushed with the deploy key, whose only write
         # access is the corpora repository. The canary's counts are the custody check's, never the ledger's. A
-        # refused counts file or delta fails the step after the push, so the rest of the run's hours are kept.
+        # refused counts file or delta fails the step after the push, so the rest of the run's hours are kept. A row
+        # whose jobs found something a person must triage gets a warning, counts alone.
         env:
           DEPLOY_KEY: ${{ secrets.ISOLINE_FUZZ_CORPORA_DEPLOY_KEY }}
         run: |
@@ -346,7 +352,7 @@ jobs:
           mapfile -t deltas < <(find "$RUNNER_TEMP/campaign" -type d -name delta | sort)
           refused=0
           python3 -I scripts/fuzz-campaign.py ingest "${counts[@]}" "${checkpoints[@]}" --deltas "${deltas[@]}" \
-            --corpora "$corpora" || refused=$?
+            --annotate --corpora "$corpora" || refused=$?
           git -C "$corpora" add --all
           if git -C "$corpora" diff --cached --quiet; then
             echo "nothing to push"
