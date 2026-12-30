@@ -478,7 +478,10 @@ which its docstring lists in full, are the only way campaign hours are counted:
 | `status [--json] [--milestone M] [--commit SHA]` | D4 per row, per engine pair and overall |
 
 Runs on a workstation are local hours (`--host-kind local`, Linux: the wrappers are `nice`, `ionice`, `prlimit` and
-`systemd-run`); emulated arm64 never counts. An oracle row (`gc-wasmtime`) runs and replays only with `ISOLINE_WASMTIME`
+`systemd-run`). `run` refuses an emulated host where it can tell: under qemu-user, by the executable the kernel
+reports for a child process. It cannot tell a wholly emulated machine from a real one, so do not run a campaign on
+one. A run that has not ended ten minutes after its time is ended with its whole process group: its ledger line is
+written, and it fails. An oracle row (`gc-wasmtime`) runs and replays only with `ISOLINE_WASMTIME`
 naming the pinned Wasmtime, without which it would compare nothing. A row starts only with its seeds: `object`
 (`build:object-seeds`) and `component-text` (`build:seeds/component_text`) name directories that building the fuzz
 target does not write, and neither the driver nor the workflow builds them, so `run` refuses these rows until somebody
@@ -499,8 +502,15 @@ scripts/fuzz-campaign.py status
 corpora repository: one directory per row, `ledger.jsonl` and `findings.jsonl`. It is public, so every line the
 driver appends is checked against a schema of counts, names, commits and fingerprints; an input's bytes or a
 report's text fit no field, and a count is a finite number below 2^53. Every `run`, `merge`, `checkpoint`, `replay`,
-`corpus` and `credit` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; `local` by
-default; the workflow's is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs.
+`corpus` and `credit` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; the workflow's
+is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs. By default it is a
+random `local-…` name that `out/fuzz/campaign/<row>/run-id` keeps beside the row's corpus, so a local `merge` credits
+the runs of its own build tree and no other workstation's.
+
+The `commit` of a `run`, `merge`, `checkpoint` or `replay` line is the one its binary was built from: the build tree
+records none, so the driver takes the commit `HEAD` named, by its reflog, when the binary was written. After a pull
+without a rebuild, that is the old commit, and the driver says so. It refuses a binary older than the checkout. It does
+not see uncommitted changes, so build from a clean tree, and commit a fix before building it.
 
 **When a row is done** (D4). All of these hold:
 
@@ -545,20 +555,24 @@ reads). `--commit SHA` is done only if every fixed finding's fix commit is an an
 
 `.github/workflows/fuzz-campaign.yml` runs a milestone's campaign on GitHub's hosted runners, dispatched
 (`gh workflow run fuzz-campaign.yml -f milestone=m-contour -f hours-per-job=5`) or nightly while a row of it is not
-done. Its `matrix` job asks `fuzz-campaign.py matrix` for the jobs still needed: the canary, then for each row that is
-not done, has no open finding and is within its corpus limit enough jobs of `hours-per-job` hours on four cores for
-its missing hours and asan share (`ubuntu-24.04` for x86-64 rows, `ubuntu-24.04-arm` for arm64 ones), or one replay
-job where only the replay is missing. Each `campaign` job builds what its entry names, runs, merges and seals within
-345 minutes: the fuzzer ends at a deadline that leaves `TAIL_MINUTES` for the merge, the seal and the upload. Then one
+done. While `.github/fuzzing-recipients.txt` holds the committed placeholder, a scheduled run ends quietly; any other
+fault in that file fails it. Its `matrix` job asks `fuzz-campaign.py matrix` for the jobs still needed: the canary,
+then for each row that is not done, has no open finding and is within its corpus limit enough jobs of `hours-per-job`
+hours on four cores for its missing hours and asan share (`ubuntu-24.04` for x86-64 rows, `ubuntu-24.04-arm` for arm64
+ones), or one replay job where only the replay is missing. Before any of them, the short `deploy-key` job tries a push
+with the corpora's deploy key that sends nothing (`--dry-run`); when that fails, no job after it starts. Each
+`campaign` job first encrypts a probe to every recipient, so a mistyped key costs minutes, then builds what its entry
+names, runs, merges and seals within 345 minutes: the fuzzer ends at a deadline that leaves `TAIL_MINUTES` for the
+merge, the seal and the upload. Then one
 `checkpoint` job per fuzzed row copies the corpora, ingests every shard's counts and delta into its own clone and
 measures the row's corpus before and after with its one build, so its CPU-hours and edges are the whole run's;
 `collect` appends the jobs' counts (the checkpoints after the runs) to the ledger and their corpus deltas to the
 corpora and pushes both with the deploy key, rebasing and retrying up to five times when another milestone's run
 pushed first (the JSON-lines files merge as a union); and `custody-check` runs last. A refused counts file or delta
 fails `collect` after the push, so the rest of the run is kept; a row whose jobs left something to triage gets a
-warning there, counts alone. A fuzzer that executed nothing or died early fails its job, whose bundle is sealed and
-uploaded all the same. The jobs of one run start from the same corpora, so keep `hours-per-job` × 4 near a checkpoint
-window (5 CPU-hours for a 50-hour row) when a row nears its plateau.
+warning there, counts alone. A fuzzer that executed nothing, died early or had to be ended fails its job, whose bundle
+is sealed and uploaded all the same. The jobs of one run start from the same corpora, so keep `hours-per-job` × 4 near
+a checkpoint window (5 CPU-hours for a 50-hour row) when a row nears its plateau.
 
 ### Crash custody
 
@@ -572,8 +586,8 @@ A finding in a sandbox is a vulnerability until it is fixed, and the repository 
 - **A corpus entry becomes public only after an ASan replay**, and the ledger and findings hold counts and SHA-256
   fingerprints only; a security finding's is keyed and has no size, so a tiny crasher cannot be brute-forced from it.
 - **No credential where a fuzzed binary runs.** The `campaign` and `checkpoint` jobs check out without persisting the
-  token; the deploy key is a secret of the `fuzz-corpora` environment, which only `collect` uses, and its file is
-  removed on every path out of the step.
+  token; the deploy key is a secret of the `fuzz-corpora` environment, which only `deploy-key` and `collect` use, and
+  neither runs a fuzzed binary; the key's file is removed on every path out of the step.
 - **The custody check reads what GitHub stored**: every job's log of the run and every artifact. The canary
   (`isoline_canary_crash_fuzzer`) crashes on `ISOLINE-CANARY-1` in every run, and the check fails if that marker shows
   outside a `.age` file raw, in hex, as libFuzzer's `0x49,0x53,…` byte list or in Base64 at any alignment, if the

@@ -11,7 +11,8 @@ credit, the checkpoint window, the extension, the replay presets, the corpus lim
         One fork-mode run, niced and capped per build kind, ending by the deadline when one is given. Every byte
         the fuzzer prints goes to out/fuzz/campaign/<row>/logs/, every file it writes to corpus/ and artifacts/
         beside it; the driver prints only a counts line and appends one to the ledger.
-                                      Fails, after its ledger line, when the fuzzer executed nothing or ended early.
+                                      Fails, after its ledger line, when the fuzzer executed nothing, ended early, or
+                                      had to be ended OVERRUN_SECONDS past its time. Refuses an emulated host.
     checkpoint --row R --before DIR   replays the row's corpus of the corpora checkout DIR, as it was before the hours
                                       it measures, and its merged corpus through one coverage build; appends both
                                       edge counts
@@ -39,7 +40,9 @@ credit, the checkpoint window, the extension, the replay presets, the corpus lim
     matrix --milestone M --hours-per-job H
                                       the campaign workflow's plan, as JSON: its fuzz matrix, its checkpoint matrix
                                       (a job per fuzzed row) and the number of job logs the custody check expects
-    check-recipients FILE             exits 0 when FILE names at least one real age recipient
+    check-recipients FILE [--age AGE] exits 0 when FILE names at least one age recipient, and with --age when that
+                                      age encrypts to all of them (the result is discarded); 3 while FILE holds the
+                                      committed placeholder; 1 for anything else
     custody-check DIR --marker-file F [--canary-counts FILE] [--logs DIR --expected-logs N]
                                       fails when the marker appears outside a .age file under DIR, in any spelling,
                                       when the canary's bundle is missing, or when fewer than N job logs are in
@@ -48,7 +51,9 @@ The ledger (ledger.jsonl) and the findings (findings.jsonl) live in the corpora 
 ISOLINE_FUZZ_CORPORA, or ~/.cache/isoline/isoline-fuzz-corpora), which is public: every line is checked against
 a schema of counts, names, commits and SHA-256 fingerprints, never an input or a report. --counts FILE copies
 each line a subcommand appends to FILE as well (a campaign job's upload). Every ledger line names the job that wrote
-it (--run-id, or ISOLINE_FUZZ_RUN_ID: the workflow's run id, attempt and job), so ingest takes it once. A security
+it (--run-id, or ISOLINE_FUZZ_RUN_ID: the workflow's run id, attempt and job; else a name the row's directory under
+out/fuzz/campaign/ keeps, unique to it), so ingest takes it once. A run, merge, checkpoint or replay line's commit is
+the one its binary was built from: HEAD, by its reflog, when the binary was written. A security
 finding's fingerprint is an HMAC-SHA-256 keyed by ISOLINE_FUZZ_FINDING_KEY, the owner's secret."""
 
 import argparse
@@ -65,10 +70,13 @@ import os
 import pathlib
 import platform
 import re
+import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import zipfile
 
@@ -90,6 +98,10 @@ class CampaignError(Exception):
     """A refused request, by name. Its text never holds fuzzer output."""
 
 
+class PlaceholderRecipient(CampaignError):
+    """The recipients file still holds the committed placeholder: the owner has added no key yet."""
+
+
 # The most -fork a run may ask for: the cap counts across every engine on the box (P15a global constraints).
 MAX_FORK = 8
 # Every campaign process runs at the lowest CPU and I/O priority.
@@ -103,6 +115,12 @@ FORK_FLAGS = ("-ignore_crashes=1", "-ignore_timeouts=1", "-ignore_ooms=1", "-pri
 ARTIFACT_PREFIXES = ("crash-", "timeout-", "oom-", "leak-")
 # The least share of the wall time asked of a run that it must have fuzzed: below it, the fuzzer died.
 MINIMUM_WALL_SHARE = 0.5
+# How long past the time asked for a run may go on: its fork parent still waits for its children, each within its
+# input's -timeout. Then its process group is ended.
+OVERRUN_SECONDS = 600
+# How long an ended process may take to be gone (systemd kills a scope 90 seconds after it ended it): then the driver
+# goes on without it.
+STOP_GRACE_SECONDS = 120
 # The corpus entries one replay process executes: a failing batch is halved until its failing entries are alone.
 REPLAY_BATCH = 64
 # A log line that opens a report: the target's, a sanitizer's, libFuzzer's.
@@ -119,7 +137,7 @@ SCOPES = {
     "system": ("sudo", "--preserve-env", "systemd-run", "--scope", "--quiet"),
 }
 
-# The hosted runners (D6): the label and the cores of each host's. Emulated arm64 never counts.
+# The hosted runners (D6): the label and the cores of each host's.
 HOSTED_RUNNERS = {"x86-64": ("ubuntu-24.04", 4), "arm64": ("ubuntu-24.04-arm", 4)}
 # A hosted job ends at six hours; its fuzzing and its builds, merge and checkpoint stay within 5.5.
 JOB_WALL_LIMIT_HOURS = 5.5
@@ -128,7 +146,7 @@ JOB_OVERHEAD_HOURS = 0.5
 MATRIX_LIMIT = 256
 # The jobs of a campaign run besides its fuzz and checkpoint matrices whose logs the custody check reads (it is the
 # last job, unfinished while it reads).
-FIXED_JOBS = ("matrix", "collect")
+FIXED_JOBS = ("matrix", "deploy-key", "collect")
 # The custody check's canary (targets.txt's row canary): a minute and a bit in every campaign run.
 CANARY_ROW = "canary"
 CANARY_HOURS = 0.02
@@ -137,6 +155,8 @@ HOST_KINDS = ("local", "hosted")
 FINDING_KINDS = ("crash", "timeout", "oom", "leak", "other")
 
 DEFAULT_CORPORA = pathlib.Path.home() / ".cache" / "isoline" / "isoline-fuzz-corpora"
+# The file of a row's campaign directory that names its local runs (Campaign.runIdOf).
+RUN_ID_FILE = "run-id"
 LEDGER = "ledger.jsonl"
 FINDINGS = "findings.jsonl"
 
@@ -295,7 +315,13 @@ class RusageRunner:
     """Runs a command with its output in a file and reads the CPU time of it and every child it waited for
     (wait4's rusage: a fork-mode parent waits for each of its children)."""
 
-    def run(self, command, outputPath, errorPath=None):
+    def __init__(self, stopGrace=STOP_GRACE_SECONDS, poll=0.5):
+        self._stopGrace = stopGrace
+        self._poll = poll
+
+    def run(self, command, outputPath, errorPath=None, limit=None):
+        """Runs @p command to its end; with @p limit, in a process group of its own, which is killed once it has run
+        for that many seconds. The CPU time is then what the command had waited for, or 0 when it would not die."""
         outputPath.parent.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
         with open(outputPath, "ab") as output:
@@ -303,17 +329,73 @@ class RusageRunner:
             try:
                 try:
                     process = subprocess.Popen([*command.prefix, *command.argv], stdin=subprocess.DEVNULL,
-                                               stdout=output, stderr=error, env=command.environment)
+                                               stdout=output, stderr=error, env=command.environment,
+                                               start_new_session=limit is not None)
                 except OSError as failure:
                     raise CampaignError(f"cannot start {pathlib.Path(command.argv[0]).name}:"
                                         f" {failure.strerror}") from None
-                _, waitStatus, usage = os.wait4(process.pid, 0)
+                waitStatus, cpuSeconds = self._wait(process.pid, limit)
                 process.returncode = os.waitstatus_to_exitcode(waitStatus)
             finally:
                 if errorPath:
                     error.close()
-        return Outcome(status=process.returncode, cpuSeconds=usage.ru_utime + usage.ru_stime,
-                       wallSeconds=time.monotonic() - start)
+        return Outcome(status=process.returncode, cpuSeconds=cpuSeconds, wallSeconds=time.monotonic() - start)
+
+    def _wait(self, pid, limit):
+        """The wait status and the CPU-seconds of the child @p pid, whose group is killed after @p limit seconds, or
+        when the driver itself is interrupted: a terminal's Ctrl-C does not reach that group."""
+        if limit is None:
+            _, waitStatus, usage = os.wait4(pid, 0)
+            return waitStatus, usage.ru_utime + usage.ru_stime
+        try:
+            ended = self._waitUntil(pid, time.monotonic() + limit)
+        except BaseException:
+            self._killGroup(pid)
+            raise
+        if ended is None:
+            self._killGroup(pid)
+            ended = self._waitUntil(pid, time.monotonic() + self._stopGrace)
+        return ended or (int(signal.SIGKILL), 0.0)
+
+    def _waitUntil(self, pid, deadline):
+        """The wait status and the CPU-seconds of @p pid, or None while it still runs at @p deadline."""
+        while True:
+            reaped, waitStatus, usage = os.wait4(pid, os.WNOHANG)
+            if reaped == pid:
+                return waitStatus, usage.ru_utime + usage.ru_stime
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(self._poll)
+
+    def _killGroup(self, pid):
+        """Kills the group @p pid leads. A process of root's in it (sudo, for the system scope) stays, and ends with
+        its child."""
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (PermissionError, ProcessLookupError):
+            pass
+
+
+class Host:
+    """The machine the driver runs on."""
+
+    def machine(self):
+        return platform.machine()
+
+    def emulator(self):
+        """The name of the qemu-user binary that runs this machine's processes, or None. qemu-user answers for its
+        own process's /proc entries, so this asks the kernel what a child's executable is. Emulation of a whole
+        machine is not seen."""
+        if not sys.platform.startswith("linux"):
+            return None
+        with subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+            return emulatorNamed(os.readlink(f"/proc/{child.pid}/exe"))
+
+
+def emulatorNamed(executable):
+    """The qemu-user binary @p executable (qemu-aarch64, qemu-aarch64-static, ...) names, or None."""
+    name = pathlib.PurePosixPath(executable).name
+    return name if name.startswith("qemu-") else None
 
 
 class SystemClock:
@@ -322,7 +404,8 @@ class SystemClock:
 
 
 class Git:
-    """The source tree's commits: HEAD, and whether one commit is an ancestor of another."""
+    """The source tree's commits: HEAD, the one a binary was built from, and whether one commit is an ancestor of
+    another."""
 
     def __init__(self, source):
         self._source = source
@@ -330,6 +413,21 @@ class Git:
     def head(self):
         return subprocess.run(["git", "-C", str(self._source), "rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip()
+
+    def builtFrom(self, binary):
+        """The commit HEAD named when @p binary was written, by HEAD's reflog: a build tree records none, and a pull
+        without a rebuild leaves the old code in it. Refuses a binary older than the checkout."""
+        try:
+            written = binary.stat().st_mtime
+        except OSError:
+            raise CampaignError(f"there is no {binary}: build it first") from None
+        moves = subprocess.run(["git", "-C", str(self._source), "log", "--walk-reflogs", "--date=unix",
+                                "--format=%H %gd", "HEAD"], capture_output=True, text=True).stdout
+        for commit, moved in re.findall(r"(?m)^([0-9a-f]{40}) HEAD@\{(\d+)\}$", moves):
+            if int(moved) <= written:
+                return commit
+        raise CampaignError(f"{binary} is older than this checkout, so the commit it was built from is unknown:"
+                            f" rebuild it")
 
     def isAncestor(self, ancestor, descendant):
         return subprocess.run(["git", "-C", str(self._source), "merge-base", "--is-ancestor", ancestor, descendant],
@@ -346,7 +444,10 @@ class AgeSealer:
         arguments = [self._age, "--encrypt", "--output", str(output)]
         for recipient in recipients:
             arguments += ["--recipient", recipient]
-        result = subprocess.run(arguments, input=payload, capture_output=True)
+        try:
+            result = subprocess.run(arguments, input=payload, capture_output=True)
+        except OSError as failure:
+            raise CampaignError(f"cannot start age: {failure.strerror}") from None
         if result.returncode != 0:
             raise CampaignError(f"age failed with exit status {result.returncode}")
 
@@ -354,17 +455,22 @@ class AgeSealer:
 # A real age recipient: an X25519 key (age1 and 58 bech32 characters), a post-quantum or a plugin's one
 # (age1pq1..., age1yubikey1..., what age-keygen 1.4 makes by default), or an SSH public key.
 RECIPIENT = re.compile(r"age1(?:[a-z0-9]+1)?[02-9ac-hj-np-z]{58,4000}|(ssh-ed25519|ssh-rsa) [A-Za-z0-9+/=]+( \S+)?")
+# The one line of the committed recipients file until the owner replaces it, and check-recipients' exit status for it:
+# the one refusal that leaves a scheduled campaign quietly off.
+PLACEHOLDER_RECIPIENT = "REPLACE-WITH-AN-AGE-PUBLIC-KEY"
+PLACEHOLDER_STATUS = 3
 
 
 def readRecipients(path):
-    """The recipients of @p path, one per line with `#` comments; refuses a line that is none, and a file with
-    none (the committed placeholder, until the owner adds keys)."""
+    """The recipients of @p path, one per line with `#` comments; refuses the committed placeholder (by an error of
+    its own), a line that is no recipient, and a file with none."""
     recipients = []
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    for number, line in enumerate(text.splitlines(), start=1):
-        content = line.split("#", 1)[0].strip()
-        if not content:
-            continue
+    lines = [(number, content) for number, line in enumerate(text.splitlines(), start=1)
+             if (content := line.split("#", 1)[0].strip())]
+    if [content for _, content in lines] == [PLACEHOLDER_RECIPIENT]:
+        raise PlaceholderRecipient(f"{path.name} holds the placeholder: the owner has added no age recipient yet")
+    for number, content in lines:
         if not RECIPIENT.fullmatch(content):
             raise CampaignError(f"{path.name}: line {number} is no age recipient (an age1... or ssh- public key)")
         recipients.append(content)
@@ -372,6 +478,26 @@ def readRecipients(path):
         raise CampaignError(f"{path.name} names no age recipient: nothing leaves a runner unsealed, so nothing is"
                             f" sealed until the owner adds a public key")
     return recipients
+
+
+def probeRecipients(sealer, recipients):
+    """Refuses @p recipients unless @p sealer encrypts to all of them: age checks what RECIPIENT cannot, a key's
+    checksum and which kinds of key go together. Names the ones it refuses alone, by their place in the file."""
+    with tempfile.TemporaryDirectory() as directory:
+        def refused(chosen):
+            try:
+                sealer.seal(b"probe", chosen, pathlib.Path(directory) / "probe.age")
+            except CampaignError as error:
+                return error
+            return None
+
+        error = refused(recipients)
+        if error is None:
+            return
+        places = [str(place) for place, recipient in enumerate(recipients, start=1) if refused([recipient])]
+        raise CampaignError(f"nothing could be sealed: {error} for "
+                            + (f"recipient {', '.join(places)}" if places else "the recipients together")
+                            + f" of {len(recipients)}")
 
 
 def markerSpellings(marker):
@@ -455,6 +581,11 @@ def kindsOf(row):
     return row["build-kinds"].split("|")
 
 
+def askedSeconds(hours):
+    """The fuzzing wall time of a run of @p hours, as libFuzzer takes it: 0 would be no limit."""
+    return max(1, round(hours * 3600))
+
+
 def commandFor(row, kind, source, corpora, paths, hours, jobs, scope, environment):
     """The command line of a campaign run of @p row in build kind @p kind (D2, D4): the scope, nice and ionice,
     the kind's cap, then libFuzzer in fork mode with the row's limits and flags."""
@@ -465,9 +596,11 @@ def commandFor(row, kind, source, corpora, paths, hours, jobs, scope, environmen
     if scope not in SCOPES:
         raise CampaignError(f"--scope {scope} is none of {', '.join(SCOPES)}")
     prefix = []
+    seconds = askedSeconds(hours)
     if SCOPES[scope] is not None:
         memoryMax = jobs * int(row["rss-mb"]) + int(kind["outer-headroom-mb"])
-        prefix += [*SCOPES[scope], "-p", f"MemoryMax={memoryMax}M", "-p", "MemorySwapMax=0"]
+        prefix += [*SCOPES[scope], "-p", f"MemoryMax={memoryMax}M", "-p", "MemorySwapMax=0",
+                   "-p", f"RuntimeMaxSec={seconds + OVERRUN_SECONDS}"]
         if scope == "system":
             prefix += [f"--uid={os.getuid()}", f"--gid={os.getgid()}"]
     for wrapper in PRIORITY_WRAPPERS:
@@ -476,7 +609,7 @@ def commandFor(row, kind, source, corpora, paths, hours, jobs, scope, environmen
         prefix += ["prlimit", kind["cap-value"], "--"]
     timeout = int(row["timeout-s"]) * int(kind["timeout-factor"])
     argv = [str(paths.binary(kind["preset"], row["target"])), f"-fork={jobs}", *FORK_FLAGS,
-            f"-max_total_time={max(1, round(hours * 3600))}", f"-rss_limit_mb={row['rss-mb']}", f"-timeout={timeout}",
+            f"-max_total_time={seconds}", f"-rss_limit_mb={row['rss-mb']}", f"-timeout={timeout}",
             f"-max_len={row['max-len']}", f"-artifact_prefix={paths.artifacts}/", *rowFlags(row)]
     if row["dictionary"] != "-":
         argv.append(f"-dict={source / 'tests' / 'fuzz' / 'dictionaries' / (row['dictionary'] + '.dict')}")
@@ -794,8 +927,8 @@ class Config:
     llvmProfdata: str = "llvm-profdata"
     llvmCov: str = "llvm-cov"
     environment: dict = dataclasses.field(default_factory=lambda: dict(os.environ))
-    # The job every ledger line it writes names (RECORD_SCHEMAS' run_id).
-    runId: str = "local"
+    # The job every ledger line it writes names (RECORD_SCHEMAS' run_id); none: the row's own (Campaign.runIdOf).
+    runId: str | None = None
     # The owner's key of a security finding's fingerprint (ISOLINE_FUZZ_FINDING_KEY); none refuses one.
     findingKey: bytes | None = None
     # The replay processes that run at once.
@@ -803,14 +936,15 @@ class Config:
 
 
 class Campaign:
-    """The subcommands, over an injected runner, clock, git and sealer; @p stdout takes the counts lines."""
+    """The subcommands, over an injected runner, clock, git, sealer and host; @p stdout takes the counts lines."""
 
-    def __init__(self, config, runner, clock, git, sealer, stdout):
+    def __init__(self, config, runner, clock, git, sealer, host, stdout):
         self._config = config
         self._runner = runner
         self._clock = clock
         self._git = git
         self._sealer = sealer
+        self._host = host
         self._stdout = stdout
         self._rowsByName = {row["row"]: row for row in config.rows}
 
@@ -827,10 +961,29 @@ class Campaign:
     def say(self, line):
         print(line, file=self._stdout)
 
+    def runIdOf(self, rowName):
+        """The job a line of @p rowName names: the configured one, or one that belongs to the row's directory under
+        out/, made once. A merge there credits every run whose corpus the directory still holds, and never another
+        workstation's; a deleted directory takes its name with it."""
+        if self._config.runId:
+            return self._config.runId
+        path = RunPaths(self._config.out, rowName).directory / RUN_ID_FILE
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"local-{secrets.token_hex(8)}\n", encoding="utf-8")
+        return path.read_text(encoding="utf-8").strip()
+
+    def commitOf(self, row, preset):
+        """The commit @p row's target in @p preset's tree was built from; says so when it is not HEAD."""
+        commit = self._git.builtFrom(RunPaths(self._config.out, row["row"]).binary(preset, row["target"]))
+        if commit != self._git.head():
+            self.say(f"{row['target']} of {preset} was built from {commit}, not from HEAD: its lines name that commit")
+        return commit
+
     def append(self, record, counts=None, name=LEDGER):
         record = {"type": record.pop("type"), **record}
         if "run_id" in RECORD_SCHEMAS[record["type"]]:
-            record["run_id"] = self._config.runId
+            record["run_id"] = self.runIdOf(record["row"])
         record["time"] = isoTime(self._clock.now())
         validateRecord(record)
         line = json.dumps(record, sort_keys=False) + "\n"
@@ -849,12 +1002,15 @@ class Campaign:
         return readRecords(self._config.corpora / FINDINGS)
 
     def status(self, milestone, commit=None):
+        known = [name for name in fuzzTables.TARGET_VALUES["milestone"] if name != "-"]
+        if milestone not in known:
+            raise CampaignError(f"no milestone '{milestone}' in targets.txt: it is one of {', '.join(known)}")
         return computeStatus(self._config.rows, self._config.policy, self.records(), self.findings(),
                              self._git.isAncestor, commit or self._git.head(), milestone)
 
     def run(self, rowName, kindName, hours, jobs, hostKind, scope, arch=None, counts=None, deadline=None):
         """One campaign run; with @p deadline (epoch seconds) it fuzzes at most until then, so what follows it in
-        a hosted job (the merge, the seal, the upload) still fits."""
+        a hosted job (the merge, the seal, the upload) still fits. It is ended OVERRUN_SECONDS after its time."""
         row = self.row(rowName)
         if deadline is not None:
             remaining = deadline - self._clock.now()
@@ -862,12 +1018,16 @@ class Campaign:
                 raise CampaignError(f"row {rowName}: the job's deadline has passed, no time is left to fuzz")
             hours = min(hours, remaining / 3600)
         kind = self.kind(kindName)
-        arch = arch or fuzzTables.hostNamed(platform.machine())
+        arch = arch or fuzzTables.hostNamed(self._host.machine())
         if arch not in row["hosts"].split("|"):
             raise CampaignError(f"row {rowName} runs on {row['hosts'].replace('|', ', ')}, not on {arch}")
+        emulator = self._host.emulator()
+        if emulator:
+            raise CampaignError(f"row {rowName}: {emulator} emulates this {arch} host, and emulated hours do not count")
         if hostKind not in HOST_KINDS:
             raise CampaignError(f"--host-kind {hostKind} is none of {', '.join(HOST_KINDS)}")
         requireOracle(row, self._config.environment)
+        commit = self.commitOf(row, kind["preset"])
         paths = RunPaths(self._config.out, rowName)
         for directory in (paths.corpus, paths.artifacts, paths.logs):
             directory.mkdir(parents=True, exist_ok=True)
@@ -876,14 +1036,16 @@ class Campaign:
         command = commandFor(row, kind, self._config.source, self._config.corpora, paths, hours, jobs, scope,
                              self._config.environment)
         log = paths.logs / f"run-{kindName}-{int(self._clock.now())}.log"
-        outcome = self._runner.run(command, log)
+        asked = askedSeconds(hours)
+        limit = asked + OVERRUN_SECONDS
+        outcome = self._runner.run(command, log, limit=limit)
         after = filesIn(paths.corpus)
         data = log.read_bytes() if log.exists() else b""
         executions = [int(match) for match in EXECUTIONS_LINE.findall(data)]
         findings = len(artifactStamps(paths.artifacts) - artifactsBefore)
         reports = len(REPORT_LINE.findall(data))
         record = self.append({"type": "run", "row": rowName, "target": row["target"], "build_kind": kindName,
-                              "commit": self._git.head(), "host_kind": hostKind, "arch": arch,
+                              "commit": commit, "host_kind": hostKind, "arch": arch,
                               "cpu_seconds": round(outcome.cpuSeconds, 3),
                               "wall_seconds": round(outcome.wallSeconds, 3), "jobs": jobs,
                               "executions": max(executions, default=0), "corpus_files": len(after),
@@ -894,7 +1056,10 @@ class Campaign:
                  f" exit_status={outcome.status}")
         # The line is in the ledger first: what the run did is recorded, and its bundle sealed, either way. The exit
         # status alone tells nothing: it is non-zero after an ignored crash too.
-        asked = max(1, round(hours * 3600))
+        if outcome.wallSeconds >= limit:
+            raise CampaignError(f"row {rowName}: the fuzzer did not end by itself and was ended after"
+                                f" {outcome.wallSeconds:.0f} seconds, {asked} asked for: see its log under"
+                                f" {paths.logs}")
         if record["executions"] == 0 or outcome.wallSeconds < MINIMUM_WALL_SHARE * asked:
             raise CampaignError(f"row {rowName}: the fuzzer executed {record['executions']} inputs in"
                                 f" {outcome.wallSeconds:.0f} of the {asked} seconds asked for, exit status"
@@ -942,6 +1107,7 @@ class Campaign:
         row = self.row(rowName)
         peer = asanReplayRow(row, self._config.rows)
         preset = self.kind("asan")["preset"]
+        commit = self.commitOf(peer, preset)
         paths = RunPaths(self._config.out, rowName)
         destination = self._config.corpora / rowName
         destination.mkdir(parents=True, exist_ok=True)
@@ -965,7 +1131,7 @@ class Campaign:
         corpusBytes = sum(path.stat().st_size for path in filesIn(destination))
         limit = corpusLimit(self._config.policy)
         # The record either way, so the ledger shows a row past its limit (a blocker); the delta only within it.
-        record = self.append({"type": "merge", "row": rowName, "commit": self._git.head(), "replayed": len(entries),
+        record = self.append({"type": "merge", "row": rowName, "commit": commit, "replayed": len(entries),
                               "quarantined": len(failed),
                               "findings": len(artifactStamps(paths.artifacts) - artifactsBefore),
                               "added": len(added), "delta": namesDigest(path.name for path in added),
@@ -978,7 +1144,7 @@ class Campaign:
             for path in added:
                 shutil.copy2(path, delta / path.name)
         else:
-            self.append({"type": "credit", "row": rowName, "job": self._config.runId})
+            self.append({"type": "credit", "row": rowName, "job": self.runIdOf(rowName)})
         self.say(f"{rowName} merge replayed={len(entries)} quarantined={len(failed)} findings={record['findings']}"
                  f" added={len(added)}")
 
@@ -1018,6 +1184,7 @@ class Campaign:
             raise CampaignError(f"row {rowName} has no budget, so no plateau to measure")
         if not before.is_dir():
             raise CampaignError(f"--before {before} is no corpora checkout: copy it before the run it measures")
+        commit = self.commitOf(row, self.kind("coverage")["preset"])
         hours = rowStatus(row, self._rowsByName, self._config.policy, self.records(), {}, self._git.isAncestor,
                           self._git.head())["cpu_hours"]
         paths = RunPaths(self._config.out, rowName)
@@ -1026,7 +1193,7 @@ class Campaign:
         old, new = before / rowName, self._config.corpora / rowName
         edgesBefore = self.coveredEdges(row, old, paths.coverage / "before", log)
         edges = self.coveredEdges(row, new, paths.coverage / "after", log)
-        self.append({"type": "checkpoint", "row": rowName, "commit": self._git.head(), "cpu_hours": hours,
+        self.append({"type": "checkpoint", "row": rowName, "commit": commit, "cpu_hours": hours,
                      "edges_before": edgesBefore, "edges": edges,
                      "corpus_before": namesDigest(path.name for path in filesIn(old)),
                      "corpus": namesDigest(path.name for path in filesIn(new)),
@@ -1043,6 +1210,7 @@ class Campaign:
             requireOracle(row, self._config.environment)
             libFuzzer = any(kind["preset"] == preset for kind in self._config.kinds.values())
             target = asanReplayRow(row, self._config.rows) if preset == self.kind("asan")["preset"] else row
+            commit = self.commitOf(target, preset)
             inputs = filesIn(self._config.corpora / name)
             for directory in regressionDirectories(row, self._config.source):
                 inputs += filesIn(directory)
@@ -1050,7 +1218,7 @@ class Campaign:
             failures = len(self.failingEntries(
                 inputs, lambda batch: self.replayCommand(target, preset, batch, libFuzzer, paths.artifacts),
                 paths.logs, f"replay-{preset}-{int(self._clock.now())}"))
-            self.append({"type": "replay", "row": name, "preset": preset, "commit": self._git.head(),
+            self.append({"type": "replay", "row": name, "preset": preset, "commit": commit,
                          "inputs": len(inputs), "failures": failures}, counts)
             self.say(f"{name} replay {preset} inputs={len(inputs)} failures={failures}")
             failed += failures
@@ -1287,8 +1455,9 @@ def parseArguments(argv):
                         default=pathlib.Path(os.environ.get("ISOLINE_FUZZ_CORPORA", DEFAULT_CORPORA)))
     common.add_argument("--out", type=pathlib.Path, default=ROOT / "out")
     common.add_argument("--counts", type=pathlib.Path, help="also append each new ledger line here")
-    common.add_argument("--run-id", default=os.environ.get("ISOLINE_FUZZ_RUN_ID", "local"),
-                        help="the job every new ledger line names")
+    common.add_argument("--run-id", default=os.environ.get("ISOLINE_FUZZ_RUN_ID"),
+                        help="the job every new ledger line names; by default a name the row's directory under --out"
+                             " keeps, unique to it")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", parents=[common])
     run.add_argument("--row", required=True)
@@ -1349,6 +1518,7 @@ def parseArguments(argv):
     matrix.add_argument("--hours-per-job", type=float, required=True)
     recipients = commands.add_parser("check-recipients")
     recipients.add_argument("file", type=pathlib.Path)
+    recipients.add_argument("--age", help="an age executable, which must encrypt a probe to all of them")
     custody = commands.add_parser("custody-check")
     custody.add_argument("directory", type=pathlib.Path)
     custody.add_argument("--marker-file", type=pathlib.Path, required=True)
@@ -1362,7 +1532,10 @@ def main(argv):
     arguments = parseArguments(argv)
     try:
         if arguments.command == "check-recipients":
-            print(f"{len(readRecipients(arguments.file))} recipients")
+            recipients = readRecipients(arguments.file)
+            if arguments.age:
+                probeRecipients(AgeSealer(arguments.age), recipients)
+            print(f"{len(recipients)} recipients")
             return 0
         if arguments.command == "custody-check":
             return custodyMain(arguments)
@@ -1372,10 +1545,10 @@ def main(argv):
                         llvmProfdata=os.environ.get("LLVM_PROFDATA", "llvm-profdata"),
                         llvmCov=os.environ.get("LLVM_COV", "llvm-cov"), runId=arguments.run_id,
                         findingKey=os.environ.get("ISOLINE_FUZZ_FINDING_KEY", "").encode() or None)
-        if not re.fullmatch(VALUE_PATTERNS["run_id"], arguments.run_id):
+        if arguments.run_id and not re.fullmatch(VALUE_PATTERNS["run_id"], arguments.run_id):
             raise CampaignError("--run-id is letters, digits, '.', '_' and '-'")
         sealer = AgeSealer(getattr(arguments, "age", "age"))
-        driver = Campaign(config, RusageRunner(), SystemClock(), Git(ROOT), sealer, sys.stdout)
+        driver = Campaign(config, RusageRunner(), SystemClock(), Git(ROOT), sealer, Host(), sys.stdout)
         command = arguments.command
         if command == "run":
             driver.run(arguments.row, arguments.build_kind, arguments.hours, arguments.jobs, arguments.host_kind,
@@ -1413,6 +1586,9 @@ def main(argv):
             status = driver.status(arguments.milestone, arguments.commit if hasattr(arguments, "commit") else None)
             entries = matrixFor(status, config.rows, kinds, config.policy, arguments.hours_per_job)
             print(json.dumps(campaignPlan(entries, checkpointMatrix(entries, config.rows, kinds))))
+    except PlaceholderRecipient as error:
+        print(f"fuzz-campaign.py: {error}", file=sys.stderr)
+        return PLACEHOLDER_STATUS
     except (CampaignError, fuzzTables.TableError) as error:
         print(f"fuzz-campaign.py: {error}", file=sys.stderr)
         return 1

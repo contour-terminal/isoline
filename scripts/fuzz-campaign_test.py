@@ -16,11 +16,14 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -52,14 +55,19 @@ MIB = 1 << 20
 
 
 class FakeGit:
-    """HEAD and the ancestry the test says: @p ancestors holds (ancestor, descendant) pairs."""
+    """HEAD and the ancestry the test says: @p ancestors holds (ancestor, descendant) pairs. Every binary was built
+    from HEAD, or from @p built."""
 
-    def __init__(self, head=HEAD, ancestors=()):
+    def __init__(self, head=HEAD, ancestors=(), built=None):
         self._head = head
+        self._built = built or head
         self._ancestors = set(ancestors)
 
     def head(self):
         return self._head
+
+    def builtFrom(self, binary):
+        return self._built
 
     def isAncestor(self, ancestor, descendant):
         return ancestor == descendant or (ancestor, descendant) in self._ancestors
@@ -70,6 +78,18 @@ class FakeClock:
         return 1_800_000_000.0
 
 
+class FakeHost:
+    def __init__(self, machine="x86_64", emulator=None):
+        self._machine = machine
+        self._emulator = emulator
+
+    def machine(self):
+        return self._machine
+
+    def emulator(self):
+        return self._emulator
+
+
 class FakeRunner:
     """Records each command, which prints @p output (a fork-mode status line) and takes the wall time its
     -max_total_time asks for, or @p wallSeconds; @p effect(command) does what else the process would and returns its
@@ -77,13 +97,15 @@ class FakeRunner:
 
     def __init__(self, cpuSeconds=0.0, wallSeconds=None, effect=None, output=b"#1: cov: 1\n"):
         self.commands = []
+        self.limits = []
         self._cpuSeconds = cpuSeconds
         self._wallSeconds = wallSeconds
         self._effect = effect
         self._output = output
 
-    def run(self, command, outputPath, errorPath=None):
+    def run(self, command, outputPath, errorPath=None, limit=None):
         self.commands.append(command)
+        self.limits.append(limit)
         outputPath.parent.mkdir(parents=True, exist_ok=True)
         for path in filter(None, (outputPath, errorPath)):
             with path.open("ab") as output:
@@ -103,7 +125,7 @@ class CoverageRunner(FakeRunner):
         self._edges = iter(edges) if edges is not None else None
         self._entries = 0
 
-    def run(self, command, outputPath, errorPath=None):
+    def run(self, command, outputPath, errorPath=None, limit=None):
         if "export" in command.argv:
             self.commands.append(command)
             covered = next(self._edges) if self._edges is not None else self._entries
@@ -116,17 +138,18 @@ class CoverageRunner(FakeRunner):
             pathlib.Path(command.environment["LLVM_PROFILE_FILE"].replace("%p-%m", "1-1")).write_bytes(b"profile")
             directories = [argument for argument in command.argv[1:] if not argument.startswith("-")]
             self._entries = len(list(pathlib.Path(directories[0]).iterdir()))
-        return super().run(command, outputPath, errorPath)
+        return super().run(command, outputPath, errorPath, limit)
 
 
 class UnwrappedRunner:
     """The real runner without the command's wrappers (nice, ionice, prlimit: Linux's), for any host. The fake fuzzer
     ends at once, so its wall time is what a run asks for."""
 
-    def run(self, command, outputPath, errorPath=None):
+    def run(self, command, outputPath, errorPath=None, limit=None):
         outcome = campaign.RusageRunner().run(campaign.Command(prefix=[], argv=command.argv,
-                                                              environment=command.environment), outputPath)
-        return campaign.dataclasses.replace(outcome, wallSeconds=3600.0)
+                                                              environment=command.environment), outputPath,
+                                              limit=limit)
+        return campaign.dataclasses.replace(outcome, wallSeconds=limit - campaign.OVERRUN_SECONDS)
 
 
 class XorSealer:
@@ -234,13 +257,13 @@ class Workspace(unittest.TestCase):
         self.directory.cleanup()
 
     def campaignWith(self, runner, git=None, sealer=None, policy=POLICY, findingKey=None, source=ROOT,
-                     environment=None):
-        return campaign.Campaign(campaign.Config(source=source, out=self.out, corpora=self.corpora,
-                                                 rows=ROWS, kinds=KINDS, policy=policy, runId=RUN_ID,
+                     environment=None, host=None, runId=RUN_ID, out=None):
+        return campaign.Campaign(campaign.Config(source=source, out=out or self.out, corpora=self.corpora,
+                                                 rows=ROWS, kinds=KINDS, policy=policy, runId=runId,
                                                  findingKey=findingKey,
                                                  environment=dict(os.environ) if environment is None else environment),
                                  runner=runner, clock=FakeClock(), git=git or FakeGit(),
-                                 sealer=sealer or XorSealer(), stdout=self.stdout)
+                                 sealer=sealer or XorSealer(), host=host or FakeHost(), stdout=self.stdout)
 
     def ledger(self):
         path = self.corpora / "ledger.jsonl"
@@ -289,6 +312,7 @@ class CommandLine(unittest.TestCase):
         self.assertIn("systemd-run", scoped.prefix)
         self.assertIn(f"MemoryMax={4 * 2048 + 2048}M", scoped.prefix)
         self.assertIn("MemorySwapMax=0", scoped.prefix)
+        self.assertIn(f"RuntimeMaxSec={3600 + campaign.OVERRUN_SECONDS}", scoped.prefix)
 
     def test_fork_never_exceeds_eight(self):
         self.assertIn("-fork=8", self.command("interpreter-deterministic", "asan", jobs=8).argv)
@@ -400,7 +424,7 @@ class Done(unittest.TestCase):
             driver = campaign.Campaign(campaign.Config(source=ROOT, out=corpora / "out", corpora=corpora, rows=ROWS,
                                                        kinds=KINDS, policy=POLICY),
                                        runner=FakeRunner(), clock=FakeClock(), git=FakeGit(), sealer=XorSealer(),
-                                       stdout=io.StringIO())
+                                       host=FakeHost(), stdout=io.StringIO())
             with self.assertRaises(campaign.CampaignError):
                 driver.waive("interpreter-deterministic", "the owner said so")
             driver.waive("interpreter-deterministic", "https://github.com/contour-terminal/isoline/issues/186#c1")
@@ -449,7 +473,7 @@ class Findings(Workspace):
         driver = campaign.Campaign(campaign.Config(source=source, out=self.out, corpora=self.corpora, rows=ROWS,
                                                    kinds=KINDS, policy=POLICY),
                                    runner=FakeRunner(), clock=FakeClock(), git=FakeGit(), sealer=XorSealer(),
-                                   stdout=self.stdout)
+                                   host=FakeHost(), stdout=self.stdout)
         self.assertEqual(driver.openFinding("interpreter-deterministic", minimized, "crash", security="no"),
                          fingerprint)
         regression = "tests/fuzz/regressions/differential/finding"
@@ -993,6 +1017,236 @@ class Earned(Workspace):
         self.assertTrue(campaign.custodyCheck(paths.logs, MARKER), "the logs hold it, for the bundle")
 
 
+class Start(Workspace):
+    """What a campaign checks before its hours are spent, and what ends them: the host, the commit, the job's name,
+    the recipients, the milestone, the time limit."""
+
+    ROW = "interpreter-deterministic"
+
+    def commandLine(self, *arguments):
+        environment = {name: value for name, value in os.environ.items() if not name.startswith("ISOLINE_")}
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "fuzz-campaign.py"), *map(str, arguments)],
+                              capture_output=True, text=True, cwd=ROOT, env=environment, timeout=60)
+
+    # --- recipients
+
+    def test_the_placeholder_has_an_exit_status_of_its_own(self):
+        recipients = self.root / "recipients.txt"
+        placeholder = campaign.PLACEHOLDER_RECIPIENT + "\n"
+        real = "age1" + "q" * 58 + "\n"
+        for text, status in (("# a comment\n" + placeholder, campaign.PLACEHOLDER_STATUS), (real, 0),
+                             ("", 1), ("# only a comment\n", 1), ("age1typo\n", 1), (placeholder + real, 1)):
+            with self.subTest(text=text):
+                recipients.write_text(text, encoding="utf-8")
+                self.assertEqual(self.commandLine("check-recipients", recipients).returncode, status)
+        self.assertEqual(self.commandLine("check-recipients", self.root / "missing").returncode, 1)
+        self.assertNotIn(campaign.PLACEHOLDER_STATUS, (0, 1, 2), "an error's or argparse's")
+
+    def test_a_probe_goes_to_every_recipient(self):
+        class PickySealer:
+            """Refuses the recipient `typo`, and `classic` together with `hybrid`."""
+
+            def __init__(self):
+                self.outputs = []
+
+            def seal(self, payload, recipients, output):
+                self.outputs.append(output)
+                if "typo" in recipients or {"classic", "hybrid"} <= set(recipients):
+                    raise campaign.CampaignError("age failed with exit status 1")
+                output.write_bytes(payload)
+
+        sealer = PickySealer()
+        campaign.probeRecipients(sealer, ["classic", "other"])
+        self.assertEqual(len(sealer.outputs), 1)
+        self.assertFalse(sealer.outputs[0].exists(), "the result is discarded")
+        with self.assertRaisesRegex(campaign.CampaignError, "recipient 2 of 3"):
+            campaign.probeRecipients(sealer, ["classic", "typo", "other"])
+        with self.assertRaisesRegex(campaign.CampaignError, "recipients together of 2"):
+            campaign.probeRecipients(sealer, ["classic", "hybrid"])
+
+    def test_check_recipients_runs_the_age_it_is_given(self):
+        recipients = self.root / "recipients.txt"
+        recipients.write_text("age1" + "q" * 58 + "\n", encoding="utf-8")  # no valid checksum
+        for age in filter(None, (str(self.root / "no-such-age"), ageExecutable())):
+            with self.subTest(age=age):
+                result = self.commandLine("check-recipients", recipients, "--age", age)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("nothing could be sealed", result.stderr)
+
+    # --- milestone
+
+    def test_an_unknown_milestone_names_the_known_ones(self):
+        for command in (["status"], ["matrix", "--hours-per-job", "1"]):
+            for milestone in ("m-contuor", "-"):
+                with self.subTest(command=command[0], milestone=milestone):
+                    result = self.commandLine(*command, f"--milestone={milestone}", "--corpora", self.corpora)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("m-contour, 1.0, p20a, p20b", result.stderr)
+
+    # --- the commit a binary was built from
+
+    @unittest.skipUnless(shutil.which("git"), "no git")
+    def test_a_binary_is_of_the_commit_checked_out_when_it_was_written(self):
+        source = self.root / "source"
+
+        def git(*arguments, when=0):
+            environment = dict(os.environ, GIT_COMMITTER_DATE=f"@{when} +0000", GIT_AUTHOR_DATE=f"@{when} +0000")
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid", *arguments], check=True,
+                                  capture_output=True, text=True, env=environment, timeout=60).stdout.strip()
+
+        git("init", str(source))
+        commits = []
+        for when in (1_700_000_000, 1_700_001_000):
+            git("-C", str(source), "commit", "--allow-empty", "-m", "c", when=when)
+            commits.append(git("-C", str(source), "rev-parse", "HEAD"))
+        binary = self.root / "fuzzer"
+        binary.write_bytes(b"")
+        reader = campaign.Git(source)
+        for written, commit in ((1_700_000_500, commits[0]), (1_700_001_000, commits[1]),
+                                (1_700_002_000, commits[1])):
+            os.utime(binary, (written, written))
+            self.assertEqual(reader.builtFrom(binary), commit)
+        os.utime(binary, (1_600_000_000, 1_600_000_000))
+        with self.assertRaisesRegex(campaign.CampaignError, "rebuild"):
+            reader.builtFrom(binary)
+        with self.assertRaisesRegex(campaign.CampaignError, "build it first"):
+            reader.builtFrom(self.root / "none")
+
+    def test_every_line_names_the_commit_its_binary_was_built_from(self):
+        git = FakeGit(built=OLD)
+        paths = campaign.RunPaths(self.out, self.ROW)
+        paths.corpus.mkdir(parents=True)
+        (paths.corpus / "entry").write_bytes(b"x")
+        self.campaignWith(FakeRunner(), git=git).run(self.ROW, "asan", hours=0.01, jobs=1, hostKind="local",
+                                                     scope="none")
+        self.assertIn(f"built from {OLD}", self.stdout.getvalue())
+        self.campaignWith(FakeRunner(), git=git).merge(self.ROW)
+        self.campaignWith(CoverageRunner(), git=git).checkpoint(self.ROW, self.corpora)
+        self.campaignWith(FakeRunner(), git=git).replay(self.ROW, "clang-release")
+        self.assertEqual({record["type"]: record["commit"] for record in self.ledger() if "commit" in record},
+                         dict.fromkeys(("run", "merge", "checkpoint", "replay"), OLD))
+
+    # --- emulated hosts
+
+    def test_an_emulated_host_is_refused(self):
+        driver = self.campaignWith(FakeRunner(), host=FakeHost("aarch64", "qemu-aarch64-static"))
+        with self.assertRaisesRegex(campaign.CampaignError, "emulate"):
+            driver.run("compiled-arm64-deterministic", "asan", hours=0.01, jobs=1, hostKind="local", scope="none")
+        self.assertEqual(self.ledger(), [])
+        self.campaignWith(FakeRunner(), host=FakeHost("aarch64")).run(
+            "compiled-arm64-deterministic", "asan", hours=0.01, jobs=1, hostKind="local", scope="none")
+        for executable, name in (("/usr/bin/qemu-aarch64-static", "qemu-aarch64-static"),
+                                 ("/usr/bin/qemu-aarch64", "qemu-aarch64"), ("/usr/bin/cat", None),
+                                 ("/opt/qemu-9/bin/cat", None)):
+            self.assertEqual(campaign.emulatorNamed(executable), name)
+
+    # --- the job's name
+
+    def test_two_workstations_name_their_jobs_apart(self):
+        trees = (self.root / "one", self.root / "two")
+        for out in trees:
+            self.campaignWith(FakeRunner(), out=out, runId=None).run(self.ROW, "asan", hours=0.01, jobs=1,
+                                                                     hostKind="local", scope="none")
+        self.campaignWith(FakeRunner(), out=trees[0], runId=None).merge(self.ROW)
+        runs = [record["run_id"] for record in self.ledger() if record["type"] == "run"]
+        self.assertEqual(len(set(runs)), 2)
+        self.assertEqual([record["run_id"] for record in campaign.creditedRuns(self.ledger())], runs[:1],
+                         "a merge credits its own tree's run alone")
+        # The name goes with the corpus it stands for.
+        shutil.rmtree(campaign.RunPaths(trees[0], self.ROW).directory)
+        self.campaignWith(FakeRunner(), out=trees[0], runId=None).run(self.ROW, "asan", hours=0.01, jobs=1,
+                                                                      hostKind="local", scope="none")
+        self.assertNotIn(self.ledger()[-1]["run_id"], runs)
+
+    # --- the time limit
+
+    def test_a_fuzzer_that_does_not_end_is_ended_and_recorded(self):
+        limit = 3600 + campaign.OVERRUN_SECONDS
+        runner = FakeRunner(wallSeconds=limit)
+        with self.assertRaisesRegex(campaign.CampaignError, "did not end"):
+            self.campaignWith(runner).run(self.ROW, "asan", hours=1, jobs=1, hostKind="local", scope="none")
+        self.assertEqual(runner.limits, [limit])
+        self.assertEqual([record["wall_seconds"] for record in self.ledger()], [limit])
+        # A child may still be in its last input when the time is up.
+        for row in ROWS:
+            factor = max(int(KINDS[kind]["timeout-factor"]) for kind in campaign.kindsOf(row))
+            self.assertLess(int(row["timeout-s"]) * factor, campaign.OVERRUN_SECONDS, row["row"])
+
+    def endedRun(self, killed, **options):
+        """A sleeping process under a limit of 0.2 seconds, on any host: without wait4 and killpg (Windows), through
+        stand-ins over the same child. @p killed says what killpg does to it."""
+        children = []
+        popen = subprocess.Popen
+
+        def start(*arguments, **values):
+            children.append(popen(*arguments, **values))
+            self.assertTrue(values["start_new_session"])
+            return children[-1]
+
+        def wait4(pid, flags):
+            usage = unittest.mock.Mock(ru_utime=1.0, ru_stime=0.5)
+            if children[0].poll() is None:
+                return 0, 0, usage
+            reaped.append(pid)
+            return pid, 9, usage
+
+        reaped = []
+        fakes = unittest.mock.patch.multiple(campaign.os, create=True, wait4=wait4, WNOHANG=1,
+                                             waitstatus_to_exitcode=lambda status: -status,
+                                             killpg=lambda pid, number: killed(children[0]))
+        with fakes, unittest.mock.patch.object(campaign.subprocess, "Popen", start), \
+                unittest.mock.patch.object(campaign.signal, "SIGKILL", 9, create=True):
+            try:
+                return campaign.RusageRunner(poll=0.02, **options).run(
+                    campaign.Command(prefix=[], argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                                     environment=dict(os.environ)), self.root / "sleep.log", limit=0.2)
+            finally:
+                if not reaped:
+                    children[0].returncode = None  # what the runner made up: it still runs
+                    children[0].kill()
+                    children[0].wait(timeout=30)
+
+    def test_the_runner_ends_the_group_at_its_limit(self):
+        outcome = self.endedRun(lambda child: child.kill())
+        self.assertEqual((outcome.status, outcome.cpuSeconds), (-9, 1.5))
+        self.assertGreaterEqual(outcome.wallSeconds, 0.2)
+        self.assertLess(outcome.wallSeconds, 20)
+
+        def refuses(child):
+            raise PermissionError
+
+        # One it may not kill: it goes on without it, so the ledger line is written and the job seals.
+        outcome = self.endedRun(refuses, stopGrace=0.2)
+        self.assertEqual((outcome.status, outcome.cpuSeconds), (-9, 0.0))
+        self.assertLess(outcome.wallSeconds, 20)
+
+    @unittest.skipUnless(hasattr(os, "wait4"), "no wait4: campaigns run on Linux")
+    def test_the_limit_ends_the_children_too(self):
+        # The child holds the pipe the parent inherited: it reads as closed only once both are gone.
+        script = "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'],"\
+                 " close_fds=False)\n"
+        reader, writer = os.pipe()
+        os.set_inheritable(writer, True)
+        popen = subprocess.Popen
+        with unittest.mock.patch.object(campaign.subprocess, "Popen",
+                                        lambda *arguments, **values: popen(*arguments, close_fds=False, **values)):
+            outcome = campaign.RusageRunner(poll=0.02).run(
+                campaign.Command(prefix=[], argv=[sys.executable, "-c", script],
+                                 environment=dict(os.environ)), self.root / "group.log", limit=1)
+        os.close(writer)
+        self.assertEqual(outcome.status, -signal.SIGKILL)
+        os.set_blocking(reader, False)
+        deadline = time.monotonic() + 10
+        closed = None
+        while closed is None and time.monotonic() < deadline:
+            try:
+                closed = os.read(reader, 1)
+            except BlockingIOError:
+                time.sleep(0.05)
+        os.close(reader)
+        self.assertEqual(closed, b"", "the grandchild still runs")
+
+
 class ReviewFixes(Workspace):
     """The review findings of #444: the corpus limit, ingest's idempotence and allowlist, the counts' range, the
     keyed fingerprints, the custody check's evidence and the run's deadline."""
@@ -1202,7 +1456,9 @@ class ReviewFixes(Workspace):
         plan = campaign.campaignPlan(entries, checkpoints)
         self.assertEqual(plan["fuzz"], {"include": entries})
         self.assertEqual(plan["checkpoints"], {"include": checkpoints})
-        self.assertEqual(plan["expected_logs"], len(entries) + len(checkpoints) + 2, "and matrix and collect")
+        self.assertEqual(plan["expected_logs"], len(entries) + len(checkpoints) + 3,
+                         "and matrix, deploy-key and collect")
+
 
 class Matrix(unittest.TestCase):
     def matrix(self, records=(), hoursPerJob=1.0):

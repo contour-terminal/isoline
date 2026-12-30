@@ -15,8 +15,9 @@ name: Fuzz campaign
 #
 # Owner inputs (#186): the corpora repository (the variable ISOLINE_FUZZ_CORPORA_REPOSITORY, by default
 # contour-terminal/isoline-fuzz-corpora); the environment fuzz-corpora, restricted to master, holding its deploy key
-# with write access (the secret ISOLINE_FUZZ_CORPORA_DEPLOY_KEY); and the age recipients. A scheduled run does
-# nothing until the recipients are in; a dispatched one fails.
+# with write access (the secret ISOLINE_FUZZ_CORPORA_DEPLOY_KEY); and the age recipients. While the committed
+# placeholder stands for the recipients, a scheduled run does nothing; any other fault of that file, or of the deploy
+# key (the deploy-key job), fails the run before a fuzzer starts.
 
 on:
   workflow_dispatch:
@@ -71,13 +72,16 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          if ! python3 -I scripts/fuzz-campaign.py check-recipients .github/fuzzing-recipients.txt; then
-            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-              echo "::notice::no age recipient in .github/fuzzing-recipients.txt yet (owner input 2 of #186): no campaign"
-              echo "enabled=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "::error::.github/fuzzing-recipients.txt names no age recipient: nothing could leave the runners sealed"
+          recipients=0
+          python3 -I scripts/fuzz-campaign.py check-recipients .github/fuzzing-recipients.txt || recipients=$?
+          # 3 is the committed placeholder's status alone: a mistyped key must not read as "not set up yet".
+          if [ "$recipients" -eq 3 ] && [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo "::notice::no age recipient in .github/fuzzing-recipients.txt yet (owner input 2 of #186): no campaign"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$recipients" -ne 0 ]; then
+            echo "::error::.github/fuzzing-recipients.txt names no usable age recipients: nothing could be sealed"
             exit 1
           fi
           git clone --quiet --depth 1 "https://github.com/$CORPORA_REPOSITORY" "$RUNNER_TEMP/corpora"
@@ -103,9 +107,43 @@ jobs:
           print(len(plan["fuzz"]["include"]), "jobs,", len(plan["checkpoints"]["include"]), "checkpoints")' \
             "$RUNNER_TEMP/plan.json"
 
+  deploy-key:
+    # collect's key, tried before a night of fuzzing rather than after it: a push that sends nothing, as a key without
+    # write access may still read. It checks out nothing and runs no fuzzed code.
+    name: Try the deploy key
+    needs: matrix
+    if: needs.matrix.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # As collect: the environment's secret, restricted to master by the owner.
+    environment: fuzz-corpora
+    steps:
+      - name: Try a push
+        env:
+          DEPLOY_KEY: ${{ secrets.ISOLINE_FUZZ_CORPORA_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::no ISOLINE_FUZZ_CORPORA_DEPLOY_KEY in the fuzz-corpora environment (owner input 1 of #186)"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/deploy-key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$key")
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          # A commit of its own to a branch of its own: the corpora repository may still be empty.
+          git init --quiet "$RUNNER_TEMP/try"
+          git -C "$RUNNER_TEMP/try" -c user.name="isoline fuzz campaign" -c user.email="fuzz-campaign@invalid" \
+            commit --quiet --allow-empty -m "try the deploy key"
+          if ! git -C "$RUNNER_TEMP/try" push --quiet --dry-run "git@github.com:$CORPORA_REPOSITORY.git" \
+              HEAD:refs/heads/try-the-deploy-key; then
+            echo "::error::ISOLINE_FUZZ_CORPORA_DEPLOY_KEY cannot push to $CORPORA_REPOSITORY: no campaign"
+            exit 1
+          fi
+
   campaign:
     name: ${{ matrix.name }}
-    needs: matrix
+    needs: [matrix, deploy-key]
     if: needs.matrix.outputs.enabled == 'true'
     runs-on: ${{ matrix.runner }}
     # JOB_MINUTES: below the hosted six hours, so the job's own deadline ends the fuzzer, not GitHub.
@@ -127,9 +165,10 @@ jobs:
       # Every ledger line names the job that wrote it, so collect takes it once however often it runs.
       ISOLINE_FUZZ_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
       # The job's time (its timeout-minutes) and what runs after the fuzzer within it: Merge, Seal and the upload's
-      # timeouts and the fork-mode fuzzer's last children. The fuzzer ends at the deadline they leave.
+      # timeouts and the fork-mode fuzzer's last children, which the driver ends OVERRUN_SECONDS past the deadline.
+      # The fuzzer is asked to end at the deadline they leave.
       JOB_MINUTES: 345
-      TAIL_MINUTES: 60
+      TAIL_MINUTES: 65
     steps:
       - name: Set the deadline
         run: echo "DEADLINE=$(( $(date +%s) + (JOB_MINUTES - TAIL_MINUTES) * 60 ))" >> "$GITHUB_ENV"
@@ -153,6 +192,8 @@ jobs:
           age=$(python3 -I scripts/fetch-tools.py --tool age)
           python3 -I scripts/fetch-tools.py --check-version "$age" --tool age
           echo "ISOLINE_AGE=$age" >> "$GITHUB_ENV"
+          # A probe to every recipient: a key age refuses fails here, not at Seal after hours of fuzzing.
+          python3 -I scripts/fuzz-campaign.py check-recipients .github/fuzzing-recipients.txt --age "$age"
           wasmtime=$(python3 -I scripts/fetch-tools.py --tool wasmtime)
           test -x "$wasmtime"
           echo "ISOLINE_WASMTIME=$wasmtime" >> "$GITHUB_ENV"
@@ -178,8 +219,8 @@ jobs:
           done
       - name: Fuzz
         # One fork-mode run under the row's caps in a system memory scope, ending by the deadline; the driver prints
-        # a counts line, and fails after it when the fuzzer executed nothing or died early (no Merge then, so its hours
-        # are not credited; Seal and the upload run whatever happened).
+        # a counts line, and fails after it when the fuzzer executed nothing, died early or had to be ended (no Merge
+        # then, so its hours are not credited; Seal and the upload run whatever happened).
         if: matrix.task == 'fuzz' || matrix.task == 'canary'
         run: >
           python3 -I scripts/fuzz-campaign.py run --row "$ROW" --build-kind "$KIND" --hours "$HOURS"
@@ -229,7 +270,10 @@ jobs:
     # runner; it uploads its counts line alone.
     name: ${{ matrix.name }}
     needs: [matrix, campaign]
-    if: always() && needs.matrix.outputs.enabled == 'true' && needs.matrix.outputs.checkpoint-jobs != '0'
+    # Skipped with the campaign jobs, which an unusable deploy key keeps from starting.
+    if: >-
+      always() && needs.matrix.outputs.enabled == 'true' && needs.campaign.result != 'skipped'
+      && needs.matrix.outputs.checkpoint-jobs != '0'
     runs-on: ${{ matrix.runner }}
     # Above its steps' limits together.
     timeout-minutes: 240
@@ -306,7 +350,7 @@ jobs:
   collect:
     name: Collect the ledger and the corpora
     needs: [matrix, campaign, checkpoint]
-    if: always() && needs.matrix.outputs.enabled == 'true'
+    if: always() && needs.matrix.outputs.enabled == 'true' && needs.campaign.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The deploy key is this environment's secret, and the owner restricts the environment to master.
@@ -360,14 +404,15 @@ jobs:
           fi
           git -C "$corpora" -c user.name="isoline fuzz campaign" -c user.email="fuzz-campaign@invalid" \
             commit --quiet -m "campaign: run $GITHUB_RUN_ID of $GITHUB_SHA"
-          # Every milestone's runs push here: on a rejected push, rebase onto theirs and push again, five times.
+          # Every milestone's runs push here: on a rejected push, rebase onto theirs and push again, five times. A pull
+          # that fails is that attempt's failure, not the step's, and leaves no rebase half done.
           for attempt in 1 2 3 4 5; do
             if git -C "$corpora" push --quiet; then
               exit "$refused"
             fi
             sleep $(( attempt * attempt * 5 ))
             git -C "$corpora" -c user.name="isoline fuzz campaign" -c user.email="fuzz-campaign@invalid" \
-              pull --rebase --quiet
+              pull --rebase --quiet || git -C "$corpora" rebase --abort 2> /dev/null || true
           done
           echo "::error::the corpora repository took no push in five attempts"
           exit 1
@@ -386,7 +431,7 @@ jobs:
   custody-check:
     name: Custody check
     needs: [matrix, campaign, checkpoint, collect]
-    if: always() && needs.matrix.outputs.enabled == 'true'
+    if: always() && needs.matrix.outputs.enabled == 'true' && needs.campaign.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:

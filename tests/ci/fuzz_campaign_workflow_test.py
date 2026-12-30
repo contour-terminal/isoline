@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Lint of .github/workflows/fuzz-campaign.yml (P15a Task 4, D5, D6): its matrix comes from the fuzz-target table
 through scripts/fuzz-campaign.py, it uploads only sealed bundles, counts and ASan-replayed corpus deltas, the custody
-check runs after every campaign job and always has the canary to find, the corpora deploy key reaches the collect
-job alone, and no fuzz step traces its commands. The custody-check job is the primary check: it inspects what GitHub
-stored of the run; this lint holds the YAML to the rules that check relies on."""
+check runs after every campaign job and always has the canary to find, the corpora deploy key reaches the deploy-key
+and collect jobs alone, neither of which runs a fuzzer, and no fuzz step traces its commands. The custody-check job is
+the primary check: it inspects what GitHub stored of the run; this lint holds the YAML to the rules that check relies
+on."""
 
 import importlib.util
+import os
 import pathlib
 import re
 import shutil
@@ -73,6 +75,32 @@ def steps(job):
 def stepNamed(job, name):
     [step] = [step for step in steps(job) if re.search(rf"name: {re.escape(name)}\b", step)]
     return step
+
+
+def scriptOf(step):
+    """A step's `run: |` script."""
+    lines = step.split("        run: |\n", 1)[1].splitlines()
+    return "\n".join(line.removeprefix(" " * 10) for line in lines) + "\n"
+
+
+def bashExecutable():
+    """A bash, or None: on Windows the one Git brings, never System32's, which starts WSL."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    candidates = [parent / "bin" / "bash.exe" for parent in pathlib.Path(git).parents] if git else []
+    return next((str(path) for path in candidates if path.is_file()), None)
+
+
+BASH = bashExecutable()
+# The jobs that hold the corpora deploy key.
+KEY_JOBS = ("deploy-key", "collect")
+
+
+def bash(script, directory, **environment):
+    """Runs @p script in @p directory with @p environment added."""
+    return subprocess.run([BASH, "-c", script], cwd=directory, env={**os.environ, **environment}, timeout=60,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
 def timeoutOf(text, indent):
@@ -200,6 +228,50 @@ class Workflow(unittest.TestCase):
         self.assertIn("'*.jsonl merge=union'", collect)
         self.assertIn(".git/info/attributes", collect, "the union merge, whatever the corpora repository holds")
 
+    @unittest.skipUnless(BASH, "no bash")
+    def test_a_failed_pull_is_one_failed_attempt(self):
+        # The step's own loop over a git that fails as told: its pushes and pulls in turn, 0 or 1 each.
+        script = scriptOf(stepNamed(JOBS["collect"], "Push the ledger and the corpora"))
+        loop = script[script.index("for attempt in"):]
+        stub = """set -euo pipefail
+        corpora=corpora refused=0
+        sleep() { :; }
+        git() {
+          case "$*" in
+            *" push "*) echo push >> calls; results=PUSHES ;;
+            *" pull --rebase "*) echo pull >> calls; results=PULLS ;;
+            *" rebase --abort") echo abort >> calls; return 128 ;;
+            *) echo "unexpected: $*" >> calls; return 1 ;;
+          esac
+          local count; count=$(grep -c "^${results:0:4}" <<< "$(tr a-z A-Z < calls)")
+          return "$(cut -d' ' -f"$count" <<< "${!results}")"
+        }
+        """
+        for name, pushes, pulls, status, calls in (
+                ("a failed pull, then a good one", "1 1 0 0 0", "1 0 0 0 0", 0, "push pull abort push pull push"),
+                ("no push ever", "1 1 1 1 1", "1 1 1 1 1", 1, " ".join(["push pull abort"] * 5))):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                result = bash(stub + loop, directory, PUSHES=pushes, PULLS=pulls)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual((pathlib.Path(directory) / "calls").read_text().split(), calls.split())
+
+    @unittest.skipUnless(BASH, "no bash")
+    def test_only_the_placeholder_leaves_a_scheduled_run_quiet(self):
+        script = "python3() { return \"$STATUS\"; }\ngit() { echo cloned; exit 9; }\n" + scriptOf(
+            stepNamed(JOBS["matrix"], "Plan"))
+        placeholder = campaign.PLACEHOLDER_STATUS
+        for event, status, expected, output in (("schedule", placeholder, 0, "enabled=false\n"),
+                                                ("workflow_dispatch", placeholder, 1, ""), ("schedule", 1, 1, ""),
+                                                ("workflow_dispatch", 1, 1, ""), ("schedule", 0, 9, "")):
+            with self.subTest(event=event, status=status), tempfile.TemporaryDirectory() as directory:
+                outputs = pathlib.Path(directory) / "outputs"
+                outputs.touch()
+                result = bash(script, directory, STATUS=str(status), GITHUB_EVENT_NAME=event, GITHUB_OUTPUT="outputs",
+                              CORPORA_REPOSITORY="o/r", RUNNER_TEMP=".", MILESTONE="m-contour")
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertEqual(outputs.read_text(), output)
+                self.assertEqual("::error::" in result.stdout, expected == 1)
+
     @unittest.skipUnless(shutil.which("git"), "no git")
     def test_ledger_appends_rebase_cleanly(self):
         # Two collect jobs append to the ledger at once: the second rebases onto the first and keeps both lines.
@@ -253,7 +325,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(envOf(campaign_, "JOB_MINUTES"), limit)
         self.assertIn('--deadline "$DEADLINE"', stepNamed(campaign_, "Fuzz"))
         tail = sum(timeoutOf(stepNamed(campaign_, name), 8) for name in ("Merge", "Seal", "Upload"))
-        self.assertGreaterEqual(envOf(campaign_, "TAIL_MINUTES"), tail, "what runs after the fuzzer fits")
+        self.assertGreater(envOf(campaign_, "TAIL_MINUTES") * 60, tail * 60 + campaign.OVERRUN_SECONDS,
+                           "what runs after the fuzzer fits")
+        # One the driver had to end may take the grace too; its job merges nothing.
+        ended = sum(timeoutOf(stepNamed(campaign_, name), 8) for name in ("Seal", "Upload"))
+        self.assertGreater(envOf(campaign_, "TAIL_MINUTES") * 60,
+                           ended * 60 + campaign.OVERRUN_SECONDS + campaign.STOP_GRACE_SECONDS)
         for name in ("Build", "Merge", "Replay"):
             self.assertIsNotNone(timeoutOf(stepNamed(campaign_, name), 8), name)
         checkpoint = JOBS["checkpoint"]
@@ -266,13 +343,28 @@ class Workflow(unittest.TestCase):
         for name in ("Seal", "Upload"):
             self.assertRegex(stepNamed(JOBS["campaign"], name), r"(?m)^        if: always\(\)$", name)
 
+    def test_every_recipient_is_probed_before_the_build(self):
+        code = withoutComments(JOBS["campaign"])
+        probe = code.index('check-recipients .github/fuzzing-recipients.txt --age "$age"')
+        self.assertLess(code.index("fetch-tools.py --tool age"), probe)
+        self.assertLess(probe, code.index("name: Build"))
+
+    def test_the_deploy_key_is_tried_before_any_fuzzing(self):
+        job = JOBS["deploy-key"]
+        self.assertLessEqual(timeoutOf(job, 4), 10, "a short job")
+        self.assertIn("push --quiet --dry-run", withoutComments(job), "a key that only reads would pass an ls-remote")
+        self.assertIn("deploy-key", needsOf(JOBS["campaign"]))
+        self.assertNotRegex(JOBS["campaign"], r"(?m)^    if: .*always\(\)", "a failed key skips it")
+        for name in ("checkpoint", "collect", "custody-check"):
+            self.assertIn("needs.campaign.result != 'skipped'", JOBS[name], f"{name} has nothing to do then")
+
     def test_only_collect_warns_of_what_awaits_triage(self):
         for name, job in JOBS.items():
             with self.subTest(job=name):
                 self.assertEqual("--annotate" in withoutComments(job), name == "collect")
 
     def test_the_fuzzed_binaries_run_without_credentials(self):
-        for name in ("campaign", "checkpoint"):
+        for name in ("campaign", "checkpoint", "collect"):
             checkouts = [step for step in steps(JOBS[name]) if "actions/checkout@" in step]
             self.assertTrue(checkouts)
             for step in checkouts:
@@ -290,14 +382,22 @@ class Workflow(unittest.TestCase):
             with self.subTest(job=name):
                 environment = re.search(r"(?m)^    environment: (\S+)$", job)
                 self.assertEqual(environment.group(1) if environment else None,
-                                 "fuzz-corpora" if name == "collect" else None)
-        self.assertIn("trap 'rm -f \"$key\"' EXIT", JOBS["collect"])
+                                 "fuzz-corpora" if name in KEY_JOBS else None)
+        for name in KEY_JOBS:
+            self.assertIn("trap 'rm -f \"$key\"' EXIT", JOBS[name])
 
-    def test_deploy_key_is_used_only_in_collect(self):
+    def test_only_the_key_jobs_name_the_key_and_they_run_no_fuzzer(self):
         for name, job in JOBS.items():
             with self.subTest(job=name):
                 uses = "ISOLINE_FUZZ_CORPORA_DEPLOY_KEY" in job or "secrets." in job
-                self.assertEqual(uses, name == "collect", f"{name}: the deploy key belongs to collect alone")
+                self.assertEqual(uses, name in KEY_JOBS, f"{name}: the deploy key belongs to {KEY_JOBS} alone")
+        for name in KEY_JOBS:
+            code = withoutComments(JOBS[name])
+            self.assertNotRegex(code, r"cmake|fuzz-campaign\.py (run|merge|checkpoint|replay)\b", name)
+            # The key goes from the variable into its file, and nowhere else.
+            self.assertEqual(re.findall(r'.*"\$DEPLOY_KEY".*', code),
+                             ['          if [ -z "$DEPLOY_KEY" ]; then',
+                              "          (umask 077 && printf '%s\\n' \"$DEPLOY_KEY\" > \"$key\")"], name)
         header = TEXT.split("\njobs:\n", 1)[0]
         self.assertNotIn("secrets.", header)
 
@@ -314,14 +414,12 @@ class Workflow(unittest.TestCase):
                 self.assertNotRegex(job, r"(contents|actions|packages|id-token): write")
 
     def test_the_committed_recipients_refuse_until_the_owner_adds_keys(self):
-        # The placeholder makes seal refuse; the owner's keys replace it (#186's owner input 2).
+        # The placeholder makes seal refuse; the owner's keys replace it (#186's owner input 2). A file that is
+        # neither, a mistyped key's, fails here by readRecipients' own error.
         try:
-            recipients = campaign.readRecipients(RECIPIENTS)
-        except campaign.CampaignError:
-            recipients = []
-        self.assertTrue(RECIPIENTS.exists())
-        for recipient in recipients:
-            self.assertRegex(recipient, campaign.RECIPIENT.pattern)
+            self.assertTrue(campaign.readRecipients(RECIPIENTS))
+        except campaign.PlaceholderRecipient:
+            self.assertIn(campaign.PLACEHOLDER_RECIPIENT, RECIPIENTS.read_text(encoding="utf-8").splitlines())
 
     def test_triggers_are_dispatch_and_schedule(self):
         header = TEXT.split("\njobs:\n", 1)[0]
