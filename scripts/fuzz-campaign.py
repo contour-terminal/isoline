@@ -458,6 +458,14 @@ def asanReplayRow(row, rows):
     raise CampaignError(f"row {row['row']} has no asan build and no row that replays its corpus under asan")
 
 
+def requireOracle(row, environment):
+    """Refuses an oracle row without its oracle: the target then compares nothing (GarbageCollectionOracleFuzzer.cpp),
+    and its hours and replays would count as if it had."""
+    if row["kind"] == "oracle" and not environment.get("ISOLINE_WASMTIME"):
+        raise CampaignError(f"row {row['row']} compares with Wasmtime: set ISOLINE_WASMTIME to the pinned one"
+                            f" (scripts/fetch-tools.py --tool wasmtime)")
+
+
 def pairOf(row):
     """The engine pair a row's hours count toward: its engines but the reference, against it, on its hosts."""
     others = [participant for participant in row["participants"].split(",") if participant != "reference"]
@@ -589,11 +597,10 @@ def computeStatus(rows, policy, records, findings, isAncestor, commit, milestone
 
 
 def buildsOf(row, rows, kinds, kindName):
-    """The preset:target pairs a campaign job of @p row in @p kindName builds: its own, its asan merge's, and the
-    coverage build its checkpoint replays through."""
+    """The preset:target pairs a campaign job of @p row in @p kindName builds: its own and its asan merge's. The
+    coverage build is the checkpoint job's (checkpointMatrix)."""
     peer = asanReplayRow(row, rows)
-    builds = [f"{kinds[kindName]['preset']}:{row['target']}", f"{kinds['asan']['preset']}:{peer['target']}",
-              f"{kinds['coverage']['preset']}:{row['target']}"]
+    builds = [f"{kinds[kindName]['preset']}:{row['target']}", f"{kinds['asan']['preset']}:{peer['target']}"]
     return list(dict.fromkeys(builds))
 
 
@@ -754,6 +761,7 @@ class Campaign:
             raise CampaignError(f"row {rowName} runs on {row['hosts'].replace('|', ', ')}, not on {arch}")
         if hostKind not in HOST_KINDS:
             raise CampaignError(f"--host-kind {hostKind} is none of {', '.join(HOST_KINDS)}")
+        requireOracle(row, self._config.environment)
         paths = RunPaths(self._config.out, rowName)
         for directory in (paths.corpus, paths.artifacts, paths.logs):
             directory.mkdir(parents=True, exist_ok=True)
@@ -887,6 +895,7 @@ class Campaign:
         failed = 0
         for name in names:
             row = self.row(name)
+            requireOracle(row, self._config.environment)
             libFuzzer = any(kind["preset"] == preset for kind in self._config.kinds.values())
             target = asanReplayRow(row, self._config.rows) if preset == self.kind("asan")["preset"] else row
             inputs = filesIn(self._config.corpora / name) + filesIn(

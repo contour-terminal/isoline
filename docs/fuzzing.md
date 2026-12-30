@@ -477,7 +477,8 @@ which its docstring lists in full, are the only way campaign hours are counted:
 | `status [--json] [--milestone M] [--commit SHA]` | D4 per row, per engine pair and overall |
 
 Runs on a workstation are local hours (`--host-kind local`, Linux: the wrappers are `nice`, `ionice`, `prlimit` and
-`systemd-run`); emulated arm64 never counts. Build the row's trees first, then, for instance:
+`systemd-run`); emulated arm64 never counts. An oracle row (`gc-wasmtime`) runs and replays only with `ISOLINE_WASMTIME`
+naming the pinned Wasmtime, without which it would compare nothing. Build the row's trees first, then, for instance:
 
 ```sh
 cmake --preset clang-fuzz-asan && cmake --build --preset clang-fuzz-asan --target isoline_differential_fuzzer

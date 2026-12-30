@@ -85,7 +85,62 @@ def envOf(job, name):
     return int(match.group(1)) if match else None
 
 
+def pinsOf(text):
+    """The actions a workflow uses from other repositories: name -> the set of its pins, commit and version."""
+    pins = {}
+    for name, pin in re.findall(r"uses: ([\w.-]+/[\w./-]+)@([0-9a-f]{40} # \S+)", text):
+        pins.setdefault(name, set()).add(pin)
+    return pins
+
+
 class Workflow(unittest.TestCase):
+    def test_every_job_that_configures_fetches_the_unicode_data_first(self):
+        # docs/ci.md, "libunicode's Unicode data": the action before the first configure, and a configure that would
+        # still download the data fails.
+        self.assertIn('\n  ISOLINE_REQUIRE_UNICODE_DATA: "1"\n', TEXT.split("\njobs:\n", 1)[0])
+        configuring = [name for name, job in JOBS.items() if "cmake --preset" in withoutComments(job)]
+        self.assertEqual(configuring, ["campaign", "checkpoint"])
+        for name in configuring:
+            with self.subTest(job=name):
+                code = withoutComments(JOBS[name])
+                self.assertIn("uses: ./.github/actions/unicode-data", code)
+                self.assertLess(code.index("uses: ./.github/actions/unicode-data"), code.index("cmake --preset"))
+
+    def test_every_build_makes_room_on_its_runner(self):
+        # docs/ci.md, "Room for a hosted build": a runner out of memory is lost, and runs no later step.
+        for name in ("campaign", "checkpoint"):
+            builds = [line.strip() for line in withoutComments(JOBS[name]).splitlines() if "cmake --build" in line]
+            self.assertTrue(builds)
+            for build in builds:
+                self.assertRegex(build, r"^scripts/hosted-build\.sh cmake --build ", name)
+
+    def test_every_job_has_a_limit(self):
+        # docs/ci.md, "Twice the slowest": at most 350 minutes, ten below GitHub's own.
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                limit = timeoutOf(job, 4)
+                self.assertIsNotNone(limit)
+                self.assertLessEqual(limit, 350)
+        # A step's limit is no use past its job's.
+        checkpoint = JOBS["checkpoint"]
+        bounds = [timeoutOf(step, 8) or 0 for step in steps(checkpoint)]
+        self.assertGreaterEqual(timeoutOf(checkpoint, 4), sum(bounds))
+
+    def test_actions_and_llvm_are_the_build_workflows(self):
+        build = (WORKFLOW.parent / "build.yml").read_text(encoding="utf-8")
+        used = pinsOf(TEXT)
+        self.assertTrue(used)
+        for name, pins in used.items():
+            self.assertEqual(pins, pinsOf(build)[name], name)
+        version = re.compile(r'(?m)^  LLVM_VERSION: "(\d+)"$')
+        self.assertEqual(version.findall(TEXT), version.findall(build))
+
+    def test_the_oracle_rows_have_their_wasmtime(self):
+        # As fuzz.yml: without ISOLINE_WASMTIME the oracle target compares nothing.
+        code = withoutComments(JOBS["campaign"])
+        self.assertIn("fetch-tools.py --tool wasmtime", code)
+        self.assertIn('echo "ISOLINE_WASMTIME=$wasmtime" >> "$GITHUB_ENV"', code)
+
     def test_matrix_comes_from_the_table(self):
         self.assertIn("scripts/fuzz-campaign.py matrix", JOBS["matrix"])
         self.assertIn("fromJSON(needs.matrix.outputs.matrix)", JOBS["campaign"])

@@ -179,10 +179,12 @@ class Workspace(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def campaignWith(self, runner, git=None, sealer=None, policy=POLICY, findingKey=None, source=ROOT):
+    def campaignWith(self, runner, git=None, sealer=None, policy=POLICY, findingKey=None, source=ROOT,
+                     environment=None):
         return campaign.Campaign(campaign.Config(source=source, out=self.out, corpora=self.corpora,
                                                  rows=ROWS, kinds=KINDS, policy=policy, runId=RUN_ID,
-                                                 findingKey=findingKey),
+                                                 findingKey=findingKey,
+                                                 environment=dict(os.environ) if environment is None else environment),
                                  runner=runner, clock=FakeClock(), git=git or FakeGit(),
                                  sealer=sealer or XorSealer(), stdout=self.stdout)
 
@@ -203,7 +205,8 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(plain.prefix[3:6], ["ionice", "-c", "3"])
         self.assertIn("prlimit", plain.prefix)
         self.assertIn("--as=12884901888", plain.prefix)
-        self.assertTrue(plain.argv[0].endswith("out/clang-fuzz/tests/fuzz/isoline_differential_fuzzer"))
+        self.assertEqual(pathlib.Path(plain.argv[0]),
+                         pathlib.Path("/w/out/clang-fuzz/tests/fuzz/isoline_differential_fuzzer"))
         for flag in ("-fork=4", "-ignore_crashes=1", "-ignore_timeouts=1", "-ignore_ooms=1", "-rss_limit_mb=2048",
                      "-timeout=10", "-max_total_time=3600", "-max_len=8192",
                      "-isoline_participants=reference,interpreter", "-isoline_lane=deterministic",
@@ -216,7 +219,8 @@ class CommandLine(unittest.TestCase):
         self.assertNotIn("prlimit", sanitized.prefix)
         self.assertRegex(sanitized.environment["ASAN_OPTIONS"], r"hard_rss_limit_mb=4096")
         self.assertIn("malloc_context_size=12", sanitized.environment["ASAN_OPTIONS"])
-        self.assertTrue(sanitized.argv[0].endswith("out/clang-fuzz-asan/tests/fuzz/isoline_differential_fuzzer"))
+        self.assertEqual(pathlib.Path(sanitized.argv[0]),
+                         pathlib.Path("/w/out/clang-fuzz-asan/tests/fuzz/isoline_differential_fuzzer"))
 
         # The timeout scales with the kind's factor (coverage: 2).
         coverage = self.command("interpreter-deterministic", "coverage")
@@ -253,7 +257,8 @@ class Hours(Workspace):
         self.assertEqual(record["cpu_seconds"], 1234.5)
         self.assertEqual(record["jobs"], 8)
 
-        # The real runner reads the child's rusage, not the wall clock.
+    @unittest.skipUnless(hasattr(os, "wait4"), "no wait4: campaigns run on Linux")
+    def test_the_real_runner_reads_the_childs_rusage(self):
         busy = "import time\nend = time.process_time() + 0.2\nwhile time.process_time() < end: pass\n"
         outcome = campaign.RusageRunner().run(campaign.Command(prefix=[], argv=[sys.executable, "-c", busy],
                                                                environment=dict(os.environ)),
@@ -419,7 +424,7 @@ class Findings(Workspace):
                 for entry in paths.corpus.iterdir():
                     shutil.copy(entry, destination / entry.name)
                 return 0
-            return 1 if command.argv[-1].endswith("/bad") else 0
+            return 1 if pathlib.Path(command.argv[-1]).name == "bad" else 0
 
         runner = FakeRunner(effect=effect)
         delta = self.root / "delta"
@@ -440,6 +445,21 @@ class Findings(Workspace):
         self.assertEqual(peer["row"], "compiled-x86-64-production")
         self.assertEqual(campaign.asanReplayRow(BY_NAME["interpreter-production"], ROWS)["row"],
                          "interpreter-production")
+
+
+    def test_an_oracle_row_needs_its_oracle(self):
+        # Without ISOLINE_WASMTIME the target compares nothing, so its hours and its replays would count for nothing.
+        for environment in ({}, {"ISOLINE_WASMTIME": ""}):
+            runner = FakeRunner()
+            driver = self.campaignWith(runner, environment=environment)
+            with self.assertRaisesRegex(campaign.CampaignError, "ISOLINE_WASMTIME"):
+                driver.run("gc-wasmtime", "asan", hours=0.01, jobs=1, hostKind="local", scope="none", arch="x86-64")
+            with self.assertRaisesRegex(campaign.CampaignError, "ISOLINE_WASMTIME"):
+                driver.replay("gc-wasmtime", "clang-release")
+            self.assertEqual((runner.commands, self.ledger()), ([], []))
+        self.campaignWith(FakeRunner(), environment={"ISOLINE_WASMTIME": "/w/wasmtime"}).run(
+            "gc-wasmtime", "asan", hours=0.01, jobs=1, hostKind="local", scope="none", arch="x86-64")
+        self.assertEqual(len(self.ledger()), 1)
 
 
 class Custody(Workspace):
@@ -493,12 +513,14 @@ with open(os.path.join(corpus, "entry"), "wb") as entry:
         self.assertEqual(campaign.custodyCheck(upload, MARKER), [])
         return upload / "canary.age"
 
+    @unittest.skipUnless(hasattr(os, "wait4"), "no wait4 and no #! scripts: campaigns run on Linux")
     def test_output_never_reaches_logs_or_plain_artifacts(self):
         sealer = XorSealer()
         sealer.recipient = "age1" + "q" * 58
         bundle = self.custodyRun(sealer)
         self.assertIn(MARKER, bundleContents(sealer.open(bundle)), "the bundle holds the fuzzer's output")
 
+    @unittest.skipUnless(hasattr(os, "wait4"), "no wait4 and no #! scripts: campaigns run on Linux")
     def test_output_is_sealed_by_real_age(self):
         age = ageExecutable()
         if age is None:
@@ -825,8 +847,9 @@ class Matrix(unittest.TestCase):
         self.assertEqual({entry["runner"] for entry in arm}, {"ubuntu-24.04-arm"})
         guard = [entry for entry in entries if entry["row"] == "guard-x86-64-deterministic"]
         self.assertEqual({entry["build-kind"] for entry in guard}, {"unsanitized"})
-        self.assertIn("clang-fuzz-asan:isoline_differential_fuzzer", guard[0]["builds"], "its ASan merge peer")
-        self.assertIn("clang-fuzz-coverage:isoline_differential_guard_fuzzer", guard[0]["builds"])
+        # Its own tree and its ASan merge peer's; the coverage build is the checkpoint job's alone.
+        self.assertEqual(guard[0]["builds"], ["clang-fuzz:isoline_differential_guard_fuzzer",
+                                              "clang-fuzz-asan:isoline_differential_fuzzer"])
 
     def test_canary_entry_is_always_present(self):
         everythingDone = []
