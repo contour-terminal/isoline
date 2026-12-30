@@ -409,6 +409,16 @@ TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsGivenAsAnArgument")
         auto const refused = callOf(0, 1);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().refusal == CallRefusal::NoThread);
+        // A reference this store cannot hold is the call's own to refuse.
+        auto const foreign = std::array { Value {
+            Ref { .kind = runtime::RefKind::Func, .heap = binary::FuncRef.heap, .address = 1'000'000 } } };
+        auto results = std::array<Value, 1> {};
+        auto const mismatched = guest.call(*calls, foreign, results, Ample);
+        REQUIRE_FALSE(mismatched.has_value());
+        CHECK(mismatched.error().refusal == CallRefusal::None);
+        auto const* const mismatch = std::get_if<runtime::ValueMismatch>(&mismatched.error().detail);
+        REQUIRE(mismatch != nullptr);
+        CHECK(mismatch->kind == runtime::MismatchKind::ForeignReference);
         return Resume {};
     };
     CHECK(debugged.call(instance, "main", 3) == 3U);

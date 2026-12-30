@@ -120,7 +120,9 @@ namespace
         auto seen = std::vector<bool>(store.moduleInstanceCount());
         auto pending = std::vector { function };
         auto const follow = [&](runtime::Value const& value) {
-            // An argument's address may be another store's, which the call refuses or takes as it does.
+            // A function reference carries no store (checkValues()): an address this store holds is its
+            // function, which the call would run, wherever the reference is from. Any other address the call
+            // refuses.
             if (auto const* const held = std::get_if<runtime::Ref>(&value);
                 held != nullptr && held->kind == runtime::RefKind::Func
                 && held->address < store.functionCount())
