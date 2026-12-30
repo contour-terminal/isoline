@@ -2644,6 +2644,19 @@ TEST_CASE("Translator.tailCallOfAContextSlotReturns")
     CHECK(instructionsOf(*nested->function, Operation::ContextSlotGet32).size() == 1);
     CHECK(instructionsOf(*nested->function, Operation::ReturnCallImport).empty());
     CHECK(instructionsOf(*nested->function, Operation::LeaveFrame).size() == 1);
+    // In a try_table: the return leaves it, with no edge to its clause.
+    auto const caught = translatedSlots("(func (result i32) (block $h (result exnref)"
+                                        " (try_table (catch_all_ref $h) (return_call $get)) (unreachable))"
+                                        " (drop) (i32.const 0))",
+                                        stackPointerSlots());
+    auto const text = caught->text();
+    INFO(text);
+    CHECK(instructionsOf(*caught->function, Operation::ReturnCallImport).empty());
+    auto const lines = linesOf(text);
+    auto const access = lineWith(lines, "context_slot_get32");
+    REQUIRE(access.has_value());
+    CHECK(lines.at(*access + 1).contains("leave_frame"));
+    CHECK(lines.at(*access + 2).contains("return v"));
 }
 
 TEST_CASE("Translator.contextSlotAccessIsNoSafepoint")

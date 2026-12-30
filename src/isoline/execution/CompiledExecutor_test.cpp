@@ -2671,7 +2671,7 @@ std::string contextSlotModule(std::string_view body)
   (type $bytes (array (mut i8)))
   (memory 1) (data (i32.const 0) "\01\02\03\04\05\06\07\08\09\0a\0b\0c\0d\0e\0f\10")
   (global $g (mut i32) (i32.const 0))
-  (table 4 funcref) (elem (i32.const 0) $extended $negated $extended $negated)
+  (table 6 funcref) (elem (i32.const 0) $extended $negated $extended $negated)
   (func (param $v i64) (result i64) (local $i i32) (call $set64of1 (local.get $v)) {})
   (func $extended (type $unary) (i64.extend_i32_u (local.get 0)))
   (func $negated (type $unary) (i64.extend_i32_s (i32.sub (i32.const 0) (local.get 0))))
@@ -2723,7 +2723,7 @@ TEST_CASE("Contract.contextSlotAccessesRunAsTheReferenceMakesThem")
 {
     // Compiled to a load or a store of the execution state's slots, each access leaves what the reference's
     // call of the built-in does, and as many steps: an i32 get of a slot an i64 was stored in is right in
-    // every use, and an i32 set clears the slot's high half (#576).
+    // every use, a trap that names it included, and an i32 set clears the slot's high half (#576).
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     auto const uses = std::to_array<SlotUse>({
@@ -2777,6 +2777,7 @@ TEST_CASE("Contract.contextSlotAccessesRunAsTheReferenceMakesThem")
         { "a vector shift's count",
           "(i64x2.extract_lane 0 (i64x2.shl (v128.const i64x2 1 1) (call $value)))" },
         { "a table's index", "(call_indirect (type $unary) (i32.const 7) (call $value))" },
+        { "a tail call's table index", "(return_call_indirect (type $unary) (i32.const 7) (call $value))" },
         { "a loop's local",
           "(local.set $i (call $value)) (loop $l (br_if $l (i32.eq (local.tee $i (i32.add (local.get $i)"
           " (i32.const 1))) (i32.const 3)))) (i64.extend_i32_u (local.get $i))" },
@@ -2801,6 +2802,7 @@ TEST_CASE("Contract.contextSlotAccessesRunAsTheReferenceMakesThem")
                                                          0xFFFF'FFFF'0000'0001,
                                                          0x0000'0001'0000'0003,
                                                          0xFFFF'FFFF'FFFF'FFFF,
+                                                         0xFFFF'FFFF'0000'0004, // a null element's index
                                                          0x1234'5678'8000'0000 }))
         {
             CAPTURE(use.name, value);
@@ -2857,6 +2859,8 @@ TEST_CASE("GuardPages.contextSlotGetIsAnAddress", "[guardpages]")
                     std::move(options));
                 REQUIRE(created.has_value());
                 CHECK((*created)->call(0, arguments) == reference.outcome);
+                // The set before the access is made, also where the access faults.
+                CHECK((*created)->state().contextSlots == slots);
             }
 }
 
@@ -2872,6 +2876,10 @@ TEST_CASE("Contract.contextSlotTailCallsReturn")
           "(loop $l (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i)"
           " (i32.const 1))) (i32.const 4))) (return_call $whole)) (unreachable)" },
         { "of a set, by a call", "(call $tailSet (i32.const 5)) (call $whole)" },
+        { "of a get in a try_table",
+          "(block $h (result exnref) (try_table (catch_all_ref $h) (return_call $whole)) (unreachable)) "
+          "(drop)"
+          " (i64.const 0)" },
     });
     for (auto const& row: rows)
     {
