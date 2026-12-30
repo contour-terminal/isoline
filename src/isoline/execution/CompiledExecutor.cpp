@@ -147,6 +147,7 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
                                .typedHostFrame = { .abrupt = &record.abrupt, .runContext = &runTypedContext },
                                .gcHeap = &store.lendHeapViewToGeneratedCode(),
                                .shadowStackSave = shadowStackSaveOf(executor.config().shadowStacks) }) },
+    contextSlots { store, state->contextSlots },
     stack { *executor._stackBounds }
 {
     coverHostScratch(*state, record);
@@ -350,6 +351,8 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
             && binding.instances[callee.moduleInstance] != nullptr);
     auto const& instance = *binding.instances[callee.moduleInstance];
     auto const& code = *instance.code;
+    if constexpr (ThisBuildChecksContextThreads == ContextThreadCheck::Enforced)
+        Require(code.contextSlots().empty() || store.contextSlots() != nullptr);
     auto cells = InlineCells<runtime::RawValue> { std::max(type.params.size(), type.results.size()) };
     auto const values = cells.cells();
     for (auto const [index, argument]: core::views::enumerate(args))

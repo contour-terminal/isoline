@@ -32,6 +32,8 @@
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -65,6 +67,10 @@ using isoline::binary::testing::i32Const;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::runtime::Abrupt;
 using isoline::runtime::AllocationFailure;
+using isoline::runtime::ContextSlotAccess;
+using isoline::runtime::ContextSlotDirection;
+using isoline::runtime::ContextSlotImport;
+using isoline::runtime::ContextSlotWidth;
 using isoline::runtime::ExecutionEngine;
 using isoline::runtime::ExternValue;
 using isoline::runtime::FuncAddr;
@@ -222,7 +228,19 @@ class StubCode final: public isoline::runtime::ModuleCode
 {
   public:
     /// @param engine The engine it is code of.
-    explicit StubCode(ExecutionEngine engine): isoline::runtime::ModuleCode { engine } {}
+    /// @param contextSlots The imports it takes for context slot accesses.
+    explicit StubCode(ExecutionEngine engine, std::vector<ContextSlotImport> contextSlots = {}):
+        isoline::runtime::ModuleCode { engine }, _contextSlots { std::move(contextSlots) }
+    {
+    }
+
+    [[nodiscard]] std::span<ContextSlotImport const> contextSlots() const noexcept override
+    {
+        return _contextSlots;
+    }
+
+  private:
+    std::vector<ContextSlotImport> _contextSlots;
 };
 
 /// Decodes and validates @p builder's module; fails the test unless it is valid.
@@ -1082,6 +1100,7 @@ TEST_CASE("Instantiate.specMessages")
     using isoline::runtime::specMessage;
     CHECK(specMessage(LinkErrorCode::UnknownImport) == "unknown import");
     CHECK(specMessage(LinkErrorCode::IncompatibleImportType) == "incompatible import type");
+    CHECK(specMessage(LinkErrorCode::ContextSlotMismatch) == "context slot import bound to another function");
     CHECK(specMessage(AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::HostMemory })
           == "out of memory");
 }
@@ -1522,6 +1541,84 @@ TEST_CASE("Instantiate.importsMatchByStoreTypes")
     CHECK_FALSE(importing("var", global(FuncRef, Mutability::Var)));
     CHECK(importing("table", table(refNullTo(0))));
     CHECK_FALSE(importing("table", table(FuncRef)));
+}
+
+TEST_CASE("Instantiate.refusesAContextSlotImportBoundOtherwise")
+{
+    // Code that makes an import's access itself never calls what the import is bound to: any other function
+    // would silently not run (#576).
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto executor = StubExecutor { ExecutionEngine::Compiled };
+    auto const access = [](ContextSlotDirection direction, ContextSlotWidth width, uint8_t slot) {
+        return ContextSlotAccess { .direction = direction, .width = width, .slot = slot };
+    };
+    auto const builtin = [&](ContextSlotAccess what) {
+        auto const address = store.addHostFunction(isoline::runtime::contextSlotType(what),
+                                                   isoline::runtime::makeContextSlotFunction(what));
+        REQUIRE(address.has_value());
+        return ExternValue { .kind = ExternKind::Func, .address = *address };
+    };
+    using enum ContextSlotDirection;
+    using enum ContextSlotWidth;
+    auto const getI32 = access(Get, Bits32, 0);
+    auto const returnsI32 = isoline::runtime::contextSlotType(getI32);
+    auto const ordinary = store.addHostFunction(returnsI32, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(ordinary.has_value());
+    auto exporter = ModuleBuilder {};
+    exporter.type(returnsI32).function(0, {}, i32Const(7)).exportEntity("f", ExternKind::Func, 0);
+    auto const exporterAddress = instantiate(
+        store, executor, moduleOf(exporter), std::make_shared<StubCode>(ExecutionEngine::Compiled), {});
+    REQUIRE(exporterAddress.has_value());
+    auto const memory = store.addMemory(MemoryType { .limits = atLeast(1) });
+    REQUIRE(memory.has_value());
+    auto const memoryImport = ExternValue { .kind = ExternKind::Memory, .address = *memory };
+
+    // A memory and an ordinary import come first: the index reported is the import's, not the function's.
+    auto importer = ModuleBuilder {};
+    importer.type(returnsI32)
+        .importMemory("m", "memory", MemoryType { .limits = atLeast(1) })
+        .importFunction("m", "ordinary", 0)
+        .importFunction("m", "get", 0)
+        .memory(MemoryType { .limits = atLeast(1) });
+    auto const module = moduleOf(importer, FeatureSet::wasm3());
+    auto const code = std::make_shared<StubCode>(
+        ExecutionEngine::Compiled, std::vector { ContextSlotImport { .function = 1, .access = getI32 } });
+    auto const ordinaryImport = ExternValue { .kind = ExternKind::Func, .address = *ordinary };
+    auto const instantiateWith = [&](ExternValue get) {
+        return instantiate(store, executor, module, code, std::array { memoryImport, ordinaryImport, get });
+    };
+
+    struct Row
+    {
+        std::string_view name;
+        ExternValue bound;
+        LinkErrorCode code;
+    };
+    auto const rows = std::to_array<Row>({
+        { "an ordinary host function", ordinaryImport, LinkErrorCode::ContextSlotMismatch },
+        { "a module function", exportOf(store, *exporterAddress, "f"), LinkErrorCode::ContextSlotMismatch },
+        { "another slot", builtin(access(Get, Bits32, 1)), LinkErrorCode::ContextSlotMismatch },
+        { "another width", builtin(access(Get, Bits64, 0)), LinkErrorCode::ContextSlotMismatch },
+        { "another direction", builtin(access(Set, Bits32, 0)), LinkErrorCode::ContextSlotMismatch },
+        { "no function", memoryImport, LinkErrorCode::IncompatibleImportType },
+    });
+    auto const right = builtin(getI32);
+    auto const instances = store.moduleInstanceCount();
+    auto const memories = store.memoryCount();
+    auto const functions = store.functionCount();
+    auto const types = store.typeCount();
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        CHECK(instantiateWith(row.bound)
+              == std::unexpected { InstantiationError { LinkError { row.code, 2 } } });
+        CHECK(store.moduleInstanceCount() == instances);
+        CHECK(store.memoryCount() == memories);
+        CHECK(store.functionCount() == functions);
+        CHECK(store.typeCount() == types);
+    }
+    CHECK(instantiateWith(right).has_value());
 }
 
 TEST_CASE("Instantiate.failedInstantiationInternsNoType")

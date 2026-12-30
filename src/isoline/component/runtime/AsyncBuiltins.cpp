@@ -560,13 +560,7 @@ namespace
                                                     isoline::runtime::ContextSlotDirection direction)
     {
         auto const access = contextSlotAccessOf(direction, binding.immediates);
-        auto const carried = access.width == isoline::runtime::ContextSlotWidth::Bits64
-                                 ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
-                                 : CoreI32;
-        auto type = direction == isoline::runtime::ContextSlotDirection::Get
-                        ? isoline::api::FuncType { .params = {}, .results = { carried } }
-                        : isoline::api::FuncType { .params = { carried }, .results = {} };
-        return BuiltinFunction { .type = std::move(type),
+        return BuiltinFunction { .type = isoline::runtime::contextSlotType(access),
                                  .function = isoline::runtime::makeContextSlotFunction(access) };
     }
 

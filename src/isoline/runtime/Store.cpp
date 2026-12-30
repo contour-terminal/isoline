@@ -657,6 +657,8 @@ FuncAddr Store::addFunction(FunctionInstance function)
     function.type = &type(function.typeId); // checks that it is a function type
     if (function.host)
         function.contextSlot = function.host->contextSlot();
+    // The engines size an access's cells by its function's type.
+    Require(!function.contextSlot || *function.type == contextSlotType(*function.contextSlot));
     ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));
@@ -1627,6 +1629,9 @@ Store::~Store()
     ISOLINE_PRECONDITION(_contextsAway == 0);
     ISOLINE_PRECONDITION(!isInvocationHeld());
     _threadContext._use = ExecutionContext::Use::Idle;
+    // An executor may outlive the store. The threads end with it, so their storage is not written back.
+    if (_contextSlotLease != nullptr)
+        _contextSlotLease->_store = nullptr;
 }
 
 void Store::abandonHeldInvocations() noexcept

@@ -191,9 +191,9 @@ struct ExecutionState
     ShadowStackSave shadowStackSave = ShadowStackSave::Read;
     /// Padding, named so that nothing is laid here unseen: the record ends on a row (ExecutionStateLayout).
     std::array<uint8_t, 7> shadowStackSavePadding {};
-    /// The context slots of the component thread whose code runs, in the state itself, so that an access of a
-    /// listed import (CompiledCode::contextSlots) is one load or store. After every field before it, so that
-    /// no offset moved.
+    /// The context slots of the component thread whose code runs (runtime::ContextSlotLease), in the state
+    /// itself, so that an access of a listed import (CompiledCode::contextSlots) is one load or store. After
+    /// every field before it, so that no offset moved.
     std::array<uint64_t, runtime::ContextSlotCount> contextSlots {};
 };
 

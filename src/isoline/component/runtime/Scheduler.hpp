@@ -159,8 +159,8 @@ class IStackSwitcher
 
     /// Makes @p slots what the guest code that runs next reads and writes with `context.get` and
     /// `context.set`, in the store resume() switches in (runtime::Store::setContextSlots()).
-    /// @param slots The context slots of the thread whose code runs (Thread::storage()), valid until the next
-    ///        call; null when none does.
+    /// @param slots The context slots of the thread whose code runs (Thread::storage()), alive until the next
+    ///        call has returned, which may write the live ones back to them; null when none does.
     virtual void publishContextSlots(uint64_t* slots) noexcept = 0;
 
   protected:

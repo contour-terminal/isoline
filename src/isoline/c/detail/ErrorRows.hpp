@@ -443,6 +443,9 @@ struct EnumErrorRows<runtime::LinkErrorCode>
         { runtime::LinkErrorCode::IncompatibleImportType,
           ISOLINE_ERROR_INCOMPATIBLE_IMPORT,
           runtime::specMessage(runtime::LinkErrorCode::IncompatibleImportType) },
+        { runtime::LinkErrorCode::ContextSlotMismatch,
+          ISOLINE_ERROR_INCOMPATIBLE_IMPORT,
+          runtime::specMessage(runtime::LinkErrorCode::ContextSlotMismatch) },
     });
 };
 

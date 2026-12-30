@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -15,6 +16,7 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/ContextSlotLease.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -34,6 +36,7 @@ using isoline::runtime::callHostFunction;
 using isoline::runtime::ContextSlotAccess;
 using isoline::runtime::ContextSlotCount;
 using isoline::runtime::ContextSlotDirection;
+using isoline::runtime::ContextSlotLease;
 using isoline::runtime::ContextSlotWidth;
 using isoline::runtime::ExnAddr;
 using isoline::runtime::FuncAddr;
@@ -255,6 +258,69 @@ TEST_CASE("HostCall.contextSlotIsRecordedAsTheStoreAddsIt")
     CHECK(results[0] == Value { I32 { .bits = 4 } });
 }
 
+TEST_CASE("HostCall.leasedContextSlotsFollowTheThread")
+{
+    // Under a lease the current thread's slots live in the lease's cells, which is where every access finds
+    // them; a thread's own storage holds them again once another thread, or none, is current.
+    using Slots = std::array<uint64_t, ContextSlotCount>;
+    auto first = Slots { 1, 2 };
+    auto second = Slots { 3, 4 };
+    auto cells = Slots { 90, 91 };
+    auto fixture = Fixture {};
+    auto& store = fixture.store;
+    store.setContextSlots(first.data());
+    {
+        auto const lease = ContextSlotLease { store, cells };
+        CHECK(cells == Slots { 1, 2 });
+        CHECK(store.contextSlots() == cells.data());
+        cells = { 5, 6 };
+        SECTION("the same thread again loses nothing")
+        {
+            store.setContextSlots(first.data());
+            CHECK(cells == Slots { 5, 6 });
+        }
+        SECTION("another thread, and back")
+        {
+            store.setContextSlots(second.data());
+            CHECK(first == Slots { 5, 6 });
+            CHECK(cells == Slots { 3, 4 });
+            cells = { 7, 8 };
+            store.setContextSlots(first.data());
+            CHECK(second == Slots { 7, 8 });
+            CHECK(cells == Slots { 5, 6 });
+        }
+        SECTION("no thread, and back")
+        {
+            store.setContextSlots(nullptr);
+            CHECK(first == Slots { 5, 6 });
+            CHECK(store.contextSlots() == nullptr);
+            // What the cells hold meanwhile is nobody's.
+            cells = { 9, 9 };
+            store.setContextSlots(first.data());
+            CHECK(first == Slots { 5, 6 });
+            CHECK(cells == Slots { 5, 6 });
+        }
+    }
+    // Ended, it gave them back.
+    CHECK(first == Slots { 5, 6 });
+    CHECK(store.contextSlots() == first.data());
+}
+
+TEST_CASE("HostCall.aContextSlotLeaseMayOutliveItsStore")
+{
+    using Slots = std::array<uint64_t, ContextSlotCount>;
+    auto cells = Slots {};
+    auto fixture = std::make_unique<Fixture>();
+    auto slots = std::make_unique<Slots>(Slots { 1, 2 });
+    fixture->store.setContextSlots(slots->data());
+    auto lease = std::make_unique<ContextSlotLease>(fixture->store, cells);
+    // The threads end with their store: neither its end nor the lease's then touches their storage.
+    slots.reset();
+    fixture.reset();
+    lease.reset();
+    CHECK(cells == Slots { 1, 2 });
+}
+
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
 // each alone (tests/CMakeLists.txt).
 
@@ -302,4 +368,27 @@ TEST_CASE("Contract.HostCall.contextSlotWithoutAThread", "[.contract]")
                     {},
                     result);
     FAIL("SURVIVED: a context slot read with no component thread");
+}
+
+TEST_CASE("Contract.HostCall.contextSlotFunctionOfAnotherType", "[.contract]")
+{
+    // The engines size an access's cells by its function's type.
+    isoline::runtime::testing::endAtContractViolation();
+    auto fixture = Fixture {};
+    std::ignore = fixture.store.addHostFunction(
+        FuncType { .params = {}, .results = { isoline::binary::I64 } },
+        makeContextSlotFunction(
+            { .direction = ContextSlotDirection::Get, .width = ContextSlotWidth::Bits32, .slot = 0 }));
+    FAIL("SURVIVED: a context slot function added under a type its access does not have");
+}
+
+TEST_CASE("Contract.HostCall.oneContextSlotLeaseAStore", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto fixture = Fixture {};
+    auto cells = std::array<uint64_t, ContextSlotCount> {};
+    auto others = std::array<uint64_t, ContextSlotCount> {};
+    [[maybe_unused]] auto const lease = ContextSlotLease { fixture.store, cells };
+    [[maybe_unused]] auto const another = ContextSlotLease { fixture.store, others };
+    FAIL("SURVIVED: two leases of one store's context slots");
 }

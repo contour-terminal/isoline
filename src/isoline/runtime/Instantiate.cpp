@@ -25,6 +25,7 @@
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -261,17 +262,32 @@ namespace
 
         // --- Imports ---
 
+        /// Every import in order, the first that does not bind reported. One the code takes for a context
+        /// slot access must be bound to that very access: the code never calls what it is bound to.
         [[nodiscard]] Step checkImports() const
         {
+            auto accesses = _code != nullptr ? _code->contextSlots() : std::span<ContextSlotImport const> {};
+            auto functions = uint32_t { 0 }; // the function imports before this one
             for (auto const index: std::views::iota(std::size_t { 0 }, module().imports.size()))
             {
                 auto const importIndex = static_cast<uint32_t>(index);
                 if (index >= _imports.size())
                     return std::unexpected { LinkError { LinkErrorCode::UnknownImport, importIndex } };
-                if (!matches(module().imports[index], _imports[index]))
+                auto const& import = module().imports[index];
+                auto const isAccess = import.kind == ExternKind::Func && !accesses.empty()
+                                      && accesses.front().function == functions;
+                if (isAccess && _imports[index].kind == ExternKind::Func
+                    && _store.function(_imports[index].address).contextSlot != accesses.front().access)
+                    return std::unexpected { LinkError { LinkErrorCode::ContextSlotMismatch, importIndex } };
+                if (isAccess)
+                    accesses = accesses.subspan(1);
+                if (import.kind == ExternKind::Func)
+                    ++functions;
+                if (!matches(import, _imports[index]))
                     return std::unexpected { LinkError { LinkErrorCode::IncompatibleImportType,
                                                          importIndex } };
             }
+            ISOLINE_INVARIANT(accesses.empty()); // ascending, and each a function import
             return {};
         }
 

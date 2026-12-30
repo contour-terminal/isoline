@@ -763,10 +763,11 @@ A failed call is a `CallError`: its `detail` says how it ended, `failure()` redu
 `Store::instantiate()` fails with an `InstantiateError`: `EngineMismatch`, `ImportCountMismatch
 { expected, given }` (`instantiateByPosition()` only), `ForeignImport { index }`,
 `LinkError` (`UnknownImport` for an import with no definition, `IncompatibleImportType` for one of
-another kind or type), `LimitExceeded { limit }` (the instance would exceed one of the store's limits,
-checked before anything is allocated), `AllocationFailure { kind, reason }`, `HostMemoryExhausted`, or a
-`CallError` when initializing it (a segment, the start function) failed as a call does; that error's
-`refusedGrowth` is the start function's.
+another kind or type, `ContextSlotMismatch` where the module's code makes a component's `context.get` or
+`context.set` itself and its import is given any other function), `LimitExceeded { limit }` (the instance would
+exceed one of the store's limits, checked before anything is allocated), `AllocationFailure { kind, reason }`,
+`HostMemoryExhausted`, or a `CallError` when initializing it (a segment, the start function) failed as a call
+does; that error's `refusedGrowth` is the start function's.
 
 Contour's `IWasmBackend` contract maps onto these as follows:
 

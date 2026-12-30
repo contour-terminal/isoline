@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -60,6 +61,7 @@
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingInstructionCache.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -67,12 +69,15 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 
@@ -2691,15 +2696,9 @@ InstanceOptions contextSlotOptions(std::span<uint64_t, isoline::runtime::Context
                 auto imports = std::vector<ExternValue> {};
                 for (auto const& [function, access]: ContextAccesses)
                 {
-                    auto const isGet = access.direction == isoline::runtime::ContextSlotDirection::Get;
-                    auto const type = std::vector { access.width == isoline::runtime::ContextSlotWidth::Bits32
-                                                        ? isoline::binary::I32
-                                                        : isoline::binary::I64 };
-                    auto const address = store.addHostFunction(
-                        isoline::binary::FuncType {
-                            .params = isGet ? std::vector<isoline::binary::ValueType> {} : type,
-                            .results = isGet ? type : std::vector<isoline::binary::ValueType> {} },
-                        isoline::runtime::makeContextSlotFunction(access));
+                    auto const address =
+                        store.addHostFunction(isoline::runtime::contextSlotType(access),
+                                              isoline::runtime::makeContextSlotFunction(access));
                     REQUIRE(address.has_value());
                     imports.push_back(
                         ExternValue { .kind = isoline::binary::ExternKind::Func, .address = *address });
@@ -2904,4 +2903,214 @@ TEST_CASE("Contract.contextSlotTailCallsReturn")
         REQUIRE(low.has_value());
         CHECK(*low == std::vector { i32(static_cast<uint32_t>(referenceSlots[1])) });
     }
+}
+
+namespace
+{
+
+/// A component thread's context slots, as its storage keeps them.
+using ThreadSlots = std::array<uint64_t, isoline::runtime::ContextSlotCount>;
+
+/// The code indices of ContextSlotThreadModule's functions.
+constexpr auto ReadSlots = uint32_t { 0 };
+constexpr auto WriteSlots = uint32_t { 1 };
+constexpr auto ReadAroundTheHost = uint32_t { 2 };
+
+/// A module that imports ContextAccesses and "m" "host": function ReadSlots returns both slots, WriteSlots
+/// sets them to its parameters, and ReadAroundTheHost adds its parameter to slot 0, calls the host, and
+/// returns both slots. Every access is inline.
+constexpr auto ContextSlotThreadModule = std::string_view { R"((module
+  (import "m" "a" (func $get32of0 (result i32))) (import "m" "b" (func $set32of0 (param i32)))
+  (import "m" "c" (func $get64of0 (result i64))) (import "m" "d" (func $set64of0 (param i64)))
+  (import "m" "e" (func $get32of1 (result i32))) (import "m" "f" (func $set32of1 (param i32)))
+  (import "m" "g" (func $get64of1 (result i64))) (import "m" "h" (func $set64of1 (param i64)))
+  (import "m" "host" (func $host))
+  (func (result i64 i64) (call $get64of0) (call $get64of1))
+  (func (param i64 i64) (call $set64of0 (local.get 0)) (call $set64of1 (local.get 1)))
+  (func (param i64) (result i64 i64)
+    (call $set64of0 (i64.add (call $get64of0) (local.get 0)))
+    (call $host)
+    (call $get64of0) (call $get64of1))))" };
+
+/// A host function's body that does nothing.
+HostOutcome doNothing(HostContext&, std::span<Value const>, std::span<Value>)
+{
+    return {};
+}
+
+/// contextSlotOptions() of ContextSlotThreadModule, whose "host" is @p host.
+InstanceOptions contextSlotThreadOptions(ThreadSlots& slots, HostBody host = doNothing)
+{
+    auto options = contextSlotOptions(slots);
+    options.imports = [accesses = std::move(options.imports),
+                       theHost = hostImport(isoline::binary::FuncType {}, std::move(host))](Store& store) {
+        auto imports = accesses(store);
+        imports.push_back(theHost(store).front());
+        return imports;
+    };
+    return options;
+}
+
+/// @p slots as the i64s a function of ContextSlotThreadModule takes or returns.
+std::vector<Value> valuesOf(ThreadSlots const& slots)
+{
+    return { isoline::runtime::I64 { .bits = slots[0] }, isoline::runtime::I64 { .bits = slots[1] } };
+}
+
+} // namespace
+
+TEST_CASE("Contract.stateFollowsTheStoresContextSlots")
+{
+    // Generated code reads and writes the slots of the thread the store was last told of: the one current
+    // before the executor's first use, and each one after it, whose storage has them again once it is not
+    // current (#576).
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto first = ThreadSlots { 0x1'0000'0007, 2 };
+    auto second = ThreadSlots { 3, 0x4'0000'0009 };
+    auto instance = compiled(ContextSlotThreadModule, contextSlotThreadOptions(first));
+    auto& store = instance->store();
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 0x1'0000'0007, 2 }));
+
+    store.setContextSlots(second.data());
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 3, 0x4'0000'0009 }));
+    REQUIRE(instance->call(WriteSlots, valuesOf({ 5, 6 })).has_value());
+    // The same thread again, as a nested call's end tells it: what it wrote stays.
+    store.setContextSlots(second.data());
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 5, 6 }));
+
+    store.setContextSlots(first.data());
+    CHECK(second == ThreadSlots { 5, 6 });
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 0x1'0000'0007, 2 }));
+    REQUIRE(instance->call(WriteSlots, valuesOf({ 8, 9 })).has_value());
+
+    // No thread, then one: the first's are safe in its storage.
+    store.setContextSlots(nullptr);
+    CHECK(first == ThreadSlots { 8, 9 });
+    store.setContextSlots(second.data());
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 5, 6 }));
+}
+
+TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
+{
+    // A host call that changes the thread, as the scheduler does around a fiber or a nested call, and runs
+    // guest code under the other one: each thread's code sees its own slots, however the nested call ends.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto first = ThreadSlots { 1, 2 };
+    auto second = ThreadSlots { 3, 4 };
+    CompiledInstance* running = nullptr;
+    auto interrupted = false;
+    auto const host = [&](HostContext&, std::span<Value const>, std::span<Value>) {
+        auto& store = running->store();
+        store.setContextSlots(second.data());
+        CHECK(running->call(WriteSlots, valuesOf({ 5, 6 })).has_value());
+        CHECK(running->call(ReadSlots, {}) == valuesOf({ 5, 6 }));
+        if (interrupted)
+        {
+            store.interrupter()->interrupt();
+            CHECK_FALSE(running->call(WriteSlots, valuesOf({ 0, 0 })).has_value());
+        }
+        store.setContextSlots(first.data());
+        return HostOutcome {};
+    };
+    auto instance = compiled(ContextSlotThreadModule, contextSlotThreadOptions(first, host));
+    running = instance.get();
+    auto const argument = std::vector<Value> { isoline::runtime::I64 { .bits = 10 } };
+    SECTION("that returned")
+    {
+        CHECK(instance->call(ReadAroundTheHost, argument) == valuesOf({ 11, 2 }));
+    }
+    SECTION("that trapped")
+    {
+        interrupted = true;
+        CHECK_FALSE(instance->call(ReadAroundTheHost, argument).has_value());
+    }
+    CHECK(second == ThreadSlots { 5, 6 });
+    instance->store().setContextSlots(nullptr);
+    CHECK(first == ThreadSlots { 11, 2 });
+}
+
+TEST_CASE("Contract.everyPathReachesTheSlotsGeneratedCodeUses")
+{
+    // The built-ins called as functions, by the compiled executor and by an interpreter over the same store,
+    // read what generated code wrote and write what it reads: there is one live copy.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto slots = ThreadSlots {};
+    auto instance = compiled(ContextSlotThreadModule, contextSlotThreadOptions(slots));
+    auto& store = instance->store();
+    auto interpreter = isoline::reference::ReferenceInterpreter {};
+    // The imports' own addresses: ContextAccesses, in order, are the store's first functions.
+    constexpr auto Get64Of0 = FuncAddr { 2 };
+    constexpr auto Set32Of1 = FuncAddr { 5 };
+    REQUIRE(instance->call(WriteSlots, valuesOf({ 0x1'0000'0002, ~uint64_t { 0 } })).has_value());
+    auto const wide = std::vector<Value> { isoline::runtime::I64 { .bits = 0x1'0000'0002 } };
+    CHECK(instance->invoke(Get64Of0, {}) == wide);
+    auto read = std::vector<Value>(1);
+    REQUIRE(isoline::runtime::invokeChecked(store, interpreter, Get64Of0, {}, read).outcome.has_value());
+    CHECK(read == wide);
+
+    REQUIRE(instance->invoke(Set32Of1, std::vector<Value> { i32(7) }).has_value());
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 0x1'0000'0002, 7 }));
+    REQUIRE(isoline::runtime::invokeChecked(store, interpreter, Set32Of1, std::vector<Value> { i32(8) }, {})
+                .outcome.has_value());
+    CHECK(instance->call(ReadSlots, {}) == valuesOf({ 0x1'0000'0002, 8 }));
+}
+
+TEST_CASE("Contract.unboundExecutorWritesTheSlotsBack")
+{
+    // Slots generated code changed are the thread's again once the executor is gone, whatever then runs in
+    // the store: here a second executor, which takes them over in its turn.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const module = moduleOf(ContextSlotThreadModule);
+    auto slots = ThreadSlots { 1, 2 };
+    auto const options = contextSlotThreadOptions(slots);
+    auto const code = isoline::execution::testing::compileModule(
+        *module, hostConfig(Production, {}), nullptr, nullptr, {}, {}, options.contextSlots);
+    REQUIRE(code.has_value());
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    auto store =
+        Store { HarnessLimits,
+                isoline::runtime::StoreServices { .allocator = allocator,
+                                                  .dispatchRows = isoline::runtime::testing::keptDispatchRows(
+                                                      HarnessLimits.maxFunctionInstances) } };
+    auto const bounds = isoline::execution::ThreadStackBounds {};
+    auto const imports = options.imports(store);
+    auto const callIn = [&](CompiledExecutor& executor, uint32_t codeIndex, std::vector<Value> const& args) {
+        auto const instantiated = isoline::runtime::instantiate(store, executor, module, *code, imports);
+        REQUIRE(instantiated.has_value());
+        auto const address =
+            store.moduleInstance(*instantiated).functions.at(module->module().imports.size() + codeIndex);
+        auto results = std::vector<Value>(store.functionType(address).results.size());
+        REQUIRE(isoline::runtime::invokeChecked(store, executor, address, args, results).outcome.has_value());
+        return results;
+    };
+    auto const config = CompiledExecutorConfig { Production };
+    {
+        auto const executor = CompiledExecutor::create(config, HarnessLimits, bounds);
+        REQUIRE(executor.has_value());
+        callIn(**executor, WriteSlots, valuesOf({ 5, 6 }));
+        CHECK(store.contextSlots() != slots.data());
+    }
+    CHECK(slots == ThreadSlots { 5, 6 });
+    CHECK(store.contextSlots() == slots.data());
+    auto const second = CompiledExecutor::create(config, HarnessLimits, bounds);
+    REQUIRE(second.has_value());
+    CHECK(callIn(**second, ReadSlots, {}) == valuesOf({ 5, 6 }));
+}
+
+TEST_CASE("Contract.CompiledExecutor.contextSlotCodeNeedsAThread", "[.contract]")
+{
+    using isoline::execution::ContextThreadCheck;
+    if (!hostRunsCompiledCode()
+        || isoline::execution::ThisBuildChecksContextThreads == ContextThreadCheck::Skipped)
+        SKIP("this build runs no compiled code, or does not check its thread");
+    isoline::runtime::testing::endAtContractViolation();
+    auto slots = ThreadSlots {};
+    auto instance = compiled(ContextSlotThreadModule, contextSlotThreadOptions(slots));
+    instance->store().setContextSlots(nullptr);
+    std::ignore = instance->call(ReadSlots, {});
+    FAIL("SURVIVED: context slots read inline with no component thread");
 }

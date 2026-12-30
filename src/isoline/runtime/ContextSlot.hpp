@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <isoline/binary/Types.hpp>
+
 namespace isoline::runtime
 {
 
@@ -35,6 +37,17 @@ struct ContextSlotAccess
 
     bool operator==(ContextSlotAccess const&) const = default;
 };
+
+/// The type of a function that makes @p access.
+/// @param access What it reads or writes.
+/// @return () -> (t) for a get, (t) -> () for a set, t being the access's core type.
+[[nodiscard]] inline binary::FuncType contextSlotType(ContextSlotAccess access)
+{
+    auto const carried = access.width == ContextSlotWidth::Bits64 ? binary::I64 : binary::I32;
+    if (access.direction == ContextSlotDirection::Get)
+        return binary::FuncType { .params = {}, .results = { carried } };
+    return binary::FuncType { .params = { carried }, .results = {} };
+}
 
 /// A module's function import that every instance binds to one context access. A list of them is ascending by
 /// function, without repeats.

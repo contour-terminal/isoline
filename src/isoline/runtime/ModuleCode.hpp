@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <span>
 
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
 
 namespace isoline::runtime
@@ -34,6 +35,11 @@ class ModuleCode
     /// module (binary::firstInstructionOrdinals()), the lowest bit of a word first.
     /// @return The bits; empty where the code has no debug stop (DebugCode::Omitted).
     [[nodiscard]] virtual std::span<uint64_t const> debugStops() const noexcept { return {}; }
+
+    /// The function imports whose calls the code makes as context slot accesses itself: it is right only
+    /// where each is bound to that access, which instantiate() checks (LinkErrorCode::ContextSlotMismatch).
+    /// @return The imports, ascending by function; empty where the code calls every import.
+    [[nodiscard]] virtual std::span<ContextSlotImport const> contextSlots() const noexcept { return {}; }
 
   private:
     ExecutionEngine _engine; ///< The engine whose code this is.

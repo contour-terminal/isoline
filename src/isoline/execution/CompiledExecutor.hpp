@@ -24,6 +24,7 @@
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlotLease.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -144,6 +145,20 @@ enum class ExecutorError : uint8_t
     /// No compiled backend runs on this host: its architecture has no row of compiler::machine::targetRows().
     NoBackendForHost,
 };
+
+/// Whether CompiledExecutor::invoke() checks that code with inline context slot accesses runs under a
+/// component thread, whose slots the state then holds.
+enum class ContextThreadCheck : uint8_t
+{
+    Skipped,  ///< A release build: the component runtime runs such an instance only under a thread.
+    Enforced, ///< A debug build.
+};
+
+#ifdef NDEBUG
+inline constexpr auto ThisBuildChecksContextThreads = ContextThreadCheck::Skipped; ///< This build's choice.
+#else
+inline constexpr auto ThisBuildChecksContextThreads = ContextThreadCheck::Enforced; ///< This build's choice.
+#endif
 
 /// The frame rule of the backend @p rows offer for @p architecture.
 /// @param rows The rows: compiler::machine::targetRows(), or a table a test makes.
@@ -320,6 +335,8 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         CompiledCodeIndex codeIndex;
         ExecutorRecord record;
         LineAlignedState state;
+        /// Keeps the current thread's context slots in the state, where generated code reaches them.
+        runtime::ContextSlotLease contextSlots;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
         /// Its invocations of module functions in progress, nested ones too, but for calls back through the

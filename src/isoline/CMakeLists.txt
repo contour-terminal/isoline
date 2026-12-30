@@ -534,6 +534,7 @@ target_sources(isoline_core
         runtime/CountingArena.cpp
         runtime/FloatEnvironment.cpp
         runtime/Forwarders.cpp
+        runtime/ContextSlotLease.cpp
         runtime/HostCall.cpp
         runtime/DispatchRows.cpp
         runtime/ExecutionContext.cpp
@@ -603,6 +604,7 @@ target_sources(isoline_core
             runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
             runtime/ContextSlot.hpp
+            runtime/ContextSlotLease.hpp
             runtime/CountingArena.hpp
             runtime/ExecutionContext.hpp
             runtime/FloatEnvironment.hpp

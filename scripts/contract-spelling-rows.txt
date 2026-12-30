@@ -579,7 +579,7 @@ execution/CompiledCodeIndex.cpp | CompiledCodeIndex::add | 2 | allocates (std::b
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::admitModule | 2 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-execution/CompiledExecutor.cpp | CompiledExecutor::enter | 8 | calls a function that may throw
+execution/CompiledExecutor.cpp | CompiledExecutor::enter | 9 | calls a function that may throw
 execution/CompiledRoots.cpp | CompiledRoots::visitRoots | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 2 | a throwing interface
@@ -688,7 +688,7 @@ runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | MemoryInstance::MemoryInstance | 2 | a throwing interface
-runtime/Store.cpp | Store::addFunction | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::addFunction | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::Store | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internRecursionGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::displayOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
