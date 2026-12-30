@@ -22,6 +22,7 @@
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
 #include <isoline/component/validate/Validator.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::component::api
 {
@@ -52,11 +53,20 @@ class ICoreModuleLoader
     /// (CoreModuleEngineMismatch), and its imports and exports against what validation found for the
     /// ordinal (CoreModuleShapeMismatch), so a cache keys modules by the engine's identity as well as by
     /// @p key, and by nothing coarser.
+    ///
+    /// It must also be loaded with @p contextSlots: passed on to isoline::api::Engine::load(),
+    /// precompileWithProof() or loadPrecompiled(). A module loaded with another list, or none, is refused
+    /// (CoreModuleContextSlotsMismatch), whichever the engine. @p key names the list; a cache that keys
+    /// modules by their bytes instead adds it to its key, since other wiring of the same bytes is other code.
     /// @param key The component's hash and the module's ordinal.
     /// @param bytes The module's bytes, from its preamble on; already validated, decode-only.
+    /// @param contextSlots Its imports that the component always binds to a context slot
+    ///                     (runtime::contextSlotImportsOf()): empty for most modules.
     /// @return The module, or why it was refused.
     [[nodiscard]] virtual std::expected<isoline::api::Module, isoline::api::LoadError> load(
-        CoreModuleKey key, std::span<std::byte const> bytes) noexcept = 0;
+        CoreModuleKey key,
+        std::span<std::byte const> bytes,
+        std::span<isoline::runtime::ContextSlotImport const> contextSlots) noexcept = 0;
 
   protected:
     ICoreModuleLoader() = default;
@@ -74,7 +84,9 @@ class EngineCoreModuleLoader final: public ICoreModuleLoader
     explicit EngineCoreModuleLoader(isoline::api::Engine const& engine) noexcept: _engine { &engine } {}
 
     [[nodiscard]] std::expected<isoline::api::Module, isoline::api::LoadError> load(
-        CoreModuleKey key, std::span<std::byte const> bytes) noexcept override;
+        CoreModuleKey key,
+        std::span<std::byte const> bytes,
+        std::span<isoline::runtime::ContextSlotImport const> contextSlots) noexcept override;
 
   private:
     isoline::api::Engine const* _engine;
@@ -135,6 +147,14 @@ struct CoreModuleShapeMismatch
     uint32_t ordinal = 0; ///< The module's ordinal.
 };
 
+/// A core module the ICoreModuleLoader loaded with other context slot imports than it was given: compiled for
+/// other wiring than the component's, or, by a loader that ignores the list, for none, which would be correct
+/// and silently slow.
+struct CoreModuleContextSlotsMismatch
+{
+    uint32_t ordinal = 0; ///< The module's ordinal.
+};
+
 /// An ICoreModuleValidator whose core features are not the engine's: the component would be validated
 /// under other features than its modules run with. Refused before anything is decoded.
 struct CoreFeaturesMismatch
@@ -144,13 +164,14 @@ struct CoreFeaturesMismatch
 };
 
 /// Why Component::load() refused a component: malformed, invalid, a core module its loader refused, made
-/// for another engine or of another shape, a validator of other features than the engine's, or the host out
-/// of memory (caught at this boundary, as isoline::api::Engine::load() does).
+/// for another engine, of another shape or for other context slot imports, a validator of other features than
+/// the engine's, or the host out of memory (caught at this boundary, as isoline::api::Engine::load() does).
 using ComponentLoadError = std::variant<binary::DecodeError,
                                         validate::ValidationError,
                                         CoreModuleLoadError,
                                         CoreModuleEngineMismatch,
                                         CoreModuleShapeMismatch,
+                                        CoreModuleContextSlotsMismatch,
                                         CoreFeaturesMismatch,
                                         isoline::api::HostMemoryExhausted>;
 
@@ -179,10 +200,10 @@ class Component
     ~Component() = default;
 
     /// Loads a component: refuses a @p validator of other core features than @p engine's; decodes it,
-    /// validates it (each embedded core module decode-only, through @p validator), and only then loads
-    /// every core module through @p loader, in ordinal order, keyed by the component's hash, refusing
-    /// one of another engine identity; then plans it. Nothing is thrown: the host running out of memory is a
-    /// refusal.
+    /// validates it (each embedded core module decode-only, through @p validator) and plans it, and only then
+    /// loads every core module through @p loader, in ordinal order, keyed by the component's hash and with
+    /// the context slot imports the plans give it, refusing one of another engine identity, shape or list.
+    /// Nothing is thrown: the host running out of memory is a refusal.
     /// @param engine The engine its core modules are for; the component records its identity.
     /// @param bytes The component's bytes, from its preamble on; copied, so the caller may free them.
     /// @param config The gated features and caps.

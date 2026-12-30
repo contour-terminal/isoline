@@ -40,6 +40,7 @@ struct Module::Contents
     std::shared_ptr<runtime::ModuleCode const> code;            ///< Null for the reference engine.
     std::vector<ImportDescription> imports;                     ///< One per import, in order.
     std::vector<ExportDescription> exports;                     ///< One per export, in order.
+    std::vector<runtime::ContextSlotImport> contextSlots;       ///< The list it was loaded with.
 };
 
 namespace
@@ -123,7 +124,8 @@ namespace
 std::shared_ptr<Module::Contents const> Module::describe(
     std::shared_ptr<validate::ValidatedModule const> validated,
     EngineIdentity const& engine,
-    std::shared_ptr<runtime::ModuleCode const> code)
+    std::shared_ptr<runtime::ModuleCode const> code,
+    std::vector<runtime::ContextSlotImport> contextSlots)
 {
     Require(validated != nullptr);
     auto const& module = validated->module();
@@ -133,7 +135,8 @@ std::shared_ptr<Module::Contents const> Module::describe(
                                                        .engine = engine,
                                                        .code = std::move(code),
                                                        .imports = std::move(imports),
-                                                       .exports = std::move(exports) });
+                                                       .exports = std::move(exports),
+                                                       .contextSlots = std::move(contextSlots) });
 }
 
 bool isImplementationLimit(LoadError const& error) noexcept
@@ -227,8 +230,9 @@ std::string describe(LoadError const& error)
 Module::Module(Key /*key*/,
                std::shared_ptr<validate::ValidatedModule const> validated,
                EngineIdentity const& engine,
-               std::shared_ptr<runtime::ModuleCode const> code):
-    _contents { describe(std::move(validated), engine, std::move(code)) }
+               std::shared_ptr<runtime::ModuleCode const> code,
+               std::vector<runtime::ContextSlotImport> contextSlots):
+    _contents { describe(std::move(validated), engine, std::move(code), std::move(contextSlots)) }
 {
 }
 
@@ -260,6 +264,11 @@ FeatureSet Module::features() const noexcept
 EngineIdentity const& Module::engine() const& noexcept
 {
     return _contents->engine;
+}
+
+std::span<runtime::ContextSlotImport const> Module::contextSlots() const& noexcept
+{
+    return _contents->contextSlots;
 }
 
 std::shared_ptr<runtime::ModuleCode const> const& Module::code() const noexcept

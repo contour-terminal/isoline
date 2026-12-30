@@ -34,6 +34,7 @@
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
+#include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>

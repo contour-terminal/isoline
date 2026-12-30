@@ -46,6 +46,7 @@
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/text/SExpression.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -291,6 +292,52 @@ class Harness
                               << isoline::text::specMessage(pool.error()));
     return binary::encodeComponent(*pool);
 }
+
+/// The fields of a core module that keeps its stack pointer as a wasm32-wasip3 program does, through two
+/// imports: run() raises it by 41 and is one more than it then is.
+inline constexpr auto StackPointerProgram = std::string_view { R"(
+    (import "env" "__wasm_get_stack_pointer" (func (result i32)))
+    (import "env" "__wasm_set_stack_pointer" (func (param i32)))
+    (func (export "run") (result i32)
+      (call 1 (i32.add (call 0) (i32.const 41)))
+      (i32.add (call 0) (i32.const 1))))" };
+
+/// The definitions of a core instance `$env` that gives a StackPointerProgram the current thread's context
+/// slot 0, as wit-component wires one: run() is then 42 on every thread, whose slots begin at zero.
+inline constexpr auto ContextSlotWiring = std::string_view { R"(
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core instance $env
+    (export "__wasm_get_stack_pointer" (func $get))
+    (export "__wasm_set_stack_pointer" (func $set))))" };
+
+/// A component that exports the run() of a StackPointerProgram, its core module of ordinal 0 unless @p wiring
+/// defines one.
+/// @param wiring The definitions of the core instance `$env` the program is instantiated with.
+/// @return The component's text.
+[[nodiscard]] inline std::string stackPointerComponent(std::string_view wiring = ContextSlotWiring)
+{
+    return std::format(R"((component{}
+  (core module $main{})
+  (core instance $m (instantiate $main (with "env" (instance $env))))
+  (func (export "run") (result u32) (canon lift (core func $m "run")))
+))",
+                       wiring,
+                       StackPointerProgram);
+}
+
+/// What a StackPointerProgram wired by ContextSlotWiring is loaded with: its imports as the accesses they
+/// are.
+inline constexpr auto StackPointerSlots = std::to_array<isoline::runtime::ContextSlotImport>({
+    { .function = 0,
+      .access = { .direction = isoline::runtime::ContextSlotDirection::Get,
+                  .width = isoline::runtime::ContextSlotWidth::Bits32,
+                  .slot = 0 } },
+    { .function = 1,
+      .access = { .direction = isoline::runtime::ContextSlotDirection::Set,
+                  .width = isoline::runtime::ContextSlotWidth::Bits32,
+                  .slot = 0 } },
+});
 
 /// The options of a harness of the component model's async half (WASI 0.3's features and the stackful form)
 /// on @p engine.

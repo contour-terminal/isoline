@@ -426,10 +426,12 @@ class CountingLoader final: public ICoreModuleLoader
     explicit CountingLoader(isoline::api::Engine const& engine) noexcept: _inner { engine } {}
 
     [[nodiscard]] std::expected<isoline::api::Module, isoline::api::LoadError> load(
-        CoreModuleKey key, std::span<std::byte const> bytes) noexcept override
+        CoreModuleKey key,
+        std::span<std::byte const> bytes,
+        std::span<isoline::runtime::ContextSlotImport const> contextSlots) noexcept override
     {
         keys.push_back(key);
-        return _inner.load(key, bytes);
+        return _inner.load(key, bytes, contextSlots);
     }
 
     std::vector<CoreModuleKey> keys {}; ///< Every key, in the order asked.

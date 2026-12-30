@@ -9,6 +9,7 @@
 
 #include <expected>
 #include <memory>
+#include <span>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
@@ -17,6 +18,7 @@
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/Profiler.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::api::engines
@@ -54,10 +56,14 @@ struct SealedCodeInput
 /// Engine::precompile() writes into a payload. The host is checked first, as for a load
 /// (checkCompiledHere()).
 /// @param module The module.
+/// @param contextSlots Its imports compiled as context slot accesses (Engine::precompileWithProof()).
 /// @param config A compiled engine's configuration.
 /// @param identity @p config's identity (EngineConfig::identity()), which the compile is configured by.
 /// @return The code; or why the host or the compiler refused it.
 [[nodiscard]] std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(
-    validate::ValidatedModule const& module, EngineConfig const& config, EngineIdentity const& identity);
+    validate::ValidatedModule const& module,
+    std::span<runtime::ContextSlotImport const> contextSlots,
+    EngineConfig const& config,
+    EngineIdentity const& identity);
 
 } // namespace isoline::api::engines

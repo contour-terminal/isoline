@@ -28,6 +28,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   ([compiler.md](docs/compiler.md#compile-memory-and-the-artifact-cap)).
 - **`context.get` and `context.set` cost no step and no frame in any engine**: components under a step limit get
   further, and poll observers no longer see these two calls (#576).
+- **The compiled engine runs `context.get` and `context.set` inline**, one load or store each, in a component's core
+  modules, so that programs built for `wasm32-wasip3` no longer pay a host call for each use of their stack pointer
+  (#576). **Breaking for an embedder with a loader of its own:** `component::api::ICoreModuleLoader::load()` takes the
+  module's context slot imports as a third parameter. Pass them to `Engine::load()`, `precompileWithProof()` and
+  `loadPrecompiled()`, and add them to the key of a cache that keys modules by their bytes; `Component::load()` refuses a
+  module loaded with another list (`CoreModuleContextSlotsMismatch`). See
+  [embedding.md](docs/embedding.md).
+- **Objects and cache entries of earlier builds are compiled again**: the object format is version 10, and cache keys are
+  derived anew. An `.isoline` file must be made again from its `.wasm`.
 
 ### Fixed
 

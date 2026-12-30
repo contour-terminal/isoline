@@ -55,7 +55,7 @@ TEST_CASE("ObjectFuzzTargets.everySeedIsRunWithNoFinding", "[fuzz][object]")
     auto const seeds = objectSeeds(fixture);
     // Per architecture and sample module a payload and an object; on a compiled host also the engine's
     // objects.
-    REQUIRE(seeds.size() == (fixture.configs.size() * 3 * 2) + (fixture.engine ? 4 : 0));
+    REQUIRE(seeds.size() == (fixture.configs.size() * 4 * 2) + (fixture.engine ? 5 : 0));
     for (auto const& seed: seeds)
     {
         INFO(seed.name);
@@ -526,7 +526,7 @@ TEST_CASE("ObjectFuzzTargets.theSeedsReachTheStagesTheModesAreFor", "[fuzz][obje
             }
         }
     }
-    CHECK(verified == fixture.configs.size() * 3);
+    CHECK(verified == fixture.configs.size() * 4);
     CHECK(checked == fixture.configs.size());
     CHECK(payloadStageOf(fixture, {}).value() == PayloadStage::Undecodable);
 }

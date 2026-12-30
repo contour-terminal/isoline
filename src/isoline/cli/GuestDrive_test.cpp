@@ -7,6 +7,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -25,6 +26,8 @@
 #include <isoline/cli/VerbSupport.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/ToolWorld.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 
 using isoline::cli::ExitCode;
 using isoline::cli::GuestEndKind;
@@ -360,4 +363,27 @@ TEST_CASE("GuestDrive.aComponentThatIsPreparedAndNeverDriven")
         return world.runtime.loop().blockOn(PreparedComponent::prepare(std::move(*loaded))).has_value();
     });
     CHECK(isPrepared);
+}
+
+TEST_CASE("GuestDrive.aLoadedComponentHasItsContextSlotImports")
+{
+    // What `isoline run` gives the compiler of a program wit-component wired, on its default engine and on
+    // the interpreter, which records it.
+    namespace fixtures = isoline::component::runtime::testing;
+    auto world = World {};
+    for (auto const engine: { "compiled", "interpreter" })
+    {
+        if (std::string_view { engine } == "compiled" && !isoline::execution::hostRunsCompiledCode())
+            continue;
+        CAPTURE(engine);
+        auto arguments = VerbArguments { .input = "guest.wat", .options = {}, .trailing = {} };
+        arguments.options[static_cast<std::size_t>(VerbOption::Engine)] = engine;
+        auto const loaded =
+            loadComponent(world.context(), arguments, world.binary(fixtures::stackPointerComponent()));
+        REQUIRE(loaded.has_value());
+        auto const& program = loaded->component.coreModules()[0];
+        CHECK(std::ranges::equal(program.contextSlots(), fixtures::StackPointerSlots));
+        if (std::string_view { engine } == "compiled")
+            CHECK(std::ranges::equal(program.code()->contextSlots(), fixtures::StackPointerSlots));
+    }
 }

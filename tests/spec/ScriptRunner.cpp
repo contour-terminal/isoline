@@ -1154,6 +1154,11 @@ namespace
                 {
                     return harnessFailure(std::format("core module {} is of another shape", error.ordinal));
                 }
+                Failure operator()(component::api::CoreModuleContextSlotsMismatch const& error) const
+                {
+                    return harnessFailure(
+                        std::format("core module {} has other context slot imports", error.ordinal));
+                }
                 Failure operator()(component::api::CoreFeaturesMismatch const&) const
                 {
                     return harnessFailure("the core module validator's features are not the engine's");
@@ -1275,7 +1280,8 @@ namespace
             if (_context.options.engine.row->engine == runtime::ExecutionEngine::Compiled)
                 identity.features = compiler::compiledFeatures();
             auto const direct = [&] {
-                return _context.options.engine.row->code(*definition.module, _config, identity, cancellation)
+                return _context.options.engine.row
+                    ->code(*definition.module, {}, _config, identity, cancellation)
                     .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
             };
             auto* const route = _context.options.objectRoute;

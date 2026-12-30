@@ -34,6 +34,7 @@
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
@@ -181,6 +182,7 @@ namespace
     /// LoadLimits::maxCompileBytes for its bounds mode and sealed through the engine's code memory straight
     /// from the code buffer, then sealedCodeOf().
     [[nodiscard]] CodeOutcome compileFor(validate::ValidatedModule const& module,
+                                         std::span<runtime::ContextSlotImport const> contextSlots,
                                          EngineConfig const& config,
                                          EngineIdentity const& identity,
                                          compiler::machine::ITarget const& target,
@@ -192,7 +194,7 @@ namespace
         // Engine's constructor gives every compiled engine one.
         Require(config.codeMemory != nullptr);
         auto sealer = CodeMemorySealer { *config.codeMemory };
-        auto compiled = compiler.compile(module, {}, sealer);
+        auto compiled = compiler.compile(module, contextSlots, sealer);
         if (!compiled)
             return std::unexpected { loadErrorOf(compiled.error()) };
         return sealer.take()
@@ -224,6 +226,7 @@ namespace
     /// The compiled engine's code of @p module under @p config: this host's target (hostTargetOf()), the
     /// profiler's sink, then compileFor().
     [[nodiscard]] CodeOutcome compiledCode(validate::ValidatedModule const& module,
+                                           std::span<runtime::ContextSlotImport const> contextSlots,
                                            EngineConfig const& config,
                                            EngineIdentity const& identity,
                                            compiler::CompileCancellation const& cancellation)
@@ -233,7 +236,8 @@ namespace
                 // The profiler's sink first: a host without one refuses before the compile, not after it.
                 return profilerSinkOf(config).and_then(
                     [&](std::shared_ptr<execution::IProfilerSink> const& profiler) {
-                        return compileFor(module, config, identity, *target, profiler, cancellation);
+                        return compileFor(
+                            module, contextSlots, config, identity, *target, profiler, cancellation);
                     });
             });
     }
@@ -270,6 +274,7 @@ namespace
           .admits =
               [](EngineConfig const& config) { return admitsDebugCode(config.engine, config.debugCode); },
           .code = [](validate::ValidatedModule const& /*module*/,
+                     std::span<runtime::ContextSlotImport const> /*contextSlots*/,
                      EngineConfig const& /*config*/,
                      EngineIdentity const& /*identity*/,
                      compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
@@ -287,6 +292,7 @@ namespace
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
           .code = [](validate::ValidatedModule const& module,
+                     std::span<runtime::ContextSlotImport const> /*contextSlots*/,
                      EngineConfig const& config,
                      EngineIdentity const& /*identity*/,
                      compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
@@ -476,9 +482,11 @@ CodeOutcome sealedCodeOf(SealedCodeInput input)
         });
 }
 
-std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(validate::ValidatedModule const& module,
-                                                                   EngineConfig const& config,
-                                                                   EngineIdentity const& identity)
+std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(
+    validate::ValidatedModule const& module,
+    std::span<runtime::ContextSlotImport const> contextSlots,
+    EngineConfig const& config,
+    EngineIdentity const& identity)
 {
     return hostTargetOf(config, identity)
         .and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target)
@@ -486,7 +494,7 @@ std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(validate::Val
             auto arena = compileArenaOf(config);
             auto const cancellation = compiler::CompileCancellation {};
             return compilerOf(identity, *target, arena, cancellation)
-                .compile(module, {})
+                .compile(module, contextSlots)
                 .transform_error([](compiler::CompileError const& error) { return loadErrorOf(error); });
         });
 }

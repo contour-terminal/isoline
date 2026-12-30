@@ -130,22 +130,29 @@ The envelope's fixed fields are `cache::EnvelopeFields`; the table below is gene
 | 64 | 32 | source hash | a value |
 | 96 | 32 | build identity | a value |
 | 128 | 4 | identity length I | a value |
-| 132 | 4 | reserved | zero |
+| 132 | 4 | context slot imports length S | a value |
 | 136 | 8 | module length M | a value |
 | 144 | 8 | payload length P | a value |
 <!-- envelope:end -->
 
-After the fixed fields come four variable-length parts, whose sizes the fixed fields give:
+After the fixed fields come five variable-length parts, whose sizes the fixed fields give:
 
 | Offset | Bytes | Part |
 | --- | --- | --- |
 | 152 | *I* | the encoded engine identity |
-| 152 + *I* | *M* | the module's bytes (a core module; *M* = 0 for a component's embedded core module) |
-| 152 + *I* + *M* | *P* | the payload, opaque to `isoline::cache` |
-| 152 + *I* + *M* + *P* | 32 | HMAC-SHA256 over every byte before it |
+| 152 + *I* | *S* | a core module's context slot imports, 8 bytes each (*S* = 0 for a module loaded alone, and for a component's embedded core module) |
+| 152 + *I* + *S* | *M* | the module's bytes (a core module; *M* = 0 for a component's embedded core module) |
+| 152 + *I* + *S* + *M* | *P* | the payload, opaque to `isoline::cache` |
+| 152 + *I* + *S* + *M* + *P* | 32 | HMAC-SHA256 over every byte before it |
 
-The object's size is exactly 184 + *I* + *M* + *P*, and every reserved byte is zero; either failing refuses
+The object's size is exactly 184 + *I* + *S* + *M* + *P*, and every reserved byte is zero; either failing refuses
 the object.
+
+**The context slot imports** (`runtime::ContextSlotImport`) are the function imports that the code takes for reads and
+writes of a component thread's context slots, since the component the module is wired in always binds them so. Each is
+its function index (4 bytes), then one byte each for the direction (0 a get, 1 a set), the width (0 i32, 1 i64) and the
+slot (0 or 1), and a zero. They ascend strictly by function index; any other list refuses the object (`BadSource`, or
+`LengthMismatch` where *S* is no multiple of 8).
 
 **The module's bytes are inside the authenticated envelope**, written by the key holder from bytes it holds;
 the compiler returns code only. Sealing and verifying both check, for a core module, that *M* > 0 and that
@@ -161,13 +168,14 @@ of variable length is decoded before the MAC:
 4. the key id (a different one is `ForeignKey`);
 5. the MAC over bytes [0, size - 32), in constant time (`MacMismatch`);
 6. only then: the reserved bytes, the lengths (each within its cap, their sum equal to the size, no
-   overflow), the source kind, the identity (`decodeIdentity`, which refuses a non-canonical one) and the
+   overflow), the source kind and its context slot imports, the identity (`decodeIdentity`, which refuses a non-canonical one) and the
    module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
-payload's sections, bumps the format version (now `8`: `4` for the exception records' loader checks, `5` for
+payload's sections, bumps the format version (now `10`: `4` for the exception records' loader checks, `5` for
 P5b-a's `ContextReload` section, `6` for P5b-c's `ConstantPool` section, `7` for arm64's `TailCodeOffsets`
-section, `8` for `TypedEntryOffsets`; P5b Decision D19), the build identity already separates builds, and an object
+section, `8` for `TypedEntryOffsets`, `9` for `HostAdapterOffsets`, `10` for the envelope's context slot imports and the
+`ContextSlots` section; P5b Decision D19), the build identity already separates builds, and an object
 of an unknown version is a miss.
 
 ## The payload
@@ -209,6 +217,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 25 | TailCodeOffsets |
 | 26 | TypedEntryOffsets |
 | 27 | HostAdapterOffsets |
+| 28 | ContextSlots |
 <!-- payload-sections:end -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;
@@ -272,6 +281,11 @@ one of the code's data ranges, so that no byte of it is decoded as an instructio
 The CPU features the code was selected for are not a section: they are the identity's `target.features`,
 which the cache key hashes and a load holds within the host's (`PrecompiledRefused{MissingCpuFeatures}`).
 
+`ContextSlots` is the list of context slot imports the code was compiled for: the function index, the direction, the
+width and the slot of each. The structure checks hold it to the module: it ascends strictly (`NotAscending`), and each
+is a function import whose type is the access's (`ValueMismatch`). Direct calls of these imports are loads and stores in
+the code, so instantiation refuses to bind one to anything else.
+
 The checks take O(n log n) in the records: a binary search per site and map, no chain walked per site, no pad
 or slot read twice.
 
@@ -307,7 +321,9 @@ are checked in this order, cheapest first, and only after the last is the code s
 7. the module's hash equals the one the payload carries (`PrecompiledRefused{ModuleBytesMismatch}`): for a
    core module the envelope's hash, which verification already checked against the bytes, for an embedded
    core module the hash of the caller's bytes. This comes after the decode, because the hash it compares
-   against is in the payload;
+   against is in the payload. The payload's list of context slot imports must equal the one the caller asks for too
+   (`PrecompiledRefused{ContextSlotsMismatch}`): code compiled for one wiring never runs under another, and the caller
+   compiles the module again;
 8. the module validates (the validator's error). A load given the proof that this process's engine validated
    the module moments earlier (`loadPrecompiled(object, proof, caller)`, below) uses the proof's module
    instead of decoding and validating the bytes again, and refuses a proof of another module, identity or
@@ -405,11 +421,14 @@ toolchain's own, which the compiler settings stand for; these are rows as well:
 
 ## The cache key
 
-The key is `SHA-256("isoline-cache-key-v1" || key id || source || build identity || encoded engine identity)`.
+The key is `SHA-256("isoline-cache-key-v2" || key id || source || build identity || encoded engine identity)`.
 
-`source` is `0x00 || module hash` for a core module, or `0x01 || component hash || ordinal (u32, little-endian)`
+`source` is `0x00 || module hash || number of context slot imports (u32, little-endian) || the imports` for a core module
+(each import the 8 bytes an envelope holds), or `0x01 || component hash || ordinal (u32, little-endian)`
 for the core module embedded in a component. The module hash is `cache::hashModule()` of the module's bytes,
-computed by the embedder. The key id is in the key so that two key holders who share a directory never
+computed by the embedder. The same module bytes compiled for other context slot imports are other code, so the list is
+in the key: a module loaded alone and one whose component binds no context built-in have the empty list and share an
+entry. An embedded core module needs none, as the component's hash and the build decide its list. The key id is in the key so that two key holders who share a directory never
 collide on a name and never delete each other's entries as foreign. The key names the entry; it is an index,
 not an integrity mechanism (the MAC is).
 

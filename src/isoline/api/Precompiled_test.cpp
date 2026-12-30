@@ -52,6 +52,7 @@
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/testing/CompiledSamples.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -111,16 +112,19 @@ void requireCompiledHost()
     return key;
 }
 
-/// @p payload of @p identity, compiled from the core module @p moduleBytes, sealed.
-[[nodiscard]] isoline::cache::VerifiedObject sealCore(EngineIdentity const& identity,
-                                                      std::span<std::byte const> moduleBytes,
-                                                      std::vector<std::byte> payload)
+/// @p payload of @p identity, compiled from the core module @p moduleBytes for @p contextSlots, sealed.
+[[nodiscard]] isoline::cache::VerifiedObject sealCore(
+    EngineIdentity const& identity,
+    std::span<std::byte const> moduleBytes,
+    std::vector<std::byte> payload,
+    std::vector<isoline::runtime::ContextSlotImport> contextSlots = {})
 {
     return isoline::cache::sealObject(
         sealingKey(),
         isoline::cache::ObjectContents {
             .source =
-                isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(moduleBytes) },
+                isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(moduleBytes),
+                                                   .contextSlots = std::move(contextSlots) },
             .identity = identity,
             .moduleBytes = moduleBytes,
             .payload = std::move(payload) });
@@ -1304,3 +1308,97 @@ static_assert(!std::is_default_constructible_v<isoline::api::ValidationProof>);
 static_assert(!std::is_aggregate_v<isoline::api::ValidationProof>);
 static_assert(!std::is_default_constructible_v<isoline::api::ValidationProof::Key>);
 static_assert(std::is_copy_constructible_v<isoline::api::ValidationProof>);
+
+TEST_CASE("Precompiled.anotherContextSlotListIsRefused")
+{
+    requireCompiledHost();
+    // Code compiled for one list of context slot imports never loads where another was asked for, by any
+    // overload and from either kind of source, and nothing of it is sealed.
+    using List = std::vector<isoline::runtime::ContextSlotImport>;
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(isoline::object::testing::ContextSlotModule);
+    auto const both = List { isoline::object::testing::ContextSlotModuleList.begin(),
+                             isoline::object::testing::ContextSlotModuleList.end() };
+    auto otherSlot = both;
+    otherSlot[0].access.slot = 1;
+    auto const lists = std::vector<List> { {}, both, { both[0] }, { both[1] }, otherSlot };
+    for (auto const& compiledFor: lists)
+    {
+        auto const precompiled = engine.precompileWithProof(module, compiledFor);
+        REQUIRE(precompiled.has_value());
+        auto const sealed = sealCore(engine.identity(), module, precompiled->payload, compiledFor);
+        auto const embedded = sealEmbedded(engine.identity(), precompiled->payload);
+        auto const channel = isoline::cache::acceptFromTrustedChannel(
+            std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() }, {});
+        REQUIRE(channel.has_value());
+        for (auto const& askedFor: lists)
+        {
+            auto const caller = CallerModuleBytes {};
+            auto const sealsBefore = memory->seals();
+            auto const loads = std::vector {
+                engine.loadPrecompiled(reverified(sealed), caller, askedFor),
+                engine.loadPrecompiled(sealed, precompiled->proof, caller, askedFor),
+                engine.loadPrecompiled(*channel, caller, askedFor),
+                engine.loadPrecompiled(embedded, CallerModuleBytes { module }, askedFor),
+            };
+            for (auto const& loaded: loads)
+            {
+                if (askedFor != compiledFor)
+                {
+                    CHECK(refusalOf(loaded).reason == PrecompiledRefusal::ContextSlotsMismatch);
+                    continue;
+                }
+                REQUIRE(loaded.has_value());
+                CHECK(std::ranges::equal(loaded->contextSlots(), askedFor));
+                CHECK(std::ranges::equal(loaded->code()->contextSlots(), askedFor));
+            }
+            CHECK(memory->seals() == sealsBefore + (askedFor == compiledFor ? loads.size() : 0));
+        }
+        // Without the argument the empty list is asked for.
+        CHECK(engine.loadPrecompiled(sealed, CallerModuleBytes {}).has_value() == compiledFor.empty());
+    }
+}
+
+TEST_CASE("Precompiled.hostileContextSlotsAreRefused")
+{
+    requireCompiledHost();
+    // A payload whose list is malformed is refused although the very same list is asked for.
+    auto const engine = Engine { compiledConfig() };
+    auto const module = wasmOf(isoline::object::testing::ContextSlotModule);
+    auto const& both = isoline::object::testing::ContextSlotModuleList;
+    auto const payload = engine.precompileWithProof(module, both);
+    REQUIRE(payload.has_value());
+    auto slotPastTheLast = both[0];
+    slotPastTheLast.access.slot = 2;
+    auto ownFunction = both[0];
+    ownFunction.function = 2;
+    auto pastEveryFunction = both[0];
+    pastEveryFunction.function = 0xFFFF'FFFF;
+
+    struct Row
+    {
+        std::vector<isoline::runtime::ContextSlotImport> list;
+        isoline::object::PayloadError error;
+    };
+    auto const rows = std::vector<Row> {
+        { .list = { both[1], both[0] }, .error = isoline::object::PayloadError::NotAscending },
+        { .list = { both[0], both[0] }, .error = isoline::object::PayloadError::NotAscending },
+        { .list = { slotPastTheLast }, .error = isoline::object::PayloadError::ValueMismatch },
+        { .list = { ownFunction }, .error = isoline::object::PayloadError::ValueMismatch },
+        { .list = { pastEveryFunction }, .error = isoline::object::PayloadError::ValueMismatch },
+    };
+    for (auto const& row: rows)
+    {
+        auto hostile = decoded(payload->payload, engine.identity());
+        hostile.code.contextSlots = row.list;
+        auto const sealed =
+            sealEmbedded(engine.identity(), isoline::object::encodePayload(hostile.code, hostile.moduleHash));
+        auto const refused =
+            refusalOf(engine.loadPrecompiled(sealed, CallerModuleBytes { module }, row.list));
+        CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
+        CHECK(refused.payload == row.error);
+        CHECK(refusalOf(engine.loadPrecompiled(sealed, CallerModuleBytes { module }, both)).reason
+              == PrecompiledRefusal::ContextSlotsMismatch);
+    }
+}

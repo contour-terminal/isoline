@@ -45,7 +45,8 @@ enum class PayloadError : uint8_t
     /// An unwind table is present where the target's ABI registers none, or absent where it registers one.
     UnwindTableUnexpected,
     /// A value the module or the target derives (a frame cost, host scratch, an adapter's area, the landing
-    /// pads) differs from what they derive.
+    /// pads) differs from what they derive; or a context slot import is no function import of its access's
+    /// type.
     ValueMismatch,
     /// An index of an exception record lies past what it indexes: a site's function, handler, landing pad or
     /// stack map, a handler's clauses, a map's slots, a clause's tag past the module's; a label depth past

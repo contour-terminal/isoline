@@ -33,6 +33,7 @@
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -506,6 +507,25 @@ class Engine
     [[nodiscard]] std::expected<Module, LoadError> load(std::span<std::byte const> bytes,
                                                         LoadCancellation const& cancellation) const noexcept;
 
+    /// load() of a component's core module whose function imports @p contextSlots every instance binds to
+    /// `canon context.get` or `context.set`: the compiled engine makes each direct call of one a load or a
+    /// store of the slot, and Store::instantiate() refuses an instance that binds one otherwise
+    /// (LinkErrorCode::ContextSlotMismatch). Every other engine only records the list. The other overloads
+    /// mean the empty list, for which every import is an ordinary one.
+    ///
+    /// The same bytes loaded with another list are another module: whoever keeps loaded modules keys them by
+    /// the list too (Module::contextSlots()).
+    /// @param bytes The module's bytes, from the magic number on; not referenced after the call.
+    /// @param contextSlots The list, which component::api::Component::load() hands its loader: ascending by
+    ///                     function, without repeats, each a function import of its access's type (a compiled
+    ///                     engine's precondition, checked). Not referenced after the call.
+    /// @param cancellation What cancels it; outlives the call.
+    /// @return As load().
+    [[nodiscard]] std::expected<Module, LoadError> load(
+        std::span<std::byte const> bytes,
+        std::span<runtime::ContextSlotImport const> contextSlots,
+        LoadCancellation const& cancellation) const noexcept;
+
     /// Compiles @p moduleBytes into an object payload (object::encodePayload()): checks, decodes, validates
     /// and compiles it as load() does, for the engine's identity, and holds the code; nothing is sealed or
     /// run. The key holder seals the payload with its own key, source, module bytes and identity (P8 D11).
@@ -525,20 +545,35 @@ class Engine
     [[nodiscard]] std::expected<PrecompiledModule, LoadError> precompileWithProof(
         std::span<std::byte const> moduleBytes) const noexcept;
 
+    /// precompileWithProof() for a list of context slot imports, as load() takes one: the payload records
+    /// it, and only a loadPrecompiled() that asks for the same list loads it. The key holder names the list
+    /// in the object's source (cache::CoreModuleSource::contextSlots).
+    /// @param moduleBytes The core module's bytes, as the other overload's.
+    /// @param contextSlots The list, as load()'s.
+    /// @return As the other overload's.
+    [[nodiscard]] std::expected<PrecompiledModule, LoadError> precompileWithProof(
+        std::span<std::byte const> moduleBytes,
+        std::span<runtime::ContextSlotImport const> contextSlots) const noexcept;
+
     /// Loads the code of @p object, which the key holder verified (D11), re-checking every assumption the
     /// code rests on (rule 5, D10) in order: the compiled engine (NotCompiledEngine), this build
     /// (WrongBuild), the engine's identity (IdentityMismatch), the host and the CPU (EngineUnavailable, as
     /// load()), the module's bytes (UnexpectedModuleBytes, ModuleTooLarge), the payload (PayloadMalformed),
-    /// the module's hash (ModuleBytesMismatch), the module's validity (the validator's error), the
+    /// the module's hash (ModuleBytesMismatch), the context slot imports the code was compiled for
+    /// (ContextSlotsMismatch), the module's validity (the validator's error), the
     /// code's structure (StructureInvalid), the artifact caps on its functions' code
     /// (CompileRefused{ArtifactTooLarge}, which rely on the structure's offsets) and a fault handler for
     /// guard-page code (FaultHandlerMissing); only then is the code sealed, through the
     /// route load() seals compiled code by, so that it runs as a fresh load's would.
     /// @param object The verified object.
     /// @param caller For an object of an embedded core module, that module's bytes; empty otherwise.
+    /// @param contextSlots The context slot imports the module is wanted with, as load()'s: code compiled for
+    ///                     any other list is refused, so that the caller compiles it again.
     /// @return The module, or why the object was refused.
-    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::VerifiedObject const& object,
-                                                                   CallerModuleBytes caller) const noexcept;
+    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(
+        cache::VerifiedObject const& object,
+        CallerModuleBytes caller,
+        std::span<runtime::ContextSlotImport const> contextSlots = {}) const noexcept;
 
     /// loadPrecompiled() of an object this process sealed of a module an engine validated moments earlier
     /// (precompileWithProof()): every check runs as in the other overload, but the module's validity, which
@@ -551,18 +586,24 @@ class Engine
     /// @param object The verified object.
     /// @param proof What precompileWithProof() returned beside the object's payload.
     /// @param caller As the other overload's.
+    /// @param contextSlots As the other overload's.
     /// @return As the other overload's, or ValidationProofMismatch.
-    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::VerifiedObject const& object,
-                                                                   ValidationProof const& proof,
-                                                                   CallerModuleBytes caller) const noexcept;
+    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(
+        cache::VerifiedObject const& object,
+        ValidationProof const& proof,
+        CallerModuleBytes caller,
+        std::span<runtime::ContextSlotImport const> contextSlots = {}) const noexcept;
 
     /// loadPrecompiled() for a process that received the object's bytes over the embedder's verified channel
     /// (spec §14 rule 7, D11), holding no key.
     /// @param object The object, structure-checked by cache::acceptFromTrustedChannel().
     /// @param caller As the other overload's.
+    /// @param contextSlots As the other overload's.
     /// @return As the other overload's.
-    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::TrustedChannelObject const& object,
-                                                                   CallerModuleBytes caller) const noexcept;
+    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(
+        cache::TrustedChannelObject const& object,
+        CallerModuleBytes caller,
+        std::span<runtime::ContextSlotImport const> contextSlots = {}) const noexcept;
 
     /// Makes the calling thread ready to run guest code of this engine. A thread calls it before its
     /// first call into guest code and keeps the token while it runs any.
@@ -665,10 +706,13 @@ class Engine
     /// @param object The object's fields.
     /// @param proof The proof that this engine validated the object's module; null to validate it in full.
     /// @param caller The caller's module bytes.
+    /// @param contextSlots The context slot imports asked for.
     /// @return As loadPrecompiled().
-    [[nodiscard]] std::expected<Module, LoadError> loadObject(cache::ObjectView const& object,
-                                                              ValidationProof const* proof,
-                                                              CallerModuleBytes caller) const noexcept;
+    [[nodiscard]] std::expected<Module, LoadError> loadObject(
+        cache::ObjectView const& object,
+        ValidationProof const* proof,
+        CallerModuleBytes caller,
+        std::span<runtime::ContextSlotImport const> contextSlots) const noexcept;
 
     EngineConfig _config;
     EngineIdentity _identity;                                   ///< _config's identity, computed once.

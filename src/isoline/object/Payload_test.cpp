@@ -33,6 +33,7 @@
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/Sections.hpp>
 #include <isoline/object/testing/CompiledSamples.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::Bytes;
@@ -122,6 +123,10 @@ namespace
         .stackMapSlots = { -32 },
         .wideValues = isoline::compiler::machine::WideValues::Yes,
         .contextReload = isoline::compiler::machine::ContextReload::AfterEveryCall,
+        .contextSlots = { { .function = 300,
+                            .access = { .direction = isoline::runtime::ContextSlotDirection::Set,
+                                        .width = isoline::runtime::ContextSlotWidth::Bits64,
+                                        .slot = 1 } } },
     };
 }
 
@@ -259,6 +264,7 @@ constexpr auto RowSections = std::to_array<RowSection>({
     rowSection<&CompiledCode::stackMapSlots>(SectionId::StackMapSlots),
     rowSection<&CompiledCode::tailCodeOffsets>(SectionId::TailCodeOffsets),
     rowSection<&CompiledCode::typedEntryOffsets>(SectionId::TypedEntryOffsets),
+    rowSection<&CompiledCode::contextSlots>(SectionId::ContextSlots),
 });
 
 /// The sample with one row in every vector section, each field at its widest encoding: every integer at its
@@ -310,6 +316,10 @@ constexpr auto RowSections = std::to_array<RowSection>({
     code.landingPads = { U32 };
     code.stackMaps = { { .codeOffset = U32, .firstSlot = U32, .slotCount = U32, .opaqueCount = U32 } };
     code.stackMapSlots = { std::numeric_limits<int32_t>::min() };
+    code.contextSlots = { { .function = U32,
+                            .access = { .direction = isoline::runtime::ContextSlotDirection::Get,
+                                        .width = isoline::runtime::ContextSlotWidth::Bits32,
+                                        .slot = 0xff } } };
     return code;
 }
 
@@ -360,6 +370,45 @@ TEST_CASE("Payload.roundTripsCompiledSpecModules")
     auto const result = decoded(encodePayload(sample, sampleHash()));
     REQUIRE(result.has_value());
     CHECK(result->code == sample);
+}
+
+TEST_CASE("Payload.contextSlotsRoundTrip")
+{
+    // Every access, and the code a compile makes for a list, on every target.
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    auto code = sampleCode();
+    code.contextSlots.clear();
+    for (auto const direction: { Get, Set })
+        for (auto const width: { Bits32, Bits64 })
+            for (auto const slot: { uint8_t { 0 }, uint8_t { 1 } })
+                code.contextSlots.push_back(
+                    { .function = static_cast<uint32_t>(100 * code.contextSlots.size()),
+                      .access = { .direction = direction, .width = width, .slot = slot } });
+    auto const result = decoded(encodePayload(code, sampleHash()));
+    REQUIRE(result.has_value());
+    CHECK(result->code == code);
+
+    auto const module = isoline::execution::testing::moduleOf(isoline::object::testing::ContextSlotModule);
+    auto const& list = isoline::object::testing::ContextSlotModuleList;
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        auto const listed =
+            compiled(*module, configOf(architecture, abi, isoline::compiler::BoundsMode::Explicit), list);
+        REQUIRE(std::ranges::equal(listed.contextSlots, list));
+        auto const again =
+            decodePayload(encodePayload(listed, sampleHash()), listed.config, PayloadLimits {});
+        REQUIRE(again.has_value());
+        CHECK(again->code == listed);
+    }
+
+    // A direction or a width that is no enumerator, and more imports than the bytes hold.
+    CHECK(refusalOf(sampleWith(SectionId::ContextSlots, oneRow({ 0, 2, 0, 0 })))
+          == PayloadError::BadEnumerator);
+    CHECK(refusalOf(sampleWith(SectionId::ContextSlots, oneRow({ 0, 0, 2, 0 })))
+          == PayloadError::BadEnumerator);
+    CHECK(refusalOf(sampleWith(SectionId::ContextSlots, countOverZeros(1'000'000, 8)))
+          == PayloadError::CountExceedsBytes);
 }
 
 TEST_CASE("Payload.wideValuesAndContextReloadRoundTrip")

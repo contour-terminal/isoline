@@ -53,7 +53,12 @@ struct ModuleAccess
     [[nodiscard]] static Module withCode(Module const& module,
                                          std::shared_ptr<runtime::ModuleCode const> code)
     {
-        return Module { Module::Key {}, module.validated(), module.engine(), std::move(code) };
+        auto const slots = module.contextSlots();
+        return Module { Module::Key {},
+                        module.validated(),
+                        module.engine(),
+                        std::move(code),
+                        { slots.begin(), slots.end() } };
     }
 
     /// The module an engine of @p engine would make of @p validated and @p code.
@@ -65,7 +70,7 @@ struct ModuleAccess
                                          EngineIdentity const& engine,
                                          std::shared_ptr<runtime::ModuleCode const> code)
     {
-        return Module { Module::Key {}, std::move(validated), engine, std::move(code) };
+        return Module { Module::Key {}, std::move(validated), engine, std::move(code), {} };
     }
 };
 

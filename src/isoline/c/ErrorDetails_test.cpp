@@ -320,6 +320,7 @@ TEST_CASE("ErrorDetails.PrecompiledRefusalIsPinned", "[c-api]")
                     { 12, api::PrecompiledRefusal::MissingCpuFeatures },
                     { 13, api::PrecompiledRefusal::FaultHandlerMissing },
                     { 14, api::PrecompiledRefusal::ValidationProofMismatch },
+                    { 15, api::PrecompiledRefusal::ContextSlotsMismatch },
                 }));
 }
 

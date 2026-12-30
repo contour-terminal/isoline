@@ -152,7 +152,7 @@ add_library(isoline::core ALIAS isoline_core)
 # identityOf() the engine and an embedder that never links it both call, the CPU and page-size probes, and the
 # published memory layouts. Engine-free: it links core-cpp's base alone, maps no executable memory and installs
 # no handler, and its header set is exactly the closure of EngineIdentity.hpp and IdentityOf.hpp, which the lint
-# identity-headers-std-only holds it to. Its files keep their directories and namespaces; isoline_core links it.
+# identity-headers-std-only holds it to, with ContextSlot.hpp, by a list of which the cache keys code (#576). Its files keep their directories and namespaces; isoline_core links it.
 # The target operating system, once, from the compiler's predefined macros: the probes' rows and the execution
 # directory's chains are keyed off it.
 if(ISOLINE_TARGET_WINDOWS)
@@ -244,6 +244,7 @@ target_sources(isoline_identity
             interpreter/DispatchKind.hpp
             meta/EnumRows.hpp
             platform/Platform.hpp
+            runtime/ContextSlot.hpp
             runtime/DebugCode.hpp
             runtime/ExecutionEngine.hpp
             runtime/ExecutionMode.hpp
@@ -603,7 +604,6 @@ target_sources(isoline_core
             runtime/AtomicKernels.hpp
             runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
-            runtime/ContextSlot.hpp
             runtime/ContextSlotLease.hpp
             runtime/CountingArena.hpp
             runtime/ExecutionContext.hpp

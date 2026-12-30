@@ -87,7 +87,7 @@ struct VerifiedObjectAccess
     /// @return The object.
     [[nodiscard]] static VerifiedObject make(std::vector<std::byte> bytes, ObjectView view) noexcept
     {
-        return VerifiedObject { std::move(bytes), view };
+        return VerifiedObject { std::move(bytes), std::move(view) };
     }
 };
 

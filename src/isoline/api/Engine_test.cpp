@@ -41,11 +41,14 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/object/PayloadError.hpp>
+#include <isoline/object/testing/CompiledSamples.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
 using isoline::api::CompileLimitExceeded;
@@ -1560,4 +1563,37 @@ TEST_CASE("Engine.probesWhetherTheProcessRunsOnAShadowStack")
     // (execution::CompiledExecutorConfig::shadowStacks).
     auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
     CHECK(engine.shadowStacks() == isoline::platform::makeSystemShadowStackStatus()->enforcement());
+}
+
+TEST_CASE("Engine.everyEngineRecordsTheContextSlotImports")
+{
+    // The compiled engine's code relies on the list; every other engine only records it.
+    auto const bytes =
+        isoline::text::compileText(isoline::object::testing::ContextSlotModule, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const& list = isoline::object::testing::ContextSlotModuleList;
+    auto const cancellation = isoline::api::LoadCancellation {};
+    for (auto const kind:
+         { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
+    {
+        if (kind == ExecutionEngine::Compiled
+            && isoline::api::bestExecutionEngine().engine != ExecutionEngine::Compiled)
+            continue;
+        CAPTURE(isoline::api::executionEngineName(kind));
+        auto const engine =
+            Engine { EngineConfig { .features = isoline::api::compiledFeatures(),
+                                    .engine = kind,
+                                    .cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features() } };
+        auto const listed = engine.load(*bytes, list, cancellation);
+        REQUIRE(listed.has_value());
+        CHECK(std::ranges::equal(listed->contextSlots(), list));
+        auto const alone = engine.load(*bytes);
+        REQUIRE(alone.has_value());
+        CHECK(alone->contextSlots().empty());
+        if (kind == ExecutionEngine::Compiled)
+        {
+            CHECK(std::ranges::equal(listed->code()->contextSlots(), list));
+            CHECK(alone->code()->contextSlots().empty());
+        }
+    }
 }

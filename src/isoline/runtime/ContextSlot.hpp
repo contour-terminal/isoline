@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 // What `canon context.get` and `canon context.set` do, as every engine sees it: which of a component thread's
-// context slots an access reads or writes, and how wide (docs/interpreter.md, "Calls").
+// context slots an access reads or writes, and how wide (docs/interpreter.md, "Calls"). Standard-library only
+// and in isoline_identity's header set, as the cache, which links no engine, keys code by a list of them.
 
 #include <cstddef>
 #include <cstdint>
-
-#include <isoline/binary/Types.hpp>
 
 namespace isoline::runtime
 {
@@ -21,12 +20,18 @@ enum class ContextSlotDirection : uint8_t
     Set, ///< `context.set`: (t) -> ().
 };
 
+/// The last ContextSlotDirection enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastContextSlotDirection = ContextSlotDirection::Set;
+
 /// The core type an access carries.
 enum class ContextSlotWidth : uint8_t
 {
     Bits32, ///< i32: a get reads the slot's low half, a set clears its high half.
     Bits64, ///< i64: the whole slot.
 };
+
+/// The last ContextSlotWidth enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastContextSlotWidth = ContextSlotWidth::Bits64;
 
 /// One access of a context slot: what a function made by makeContextSlotFunction() (HostCall.hpp) does.
 struct ContextSlotAccess
@@ -37,17 +42,6 @@ struct ContextSlotAccess
 
     bool operator==(ContextSlotAccess const&) const = default;
 };
-
-/// The type of a function that makes @p access.
-/// @param access What it reads or writes.
-/// @return () -> (t) for a get, (t) -> () for a set, t being the access's core type.
-[[nodiscard]] inline binary::FuncType contextSlotType(ContextSlotAccess access)
-{
-    auto const carried = access.width == ContextSlotWidth::Bits64 ? binary::I64 : binary::I32;
-    if (access.direction == ContextSlotDirection::Get)
-        return binary::FuncType { .params = {}, .results = { carried } };
-    return binary::FuncType { .params = { carried }, .results = {} };
-}
 
 /// A module's function import that every instance binds to one context access. A list of them is ascending by
 /// function, without repeats.

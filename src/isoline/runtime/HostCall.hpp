@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -76,6 +77,17 @@ namespace isoline::runtime
                                                         uint64_t cost,
                                                         TypedHostBody body,
                                                         void* data) noexcept;
+
+/// The type of a function that makes @p access.
+/// @param access What it reads or writes.
+/// @return () -> (t) for a get, (t) -> () for a set, t being the access's core type.
+[[nodiscard]] inline binary::FuncType contextSlotType(ContextSlotAccess access)
+{
+    auto const carried = access.width == ContextSlotWidth::Bits64 ? binary::I64 : binary::I32;
+    if (access.direction == ContextSlotDirection::Get)
+        return binary::FuncType { .params = {}, .results = { carried } };
+    return binary::FuncType { .params = { carried }, .results = {} };
+}
 
 /// Makes the function of `canon context.get` or `canon context.set`: added to a store under its core type (a
 /// get is () -> (t), a set (t) -> ()), it is one every engine calls with callContextSlot().

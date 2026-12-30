@@ -24,12 +24,15 @@ auto bytesOf(uint8_t const* bytes, std::size_t size) noexcept -> std::span<std::
                      : std::span<std::byte const> { reinterpret_cast<std::byte const*>(bytes), size };
 }
 
-auto loadModule(api::Engine const& engine, uint8_t const* bytes, std::size_t size)
+auto loadModule(api::Engine const& engine,
+                uint8_t const* bytes,
+                std::size_t size,
+                std::span<runtime::ContextSlotImport const> contextSlots)
     -> std::expected<api::Module, isoline_error_t*>
 {
     // A span of the caller's size, which load() checks against the module byte limit before it reads a byte
     // (api::LoadLimits::maxModuleBytes): a lying size over a short buffer is refused, never read.
-    auto loaded = engine.load(bytesOf(bytes, size));
+    auto loaded = engine.load(bytesOf(bytes, size), contextSlots, api::LoadCancellation {});
     if (loaded)
         return *std::move(loaded);
     auto* const error = makeError(loaded.error());

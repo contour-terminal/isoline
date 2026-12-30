@@ -16,6 +16,7 @@
 #include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/IdentityEncoding.hpp>
 #include <isoline/cache/KeyId.hpp>
+#include <isoline/cache/detail/ContextSlotEncoding.hpp>
 #include <isoline/cache/detail/Hex.hpp>
 
 namespace isoline::cache
@@ -38,10 +39,14 @@ namespace
                  std::byte { static_cast<uint8_t>(value >> 24U) } };
     }
 
-    /// Absorbs a core module's source: its hash.
+    /// Absorbs a core module's source: its hash, then how many context slot imports it has and each of them.
     void absorbSource(core::Sha256& hash, CoreModuleSource const& source) noexcept
     {
         hash.update(source.moduleHash);
+        // Below 2^32, as the function indices ascend.
+        hash.update(littleEndian(static_cast<uint32_t>(source.contextSlots.size())));
+        for (auto const& import: source.contextSlots)
+            hash.update(detail::encodeContextSlotImport(import));
     }
 
     /// Absorbs an embedded core module's source: its component's hash and its ordinal there.

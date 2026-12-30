@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <memory_resource>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -21,6 +22,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -106,6 +108,28 @@ inline constexpr auto SimdModule = std::string_view { R"((module
       (v128.xor (i32x4.splat (local.get 0)) (v128.const i32x4 0x0f0f0f0f 0 0 0x12345678))))
 ))" };
 
+/// A module that imports a `context.get i32 0` and a `context.set i32 0`: run() is what the slot holds plus
+/// 42, the slot raised by 41 on the way.
+inline constexpr auto ContextSlotModule = std::string_view { R"((module
+  (import "env" "get" (func (result i32)))
+  (import "env" "set" (func (param i32)))
+  (func (export "run") (result i32)
+    (call 1 (i32.add (call 0) (i32.const 41)))
+    (i32.add (call 0) (i32.const 1))))
+)" };
+
+/// ContextSlotModule's imports as the accesses they are.
+inline constexpr auto ContextSlotModuleList = std::to_array<runtime::ContextSlotImport>({
+    { .function = 0,
+      .access = { .direction = runtime::ContextSlotDirection::Get,
+                  .width = runtime::ContextSlotWidth::Bits32,
+                  .slot = 0 } },
+    { .function = 1,
+      .access = { .direction = runtime::ContextSlotDirection::Set,
+                  .width = runtime::ContextSlotWidth::Bits32,
+                  .slot = 0 } },
+});
+
 /// @p config with exception handling among its features, as an engine that enables it compiles: its calls
 /// are then sites, and its try_tables handlers (P5b D15).
 /// @param config The configuration.
@@ -178,15 +202,18 @@ inline constexpr auto GuardPageLayout =
 /// The code of @p module compiled for @p config.
 /// @param module The module.
 /// @param config The configuration.
+/// @param contextSlots Its imports compiled as context slot accesses.
 /// @return Its code, its bytes held.
-[[nodiscard]] inline compiler::CompiledCode compiled(validate::ValidatedModule const& module,
-                                                     compiler::CompileConfig const& config)
+[[nodiscard]] inline compiler::CompiledCode compiled(
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    std::span<runtime::ContextSlotImport const> contextSlots = {})
 {
     auto const target = compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
-    auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module, {});
+    auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module, contextSlots);
     REQUIRE(code.has_value());
     return std::move(*code);
 }
