@@ -10,5 +10,6 @@
       "update": { "typed": 4445.4, "hand-written": 5249.1 },
       "render": { "typed": 3399, "hand-written": 3802 }
     }
-  }
+  },
+  "contextSlots": { "instructions": {} }
 }

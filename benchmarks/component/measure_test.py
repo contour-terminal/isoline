@@ -19,7 +19,8 @@ SPEC.loader.exec_module(measure)
 
 def baselineOf(cells, tolerance=0.002, compiler="Clang 22"):
     return {"architecture": "aarch64", "compiler": compiler, "releaseFlags": "-O3 -DNDEBUG", "tolerance": tolerance,
-            "bar": {"path": "typed", "over": "hand-written", "limit": 0.99}, "instructions": cells}
+            "bar": {"path": "typed", "over": "hand-written", "limit": 0.99}, "instructions": cells,
+            "contextSlots": {"instructions": {}}}
 
 
 # (pinned count, measured count, moved): the tolerance is 0.2 % of the pinned count, either way.
@@ -518,21 +519,56 @@ class ContextSlotsTest(unittest.TestCase):
         self.assertEqual(largest, {"core": 2**31 - 1, "component": 2**31 - 1})
         self.assertAlmostEqual(times["get"]["wasmtime-component"]["per_call"], 0.2e-9, delta=1e-13)
 
-    def testACheckReportsTheRowsWithoutPinsOrTimes(self):
+    def check(self, count, pins=None):
+        """(status, output) of a check of a tree for "arm", whose loops count as count(label) says, against pins, the
+        baseline's contextSlots.instructions."""
         with (unittest.mock.patch.object(measure, "tablesOf", lambda tree: {}),
               unittest.mock.patch.object(measure, "measureCells", lambda *_: {}),
-              unittest.mock.patch.object(measure, "pinsSkipReason", lambda *_: None),
+              unittest.mock.patch.object(measure, "pinsSkipReason", lambda *_: "another compiler"),
               unittest.mock.patch.object(measure, "compilerOf", lambda tree: ""),
-              unittest.mock.patch.object(measure, "architectureOf", lambda tree: ""),
+              unittest.mock.patch.object(measure, "architectureOf", lambda tree: "arm"),
               tempfile.TemporaryDirectory() as scratch):
             path = pathlib.Path(scratch) / "baseline.json"
-            path.write_text(measure.json.dumps(baselineOf({})))
-            status, output, _ = self.main("check", "--baseline", str(path),
-                                          count=lambda label: 9.0 if "isoline" in label else 5.0)
+            path.write_text(measure.json.dumps({**baselineOf({}), "contextSlots": {"instructions": pins or {}}}))
+            return self.main("check", "--baseline", str(path), count=count)[:2]
+
+    def testACheckWithoutPinsPrintsTheCountsToPin(self):
+        # Wasmtime's are not pinned, and get, which counts more than Wasmtime's, is reported alone.
+        status, output = self.check(lambda label: 9.04 if "isoline" in label else 5.0)
         self.assertEqual(status, 0)
         self.assertIn("instructions sin isoline-core: 9.0 per iteration", output)
         self.assertIn("get: missed", output)
-        self.assertIn("sin: open", output)
+        self.assertIn("no counts are pinned for arm", output)
+        self.assertIn('{"get": {"isoline-component": 9.0}, "getset": {"isoline-component": 9.0}, '
+                      '"sqrt": {"isoline-component": 9.0, "isoline-core": 9.0}', output)
+
+    def testACheckEnforcesTheBarsAgainstTheCoreModule(self):
+        # (loop, the component's instructions, the core module's 100, the check's status)
+        for loop, component, expected in [("sin", 110.0, 0), ("sin", 110.1, 1), ("malloc", 110.0, 0),
+                                          ("malloc", 110.1, 1), ("sqrt", 200.0, 0)]:
+            with self.subTest(loop=loop, component=component):
+                counted = f"context-slots.{loop}.isoline-component"
+                status, output = self.check(lambda label: component if label == counted else 100.0)
+                self.assertEqual(status, expected)
+                self.assertEqual("above the bar's 1.10" in output, expected == 1)
+
+    def testACheckHoldsTheProcessorsPins(self):
+        # A count may differ by 0.2 %, or by half an instruction where that is less.
+        pins = {"get": {"isoline-component": 8.0}, "sin": {"isoline-component": 1000.0, "isoline-core": 1000.0}}
+        for loop, count, expected in [("get", 8.4, 0), ("get", 8.6, 1), ("get", 7.4, 1), ("sin", 1001.9, 0),
+                                      ("sin", 1002.1, 1), ("sin", 997.9, 1)]:
+            with self.subTest(loop=loop, count=count):
+                moved = f"context-slots.{loop}.isoline-component"
+                status, output = self.check(
+                    lambda label: count if label == moved else 8.0 if ".get." in label else 1000.0, {"arm": pins})
+                self.assertEqual(status, expected)
+                self.assertEqual(f"context-slots {loop} isoline-component: {count:.1f}" in output, expected == 1)
+                self.assertNotIn("no counts are pinned", output)
+
+    def testACheckIgnoresAnotherProcessorsPins(self):
+        status, output = self.check(lambda label: 9.0, {"x86": {"get": {"isoline-component": 1.0}}})
+        self.assertEqual(status, 0)
+        self.assertIn("no counts are pinned for arm", output)
 
     def result(self):
         """A run's json: every loop 2 ns and 5 instructions an iteration on every runner, sin 20 ns in the component."""
