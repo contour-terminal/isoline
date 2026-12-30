@@ -35,6 +35,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `loadPrecompiled()`, and add them to the key of a cache that keys modules by their bytes; `Component::load()` refuses a
   module loaded with another list (`CoreModuleContextSlotsMismatch`). See
   [embedding.md](docs/embedding.md).
+- **`debug::PausedGuest::call()` refuses a function that may reach `context.get` or `context.set` where no component
+  thread runs**, with the new `CallRefusal::NoThread`: there is no stack pointer it could use. It ended the process
+  before (#576).
 - **Objects and cache entries of earlier builds are compiled again**: the object format is version 10, and cache keys are
   derived anew. An `.isoline` file must be made again from its `.wasm`.
 

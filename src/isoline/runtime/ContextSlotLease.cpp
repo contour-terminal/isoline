@@ -35,6 +35,8 @@ void ContextSlotLease::exchange(uint64_t* from, uint64_t const* to) noexcept
     if (to != nullptr)
         std::ranges::copy(std::span<uint64_t const, ContextSlotCount> { to, ContextSlotCount },
                           _cells.begin());
+    else
+        std::ranges::fill(_cells, uint64_t { 0 });
 }
 
 } // namespace isoline::runtime

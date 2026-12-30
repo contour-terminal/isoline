@@ -234,6 +234,9 @@ enum class CallRefusal : uint8_t
     /// (PausedGuest::call()).
     WouldWait,
     OtherThread, ///< It was not made on the thread that runs the guest: nothing was called.
+    /// The function may reach a component's `context.get` or `context.set`, and the guest stopped where no
+    /// component thread runs, whose slots those would be: nothing was called (PausedGuest::call()).
+    NoThread,
 };
 
 /// How a call of the paused guest failed (PausedGuest::call()).
@@ -694,6 +697,11 @@ class PausedGuest
     /// does that sleeps, reads or writes: the thread it would suspend is the one that is stopped, and the
     /// store's other threads stay where they are. A trap of the component model ends the call alone, too: the
     /// component store is afterwards no more locked down than before.
+    ///
+    /// It runs on the component thread that stopped, whose context slots it reads and writes: the stack
+    /// pointer of a wasm32-wasip3 program is one. An instance that uses none may stop where no thread runs; a
+    /// function that may reach the slots from there, through its instance's functions and tables and those of
+    /// the instances they lead to, is refused (CallRefusal::NoThread).
     ///
     /// Where such a call fails, what it had begun and not finished is ended with it: the threads it made, its
     /// reads and writes of streams and futures, and its interest in the calls of the host and of other

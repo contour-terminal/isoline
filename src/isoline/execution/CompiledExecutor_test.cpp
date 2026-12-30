@@ -2994,7 +2994,8 @@ TEST_CASE("Contract.stateFollowsTheStoresContextSlots")
 TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
 {
     // A host call that changes the thread, as the scheduler does around a fiber or a nested call, and runs
-    // guest code under the other one: each thread's code sees its own slots, however the nested call ends.
+    // guest code under the other one: each thread's code sees its own slots, however the nested call ends. It
+    // sees what the host set in one, too: no value of a slot is kept across the call.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     auto first = ThreadSlots { 1, 2 };
@@ -3003,6 +3004,12 @@ TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
     auto interrupted = false;
     auto const host = [&](HostContext&, std::span<Value const>, std::span<Value>) {
         auto& store = running->store();
+        isoline::runtime::callContextSlot(store,
+                                          { .direction = isoline::runtime::ContextSlotDirection::Set,
+                                            .width = isoline::runtime::ContextSlotWidth::Bits64,
+                                            .slot = 0 },
+                                          std::array { Value { isoline::runtime::I64 { .bits = 12 } } },
+                                          {});
         store.setContextSlots(second.data());
         CHECK(running->call(WriteSlots, valuesOf({ 5, 6 })).has_value());
         CHECK(running->call(ReadSlots, {}) == valuesOf({ 5, 6 }));
@@ -3019,7 +3026,7 @@ TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
     auto const argument = std::vector<Value> { isoline::runtime::I64 { .bits = 10 } };
     SECTION("that returned")
     {
-        CHECK(instance->call(ReadAroundTheHost, argument) == valuesOf({ 11, 2 }));
+        CHECK(instance->call(ReadAroundTheHost, argument) == valuesOf({ 12, 2 }));
     }
     SECTION("that trapped")
     {
@@ -3028,7 +3035,7 @@ TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
     }
     CHECK(second == ThreadSlots { 5, 6 });
     instance->store().setContextSlots(nullptr);
-    CHECK(first == ThreadSlots { 11, 2 });
+    CHECK(first == ThreadSlots { 12, 2 });
 }
 
 TEST_CASE("Contract.everyPathReachesTheSlotsGeneratedCodeUses")

@@ -2442,6 +2442,9 @@ then, and besides:
   with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
   then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.
   The same holds where a trap of the component model ended the call, which then ends the call alone.
+  Where the guest stopped in a component that uses no `context.get` or `context.set`, a function that may reach another
+  one's is refused with `CallRefusal::NoThread`, before it runs: no thread is there whose slots, and so whose stack
+  pointer, it could use.
 - **`onStop()` runs on a fiber's stack** as a rule, the stopped thread's: `ComponentLimits::fiberHostReserveBytes`, 1 MiB
   unless set. At a breakpoint of a plain program all but some 11 KB of it is left, but a guest that nests calls through
   the host deeply takes nearly all, and past the end the process ends. So neither recurse deeply there nor keep large

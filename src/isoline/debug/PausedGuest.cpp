@@ -109,6 +109,31 @@ namespace
                                                  .refusedGrowth = {} },
                                 refusal };
     }
+
+    /// Whether calling @p function may reach a component's `context.get` or `context.set`: through the
+    /// functions and the tables of its instance, and of every instance those lead to.
+    [[nodiscard]] bool mayReachContextSlots(runtime::Store const& store, runtime::FuncAddr function)
+    {
+        auto seen = std::vector<bool>(store.moduleInstanceCount());
+        auto pending = std::vector { function };
+        while (!pending.empty())
+        {
+            auto const& next = store.function(pending.back());
+            pending.pop_back();
+            if (next.contextSlot)
+                return true;
+            if (next.isHost() || seen[next.moduleInstance])
+                continue;
+            seen[next.moduleInstance] = true;
+            auto const& instance = store.moduleInstance(next.moduleInstance);
+            pending.insert(pending.end(), instance.functions.begin(), instance.functions.end());
+            for (auto const table: instance.tables)
+                for (auto const& slot: store.table(table).slots())
+                    if (auto const held = slot.ref(); held.kind == runtime::RefKind::Func)
+                        pending.push_back(held.address);
+        }
+        return false;
+    }
 } // namespace
 
 namespace detail
@@ -503,6 +528,11 @@ std::expected<void, GuestCallError> PausedGuest::call(api::Function const& funct
 {
     if (std::this_thread::get_id() != _runsOn)
         return std::unexpected { refusedCall(CallRefusal::OtherThread) };
+    // A foreign function is the store's to refuse, below.
+    if (auto const& store = _store->runtimeStore({}); store.contextSlots() == nullptr
+                                                      && function.isOf(_store->id())
+                                                      && mayReachContextSlots(store, function.address()))
+        return std::unexpected { refusedCall(CallRefusal::NoThread) };
     // Every loan ends first, also where no debug code is entered, which the debugger would be told of.
     ++*_period;
     _given.clear();

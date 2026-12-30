@@ -15,7 +15,8 @@ class Store;
 /// code runs live in the executor's own cells, where its generated code reaches them, and that thread's own
 /// storage is stale. The store copies them out to the old thread's storage and in from the new one's as the
 /// thread changes (Store::setContextSlots()), so whatever else reads or writes them goes through
-/// Store::contextSlots(), which then is the cells.
+/// Store::contextSlots(), which then is the cells. With no thread they are zero, so that code run then by
+/// mistake finds nothing of a thread that may be gone.
 ///
 /// It takes the current thread's slots over as it begins and writes them back as it ends. A store may end
 /// first: its lease then ends nothing. A store has one lease at most (checked), as two copies would drift
@@ -37,7 +38,7 @@ class ContextSlotLease
   private:
     friend class Store;
 
-    /// Moves the slots as the thread changes: out of the cells to @p from, then in from @p to.
+    /// Moves the slots as the thread changes: out of the cells to @p from, then in from @p to, or zeros.
     /// @param from The old thread's storage; null for no thread.
     /// @param to The new thread's storage; null for no thread.
     void exchange(uint64_t* from, uint64_t const* to) noexcept;

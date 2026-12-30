@@ -294,7 +294,8 @@ TEST_CASE("HostCall.leasedContextSlotsFollowTheThread")
             store.setContextSlots(nullptr);
             CHECK(first == Slots { 5, 6 });
             CHECK(store.contextSlots() == nullptr);
-            // What the cells hold meanwhile is nobody's.
+            // Nothing of a thread that may be gone is left there; what the cells hold meanwhile is nobody's.
+            CHECK(cells == Slots {});
             cells = { 9, 9 };
             store.setContextSlots(first.data());
             CHECK(first == Slots { 5, 6 });
@@ -314,7 +315,8 @@ TEST_CASE("HostCall.aContextSlotLeaseMayOutliveItsStore")
     auto slots = std::make_unique<Slots>(Slots { 1, 2 });
     fixture->store.setContextSlots(slots->data());
     auto lease = std::make_unique<ContextSlotLease>(fixture->store, cells);
-    // The threads end with their store: neither its end nor the lease's then touches their storage.
+    // The threads end with their store: neither its end nor the lease's then touches their storage or the
+    // store. AddressSanitizer is what sees that; without it the case proves only the cells.
     slots.reset();
     fixture.reset();
     lease.reset();
