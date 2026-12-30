@@ -1024,7 +1024,9 @@ empty one.
   depends on it. `Component::load()` refuses a module of another list, or of none where the component gives one
   (`CoreModuleContextSlotsMismatch`): the first would be wrong, and the second right but slow.
 - A compiled module from `Component::coreModules()` that is instantiated by hand needs those imports bound to the same
-  context accesses; any other binding is refused (`LinkErrorCode::ContextSlotMismatch`).
+  context accesses; any other binding is refused (`LinkErrorCode::ContextSlotMismatch`). Such an instance runs under no
+  component thread, so it has no slots: a call that reaches one of the accesses ends the process on the interpreters.
+  On the compiled engine, a debug build ends it as such an instance is entered, and a release build reads zero.
 
 A component store's handles are capped by `maxHandles` (1000000), where the component model's
 `definitions.py` caps only each table's indices (2^28 − 1) and has no store-wide cap at all. The cap

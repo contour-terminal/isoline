@@ -468,12 +468,15 @@ counts of iterations, median of 5 pairs), not by callgrind:
 - **A switch between component threads now copies the slots.** Two threads that take turns through `thread.yield`, a
   turn of each: 804 to 808 ns before (`2c42a6d8f`, host calls that charge nothing) and 812 to 816 after, about 0.9 % or
   81 instructions for its four changes of the innermost thread. Where each turn also writes and reads a slot, it takes
-  859 to 861 ns before and 807 to 817 after.
+  859 to 861 ns before and 807 to 817 after. The guest and the script of these figures are not in the repository; they
+  are timed as above, on a component whose two threads each run a loop of `thread.yield`.
 
 `measure.py check` counts the same loops under callgrind, and fails where the component's `sin` or `malloc` + `free`
 takes more than 1.10 times the core module's instructions. No count is pinned yet
 (`contextSlots` in `benchmarks/component/baseline-instructions.json`): callgrind does not run on macOS, and `check`
-prints the counts to pin where it does. x86-64 is not measured.
+prints the counts to pin where it does. It cannot see a loop that became slower at the same count: on arm64, a get by
+`ldr w` in place of `ldr x` makes `getset` four times slower and changes no count. Only `run`, which times, shows that.
+x86-64 is not measured.
 
 ### Context slots (issue #576, 2026-12-29): the baseline, before inline access
 

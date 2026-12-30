@@ -1423,8 +1423,8 @@ ISOLINE_ARM64_STEP_ROW(StoreGlobal,
     instruction(StrX, { use(General4), memoryAtOffset(General1, CellHighWord) }).when(ReferenceValue))
 
 // The context slots (#576): one access of the whole slot in the execution state. An i32's get is ldr x too, since the
-// last set's str x forwards to it: a loop of one get and one set takes about 1.0 cycles an iteration on an M1 Max, and
-// about 6.9 with ldr w. It may so leave a dirty high half in its register, as any I32's may have: every reader takes the
+// last set's str x forwards to it: a loop of one get and one set takes about 1.7 cycles an iteration on an M1 Max, and
+// about 6.8 with ldr w. It may so leave a dirty high half in its register, as any I32's may have: every reader takes the
 // low half, a trap site that names the i32 included (TrapIfZeroSubject), and AlwaysWWrittenI32Operations does not list
 // it. A set of an i32 clears the high half first, unless it is known to be zero.
 ISOLINE_ARM64_STEP_ROW(ContextSlotGet32, instruction(LdrX, { def(Result), contextSlotAt(0) }))

@@ -40,7 +40,9 @@ ns per call, on a busy machine (three rounds agreed):
   calls into the guest.
 - `thread.index` and every other canonical built-in: they stay host calls.
 - The gap between Isoline's and Wasmtime's *core module* code on `sin` and `malloc` (11.8 against 7.7 ns, 16.7 against
-  about 7.7 ns). This work cannot close it; it gets an issue of its own.
+  about 7.7 ns). This work cannot close it, and it gets no issue (amended 2026-12-30): Wasmtime's figures are at its
+  defaults, which cannot interrupt a guest. With epoch interruption and explicit bounds checks in Wasmtime as well,
+  `sin` takes 11.9 ns on Isoline against 11.7, and `malloc` + `free` 16.7 against 24.7.
 - Speeding up the interpreters beyond what the new semantics give them.
 
 ## What would make it a failure
@@ -127,9 +129,10 @@ change of the innermost thread copies 16 bytes out to the old thread's storage a
 storage must therefore still be alive at that moment. The interpreters work on the thread's storage directly.
 
 `Scheduler` cannot reach `ExecutionState`, which is private to the compiled executor. So the core store is told of each
-change and hands it to its executor through `ICodeExecutor`. The host-call path must read and write the live copy in
-every engine, never a stale one. An executor bound later takes over the current slots, and one that is unbound or
-destroyed before its store first writes them back.
+change (`Store::setContextSlots()`) and copies the slots through the lease that its executor holds on it
+(`runtime::ContextSlotLease`, amended 2026-12-30: first planned as a call of `ICodeExecutor`). The host-call path must
+read and write the live copy in every engine, never a stale one. An executor bound later takes over the current slots,
+and one that is unbound or destroyed before its store first writes them back.
 
 The innermost thread changes in two places: the resume loop, around `_switcher->resume()`, and `exchangeInnermost()`,
 which `TaskInProgress` calls as it begins and ends. Both go through one function, so that a third place cannot forget
@@ -200,7 +203,7 @@ How the result is judged (our call):
 3. The back-edge poll: a short design of its own, then the change, on both architectures. Steps, interruption and
    traps stay as they are.
 
-Each is one pull request. The second is "Part of #576" and the third closes it. Afterwards: file the core-module gap, and profile the game server
+Each is one pull request. The second is "Part of #576" and the third closes it. Afterwards: profile the game server
 when it is here.
 
 ## Left to the builder
