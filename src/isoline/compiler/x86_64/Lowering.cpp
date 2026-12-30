@@ -917,7 +917,7 @@ namespace
 
     /// The width of the execution state's counter @p field, from its row of the context layout: what an
     /// adjustment of it reads and writes, so that no width is written down twice.
-    [[nodiscard]] constexpr IntegerWidth counterWidthOf(ExecutionStateField field) noexcept
+    [[nodiscard]] consteval IntegerWidth counterWidthOf(ExecutionStateField field) noexcept
     {
         auto const bytes = layoutOf(field).size;
         ISOLINE_INVARIANT(bytes == 4 || bytes == 8);
@@ -999,45 +999,6 @@ uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_res
            + entrySaveBytes(conventions, memory);
 }
 
-void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter, Gpr cursor)
-{
-    Require(counter != cursor && counter != Gpr::Rsp && cursor != Gpr::Rsp);
-    // Past a page, every page is touched first, a page at a time from the top, through the cursor. The last
-    // touch is then the frame's top (push rbp) or the loop's last page, and the rest plus what lies below it
-    // must stay within a page of it, else the new rsp is touched as well.
-    auto const bytes = allocation.bytes;
-    auto const pages = bytes > ProbePageBytes ? bytes / ProbePageBytes : 0;
-    auto const rest = bytes - (pages * ProbePageBytes);
-    if (pages != 0)
-    {
-        assembler.emit(Mnemonic::Mov64RI, { gpr(counter), immediate(static_cast<int64_t>(pages)) });
-        assembler.emit(Mnemonic::Mov64RR, { gpr(cursor), gpr(Gpr::Rsp) });
-        auto const probe = assembler.label();
-        assembler.bind(probe);
-        assembler.emit(Mnemonic::Sub64RI, { gpr(cursor), immediate(static_cast<int64_t>(ProbePageBytes)) });
-        assembler.emit(Mnemonic::Test64MR, { at(cursor), gpr(cursor) });
-        assembler.emit(Mnemonic::Dec64R, { gpr(counter) });
-        assembler.jumpTo(probe, ConditionCode::NotEqual);
-    }
-    if (bytes > Int32Maximum)
-    {
-        assembler.emit(Mnemonic::Mov64RI, { gpr(counter), immediate(static_cast<int64_t>(bytes)) });
-        assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rsp), gpr(counter) });
-    }
-    else if (bytes != 0)
-        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(bytes)) });
-    if (rest != 0 && rest + allocation.below > ProbePageBytes)
-        assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
-}
-
-void releaseStack(Assembler& assembler, uint64_t allocated, int64_t framePointerAbove)
-{
-    if (allocated > Int32Maximum)
-        assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, -framePointerAbove) });
-    else if (allocated != 0)
-        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(allocated)) });
-}
-
 namespace
 {
     /// The trait of a frame row's sequences (FrameRows.def, #541's L3): the prologue, its sections, what it
@@ -1078,8 +1039,8 @@ namespace
                     return counterStepOf(IntegerWidth::Bits64, CounterAdjustment::Subtract, _values->cost)
                         .mnemonic;
             }
-            ISOLINE_INVARIANT(false); // uncovered(frame-form-of-no-row)
-            return Mnemonic::Ret;     // uncovered(frame-form-of-no-row)
+            ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+            return Mnemonic::Ret;     // uncovered(exhaustive-switch)
         }
 
         /// @return The register of @p role: the execution state's, the instance context's, rsp, rbp, or the
@@ -1111,9 +1072,7 @@ namespace
                 case machine::FrameQuantity::KeptBytes: return static_cast<int64_t>(_values->keptBytes);
                 case machine::FrameQuantity::FrameCost: return static_cast<int64_t>(_values->cost);
                 case machine::FrameQuantity::PoppedBytes: return _popped;
-                case machine::FrameQuantity::PushedBytes:
-                    return static_cast<int64_t>(pushedBytesOf(_values->pushed.size()));
-                default: break;
+                default: break; // uncovered(frame-quantity-of-no-row)
             }
             ISOLINE_INVARIANT(false); // uncovered(frame-quantity-of-no-row)
             return 0;                 // uncovered(frame-quantity-of-no-row)
@@ -1168,8 +1127,8 @@ namespace
                 case FrameImmediate::MostPops:
                     return machine::shadowStackRow(machine::Architecture::X64).mostPopsPerInstruction;
             }
-            ISOLINE_INVARIANT(false); // uncovered(frame-immediate-of-no-row)
-            return 0;                 // uncovered(frame-immediate-of-no-row)
+            ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
+            return 0;                 // uncovered(exhaustive-switch)
         }
 
         /// @return [rax], [rsp], [rbp − pushed] or [rbp].
@@ -1181,7 +1140,8 @@ namespace
                 case FrameOperand::AtStack: return at(Gpr::Rsp);
                 case FrameOperand::BelowPushes:
                     return at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(_values->pushed.size())));
-                case FrameOperand::AtFrame: return at(Gpr::Rbp, 0);
+                // TailLeaveTrait's, whose rows alone name it.
+                case FrameOperand::AtFrame: break; // uncovered(frame-operand-of-no-row)
                 case FrameOperand::ContextSlot:
                     return at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset);
             }
@@ -1423,13 +1383,14 @@ namespace
             case CallOperand::ContextSlot:
                 return at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset);
             case CallOperand::HostAddress: return physicalOperand(Xmm::Xmm14);
-            case CallOperand::LinkLow:
-            case CallOperand::LinkHigh:
-            case CallOperand::MovedLink:
-            case CallOperand::MovedLinkHigh:
-            case CallOperand::PointerSlot:
-            case CallOperand::ResultPointer:
-            case CallOperand::BelowPushes: break; // a tail call's (TailCallTrait, HostTailTrait)
+            // A tail call's (TailCallTrait, HostTailTrait).
+            case CallOperand::LinkLow:            // uncovered(call-operand-of-a-tail-call)
+            case CallOperand::LinkHigh:           // uncovered(call-operand-of-a-tail-call)
+            case CallOperand::MovedLink:          // uncovered(call-operand-of-a-tail-call)
+            case CallOperand::MovedLinkHigh:      // uncovered(call-operand-of-a-tail-call)
+            case CallOperand::PointerSlot:        // uncovered(call-operand-of-a-tail-call)
+            case CallOperand::ResultPointer:      // uncovered(call-operand-of-a-tail-call)
+            case CallOperand::BelowPushes: break; // uncovered(call-operand-of-a-tail-call)
         }
         ISOLINE_INVARIANT(false); // uncovered(call-operand-of-a-tail-call)
         return {};                // uncovered(call-operand-of-a-tail-call)
@@ -1676,7 +1637,7 @@ namespace
                               isParameters(element.iteration)
                                   ? offset
                                   : static_cast<int64_t>(_assignment.arguments.memoryBytes) + offset);
-                }
+                } // uncovered(case-return-brace)
                 case CallElement::Cell: return at(HostCells, cell);
                 case CallElement::CellHigh: break;
             }
@@ -2857,20 +2818,13 @@ FunctionEmitter::FrameValues const& FunctionEmitter::frameValues()
     return *_frameValues;
 }
 
-machine::FrameRow const& FunctionEmitter::frameRow() const noexcept
-{
-    return frameRowOf(_conventions.host.convention == machine::Convention::Windows64
-                          ? machine::OperatingSystemAbi::Windows
-                          : machine::OperatingSystemAbi::SystemV);
-}
-
 static_assert(frameRowOf(machine::OperatingSystemAbi::Apple).prologue.data()
                       == frameRowOf(machine::OperatingSystemAbi::SystemV).prologue.data()
                   && frameRowOf(machine::OperatingSystemAbi::Apple).bodyEntry.data()
                          == frameRowOf(machine::OperatingSystemAbi::SystemV).bodyEntry.data()
                   && frameRowOf(machine::OperatingSystemAbi::Apple).epilogue.data()
                          == frameRowOf(machine::OperatingSystemAbi::SystemV).epilogue.data(),
-              "Apple's frame is SystemV's, which FunctionEmitter::frameRow() takes by its host convention");
+              "Apple's frame is SystemV's");
 
 void FunctionEmitter::emitFrameSection(OutOfLinePath const& path)
 {
@@ -3020,8 +2974,8 @@ namespace
                                   + static_cast<int64_t>(index * sizeof(uint64_t)));
                 }
             }
-            Require(false); // uncovered(exhaustive-switch)
-            return {};
+            Require(false);
+            return {}; // uncovered(exhaustive-switch)
         }
 
         /// @return The body's pending exit, the one function label its rows name but their way back.
@@ -3173,10 +3127,10 @@ void FunctionEmitter::emitSection(OutOfLinePath const& path)
             _linkRange = LinkRange::Opened;
         }
             return;
-        default: break;
+        default: break; // uncovered(pseudo-of-no-section)
     }
-    Require(false); // uncovered(pseudo-of-no-section)
-}
+    Require(false);
+} // uncovered(pseudo-of-no-section)
 
 void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags)
 {
@@ -3271,6 +3225,16 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
 
 std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll)
 {
+    static_assert(std::ranges::all_of(ExpansionRowTable,
+                                      [](ExpansionRow const& row) {
+                                          return std::ranges::all_of(
+                                              row.used(), [](machine::ExpansionStep const& step) {
+                                                  return step.kind != machine::ExpansionStepKind::Defer
+                                                         || step.order != machine::DeferredOrder::Last;
+                                              });
+                                      }),
+                  "every section of an x86-64 row is placed in the body or after its exits: Last is the "
+                  "frame's own, and a row's would be dropped here");
     auto& assembler = *_assembler;
     for (auto const& path: _deferred)
     {
@@ -3324,8 +3288,6 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
     for (auto const& path: _deferred)
         if (path.kind == OutOfLinePath::Kind::FrameSection)
             emitFrameSection(path);
-        else if (path.kind == OutOfLinePath::Kind::Section && path.order == machine::DeferredOrder::Last)
-            emitSection(path);
     auto const pollsAtEntry = _frameValues && _frameValues->facts.contains(machine::ExpansionFact::Charged);
     emitExits(FramePhase::PreFrame, pollsAtEntry ? PendingExit::Emitted : PendingExit::Omitted);
     return {};

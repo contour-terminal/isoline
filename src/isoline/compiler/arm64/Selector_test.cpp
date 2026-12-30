@@ -537,8 +537,9 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
         case EmitterKind::StubCall:
             return emitters::stubCall(static_cast<isoline::compiler::arm64::StubRowId>(emitter.parameter));
-        default: return emitters::of(emitter.kind, emitter.form);
     }
+    FAIL("an emitter of no kind");
+    return {};
 }
 
 /// @p function's first instruction of @p from turned into @p to with @p immediates and no result: an effect

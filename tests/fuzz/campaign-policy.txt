@@ -10,7 +10,11 @@
 #   extension-percent      a row whose coverage has not plateaued at its budget runs this many percent more, again
 #                          until it does
 #   default-plateau-edges  the plateau-edges of a row that names none
+#   replay-presets         the build presets whose replay of a row's merged corpus must be clean (D4.5), `|`-separated
+#   corpus-limit-mb        the most a row's corpus in the corpora repository may hold (D5)
 hour-credit           per-pair
 checkpoint-percent    10
 extension-percent     25
 default-plateau-edges 5
+replay-presets        clang-fuzz-asan|clang-release
+corpus-limit-mb       64

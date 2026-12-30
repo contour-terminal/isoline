@@ -568,7 +568,8 @@ TEST_CASE("Steps.stubCallHalfWordsNameTheCallsHalf")
             "Whole", RuntimeStub::VectorSwizzle, 0, StubResult::Value, { stubWords::operandHalf(0) }),
         2,
         0));
-    STATIC_REQUIRE(isHalfWord(StubWordKind::OperandHalf) && !isHalfWord(StubWordKind::Operand));
+    STATIC_REQUIRE(isHalfWord(StubWordKind::OperandHalf));
+    STATIC_REQUIRE_FALSE(isHalfWord(StubWordKind::Operand));
     // A half's register is 10 × operand + half; a materialized constant's its value.
     auto const halfRegister = [](uint8_t operand, uint8_t half) {
         return uint64_t { (10U * operand) + half };
@@ -880,7 +881,8 @@ TEST_CASE("Steps.edgeListIsTheSuccessors")
     // A jump's label, a switch's every label, and a trap's block of no successor (SetEdges of none).
     constexpr auto Jump = std::array { step(StepKind::Instruction, { edge(0) }) };
     STATIC_REQUIRE(isWellFormed(Jump, RowResult::None) == WellFormedness::Ok);
-    STATIC_REQUIRE(Jump[0].operands[0].slot == Slot::Edge && Jump[0].operands[0].a == 0);
+    STATIC_REQUIRE(Jump[0].operands[0].slot == Slot::Edge);
+    STATIC_REQUIRE(Jump[0].operands[0].a == 0);
     constexpr auto Switch = std::array { step(
         StepKind::Pseudo, { use(Slot::Operand0), spreadCount(SpreadRule::Edges, 1), edgeList() }) };
     STATIC_REQUIRE(isWellFormed(Switch, RowResult::None) == WellFormedness::Ok);
@@ -901,7 +903,9 @@ TEST_CASE("Steps.edgeListIsTheSuccessors")
     // An entry operand: one immediate, into the Entry pseudo-instruction's operand `form`.
     constexpr auto Entry = std::array { isoline::compiler::machine::entryOperand(0, immediate(1)) };
     STATIC_REQUIRE(isWellFormed(Entry, RowResult::None) == WellFormedness::Ok);
-    STATIC_REQUIRE(Entry[0].kind == StepKind::EntryOperand && Entry[0].form == 0 && Entry[0].count == 1);
+    STATIC_REQUIRE(Entry[0].kind == StepKind::EntryOperand);
+    STATIC_REQUIRE(Entry[0].form == 0);
+    STATIC_REQUIRE(Entry[0].count == 1);
     auto registerEntry = Entry;
     registerEntry[0].operands[0] = use(Slot::Operand0);
     CHECK(isWellFormed(registerEntry, RowResult::None) == WellFormedness::MalformedOperand);
@@ -988,4 +992,31 @@ TEST_CASE("Steps.reserveNamesARegisterSlot")
     CHECK(isWellFormed(reserveOf(-1), RowResult::Defined, Reserving) == WellFormedness::MalformedOperand);
     CHECK(isWellFormed(reserveOf(std::to_underlying(Slot::Immediate)), RowResult::Defined, Reserving)
           == WellFormedness::MalformedOperand);
+}
+
+TEST_CASE("Steps.factsRoundTripThroughTheirBits")
+{
+    using isoline::compiler::machine::Fact;
+    using isoline::compiler::machine::Facts;
+    auto const facts = Facts { Fact::IndexClamp, Fact::ResultAreaPastAddress };
+    CHECK(Facts::fromBits(facts.bits()) == facts);
+    CHECK(Facts::fromBits({}).empty());
+}
+
+TEST_CASE("Steps.providerTablesHoldEachProviderAtItsIndex")
+{
+    enum class Provider : uint8_t
+    {
+        First,
+        Second,
+    };
+    struct Row
+    {
+        Provider provider;
+    };
+    using isoline::compiler::machine::isProviderTable;
+    auto rows = std::array { Row { Provider::First }, Row { Provider::Second } };
+    CHECK(isProviderTable(rows, &Row::provider));
+    std::swap(rows[0], rows[1]);
+    CHECK_FALSE(isProviderTable(rows, &Row::provider));
 }

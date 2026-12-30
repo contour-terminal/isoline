@@ -3929,6 +3929,24 @@ TEST_CASE("X86_64Steps.highHalfZeroIsOnlyOfAnOperandTheRowReads")
     CHECK_FALSE(operandHighHalfIsZero(writer, 0b00, registers));
 }
 
+TEST_CASE("X86_64Steps.zeroHighHalvesAreRecordedInAnyOrder")
+{
+    // A register recorded after a later one keeps the later one's record, and one between them has none.
+    using isoline::compiler::x86_64::HighHalf;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const writer = isoline::compiler::x86_64::Writer { function, block };
+    auto const early = writer.general();
+    auto const between = writer.general();
+    auto const late = writer.general();
+    writer.zeroThroughout(late);
+    writer.zeroThroughout(early);
+    CHECK(writer.highHalfOf(late) == HighHalf::Zero);
+    CHECK(writer.highHalfOf(early) == HighHalf::Zero);
+    CHECK(writer.highHalfOf(between) == HighHalf::Unknown);
+}
+
 TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
 {
     // Each provider StepProviderTable marks EmitsNothing emits nothing, run on a sample of its operands; a
@@ -5813,4 +5831,93 @@ TEST_CASE("X86_64Steps.everyCompiledRowEmitsWhatTheInterpreterDoes")
         }
     }
     CHECK(skipped == skippedRows);
+}
+
+TEST_CASE("X86_64Steps.physicalRegistersKeepTheirRole")
+{
+    // A step's physical register is read or written, early or not, as its role says.
+    namespace x64 = isoline::compiler::x86_64;
+    using namespace x64::rowSteps;
+    using isoline::compiler::machine::OperandRole;
+    constexpr auto Rows = std::array {
+        std::pair { instruction(x64::Mnemonic::Mov64RR,
+                                { physicalRegister(x64::Gpr::Rcx, Role::Def), use(Operand0) }),
+                    OperandRole::Def },
+        std::pair { instruction(x64::Mnemonic::Mov64RR,
+                                { physicalRegister(x64::Gpr::Rcx, Role::UseDef), use(Operand0) }),
+                    OperandRole::UseDef },
+        std::pair { instruction(x64::Mnemonic::Mov64RR,
+                                { physicalRegister(x64::Gpr::Rcx, Role::Early), use(Operand0) }),
+                    OperandRole::Early },
+    };
+    for (auto const& [step, role]: Rows)
+    {
+        INFO(std::to_underlying(role));
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+        auto const writer = x64::Writer { function, block };
+        auto const operands = std::array { writer.general() };
+        std::ignore =
+            x64::emitSteps(writer, std::span { &step, 1 }, x64::StepInputs { .operands = operands });
+        auto const instructions = function.instructions(block);
+        REQUIRE(instructions.size() == 1);
+        auto const& written = function.operands(instructions[0]).front();
+        auto const* const reg = std::get_if<isoline::compiler::machine::RegisterOperand>(&written);
+        REQUIRE(reg != nullptr);
+        CHECK(reg->role == role);
+    }
+}
+
+TEST_CASE("X86_64Steps.spreadLoopsCarryAndLocateTheirElements")
+{
+    // A loop over a call's list carries the register its body made into the next element's iteration, and
+    // gives each element's stack offset as an immediate; a stub call's value is the register it names.
+    namespace x64 = isoline::compiler::x86_64;
+    using namespace x64::rowSteps;
+    namespace machine = isoline::compiler::machine;
+    constexpr auto Row = std::array {
+        stubCall(isoline::compiler::RuntimeStub::PollSlow, { use(Operand0) }, Slot::General0),
+        machine::forEachOperand(machine::SpreadRule::WasmArguments, 0, Slot::General0, Slot::General1),
+        instruction(x64::Mnemonic::Imul64RRI,
+                    { def(Slot::General1), use(Slot::General0), machine::iterationLocation() }),
+        machine::endForEach(),
+        instruction(x64::Mnemonic::Mov64RR, { def(Slot::General2), use(Slot::General0) }),
+    };
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const writer = x64::Writer { function, block };
+    auto const operands = std::array { writer.general() };
+    auto log = std::vector<std::string> {};
+    auto selection = LoggingSelection { writer, log };
+    auto call = x64::CallSpreads { .arguments = std::pmr::vector<x64::SpreadElement> { &memory },
+                                   .results = std::pmr::vector<x64::SpreadElement> { &memory } };
+    for (auto const location: { int64_t { 8 }, int64_t { 24 } })
+        call.arguments.push_back({ .reg = writer.general(), .location = location });
+    std::ignore = x64::emitSteps(
+        writer, Row, x64::StepInputs { .operands = operands, .selection = &selection, .call = &call });
+    REQUIRE(log.size() == 1);
+    auto const instructions = function.instructions(block);
+    REQUIRE(instructions.size() == 3);
+    auto const registerAt = [&](std::size_t instruction, std::size_t operand) {
+        return std::get<isoline::compiler::machine::RegisterOperand>(
+                   function.operands(instructions[instruction])[operand])
+            .name;
+    };
+    CHECK(function.operands(instructions[0])[2]
+          == isoline::compiler::machine::MachineOperand {
+              isoline::compiler::machine::Immediate { .value = 8 } });
+    CHECK(function.operands(instructions[1])[2]
+          == isoline::compiler::machine::MachineOperand {
+              isoline::compiler::machine::Immediate { .value = 24 } });
+    CHECK(registerAt(1, 1) == registerAt(0, 0));
+    CHECK(registerAt(2, 1) == registerAt(1, 0));
+}
+
+TEST_CASE("X86_64Steps.aRowIsWellFormedAtItsOwnIndexOnly")
+{
+    namespace x64 = isoline::compiler::x86_64;
+    CHECK(x64::stepRowIsWellFormedAt(x64::StepRowTable[1], 1));
+    CHECK_FALSE(x64::stepRowIsWellFormedAt(x64::StepRowTable[1], 2));
 }

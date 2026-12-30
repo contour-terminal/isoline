@@ -261,6 +261,7 @@ class FrameHarness
         emit(lowering, assembler);
         lowering.finish(assembler);
         _buffer.bind(labels.trapExit);
+        _buffer.bind(_functions.front()); // what a direct call names
         REQUIRE(_buffer.resolve().has_value());
         return isoline::compiler::testing::hexOfBytes(std::as_bytes(_buffer.bytes())) + " "
                + framesTextOf(_buffer.frames(), _buffer.unwindRecords());
@@ -296,6 +297,17 @@ class FrameHarness
         REQUIRE(_buffer.resolve().has_value());
         return isoline::compiler::testing::hexOfBytes(std::as_bytes(_buffer.bytes())) + " "
                + framesTextOf(_buffer.frames(), _buffer.unwindRecords());
+    }
+
+    /// The text of the call @p pseudo of @p operands, its out-of-line paths after it: they read the operands
+    /// of the function's instruction.
+    [[nodiscard]] std::string callTextOf(arm64::Pseudo pseudo, std::vector<MachineOperand> const& operands)
+    {
+        auto const instruction = _function.append(_block, arm64::opcodeOf(pseudo), operands);
+        return textOf([&](auto& lowering, auto& assembler) {
+            lowering.beginBody();
+            lowering.expand(assembler, instruction, pseudo, _function.operands(instruction));
+        });
     }
 
     /// The text of a throw's exit, the resume sequence and the pending exit after it (#541's L6).
@@ -898,4 +910,90 @@ TEST_CASE("Arm64Frames.exceptionsEmitTheOldBytes")
     });
     CHECK(arm64::hasExpansionRow(arm64::Pseudo::ThrowExit));
     checkAgainst(OldExceptions, "exception ", exceptionTexts());
+}
+
+TEST_CASE("Arm64Frames.tailEntriesKeepWhatTheirShapeSettles")
+{
+    using arm64::TailEntryShape;
+    using arm64::TailEntrySteps;
+    using machine::ExpansionFact;
+    using machine::ExpansionFacts;
+    // A step under a settled fact goes with it, and one without stays; so does the loop it was alone in.
+    using namespace machine::expansion;
+    constexpr auto Steps = std::to_array({
+        forEach(machine::ExpansionIteration::SavedRegisters),
+        when(ExpansionFacts { ExpansionFact::ChargesFrame }, instruction(1, { element() })),
+        endForEach(),
+        instruction(2, {}),
+        unless(ExpansionFacts { ExpansionFact::AccountsFrame }, instruction(3, {})),
+    });
+    // The kinds and forms of what is left, in order: 0 for a loop's start and end.
+    auto const formsOf = [](TailEntrySteps const& steps) {
+        auto forms = std::vector<uint16_t> {};
+        for (auto const& step: steps.used())
+        {
+            CHECK(step.when.unitedWith(step.unless).empty());
+            forms.push_back(step.form);
+        }
+        return forms;
+    };
+    CHECK(formsOf(TailEntrySteps { Steps, TailEntryShape::FusedCharge })
+          == std::vector<uint16_t> { 0, 1, 0, 2 });
+    CHECK(formsOf(TailEntrySteps { Steps, TailEntryShape::FusedCheck }) == std::vector<uint16_t> { 2 });
+    CHECK(formsOf(TailEntrySteps { Steps, TailEntryShape::Alone }) == std::vector<uint16_t> { 2, 3 });
+}
+
+TEST_CASE("Arm64Frames.callsRetakeWhatTheirCalleePopped")
+{
+    // The stack arguments a direct call's callee popped are taken back by immediates up to 16 MiB, and past
+    // them by w17: movz and movk of the bytes' halfwords, then sub sp, sp, w17, uxtw.
+    auto const textOf = [](int64_t popped) {
+        auto harness = FrameHarness { layoutCases().front().frame,
+                                      hardeningCases().front().row,
+                                      EntryCase { .name = {}, .entry = { 0, 0, 0 } },
+                                      arm64::BranchForm::Short };
+        auto operands = std::vector<MachineOperand>(arm64::pseudoRows::DirectLayout.size(), immediate(0));
+        operands.push_back(immediate(popped));
+        return harness.callTextOf(arm64::Pseudo::CallDirect, operands);
+    };
+    constexpr auto Wide = std::string_view { "11ac88527124a072ff4331cb" };
+    CHECK(textOf(0x123'4560).contains(Wide));
+    // sub sp, sp, #0xFFF, lsl #12; sub sp, sp, #0xFF0.
+    auto const atTheReach = textOf(0xFF'FFF0);
+    CHECK(atTheReach.contains("ffff7fd1ffc33fd1"));
+    CHECK_FALSE(atTheReach.contains("ff4331cb"));
+}
+
+TEST_CASE("Arm64Frames.functionsWithoutAnEntryPollNothing")
+{
+    // What opens a function is its Entry's operands: one without a block has none, as one whose block does
+    // not start with it, and both build the same frame.
+    auto const frame = layoutCases().front().frame;
+    auto const hardening = hardeningCases().front().row;
+    auto const prologue = [](auto& lowering, auto& assembler) {
+        lowering.prologue(assembler);
+    };
+    auto withoutEntry =
+        FrameHarness { frame, hardening, EntryCase { .name = {}, .entry = {} }, arm64::BranchForm::Short };
+
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const function = machine::MachineFunction { memory,
+                                                     machine::ContextReload::None,
+                                                     machine::ContextSlot::None,
+                                                     isoline::compiler::SpeculationBarrier::None,
+                                                     isoline::compiler::RowContextEntry::SameInstanceKept };
+    REQUIRE(function.blockCount() == 0);
+    auto buffer = machine::CodeBuffer { memory };
+    auto const labels = machine::ModuleLabels { .trapExit = buffer.createLabel() };
+    auto lowering = arm64::FunctionLowering { function, frame, labels, hardening, memory };
+    auto inner = arm64::BufferAssembler { buffer, {}, memory };
+    auto const forms = std::vector(std::size_t { 8 }, arm64::BranchForm::Short);
+    auto assembler = arm64::FarBranchAssembler { inner, forms, nullptr };
+    prologue(lowering, assembler);
+    lowering.finish(assembler);
+    buffer.bind(labels.trapExit);
+    REQUIRE(buffer.resolve().has_value());
+    CHECK(isoline::compiler::testing::hexOfBytes(std::as_bytes(buffer.bytes())) + " "
+              + framesTextOf(buffer.frames(), buffer.unwindRecords())
+          == withoutEntry.textOf(prologue));
 }

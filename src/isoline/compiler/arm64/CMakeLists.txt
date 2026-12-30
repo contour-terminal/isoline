@@ -14,7 +14,6 @@ target_sources(isoline_core
         Hardening.cpp
         Immediates.cpp
         Lowering.cpp
-        LoweringAggregates.cpp
         LoweringAtomics.cpp
         LoweringFrame.cpp
         LoweringMemory.cpp

@@ -85,7 +85,9 @@ and the runners stay free for the other pull requests' runs.
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64
 
-CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark is a workflow of its own
+CodeQL runs on master pushes and weekly, not on pull requests. It scans a build without tests
+(`-DISOLINE_TESTING=OFF`), not the test binaries: with them the build has 3265 steps, and runs cut at 180
+minutes had made 1165 and 1337. The arm64 benchmark is a workflow of its own
 (`benchmark-arm64.yml`): the compiled engine's bars on arm64 (docs/performance.md). It takes hours, so on a pull
 request it is the nightly-tier `bench-arm64` group, run only when the pull request carries `ci:bench`; neither
 `ci:full` nor a change to the compiler runs it. A tag `bench-arm64/<name>` or a dispatch runs it on any commit, and
@@ -342,7 +344,7 @@ its runner:
   smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
   every processor.
 - **`scripts/hosted-build.sh`** runs the build command of every job of `build.yml` whose Build step builds a whole Linux
-  tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
+  tree, and the builds of a milestone's fuzz campaign (`fuzz-campaign.yml`). The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
   `cmake --build` `-- -k 0`, so that a failing build reports every error in one run and not the first alone. There it also
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
   container job mounts those under `/host`. The largest tree, clang-asan's, took 77.0 GB on x86-64 and 84.2 GB on arm64
@@ -418,7 +420,8 @@ twice its slowest successful run, rounded up to a half hour, and at most 350 min
 are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
 minutes, and is split into shards. The slowest of six took 170 minutes (job 161089088968), the slowest of
 eight, three units at a time, 167 (run 52146417035), so the job has the 350. The Documentation site was cancelled at 75,
-its tests passing until then. A job that nears its limit gets a new one by the same rule.
+its tests passing until then. The Website workflow's job runs the same gate: it took up to 56 minutes and was cancelled
+at 60, so it has 120. A job that nears its limit gets a new one by the same rule.
 
 ## Draft pull requests
 
@@ -446,6 +449,10 @@ Three workflows test master every night: Build's nightly lane, the whole differe
   expired, gets the late scheduled run in full. So does one whose check fails. A cancelled run was no run.
 - **The report covers both.** A failed nightly lane opens the issue *Nightly full CI fails on master*, or comments on
   it, and the next green one closes it, whoever started it.
+
+A milestone's fuzz campaign (`fuzz-campaign.yml`, [fuzzing.md](fuzzing.md#a-milestones-campaign)) is no
+nightly run of these: GitHub's own schedule starts it, late or not, while a row of the milestone is not done, and its
+`custody-check` job reads back every log and artifact of the run before it is green.
 
 ## The full lane
 

@@ -1136,10 +1136,6 @@ class FunctionEmitter
     /// time one asks.
     [[nodiscard]] FrameValues const& frameValues();
 
-    /// The frame rows of the function's OS ABI (FrameRows.hpp's FrameRowTable): its host convention's,
-    /// Apple's SystemV's, whose rows are the same.
-    [[nodiscard]] machine::FrameRow const& frameRow() const noexcept;
-
   private:
     /// One shared trap site: its phase, its trap, the countdown it stores and its label.
     struct TrapSite
@@ -1201,41 +1197,13 @@ class FunctionEmitter
     LinkRange _linkRange = LinkRange::Unopened;                    ///< The link-only range, once opened.
 };
 
-/// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it
-/// touches anything in between (a slow path's area, a call's return address).
-struct StackAllocation
-{
-    uint64_t bytes = 0; ///< The bytes allocated below rsp.
-    uint64_t below = 0; ///< The bytes touched below the allocation first, at most.
-};
-
-/// Allocates @p allocation's bytes of stack below rsp in one instruction that moves rsp: one sub (through
-/// @p counter past INT32_MAX), after, past ProbePageBytes, a loop that walks @p cursor down from rsp a page
-/// at a time and touches each page, top down, as Windows' guard pages require of every OS row. rsp moves
-/// once, so an unwinder stopped anywhere in the loop finds it where the instructions before left it (one
-/// record describes the whole allocation). When the rest past the loop's pages and the area below it together
-/// pass a page, it touches the new rsp too, so that what is touched below the allocation first never lies
-/// past the guard page.
-/// @param counter The loop's count, and the size past INT32_MAX: a register free here, which it clobbers.
-/// @param cursor The page the loop touches: another register free here, which it clobbers.
-void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter, Gpr cursor);
-
-/// Releases the @p allocated bytes a frame's prologue allocated below its pushes, rsp at the bottom of the
-/// frame's body: `add rsp, allocated`, nothing where it allocated none; the first instruction of the
-/// canonical epilogue, the pops after it. rsp goes back from itself, not from the frame pointer: an rsp
-/// written from rbp just before the pops and the ret that read through it cost a call-bound guest up to 15 %
-/// on Zen 5 (#248). Only an allocation no imm32 holds goes back from the frame pointer, by `lea rsp, [rbp −
-/// framePointerAbove]`.
-/// @param framePointerAbove The bytes from the pushes' bottom up to the frame pointer.
-void releaseStack(Assembler& assembler, uint64_t allocated, int64_t framePointerAbove);
-
 /// The prologue, its OS ABI's frame row's (FrameRows.def, #541's L3; one shape for every host ABI, P7 Task 4:
 /// one Windows' unwind codes can describe): push rbp and mov rbp, rsp; the entry's steps the Entry
 /// pseudo-instruction asks for, in the reference's order (the FunctionEntry poll, the call depth, the stack
 /// values); the native stack check `rsp − frameBytes` against ExecutionState::nativeStackFloor (the limit
 /// with StubReserveBytes folded in), trapping CallStackExhausted from the pre-frame range
 /// (FramePhase::PreFrame), before anything else is pushed; then the callee-saved registers pushed below the
-/// frame pointer (the slots the top of the frame body); then the rest of the frame (allocateStack()'s shape).
+/// frame pointer (the slots the top of the frame body); then the rest of the frame, in FrameRows.def's shape.
 /// Every instruction that builds the frame is recorded (an unwind step); the pre-frame range and the entry
 /// poll's slow path are the prologue's last sections.
 void enterFrame(FunctionEmitter& emitter);

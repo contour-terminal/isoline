@@ -313,13 +313,13 @@ namespace expansionRows
     using namespace machine::expansion;
 
     /// The atomic loop's table form @p form.
-    constexpr uint16_t table(AtomicLoopForm form) noexcept
+    consteval uint16_t table(AtomicLoopForm form) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(form));
     }
 
     /// The form @p mnemonic.
-    constexpr uint16_t form(Mnemonic mnemonic) noexcept
+    consteval uint16_t form(Mnemonic mnemonic) noexcept
     {
         return std::to_underlying(mnemonic);
     }
@@ -419,13 +419,13 @@ namespace expansionRows
     inline constexpr auto Windows = machine::ExpansionFacts { machine::ExpansionFact::WindowsAbi };
 
     /// The bulk table's operand @p which.
-    constexpr machine::ExpansionOperand bulk(BulkOperand which) noexcept
+    consteval machine::ExpansionOperand bulk(BulkOperand which) noexcept
     {
         return tableOperand(std::to_underlying(which));
     }
 
     /// The bulk table's immediate @p which.
-    constexpr machine::ExpansionOperand bulk(BulkImmediate which) noexcept
+    consteval machine::ExpansionOperand bulk(BulkImmediate which) noexcept
     {
         return tableImmediate(std::to_underlying(which));
     }
@@ -458,8 +458,14 @@ namespace expansionRows
     inline constexpr auto GranuleLessOne = bulk(BulkImmediate::GranuleLessOne);
     inline constexpr auto CountSpanLessOne = bulk(BulkImmediate::CountSpanLessOne);
 
+    /// The immediate @p status, what a typed leaf host adapter returned.
+    consteval machine::ExpansionOperand statusOf(machine::HostAdapterStatus status) noexcept
+    {
+        return imm(std::to_underlying(status));
+    }
+
     /// The condition code @p condition, as a jcc's immediate.
-    constexpr machine::ExpansionOperand conditionOf(ConditionCode condition) noexcept
+    consteval machine::ExpansionOperand conditionOf(ConditionCode condition) noexcept
     {
         return imm(std::to_underlying(condition));
     }
@@ -491,13 +497,13 @@ namespace expansionRows
         machine::expansion::physical(std::to_underlying(Gpr::Rcx)); ///< rcx: what one incsspq pops.
 
     /// The frame's table form @p form.
-    constexpr uint16_t frameTable(FrameForm form) noexcept
+    consteval uint16_t frameTable(FrameForm form) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(form));
     }
 
     /// The UnwindOperation @p operation, as an unwind step's immediate.
-    constexpr machine::ExpansionOperand unwindOperation(UnwindOperation operation) noexcept
+    consteval machine::ExpansionOperand unwindOperation(UnwindOperation operation) noexcept
     {
         return imm(std::to_underlying(operation));
     }
@@ -561,19 +567,19 @@ namespace expansionRows
     inline constexpr auto TailBelowPushes = tableOperand(std::to_underlying(CallOperand::BelowPushes));
 
     /// The part @p part of a tail call's word.
-    constexpr machine::ExpansionOperand tailPart(TailElement part) noexcept
+    consteval machine::ExpansionOperand tailPart(TailElement part) noexcept
     {
         return element(std::to_underlying(part));
     }
 
     /// The call's table form @p form.
-    constexpr uint16_t table(CallForm form) noexcept
+    consteval uint16_t table(CallForm form) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(form));
     }
 
     /// The part @p part of a host path's element.
-    constexpr machine::ExpansionOperand part(CallElement part) noexcept
+    consteval machine::ExpansionOperand part(CallElement part) noexcept
     {
         return element(std::to_underlying(part));
     }
@@ -632,7 +638,7 @@ namespace expansionRows
     inline constexpr auto TailShuffle = uint8_t { 1 }; ///< Its frame link's move: its section's entry.
 
     /// The row of @p pseudo, of @p steps.
-    constexpr ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept
+    consteval ExpansionRow rowOf(Pseudo pseudo, std::initializer_list<machine::ExpansionStep> steps) noexcept
     {
         auto row = ExpansionRow { .pseudo = pseudo, .count = static_cast<uint8_t>(steps.size()) };
         std::ranges::copy(steps, row.steps.begin());
@@ -776,9 +782,6 @@ inline constexpr auto HostCallBody = [] {
     constexpr auto Reference = machine::ExpansionFacts { ElementReference };
     constexpr auto ReferenceOrVector = machine::ExpansionFacts { ElementReference, ElementVector };
     constexpr auto Passed = machine::ExpansionFacts { ElementInRegister };
-    constexpr auto StatusOf = [](machine::HostAdapterStatus is) {
-        return imm(std::to_underlying(is));
-    };
     constexpr auto Shift = imm(intermediate::RefWordAddressShift);
     return machine::measured(std::to_array<machine::ExpansionStep>({
         defer(DeferredOrder::Body, HostEntry),
@@ -813,12 +816,12 @@ inline constexpr auto HostCallBody = [] {
         when(Typed, bind(NotTaken)),
         when(Typed,
              instruction(form(Mnemonic::Cmp64RI8),
-                         { RowScratch, StatusOf(machine::HostAdapterStatus::Generic) })),
+                         { RowScratch, statusOf(machine::HostAdapterStatus::Generic) })),
         when(Typed,
              branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
         when(TypedAndRecorded,
              instruction(form(Mnemonic::Cmp64RI8),
-                         { RowScratch, StatusOf(machine::HostAdapterStatus::Resumed) })),
+                         { RowScratch, statusOf(machine::HostAdapterStatus::Resumed) })),
         when(TypedAndRecorded,
              branchToFunction(
                  form(Mnemonic::Jcc),
@@ -875,9 +878,6 @@ inline constexpr auto HostTailBody = [] {
     constexpr auto Reference = machine::ExpansionFacts { ElementReference };
     constexpr auto ReferenceOrVector = machine::ExpansionFacts { ElementReference, ElementVector };
     constexpr auto Passed = machine::ExpansionFacts { ElementInRegister };
-    constexpr auto StatusOf = [](machine::HostAdapterStatus is) {
-        return imm(std::to_underlying(is));
-    };
     constexpr auto Shift = imm(intermediate::RefWordAddressShift);
 #define ISOLINE_X86_64_IF_ONE_RESULT(...) when(Typed, unless(Several, __VA_ARGS__))
     return machine::measured(std::to_array<machine::ExpansionStep>({
@@ -903,12 +903,12 @@ inline constexpr auto HostTailBody = [] {
         when(Typed, bind(NotTaken)),
         when(Typed,
              instruction(form(Mnemonic::Cmp64RI8),
-                         { RowScratch, StatusOf(machine::HostAdapterStatus::Generic) })),
+                         { RowScratch, statusOf(machine::HostAdapterStatus::Generic) })),
         when(Typed,
              branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
         when(TypedAndRecorded,
              instruction(form(Mnemonic::Cmp64RI8),
-                         { RowScratch, StatusOf(machine::HostAdapterStatus::Resumed) })),
+                         { RowScratch, statusOf(machine::HostAdapterStatus::Resumed) })),
         when(TypedAndRecorded,
              branchToFunction(
                  form(Mnemonic::Jcc),
@@ -985,7 +985,7 @@ template <Pseudo P>
 struct ExpansionRowSteps
 {
     /// @return The row's steps.
-    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    [[nodiscard]] static consteval std::span<machine::ExpansionStep const> steps() noexcept
     {
         return expansionRowOf(P).used();
     }

@@ -436,3 +436,13 @@ TEST_CASE("Contracts.constraintsOfDeriveEachEntry")
     CHECK(machine::ContractRecords { ContractRecord::Safepoint }.contains(ContractRecord::Safepoint));
     CHECK(machine::ContractRecords {}.empty());
 }
+
+TEST_CASE("Contracts.namesAreEveryEnumeratorInOrder")
+{
+    // A table of names is one row per enumerator, each at its index: a row swapped, or one missing, is not.
+    auto names = arm64::PseudoContractNames;
+    CHECK(machine::namesEveryEnumeratorInOrder(names, arm64::PseudoCount));
+    CHECK_FALSE(machine::namesEveryEnumeratorInOrder(names, arm64::PseudoCount + 1));
+    std::swap(names[0], names[1]);
+    CHECK_FALSE(machine::namesEveryEnumeratorInOrder(names, arm64::PseudoCount));
+}

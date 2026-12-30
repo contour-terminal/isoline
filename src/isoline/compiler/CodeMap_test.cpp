@@ -135,6 +135,22 @@ TEST_CASE("CodeMap.coversTheCodeInOrder")
     CHECK(map[9].size < 2 * isoline::compiler::CallTargetAlignment);
 }
 
+TEST_CASE("CodeMap.coversTheCodeOfAModuleWithoutFunctions")
+{
+    // No function, no adapter and no typed entry: the pad ends where the trampoline starts, and the trap exit
+    // runs to the end of the instructions.
+    auto const [code, names] = compiledOf("(module)");
+    REQUIRE(code.functionOffsets.empty());
+    auto const map = codeMapOf(code, names);
+    REQUIRE(kindsOf(map)
+            == std::vector { CodeRegionKind::Pad, CodeRegionKind::Trampoline, CodeRegionKind::TrapExit });
+    CHECK(map[0].offset == 0);
+    CHECK(map[0].size == code.trampolineOffset);
+    CHECK(map[1].offset == code.trampolineOffset);
+    CHECK(map[2].offset == code.trapExitOffset);
+    CHECK(map[2].offset + map[2].size == code.code.size());
+}
+
 TEST_CASE("CodeMap.endsWithTheUnwindTableWhereTheAbiHasOne")
 {
     // Windows: the unwind table and the pad that aligns it follow the last typed entry, as data. A System V
@@ -215,6 +231,7 @@ TEST_CASE("CodeMap.findsAFunctionByNameOrIndex")
     CHECK(findFunction(map, "0") == std::nullopt); // the import has no code
     CHECK(findFunction(map, "9") == std::nullopt);
     CHECK(findFunction(map, "3x") == std::nullopt);
+    CHECK(findFunction(map, "+3") == std::nullopt);          // no sign
     CHECK(findFunction(map, "99999999999") == std::nullopt); // past a function index's 32 bits
     CHECK(findFunction(map, "") == std::nullopt);
     CHECK(findFunction(map, "trampoline") == std::nullopt); // a region, but no function

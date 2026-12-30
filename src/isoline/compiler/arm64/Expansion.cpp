@@ -236,13 +236,6 @@ namespace
 
         [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
 
-        /// @return Its bytes.
-        [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const noexcept
-        {
-            ISOLINE_PRECONDITION(quantity == machine::FrameQuantity::AllocatedBytes);
-            return static_cast<int64_t>(_allocation->allocatedBytes());
-        }
-
         [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
         {
             return _allocation->tableOperand(which);
@@ -280,10 +273,7 @@ namespace
                 return;
             case Pseudo::AllocateStack:
                 Require(operands.size() == 1);
-                allocateStack(assembler,
-                              static_cast<uint64_t>(immediateOf(operands[0])),
-                              memory,
-                              UnwindRecording::Omitted);
+                allocateStack(assembler, static_cast<uint64_t>(immediateOf(operands[0])), memory);
                 return;
             case Pseudo::ExclusiveReadModifyWrite:
             case Pseudo::ExclusiveCompareExchange: expandExclusiveLoop(assembler, pseudo, operands); return;
@@ -870,17 +860,10 @@ MachineOperand StackAllocation::tableOperand(int32_t which) const noexcept
     return {};                // uncovered(exhaustive-switch)
 }
 
-void allocateStack(IAssembler& assembler,
-                   uint64_t bytes,
-                   std::pmr::memory_resource& memory,
-                   UnwindRecording recording)
+void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resource& memory)
 {
     auto const allocation = StackAllocation { bytes, memory };
-    if (recording == UnwindRecording::Recorded)
-        expandCompiled<machine::ExpansionArraySteps<frameRows::AllocationSteps>>(
-            assembler, AllocationTrait { allocation });
-    else
-        expandCompiled<ExpansionRowSteps<Pseudo::AllocateStack>>(assembler, AllocationTrait { allocation });
+    expandCompiled<ExpansionRowSteps<Pseudo::AllocateStack>>(assembler, AllocationTrait { allocation });
 }
 
 namespace

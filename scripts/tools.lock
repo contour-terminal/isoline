@@ -507,3 +507,21 @@ unicode-idna-test.url = https://www.unicode.org/Public/{version}/idna/{archive}
 unicode-idna-test.archive.any = IdnaTestV2.txt
 unicode-idna-test.executable.any = IdnaTestV2.txt
 unicode-idna-test.sha256.any = beb5d0be20e896189b03209a82fdc34f06351502bbd4b8e2523583fc2954d9cf
+
+# The fuzz campaigns' crash custody (P15a D5; scripts/fuzz-campaign.py seal): every fuzzer output leaves a runner
+# only as an age bundle to .github/fuzzing-recipients.txt. The SHA-256 are the digests GitHub reports for the release
+# assets (2026-12-20); each archive holds age/age and age/age-keygen.
+age.version = 1.4.0
+age.url = https://github.com/FiloSottile/age/releases/download/v{version}/{archive}
+age.archive.x86_64-linux = age-v{version}-linux-amd64.tar.gz
+age.archive.aarch64-linux = age-v{version}-linux-arm64.tar.gz
+age.archive.aarch64-macos = age-v{version}-darwin-arm64.tar.gz
+age.archive.x86_64-windows = age-v{version}-windows-amd64.zip
+age.executable.x86_64-linux = age/age
+age.executable.aarch64-linux = age/age
+age.executable.aarch64-macos = age/age
+age.executable.x86_64-windows = age/age.exe
+age.sha256.x86_64-linux = 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+age.sha256.aarch64-linux = 2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+age.sha256.aarch64-macos = 4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876
+age.sha256.x86_64-windows = 127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f

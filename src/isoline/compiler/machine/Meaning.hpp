@@ -652,13 +652,12 @@ namespace detail
             value.low << count, (value.high << count) | (value.low >> (64U - count)), value.width);
     }
 
-    /// @return @p value shifted right by @p count, zeros in; 0 for a count of 128 or more.
+    /// @return @p value shifted right by @p count, below 128, zeros in.
     [[nodiscard]] constexpr BitVector shiftedRight(BitVector value, unsigned count) noexcept
     {
+        Require(count < MaxMeaningWidth);
         if (count == 0)
             return value;
-        if (count >= MaxMeaningWidth)
-            return truncated(0, 0, value.width);
         if (count >= 64)
             return truncated(value.high >> (count - 64U), 0, value.width);
         return truncated(
@@ -823,49 +822,49 @@ namespace detail
                     Require(node.literal < _variables.size());
                     auto const& value = _variables[node.literal];
                     return truncated(value.low, value.high, width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Constant: return truncated(node.literal, 0, width);
                 case MeaningOp::Add: {
                     auto const lhs = at(node.lhs);
                     auto const rhs = at(node.rhs);
                     auto const low = lhs.low + rhs.low;
                     return truncated(low, lhs.high + rhs.high + (low < lhs.low ? 1U : 0U), width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Sub: {
                     auto const lhs = at(node.lhs);
                     auto const rhs = at(node.rhs);
                     return truncated(
                         lhs.low - rhs.low, lhs.high - rhs.high - (lhs.low < rhs.low ? 1U : 0U), width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Mul: {
                     auto const lhs = at(node.lhs);
                     auto const rhs = at(node.rhs);
                     auto const low = productOf(lhs.low, rhs.low);
                     return truncated(low.low, low.high + (lhs.low * rhs.high) + (lhs.high * rhs.low), width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::And: {
                     auto const lhs = at(node.lhs);
                     auto const rhs = at(node.rhs);
                     return truncated(lhs.low & rhs.low, lhs.high & rhs.high, width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Or: return ored(at(node.lhs), at(node.rhs));
                 case MeaningOp::Xor: {
                     auto const lhs = at(node.lhs);
                     auto const rhs = at(node.rhs);
                     return truncated(lhs.low ^ rhs.low, lhs.high ^ rhs.high, width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Not: {
                     auto const value = at(node.lhs);
                     return truncated(~value.low, ~value.high, width);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Shl: {
                     auto const count = shiftCountOf(at(node.rhs), width);
                     return count == width ? truncated(0, 0, width) : shiftedLeft(at(node.lhs), count);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Lshr: {
                     auto const count = shiftCountOf(at(node.rhs), width);
                     return count == width ? truncated(0, 0, width) : shiftedRight(at(node.lhs), count);
-                }
+                } // uncovered(case-return-brace)
                 case MeaningOp::Ashr: {
                     auto const value = at(node.lhs);
                     auto const count = shiftCountOf(at(node.rhs), width);
@@ -958,14 +957,16 @@ namespace detail
                     auto const value = _kernels(kernel, std::span<BitVector const>(operands).first(count));
                     return truncated(value.low, value.high, width);
                 }
+                // uncovered-begin(no-evaluator-calls)
                 case MeaningOp::Call:
                     // Uninterpreted: no evaluator calls a callee, so that a meaning calling one is no
                     // constant expression (and fails this precondition at run time).
                     Require(false);
                     return {};
+                    // uncovered-end(no-evaluator-calls)
             }
             Require(false);
-            return {};
+            return {}; // uncovered(exhaustive-switch)
         }
 
         std::span<MeaningNode const> _nodes;

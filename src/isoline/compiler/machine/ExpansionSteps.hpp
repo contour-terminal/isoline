@@ -814,7 +814,7 @@ namespace detail
                                    : std::nullopt;
                     return labelOf(step);
             }
-            return std::nullopt;
+            return std::nullopt; // uncovered(exhaustive-switch)
         }
 
         /// @return What is wrong with @p step's branch to a function label: a Rejoin outside a section,
@@ -896,7 +896,7 @@ namespace detail
                     return std::nullopt;
                 case ExpansionAccess::None: return std::nullopt;
             }
-            return std::nullopt;
+            return std::nullopt; // uncovered(exhaustive-switch)
         }
 
         std::optional<ExpansionStep> _open {};  ///< The open pair's load-exclusive, if any.
@@ -1129,7 +1129,7 @@ constexpr void measure(std::span<ExpansionStep> steps) noexcept
 
 /// @return @p steps, measured (measure()).
 template <std::size_t Count>
-[[nodiscard]] constexpr std::array<ExpansionStep, Count> measured(
+[[nodiscard]] consteval std::array<ExpansionStep, Count> measured(
     std::array<ExpansionStep, Count> steps) noexcept
 {
     measure(steps);
@@ -1140,80 +1140,80 @@ template <std::size_t Count>
 namespace expansion
 {
     /// The operand @p slot.
-    constexpr ExpansionOperand slot(ExpansionSlot slot) noexcept
+    consteval ExpansionOperand slot(ExpansionSlot slot) noexcept
     {
         return { .slot = slot };
     }
 
     /// The immediate @p value.
-    constexpr ExpansionOperand imm(int32_t value) noexcept
+    consteval ExpansionOperand imm(int32_t value) noexcept
     {
         return { .slot = ExpansionSlot::Immediate, .value = value };
     }
 
     /// The target's table immediate @p which.
-    constexpr ExpansionOperand tableImmediate(int32_t which) noexcept
+    consteval ExpansionOperand tableImmediate(int32_t which) noexcept
     {
         return { .slot = ExpansionSlot::TableImmediate, .value = which };
     }
 
     /// The target's table operand @p which (ExpansionSlot::TableOperand).
-    constexpr ExpansionOperand tableOperand(int32_t which) noexcept
+    consteval ExpansionOperand tableOperand(int32_t which) noexcept
     {
         return { .slot = ExpansionSlot::TableOperand, .value = which };
     }
 
     /// The branch's label.
-    constexpr ExpansionOperand label() noexcept
+    consteval ExpansionOperand label() noexcept
     {
         return { .slot = ExpansionSlot::Label };
     }
 
     /// Operand @p position of the pseudo-instruction's operands (a variadic tail's).
-    constexpr ExpansionOperand operandList(int32_t position) noexcept
+    consteval ExpansionOperand operandList(int32_t position) noexcept
     {
         return { .slot = ExpansionSlot::OperandList, .value = position };
     }
 
     /// The register of @p role, its @p index th.
-    constexpr ExpansionOperand role(ExpansionRole role, uint8_t index = 0) noexcept
+    consteval ExpansionOperand role(ExpansionRole role, uint8_t index = 0) noexcept
     {
         return { .slot = ExpansionSlot::Role, .value = std::to_underlying(role), .index = index };
     }
 
     /// The frame quantity @p quantity.
-    constexpr ExpansionOperand frameValue(FrameQuantity quantity) noexcept
+    consteval ExpansionOperand frameValue(FrameQuantity quantity) noexcept
     {
         return { .slot = ExpansionSlot::FrameValue, .value = std::to_underlying(quantity) };
     }
 
     /// The displacement of the execution-state field @p field.
-    constexpr ExpansionOperand stateField(StateField field) noexcept
+    consteval ExpansionOperand stateField(StateField field) noexcept
     {
         return { .slot = ExpansionSlot::StateField, .value = std::to_underlying(field) };
     }
 
     /// The physical General register numbered @p number.
-    constexpr ExpansionOperand physical(int32_t number) noexcept
+    consteval ExpansionOperand physical(int32_t number) noexcept
     {
         return { .slot = ExpansionSlot::Physical, .value = number };
     }
 
     /// The memory operand where the enclosing ForEach's element is kept.
-    constexpr ExpansionOperand elementAddress() noexcept
+    consteval ExpansionOperand elementAddress() noexcept
     {
         return { .slot = ExpansionSlot::ElementAddress };
     }
 
     /// The part @p part of the enclosing ForEach's element (ExpansionElement::part): a pair's second register
     /// for 1, a routine parameter's register, cell or stack slot.
-    constexpr ExpansionOperand element(int32_t part = 0) noexcept
+    consteval ExpansionOperand element(int32_t part = 0) noexcept
     {
         return { .slot = ExpansionSlot::Element, .value = part };
     }
 
     /// The function label @p label, of argument @p index: a branch's target.
-    constexpr ExpansionOperand functionLabel(FunctionLabel label, uint8_t index = 0) noexcept
+    consteval ExpansionOperand functionLabel(FunctionLabel label, uint8_t index = 0) noexcept
     {
         return { .slot = ExpansionSlot::FunctionLabel, .value = std::to_underlying(label), .index = index };
     }
@@ -1233,7 +1233,7 @@ namespace expansion
     }
 
     /// The instruction @p form of @p operands, doing @p access to memory.
-    constexpr ExpansionStep instruction(uint16_t form,
+    consteval ExpansionStep instruction(uint16_t form,
                                         std::initializer_list<ExpansionOperand> operands,
                                         ExpansionAccess access = ExpansionAccess::None) noexcept
     {
@@ -1249,7 +1249,7 @@ namespace expansion
     }
 
     /// The branch @p form of @p operands (label() among them) to the local label @p target.
-    constexpr ExpansionStep branchTo(uint16_t form,
+    consteval ExpansionStep branchTo(uint16_t form,
                                      std::initializer_list<ExpansionOperand> operands,
                                      uint8_t target) noexcept
     {
@@ -1260,33 +1260,33 @@ namespace expansion
     }
 
     /// The local label @p target bound here.
-    constexpr ExpansionStep bind(uint8_t target) noexcept
+    consteval ExpansionStep bind(uint8_t target) noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::Bind, .label = target };
     }
 
     /// A loop over @p iteration's elements, up to the next endForEach().
-    constexpr ExpansionStep forEach(ExpansionIteration iteration) noexcept
+    consteval ExpansionStep forEach(ExpansionIteration iteration) noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::ForEach, .iteration = iteration };
     }
 
     /// The end of the open forEach().
-    constexpr ExpansionStep endForEach() noexcept
+    consteval ExpansionStep endForEach() noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::EndForEach };
     }
 
     /// An out-of-line section placed in @p order, entered at the local label @p entry, up to the next
     /// endDefer().
-    constexpr ExpansionStep defer(DeferredOrder order, uint8_t entry) noexcept
+    consteval ExpansionStep defer(DeferredOrder order, uint8_t entry) noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::Defer, .label = entry, .order = order };
     }
 
     /// An out-of-line section placed in @p order, entered at the local label @p entry, up to the next
     /// endDefer(), which rejoins the body's labels @p rejoins (FunctionLabel::Rejoin k names the k-th).
-    constexpr ExpansionStep deferRejoining(DeferredOrder order,
+    consteval ExpansionStep deferRejoining(DeferredOrder order,
                                            uint8_t entry,
                                            std::initializer_list<uint8_t> rejoins) noexcept
     {
@@ -1299,13 +1299,13 @@ namespace expansion
     }
 
     /// The end of the open defer().
-    constexpr ExpansionStep endDefer() noexcept
+    consteval ExpansionStep endDefer() noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::EndDefer };
     }
 
     /// The branch @p form of @p operands, a functionLabel() among them, to that function label.
-    constexpr ExpansionStep branchToFunction(uint16_t form,
+    consteval ExpansionStep branchToFunction(uint16_t form,
                                              std::initializer_list<ExpansionOperand> operands) noexcept
     {
         auto step = instruction(form, operands);
@@ -1314,7 +1314,7 @@ namespace expansion
     }
 
     /// The record @p record of the code here, of @p operands.
-    constexpr ExpansionStep record(ExpansionRecord record,
+    consteval ExpansionStep record(ExpansionRecord record,
                                    std::initializer_list<ExpansionOperand> operands = {}) noexcept
     {
         auto step = instruction(std::to_underlying(record), operands);
@@ -1323,7 +1323,7 @@ namespace expansion
     }
 
     /// A call of the runtime stub numbered @p stub (a RuntimeStub), its words @p operands.
-    constexpr ExpansionStep stubCall(uint16_t stub,
+    consteval ExpansionStep stubCall(uint16_t stub,
                                      std::initializer_list<ExpansionOperand> operands = {}) noexcept
     {
         auto step = instruction(stub, operands, ExpansionAccess::Memory);
@@ -1332,7 +1332,7 @@ namespace expansion
     }
 
     /// The function label @p label (FunctionLabel) bound here: one the target hands its body, which binds it.
-    constexpr ExpansionStep bindFunction(FunctionLabel label, uint8_t index = 0) noexcept
+    consteval ExpansionStep bindFunction(FunctionLabel label, uint8_t index = 0) noexcept
     {
         auto step = ExpansionStep { .kind = ExpansionStepKind::Bind, .count = 1 };
         step.operands[0] = functionLabel(label, index);
@@ -1340,26 +1340,26 @@ namespace expansion
     }
 
     /// The Resume of every section deferred so far, bound here.
-    constexpr ExpansionStep bindResume() noexcept
+    consteval ExpansionStep bindResume() noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::BindResume };
     }
 
     /// The code row @p code, emitted as it is.
-    constexpr ExpansionStep emitCode(ExpansionCode code) noexcept
+    consteval ExpansionStep emitCode(ExpansionCode code) noexcept
     {
         return ExpansionStep { .kind = ExpansionStepKind::EmitCode, .form = std::to_underlying(code) };
     }
 
     /// @p step, emitted only where every fact of @p facts holds (and its own `when`).
-    constexpr ExpansionStep when(ExpansionFacts facts, ExpansionStep step) noexcept
+    consteval ExpansionStep when(ExpansionFacts facts, ExpansionStep step) noexcept
     {
         step.when = step.when.unitedWith(facts);
         return step;
     }
 
     /// @p step, emitted only where no fact of @p facts holds (nor of its own `unless`).
-    constexpr ExpansionStep unless(ExpansionFacts facts, ExpansionStep step) noexcept
+    consteval ExpansionStep unless(ExpansionFacts facts, ExpansionStep step) noexcept
     {
         step.unless = step.unless.unitedWith(facts);
         return step;

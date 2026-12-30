@@ -151,10 +151,10 @@ namespace
                 case CallElement::SlotHigh:
                     return immediate(static_cast<int64_t>(*offset >> (isWhole() ? 16U : 12U)));
                 case CallElement::SlotLow: return immediate(static_cast<int64_t>(*offset & 0xFFFFU));
-                default: break;
+                default: break; // uncovered(frame-operand-of-no-row)
             }
-            ISOLINE_INVARIANT(false); // a cell is its routine's to place
-            return {};
+            ISOLINE_INVARIANT(false); // uncovered(frame-operand-of-no-row): a cell is its routine's to place
+            return {};                // uncovered(frame-operand-of-no-row)
         }
 
       private:
@@ -273,10 +273,10 @@ namespace
                 case FrameImmediate::Signing: return std::to_underlying(_hardening->signing);
                 case FrameImmediate::PoppedLow: return static_cast<int64_t>(_popped & 0xFFFFU);
                 case FrameImmediate::PoppedHigh: return static_cast<int64_t>(_popped >> 16U);
-                default: break;
+                default: break; // uncovered(frame-immediate-of-no-row)
             }
-            ISOLINE_INVARIANT(false); // no routine names another
-            return 0;
+            ISOLINE_INVARIANT(false); // uncovered(frame-immediate-of-no-row): no routine names another
+            return 0;                 // uncovered(frame-immediate-of-no-row)
         }
 
         [[nodiscard]] MachineOperand frameOperand(int32_t which) const noexcept
@@ -743,7 +743,7 @@ namespace
                         element.index == 0
                         || std::holds_alternative<PhysicalRegister>(_layout->host.locations[element.index]);
                     return isPassed ? ExpansionFacts { ExpansionFact::ElementInRegister } : ExpansionFacts {};
-                }
+                } // uncovered(case-return-brace)
                 case ExpansionIteration::Parameters: return parameter(element.index).facts();
                 case ExpansionIteration::ResultCells:
                     return result(element.index).facts().unitedWith(cellFacts(element.index));

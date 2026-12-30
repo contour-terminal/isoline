@@ -180,20 +180,6 @@ namespace
         assembler.emit(mnemonic, std::span { operands.begin(), operands.size() });
     }
 
-    /// A branch of @p mnemonic to @p target: a relaxable one may reach past its short range (an out-of-line
-    /// path or a trap site after the body), so it is a far branch, in the form the layout chose.
-    void branch(IAssembler& assembler,
-                Mnemonic mnemonic,
-                std::initializer_list<MachineOperand> operands,
-                LocalLabel target)
-    {
-        auto const explicitOperands = std::span { operands.begin(), operands.size() };
-        if (relaxationOf(mnemonic).has_value())
-            assembler.farBranchTo(mnemonic, explicitOperands, target);
-        else
-            assembler.branchTo(mnemonic, explicitOperands, target);
-    }
-
     /// A Label operand standing in for a local label.
     [[nodiscard]] MachineOperand label() noexcept
     {
@@ -496,9 +482,10 @@ namespace
     void callThroughStubTable(IAssembler& assembler, RuntimeStub stub, LocalLabel failed)
     {
         callStubEntry(assembler, stub);
-        // StubResult's status comes back in the host's first result register.
-        branch(
-            assembler, Mnemonic::CbnzW, { operandOf(pseudoRows::Host.integerResults[0]), label() }, failed);
+        // StubResult's status comes back in the host's first result register. The path of a failure may lie
+        // past cbnz's short range, so it is a far branch, in the form the layout chose.
+        auto const status = std::array { operandOf(pseudoRows::Host.integerResults[0]), label() };
+        assembler.farBranchTo(Mnemonic::CbnzW, status, failed);
     }
 
     /// x0 and x1 from the pinned registers: every stub's first two arguments.
@@ -547,10 +534,10 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
             if (edge.kind == machine::EdgeKind::Exceptional)
                 _blockEntries[std::to_underlying(edge.target)] = BlockEntry::LandingPad;
     if (function.blockCount() == 0)
-        return; // uncovered(entry-opens-every-function)
+        return;
     auto const instructions = function.instructions(machine::BlockId { 0 });
     if (instructions.empty() || function.instruction(instructions[0]).opcode != opcodeOf(Pseudo::Entry))
-        return; // uncovered(entry-opens-every-function)
+        return;
     auto const entry = function.operands(instructions[0]);
     _entry.polls = immediateOf(entry[0]) != 0;
     _entry.frame = static_cast<EntryFrame>(immediateOf(entry[1]));
@@ -594,13 +581,6 @@ namespace
         {
             ISOLINE_PRECONDITION(!machine::isExpansionTableForm(form));
             return static_cast<Mnemonic>(form);
-        }
-
-        /// @return Its signing, the frame description's.
-        [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
-        {
-            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(FrameImmediate::Signing)));
-            return std::to_underlying(_row->signing);
         }
 
       private:
@@ -805,7 +785,7 @@ class FunctionLowering::FrameTrait
             case machine::FrameQuantity::AllocatedBytes:
                 return static_cast<int64_t>(_lowering->_shape.bodyBytes);
             case machine::FrameQuantity::KeptBytes: return static_cast<int64_t>(_values->keptBytes);
-            default: break;
+            default: break; // uncovered(frame-quantity-of-no-row)
         }
         ISOLINE_INVARIANT(false); // uncovered(frame-quantity-of-no-row)
         return 0;                 // uncovered(frame-quantity-of-no-row)
@@ -1223,7 +1203,7 @@ class FunctionLowering::TrapSubjectTrait
             case TrapSiteImmediate::PendingWordAbsent: break; // uncovered(exhaustive-switch): TrapSiteBody's
         }
         ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
-        return 0;
+        return 0;                 // uncovered(exhaustive-switch)
     }
 
     /// @return The module's trap exit, the one function label the rows name.
@@ -1437,7 +1417,7 @@ class FunctionLowering::SwitchTrait
                                        .extension = machine::IndexExtension::ZeroExtend32 };
         }
         ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
-        return {};
+        return {};                // uncovered(exhaustive-switch)
     }
 
   private:
@@ -1555,7 +1535,7 @@ class FunctionLowering::PollTrait
     {
         Require(quantity == machine::FrameQuantity::KeptBytes);
         auto const bytes = _lowering->pollKeeping().bytes;
-        Require(bytes < 4096); // one sub immediate takes it, as allocateStack() did
+        Require(bytes < 4096); // one sub immediate takes it
         return static_cast<int64_t>(bytes);
     }
 
@@ -1661,27 +1641,34 @@ namespace
                                                     Pseudo::PollCountdown,
                                                     Pseudo::PollStored });
 
-    /// Whether @p step defers a section.
-    [[nodiscard]] constexpr bool defers(machine::ExpansionStep const& step) noexcept
-    {
-        return step.kind == machine::ExpansionStepKind::Defer;
-    }
-
     static_assert(
         std::ranges::all_of(ExpansionRowTable,
                             [](ExpansionRow const& row) {
                                 return std::ranges::contains(SectionPseudos, row.pseudo)
-                                       == std::ranges::any_of(row.used(), defers);
+                                       == std::ranges::contains(row.used(),
+                                                                machine::ExpansionStepKind::Defer,
+                                                                &machine::ExpansionStep::kind);
                             }),
         "SectionPseudos names exactly the pseudos whose rows defer a section: give a new one its case "
         "in emitSection()");
+    static_assert(std::ranges::all_of(ExpansionRowTable,
+                                      [](ExpansionRow const& row) {
+                                          return std::ranges::all_of(
+                                              row.used(), [](machine::ExpansionStep const& step) {
+                                                  return step.kind != machine::ExpansionStepKind::Defer
+                                                         || step.order == machine::DeferredOrder::Body;
+                                              });
+                                      }),
+                  "every section of an arm64 row is placed after the body: place one of another order in "
+                  "finish() first");
     // A section that rejoins a label of its body (FunctionLabel::Rejoin, its Defer's operands) needs that
     // label carried to emitSection(), which arm64's OutOfLinePath does not: none may, until it does.
     static_assert(std::ranges::none_of(ExpansionRowTable,
                                        [](ExpansionRow const& row) {
                                            return std::ranges::any_of(
                                                row.used(), [](machine::ExpansionStep const& step) {
-                                                   return defers(step) && step.count > 0;
+                                                   return step.kind == machine::ExpansionStepKind::Defer
+                                                          && step.count > 0;
                                                });
                                        }),
                   "an arm64 section rejoins no label of its body: carry its rejoins in OutOfLinePath first");
@@ -1717,18 +1704,10 @@ void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& p
                 section,
                 PollTrait { *this, assembler, path.instruction, *pseudo, operands });
             return;
-        default: break;
+        default: break; // uncovered(pseudo-of-no-section)
     }
-    Require(false); // uncovered(pseudo-of-no-section)
-}
-
-void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instruction) const
-{
-    // Only a function with safepoints keys stack maps by them (P5b Decision D16): every other one's code and
-    // records stay P5's.
-    if (recordsExits())
-        assembler.recordReturnAddress(instruction);
-}
+    Require(false);
+} // uncovered(pseudo-of-no-section)
 
 namespace
 {
@@ -1857,8 +1836,6 @@ class FunctionLowering::CallTrait
         if (_popped < NumberParts::ImmediateReach)
             _parts = NumberParts::ofImmediates(_popped);
     }
-
-    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
 
     [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
 
@@ -2117,12 +2094,14 @@ class FunctionLowering::HostCallTrait
             case CallElement::SlotHigh:
                 return immediate(
                     static_cast<int64_t>(offsetOf(element) >> (addressesWhole(element) ? 16U : 12U)));
-            case CallElement::SlotLow: return immediate(static_cast<int64_t>(offsetOf(element) & 0xFFFFU));
+            case CallElement::SlotLow:                                  // uncovered(outgoing-past-16-mib)
+                return immediate(                                       // uncovered(outgoing-past-16-mib)
+                    static_cast<int64_t>(offsetOf(element) & 0xFFFFU)); // uncovered(outgoing-past-16-mib)
             case CallElement::Cell: return at(HostCells, cell);
             case CallElement::CellHigh: return at(HostCells, cell + WordBytes);
         }
-        Require(false); // uncovered(exhaustive-switch)
-        return {};      // uncovered(exhaustive-switch)
+        Require(false);
+        return {}; // uncovered(exhaustive-switch)
     }
 
     /// @return The pending or unwound exit, or the module's adapter of its signature.
@@ -2173,7 +2152,7 @@ class FunctionLowering::HostCallTrait
     {
         auto const facts = elementFacts(element);
         if (facts.contains(machine::ExpansionFact::SlotAddressWhole))
-            return at(Scratch);
+            return at(Scratch); // uncovered(outgoing-past-16-mib)
         auto const offset = static_cast<int64_t>(offsetOf(element));
         return facts.contains(machine::ExpansionFact::SlotPastReach)
                    ? at(Scratch, offset & 0xFFF)
@@ -2195,8 +2174,8 @@ class FunctionLowering::HostCallTrait
             case ExitPart::SecondValue: return second(0);
             case ExitPart::SecondShift: return second(1);
         }
-        Require(false); // uncovered(exhaustive-switch)
-        return {};      // uncovered(exhaustive-switch)
+        Require(false);
+        return {}; // uncovered(exhaustive-switch)
     }
 
     FunctionLowering* _lowering;
@@ -2311,8 +2290,6 @@ class FunctionLowering::TailCallTrait
                                    : std::optional { static_cast<uint64_t>(immediateOf(operands[2])) });
     }
 
-    [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
-
     [[nodiscard]] machine::ExpansionFacts facts() const noexcept { return _facts; }
 
     /// @return The Mnemonic of @p form: for the one table form, the first instruction that makes the cost.
@@ -2418,7 +2395,7 @@ class FunctionLowering::TailCallTrait
                                                    .host = host,
                                                    .instruction = _instruction });
                 return deferred.back().label;
-            }
+            } // uncovered(case-return-brace)
             case machine::FunctionLabel::TargetKnown:
                 return isLeaving ? deferred.back().resume : _assembler->label();
             default: break;
@@ -2817,10 +2794,7 @@ void FunctionLowering::finish(IAssembler& assembler)
         auto const path = _deferred[index];
         switch (path.kind)
         {
-            case OutOfLinePath::Kind::Section:
-                if (path.order == machine::DeferredOrder::Body)
-                    emitSection(assembler, path);
-                break;
+            case OutOfLinePath::Kind::Section: emitSection(assembler, path); break;
             case OutOfLinePath::Kind::FrameSection: break; // last, in a range of its own
             case OutOfLinePath::Kind::HostCall: emitHostCall(assembler, path); break;
             case OutOfLinePath::Kind::HostTailCall:
@@ -2851,18 +2825,10 @@ void FunctionLowering::finish(IAssembler& assembler)
                                                                          FrameTrait { *this, assembler });
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
-        if (_deferred[index].kind == OutOfLinePath::Kind::Section
-            && _deferred[index].order == machine::DeferredOrder::AfterExits)
-            emitSection(assembler, _deferred[index]);
-    for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
     {
         auto const path = _deferred[index];
-        if (path.order != machine::DeferredOrder::Last)
-            continue;
         if (path.kind == OutOfLinePath::Kind::FrameSection)
             emitFrameSection(assembler, path);
-        else if (path.kind == OutOfLinePath::Kind::Section)
-            emitSection(assembler, path);
     }
     tailEntry(assembler);
 }

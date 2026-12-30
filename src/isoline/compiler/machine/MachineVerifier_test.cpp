@@ -175,6 +175,33 @@ TEST_CASE("MachineVerifier.allocatedMovesStayInTheFile")
     }
 }
 
+TEST_CASE("MachineVerifier.allocatedMovesReadConstantsTheFunctionHas")
+{
+    // A constant is a move's source only, a General word the function has noted.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::ValueWidth;
+    auto const verified = [](Location const& from, Location const& to) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(Hotness::Normal);
+        function.noteRegisterConstant(function.createVirtualRegister(RegisterClass::General), 42);
+        auto const ret = function.append(block, opcodeOf(FakeOpcode::Return), {});
+        function.setEdges(block, {});
+        function.setMovesBefore(ret, std::array { Move { .from = from, .to = to } });
+        return isoline::compiler::machine::verifyAllocatedMachineFunction(function, FakeTarget {})
+            .has_value();
+    };
+    auto const reg = Location::of(FakeTarget {}.allocatable(RegisterClass::General).front());
+    CHECK(verified(Location::constant(0, ValueWidth::Word), reg));
+    CHECK_FALSE(verified(Location::constant(1, ValueWidth::Word), reg));
+    CHECK_FALSE(verified(Location::constant(0, ValueWidth::Vector), reg));
+    auto ofAnotherClass = Location::constant(0, ValueWidth::Word);
+    ofAnotherClass.registerClass = RegisterClass::Float;
+    CHECK_FALSE(verified(ofAnotherClass, reg));
+    CHECK_FALSE(verified(reg, Location::constant(0, ValueWidth::Word)));
+}
+
 TEST_CASE("MachineVerifier.aClobberSetDefinesItsRegisters")
 {
     // A call's clobber set writes every register its convention does not preserve, so g0 read after it in

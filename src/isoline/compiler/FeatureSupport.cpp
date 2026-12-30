@@ -140,10 +140,11 @@ namespace
         // What every admitted instruction takes: one test, not a walk of CompilerFeatureTable.
         if (admitted.includes(required))
             return {};
-        for (auto const& row: CompilerFeatureTable)
-            if (!admitted.has(row.feature) && required.has(row.feature))
-                return unsupported(row.feature, function);
-        return {};
+        auto const refused = std::ranges::find_if(CompilerFeatureTable, [&](CompilerFeatureRow const& row) {
+            return !admitted.has(row.feature) && required.has(row.feature);
+        });
+        ISOLINE_INVARIANT(refused != CompilerFeatureTable.end()); // the table has a row per Feature
+        return unsupported(refused->feature, function);
     }
 
     /// Checks @p type: refused when a TypeFeatureTable row matches it whose feature is not in @p admitted.

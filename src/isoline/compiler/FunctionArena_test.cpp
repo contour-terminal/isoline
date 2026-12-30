@@ -144,6 +144,21 @@ TEST_CASE("FunctionArena.reusesAFreedBlockOfItsClass")
     CHECK(arena.allocate(33, 8) == other);
 }
 
+TEST_CASE("FunctionArena.keepsNoOveralignedBlockForReuse")
+{
+    // A size class says nothing of an alignment past the granule, so such a block, once freed, is no class's:
+    // the next allocation of its size takes new memory.
+    auto upstream = CountingArena { Budget, *std::pmr::new_delete_resource() };
+    {
+        auto arena = FunctionArena { upstream, running, SmallSizes };
+        auto* const block = arena.allocate(100, 64);
+        arena.deallocate(block, 100, 64);
+        CHECK(arena.allocate(100, 64) != block);
+        CHECK(arena.allocate(100, 8) != block);
+    }
+    CHECK(upstream.charged() == 0);
+}
+
 TEST_CASE("FunctionArena.keepsNothingForReuseOnceCancelled")
 {
     // Once the compile is cancelled, a small free is a no-op: what unwinds a cancelled compile frees nothing

@@ -147,7 +147,7 @@ using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
             };
             return build.finish(
                 meaning::bitOr(isImmediate12(value), isImmediate12(meaning::sub(constant(0, 64), value))));
-        }
+        } // uncovered(case-return-brace)
         case Pattern::RhsLogicalImmediate: {
             // A value that repeats with period e has a run of ones in each element of e bits exactly where it
             // changes from bit to bit (rotated by one) twice per element, and not where it does more often.
@@ -164,11 +164,11 @@ using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
                 encodes = meaning::bitOr(encodes, meaning::bitAnd(repeats, oneRun));
             }
             return build.finish(encodes);
-        }
+        } // uncovered(case-return-brace)
         case Pattern::RhsNonZeroConstant: {
             auto const divisor = build.variable(1, width);
             return build.finish(meaning::bitNot(meaning::equal(divisor, constant(0, width))));
-        }
+        } // uncovered(case-return-brace)
         case Pattern::ZeroSecondHigh:
             return build.finish(meaning::equal(build.variable(3, 64), constant(0, 64)));
         default: return std::nullopt;
@@ -212,7 +212,7 @@ using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
             auto const copied = meaning::mul(first, meaning::constant128(build, repeat[0], repeat[1]));
             return build.finish(
                 meaning::bitAnd(meaning::isWholeLanes(indices, size), meaning::equal(indices, copied)));
-        }
+        } // uncovered(case-return-brace)
         case ShuffleShape::Ext: return build.finish(meaning::isConsecutive(indices));
         case ShuffleShape::Insert: {
             auto holds = build.constant(0, 1);
@@ -232,7 +232,7 @@ using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
                 holds = meaning::bitOr(holds, exactlyOne);
             }
             return build.finish(meaning::bitAnd(holds, meaning::isWholeLanes(indices, size)));
-        }
+        } // uncovered(case-return-brace)
         case ShuffleShape::TableOne: return build.finish(meaning::isOneOperand(indices));
         case ShuffleShape::TableTwo: return build.finish(build.constant(1, 1));
         default: break;
@@ -328,12 +328,6 @@ namespace emitters
         return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
     }
 
-    /// An emitter of @p kind with the form @p form.
-    constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
-    {
-        return Emission { .kind = kind, .form = form };
-    }
-
     /// The stub call of StubRows.def's row @p row.
     constexpr Emission stubCall(StubRowId row) noexcept
     {
@@ -342,7 +336,7 @@ namespace emitters
 
     /// i8x16.shuffle by ShufflePatternTable's cheapest row (selectShuffle()), each shape the row of
     /// StepRows.def its ShuffleShapeTable row names, in the pattern's form (#537).
-    constexpr Emission shufflePattern() noexcept
+    consteval Emission shufflePattern() noexcept
     {
         return Emission { .kind = EmitterKind::Shuffle };
     }

@@ -155,7 +155,7 @@ static_assert(
         case ExpansionCode::ShadowStackUnwind: return row.unwindCode;
         case ExpansionCode::ShadowStackPop: return row.popCode;
     }
-    return {};
+    return {}; // uncovered(exhaustive-switch)
 }
 
 /// An out-of-line section a body deferred (ExpansionStepKind::Defer), for its target to place where its order
@@ -236,10 +236,11 @@ template <typename Trait>
     if constexpr (requires { trait.countOf(iteration); })
         return trait.countOf(iteration);
     else
-    {
-        Require(false); // a trait of a body with a ForEach provides its lists
-        return 0;
-    }
+    {                   // uncovered(slot-its-trait-does-not-give)
+        Require(false); // uncovered(slot-its-trait-does-not-give): a trait of a body with a ForEach provides
+                        // its lists
+        return 0;       // uncovered(slot-its-trait-does-not-give)
+    } // uncovered(slot-its-trait-does-not-give)
 }
 
 /// @return The machine operand @p operand names, through @p trait.
@@ -261,20 +262,20 @@ ISOLINE_ALWAYS_INLINE [[nodiscard]] inline MachineOperand expansionOperandOf(
             return operands[position];
         }
         else
-        {
-            Require(false);
-            return {};
-        }
+        {                   // uncovered(slot-its-trait-does-not-give)
+            Require(false); // uncovered(slot-its-trait-does-not-give)
+            return {};      // uncovered(slot-its-trait-does-not-give)
+        } // uncovered(slot-its-trait-does-not-give)
     };
     auto const roleOf = [&]([[maybe_unused]] ExpansionRole role,
                             [[maybe_unused]] uint8_t index) -> MachineOperand {
         if constexpr (GivesRoles<Trait>)
             return trait.role(role, index);
         else
-        {
-            Require(false);
-            return {};
-        }
+        {                   // uncovered(slot-its-trait-does-not-give)
+            Require(false); // uncovered(slot-its-trait-does-not-give)
+            return {};      // uncovered(slot-its-trait-does-not-give)
+        } // uncovered(slot-its-trait-does-not-give)
     };
     // The memory operand at the register of a role and a displacement.
     auto const addressOf = [&](ExpansionRole base, int64_t displacement) -> MachineOperand {
@@ -307,35 +308,35 @@ ISOLINE_ALWAYS_INLINE [[nodiscard]] inline MachineOperand expansionOperandOf(
         case ExpansionSlot::Zero:
             if constexpr (requires { trait.zero(); })
                 return trait.zero();
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::TableImmediate:
             if constexpr (requires { trait.tableImmediate(operand.value); })
                 return Immediate { .value = trait.tableImmediate(operand.value) };
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::ElementAddress:
             if constexpr (requires { trait.elementAddress(ExpansionElement {}); })
             {
                 Require(element.has_value()); // isWellFormedExpansion(): only inside a ForEach
                 return trait.elementAddress(*element);
             }
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::TableOperand:
             if constexpr (requires { trait.tableOperand(operand.value); })
                 return trait.tableOperand(operand.value);
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::FrameValue:
             if constexpr (requires { trait.frameValue(FrameQuantity {}); })
                 return Immediate { .value = trait.frameValue(static_cast<FrameQuantity>(operand.value)) };
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::FrameAddress:
             if constexpr (requires { trait.frameValue(FrameQuantity {}); })
                 return addressOf(static_cast<ExpansionRole>(operand.index),
                                  trait.frameValue(static_cast<FrameQuantity>(operand.value)));
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::Physical:
             if constexpr (requires { trait.physical(operand.value); })
                 return trait.physical(operand.value);
-            break;
+            break; // uncovered(slot-its-trait-does-not-give)
         case ExpansionSlot::Element:
             if constexpr (requires { trait.element(ExpansionElement {}); })
             {
@@ -343,11 +344,12 @@ ISOLINE_ALWAYS_INLINE [[nodiscard]] inline MachineOperand expansionOperandOf(
                 return trait.element(ExpansionElement {
                     .iteration = element->iteration, .index = element->index, .part = operand.value });
             }
-            break;
-        case ExpansionSlot::None: break;
+            break;                       // uncovered(slot-its-trait-does-not-give)
+        case ExpansionSlot::None: break; // uncovered(slot-its-trait-does-not-give)
     }
-    Require(false); // a slot the trait gives nothing for, which a well-formed body of its pseudo names not
-    return {};
+    Require(false); // a slot the trait gives nothing for, which a
+                    // well-formed body of its pseudo names not
+    return {};      // uncovered(slot-its-trait-does-not-give)
 }
 
 /// @return The integer @p operand holds: an Immediate's value, a register's number.
@@ -436,10 +438,11 @@ template <typename Label, typename Trait>
     if constexpr (requires { trait.functionLabel(label, named.index); })
         return trait.functionLabel(label, named.index);
     else
-    {
-        Require(false); // a trait of a body naming a function label provides it
-        return {};
-    }
+    {                   // uncovered(slot-its-trait-does-not-give)
+        Require(false); // uncovered(slot-its-trait-does-not-give): a trait of a body naming a function label
+                        // provides it
+        return {};      // uncovered(slot-its-trait-does-not-give)
+    } // uncovered(slot-its-trait-does-not-give)
 }
 
 /// One walk of a body or a section's steps: what interpretExpansion() and compiledExpansion() share, the
@@ -513,7 +516,7 @@ class ExpansionWalk
                 _sink.bind(named ? expansionFunctionLabelOf<Label>(*named, _trait, _section)
                                  : labelOf(step.label));
                 return;
-            }
+            } // uncovered(case-return-brace)
             case ExpansionStepKind::BranchTo: {
                 auto const named = functionLabelOf(step);
                 if (!named)
@@ -544,12 +547,12 @@ class ExpansionWalk
                 _sink.emitCode(expansionCodeOf(_sink.architecture(), static_cast<ExpansionCode>(step.form)));
                 return;
             case ExpansionStepKind::BindResume: bindResumes(); return;
-            case ExpansionStepKind::ForEach:
-            case ExpansionStepKind::EndForEach:
-            case ExpansionStepKind::EndDefer: break;
+            case ExpansionStepKind::ForEach:         // uncovered(exhaustive-switch)
+            case ExpansionStepKind::EndForEach:      // uncovered(exhaustive-switch)
+            case ExpansionStepKind::EndDefer: break; // uncovered(exhaustive-switch)
         }
         Require(false); // a walk visits no loop's ends and no section's end
-    }
+    } // uncovered(exhaustive-switch)
 
     /// Binds the Resume labels of the sections deferred since the last BindResume: past the body's last step.
     void bindResumes()
@@ -657,7 +660,7 @@ template <auto const& Steps>
 struct ExpansionArraySteps
 {
     /// @return The steps.
-    [[nodiscard]] static constexpr std::span<ExpansionStep const> steps() noexcept { return Steps; }
+    [[nodiscard]] static consteval std::span<ExpansionStep const> steps() noexcept { return Steps; }
 };
 
 /// The steps of row @p Row of the constexpr table @p Table, whose rows hold them as `steps` (a hardening's,
@@ -667,7 +670,7 @@ template <auto const& Table, std::size_t Row>
 struct TableRowSteps
 {
     /// @return The row's steps.
-    [[nodiscard]] static constexpr std::span<ExpansionStep const> steps() noexcept
+    [[nodiscard]] static consteval std::span<ExpansionStep const> steps() noexcept
     {
         return Table[Row].steps;
     }

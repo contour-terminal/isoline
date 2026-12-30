@@ -65,7 +65,8 @@ jobs:
     name: Website
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # docs/ci.md, "Twice the slowest": the slowest completed run took 56 minutes.
+    timeout-minutes: 120
     env:
       CC: gcc-14
       CXX: g++-14

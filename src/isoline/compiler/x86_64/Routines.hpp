@@ -132,12 +132,6 @@ struct RoutineSteps
     RoutineKind kind;                                                      ///< Which routine.
     std::array<machine::ExpansionStep, machine::MaxRoutineSteps> steps {}; ///< Its body; the first count.
     uint8_t count = 0;                                                     ///< How many steps.
-
-    /// @return Its steps.
-    [[nodiscard]] constexpr std::span<machine::ExpansionStep const> used() const noexcept
-    {
-        return std::span { steps }.first(count);
-    }
 };
 
 namespace routineRows
@@ -154,43 +148,43 @@ namespace routineRows
     using namespace machine::expansion;
 
     /// The form @p mnemonic.
-    constexpr uint16_t form(Mnemonic mnemonic) noexcept
+    consteval uint16_t form(Mnemonic mnemonic) noexcept
     {
         return std::to_underlying(mnemonic);
     }
 
     /// The element's form @p which.
-    constexpr uint16_t table(RoutineForm which) noexcept
+    consteval uint16_t table(RoutineForm which) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(which));
     }
 
     /// The routine's value @p which.
-    constexpr machine::ExpansionOperand value(RoutineValue which) noexcept
+    consteval machine::ExpansionOperand value(RoutineValue which) noexcept
     {
         return operandList(std::to_underlying(which));
     }
 
     /// The part @p which of the enclosing ForEach's element.
-    constexpr machine::ExpansionOperand part(RoutineElement which) noexcept
+    consteval machine::ExpansionOperand part(RoutineElement which) noexcept
     {
         return element(std::to_underlying(which));
     }
 
     /// The General register @p reg.
-    constexpr machine::ExpansionOperand reg(Gpr general) noexcept
+    consteval machine::ExpansionOperand reg(Gpr general) noexcept
     {
         return machine::expansion::physical(std::to_underlying(general));
     }
 
     /// The condition @p condition of a jcc.
-    constexpr machine::ExpansionOperand condition(ConditionCode condition) noexcept
+    consteval machine::ExpansionOperand condition(ConditionCode condition) noexcept
     {
         return imm(std::to_underlying(condition));
     }
 
     /// An unwind record of @p operation, of the register numbered @p number and @p size.
-    constexpr machine::ExpansionStep unwind(UnwindOperation operation,
+    consteval machine::ExpansionStep unwind(UnwindOperation operation,
                                             machine::ExpansionOperand number,
                                             machine::ExpansionOperand size) noexcept
     {
@@ -199,7 +193,7 @@ namespace routineRows
 
     /// The facts @p members.
     template <std::same_as<ExpansionFact>... Facts>
-    constexpr ExpansionFacts facts(Facts... members) noexcept
+    consteval ExpansionFacts facts(Facts... members) noexcept
     {
         return ExpansionFacts { members... };
     }
@@ -244,7 +238,7 @@ namespace routineRows
     inline constexpr auto ContextEntry = uint8_t { 11 }; ///< A context callable's entry, out of line.
 
     /// The row of @p kind, of @p steps.
-    constexpr RoutineSteps rowOf(RoutineKind kind,
+    consteval RoutineSteps rowOf(RoutineKind kind,
                                  std::initializer_list<machine::ExpansionStep> steps) noexcept
     {
         auto row = RoutineSteps { .kind = kind, .count = static_cast<uint8_t>(steps.size()) };
@@ -270,18 +264,13 @@ inline constexpr auto RoutineStepTable = [] {
 inline constexpr auto RoutineTable = [] {
     auto rows = std::array<machine::RoutineRow<RoutineKind>, RoutineStepTable.size()> {};
     std::ranges::transform(RoutineStepTable, rows.begin(), [](RoutineSteps const& row) {
-        return machine::RoutineRow<RoutineKind> { .kind = row.kind, .steps = row.used() };
+        return machine::RoutineRow<RoutineKind> { .kind = row.kind,
+                                                  .steps = std::span { row.steps }.first(row.count) };
     });
     return rows;
 }();
 
 static_assert(machine::isWellFormedRoutineTable<RoutineKind>(RoutineTable),
               "every x86-64 routine must have one row, and its body be well formed");
-
-/// The body of @p kind (Require: Routines.def has its row).
-[[nodiscard]] constexpr std::span<machine::ExpansionStep const> routineOf(RoutineKind kind) noexcept
-{
-    return std::ranges::find(RoutineTable, kind, &machine::RoutineRow<RoutineKind>::kind)->steps;
-}
 
 } // namespace isoline::compiler::x86_64

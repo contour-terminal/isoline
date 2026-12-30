@@ -114,7 +114,7 @@ enum class RecorderReturn : uint8_t
     /// Its code ends in its return, which pops none: its adapter takes sp back from its frame pointer.
     LeavesArguments,
     /// Its code ends in `ret imm16`'s opcode, the stack-argument bytes it pops to follow (little-endian), as
-    /// a compiled function's do: its adapter takes rsp back from rsp (releaseStack()).
+    /// a compiled function's do: its adapter takes rsp back from rsp.
     PopsArguments,
 };
 

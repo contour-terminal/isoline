@@ -45,7 +45,7 @@ namespace frameRows
 
     /// @p steps, each emitted only where @p facts hold too.
     template <std::size_t Count>
-    constexpr std::array<machine::ExpansionStep, Count> under(machine::ExpansionFacts facts,
+    consteval std::array<machine::ExpansionStep, Count> under(machine::ExpansionFacts facts,
                                                               std::array<machine::ExpansionStep, Count> steps)
     {
         for (auto& step: steps)
@@ -55,7 +55,7 @@ namespace frameRows
 
     /// @p sequences, one after another.
     template <std::size_t... Counts>
-    constexpr std::array<machine::ExpansionStep, (Counts + ...)> joined(
+    consteval std::array<machine::ExpansionStep, (Counts + ...)> joined(
         std::array<machine::ExpansionStep, Counts> const&... sequences)
     {
         auto steps = std::array<machine::ExpansionStep, (Counts + ...)> {};
@@ -143,7 +143,7 @@ static_assert(std::ranges::is_sorted(HardeningTable, {}, &machine::HardeningRow<
 namespace detail
 {
     /// The one instruction HardeningTable's rows place at @p site under @p facts; none where they place none.
-    [[nodiscard]] constexpr std::optional<Mnemonic> hardeningFormAt(HardeningSite site,
+    [[nodiscard]] consteval std::optional<Mnemonic> hardeningFormAt(HardeningSite site,
                                                                     machine::ExpansionFacts facts) noexcept
     {
         for (auto const& row: HardeningTable)
@@ -155,7 +155,7 @@ namespace detail
     }
 
     /// The same by the policy tables (Hardening.hpp), as placementOf() reads them.
-    [[nodiscard]] constexpr std::optional<Mnemonic> placedFormAt(HardeningSite site,
+    [[nodiscard]] consteval std::optional<Mnemonic> placedFormAt(HardeningSite site,
                                                                  OsHardeningRow const& row) noexcept
     {
         for (auto const& placement: SigningPlacementTable)
@@ -166,24 +166,29 @@ namespace detail
                 return placement.form;
         return std::nullopt;
     }
-} // namespace detail
 
-static_assert(
-    [] {
+    /// @return Whether the hardening rows place at every site, under every pads and signing scheme, what the
+    ///         policy tables say. A consteval function, not a lambda: MSVC calls no immediate function of a
+    ///         lambda's own values (C7595).
+    [[nodiscard]] consteval bool hardeningRowsFollowThePolicy() noexcept
+    {
         for (auto const pads: { LandingPads::None, LandingPads::Bti })
             for (auto const signing: { ReturnAddressSigning::None, ReturnAddressSigning::KeyASpModifier })
                 for (auto const& site: SitePadTable)
                 {
                     auto const row = OsHardeningRow { .abi = {}, .pads = pads, .signing = signing };
-                    if (detail::hardeningFormAt(site.site, hardeningFactsOf(row))
-                        != detail::placedFormAt(site.site, row))
+                    if (hardeningFormAt(site.site, hardeningFactsOf(row)) != placedFormAt(site.site, row))
                         return false;
                 }
         return std::ranges::all_of(OsHardeningTable, [](OsHardeningRow const& row) {
             return row.signing == ReturnAddressSigning::None
                    || row.signing == ReturnAddressSigning::KeyASpModifier;
         });
-    }(),
+    }
+} // namespace detail
+
+static_assert(
+    detail::hardeningRowsFollowThePolicy(),
     "the hardening rows must place what the policy tables say, which the verifier checks the code against");
 
 /// Every OS ABI's frame (FrameRows.def), at its index. A tail call's leave is its own rows'
@@ -329,7 +334,7 @@ template <std::size_t Entry>
 struct TailEntryStepsOf
 {
     /// @return The entry's steps in the shape.
-    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    [[nodiscard]] static consteval std::span<machine::ExpansionStep const> steps() noexcept
     {
         return TailEntryTable[Entry / TailEntryShapeCount].steps[Entry % TailEntryShapeCount].used();
     }
