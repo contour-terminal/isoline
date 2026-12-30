@@ -664,14 +664,16 @@ TEST_CASE("X86Atomics.unsharedReadModifyWritesFoldInMemory")
     auto const sharedAddress = [](isoline::compiler::intermediate::Function& function) {
         auto load = std::optional<uint32_t> {};
         auto store = std::optional<uint32_t> {};
-        for (auto const index: function.block(isoline::compiler::intermediate::BlockId { 0 }).instructions)
-        {
-            auto const operation = function.instruction(index).operation;
-            if (operation == isoline::compiler::intermediate::Operation::Load && !load)
-                load = index;
-            if (operation == isoline::compiler::intermediate::Operation::Store)
-                store = index;
-        }
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const index:
+                 function.block(isoline::compiler::intermediate::BlockId { block }).instructions)
+            {
+                auto const operation = function.instruction(index).operation;
+                if (operation == isoline::compiler::intermediate::Operation::Load && !load)
+                    load = index;
+                if (operation == isoline::compiler::intermediate::Operation::Store)
+                    store = index;
+            }
         REQUIRE(load.has_value());
         REQUIRE(store.has_value());
         function.operands(function.instruction(*store).operands)[0] =
@@ -720,6 +722,32 @@ TEST_CASE("X86Atomics.unsharedReadModifyWritesFoldInMemory")
                        one,
                        add,
                        access(Opcode::I32Store, 0, 0) }))
+          == 0);
+    // An if of an empty body: what follows it is another block's.
+    auto const nextBlock = code({ localGet(1), { 0x04, 0x40, 0x0B } });
+    CHECK(plain("an operation in the block before",
+                Address::Loaded,
+                code({ localGet(0),
+                       localGet(0),
+                       access(Opcode::I32Load, 0, 0),
+                       one,
+                       add,
+                       nextBlock,
+                       access(Opcode::I32Store, 0, 0) }))
+          == 0);
+    CHECK(plain("a load in the block before",
+                Address::Loaded,
+                code({ localGet(0),
+                       localGet(0),
+                       access(Opcode::I32Load, 0, 0),
+                       nextBlock,
+                       one,
+                       add,
+                       access(Opcode::I32Store, 0, 0) }))
+          == 0);
+    CHECK(plain("an operation of a parameter",
+                Address::Own,
+                code({ localGet(0), localGet(1), one, add, access(Opcode::I32Store, 0, 0) }))
           == 0);
     CHECK(plain("a store between",
                 Address::Loaded,

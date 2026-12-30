@@ -191,6 +191,13 @@ TEST_CASE("X86_64Sequences.sequenceStepViewNamesTheFormsOperands")
     STATIC_REQUIRE(Vex->operands[2].operand == sequences::Op1);
     constexpr auto Constant = sequences::splat32(sequences::V1, 7);
     STATIC_REQUIRE_FALSE(sequenceStepView(Constant, VectorEncoding::Legacy).has_value());
+    // A step of an operand count its form has not, or of a form its encoding has not, has no view.
+    auto newer = Step;
+    newer.form = Mnemonic::VpternlogqRRRI;
+    CHECK_FALSE(sequenceStepView(newer, VectorEncoding::Vex).has_value());
+    auto fewer = Step;
+    --fewer.count;
+    CHECK_FALSE(sequenceStepView(fewer, VectorEncoding::Legacy).has_value());
 }
 
 namespace
@@ -388,4 +395,60 @@ TEST_CASE("X86_64Sequences.shuffleComposesItsOperationsMeaning")
     // Every shape was composed: each template and the fallback.
     CAPTURE(shapes);
     CHECK(std::ranges::all_of(shapes, [](unsigned count) { return count > 0; }));
+}
+
+TEST_CASE("X86_64Sequences.aVexFormOfTheSameShapeIsNoTwoAddressFormsOwn")
+{
+    // An instruction that writes its first operand over itself takes one operand more as VEX: no assembler
+    // may put that form in its place. Every other form with a VEX one keeps its operands.
+    using isoline::compiler::x86_64::encodingRow;
+    using isoline::compiler::x86_64::isTwoAddress;
+    using isoline::compiler::x86_64::Mnemonic;
+    using isoline::compiler::x86_64::sameShapeVexFormOf;
+    CHECK(sameShapeVexFormOf(Mnemonic::MovapsRR) == Mnemonic::VmovapsRR);
+    CHECK(sameShapeVexFormOf(Mnemonic::Mov64RR) == std::nullopt); // no VEX form at all
+    for (auto const& row: isoline::compiler::x86_64::VexFormTable)
+    {
+        INFO("legacy form " << std::to_underlying(row.legacy));
+        CHECK(sameShapeVexFormOf(row.legacy).has_value() != isTwoAddress(encodingRow(row.legacy)));
+    }
+}
+
+TEST_CASE("X86_64Sequences.anOpcodeIsAMnemonicOrAPseudo")
+{
+    using isoline::compiler::x86_64::MachineOpcodeCount;
+    using isoline::compiler::x86_64::MnemonicCount;
+    using isoline::compiler::x86_64::mnemonicOf;
+    using isoline::compiler::x86_64::pseudoOf;
+    for (auto const opcode: std::views::iota(uint16_t { 0 }, static_cast<uint16_t>(MachineOpcodeCount)))
+    {
+        INFO("opcode " << opcode);
+        CHECK(mnemonicOf(opcode).has_value() == (opcode < MnemonicCount));
+        CHECK(pseudoOf(opcode).has_value() == (opcode >= MnemonicCount));
+    }
+    CHECK(pseudoOf(static_cast<uint16_t>(MachineOpcodeCount)) == std::nullopt);
+}
+
+TEST_CASE("X86_64Sequences.malformedSequencesAreRefused")
+{
+    // Every sequence of the table is well formed, and none is once it has no steps or more than a row holds,
+    // or its first step has no operand, one too few, or a write mask only an AVX-512 form takes.
+    namespace x86 = isoline::compiler::x86_64;
+    for (auto const& row: x86::VectorSequenceTable)
+    {
+        INFO("sequence " << std::to_underlying(row.sequence));
+        CHECK(x86::isWellFormed(row));
+        auto const refuses = [&row](auto const& breakIt) {
+            auto broken = row;
+            breakIt(broken);
+            return !x86::isWellFormed(broken);
+        };
+        CHECK(refuses([](auto& broken) { broken.count = 0; }));
+        CHECK(refuses([](auto& broken) { broken.count = x86::MaximumSequenceSteps + 1; }));
+        CHECK(refuses([](auto& broken) { broken.steps[0].count = 0; }));
+        CHECK(refuses([](auto& broken) { --broken.steps[0].count; }));
+        if (row.steps[0].kind != x86::SequenceStepKind::Instruction
+            || !x86::isVexOrEvexForm(row.steps[0].form))
+            CHECK(refuses([](auto& broken) { broken.steps[0].mask = x86::Opmask::K1; }));
+    }
 }

@@ -212,10 +212,10 @@ namespace
                         isDoubleword ? _operationForms->exclusiveX : _operationForms->exclusiveW;
                     ISOLINE_INVARIANT(step.has_value()); // ExclusiveLoop::Operation: not an exchange
                     return *step;
-                }
+                } // uncovered(case-return-brace)
             }
             ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
-            return Mnemonic::Brk;
+            return Mnemonic::Brk;     // uncovered(exhaustive-switch)
         }
 
       private:

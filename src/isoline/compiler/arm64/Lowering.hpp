@@ -404,7 +404,7 @@ class FunctionLowering final: public IPseudoExpander
     /// TailEntryTable's.
     void tailEntry(IAssembler& assembler);
     /// Emits the out-of-line section @p path (OutOfLinePath::Kind::Section) of its instruction's expansion
-    /// row, where its order placed it.
+    /// row.
     void emitSection(IAssembler& assembler, OutOfLinePath const& path);
     /// Emits a dispatched call's host path @p path (OutOfLinePath::Kind::HostCall): HostCallBody's steps.
     void emitHostCall(IAssembler& assembler, OutOfLinePath const& path);
@@ -416,9 +416,6 @@ class FunctionLowering final: public IPseudoExpander
     [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
                                                  std::span<intermediate::Type const> results);
     void describeBuiltFrame(IAssembler& assembler);
-    /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the
-    /// function has safepoints (P5b Decision D16).
-    void recordReturnAddress(IAssembler& assembler, uint32_t instruction) const;
     machine::MachineFunction const* _function;
     machine::FrameLayout const* _frame;
     machine::ModuleLabels const* _labels;
@@ -676,9 +673,6 @@ class Writer
 
     /// Appends a trap site, Trap, TrapIf, TrapIfSubject or TrapIfZero, with @p operands, then the countdown
     /// its trap path stores (trapsStore()), if one is named.
-    void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
-
-    /// @copydoc emitTrap(Pseudo, std::initializer_list<machine::MachineOperand>) const
     void emitTrap(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
 
   private:
@@ -686,9 +680,6 @@ class Writer
     machine::BlockId _block;
     std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
 };
-
-/// The trap at a trap site of @p code, taken on @p condition of the flags before it (Pseudo::TrapIf).
-void trapIf(Writer const& writer, ConditionCode condition, runtime::TrapCode code);
 
 // --- Memories, tables, references and the Spectre guard (P6 Task 11)
 // ---------------------------------------------------------------------------------------------------
@@ -820,32 +811,6 @@ template <typename Form>
     constexpr auto Columns = std::to_array({ &Form::unscaled, &Form::scaled, &Form::registerOffset });
     return form.*Columns[std::to_underlying(column)];
 }
-
-/// An access's memory operand and the form that reads it (indexedAccess()).
-struct IndexedOperand
-{
-    machine::MemoryOperand operand;         ///< The address.
-    AccessForm form = AccessForm::Unscaled; ///< The column that encodes it.
-};
-
-/// The memory operand an access of @p address reads and its form: [base, wIndex, uxtw] for an offset of 0,
-/// else [sum, #offset] with sum = base + uxtw(index) (`add sum, base, wIndex, uxtw`), the offset folded
-/// into the access where it encodes (unscaled up to 255 bytes, else scaled: a multiple of @p size within
-/// 4095 of them), else added to the sum first. It may fault (FaultMode::MayFault) in @p memory, with the
-/// countdown Writer::trapsStore() named.
-/// @param memory The linear memory the access reads or writes.
-/// @param size The bytes it reads or writes: the scaled form's unit.
-/// @return The operand and its form.
-[[nodiscard]] IndexedOperand indexedAccess(Writer const& writer,
-                                           IndexedAddress const& address,
-                                           uint32_t memory,
-                                           uint8_t size);
-
-/// @p value + @p constant into a new register: one add immediate where it encodes, else the constant
-/// synthesized and added.
-[[nodiscard]] machine::VirtualRegister addConstant(Writer const& writer,
-                                                   machine::VirtualRegister value,
-                                                   uint64_t constant);
 
 /// One load form: a load of @p size bytes into a value of @p type, extended as @p extension says.
 struct LoadForm
@@ -1036,7 +1001,7 @@ struct RefStore
 /// @return The row, or 0.
 [[nodiscard]] machine::VirtualRegister slotRowOf(Writer const& writer, RefStore const& store);
 
-// --- Garbage collection (P20b Task 24; LoweringAggregates.cpp)
+// --- Garbage collection (P20b Task 24; its rows' steps in StepRows.def)
 // ---------------------------------------------------------------------------------------------------
 //
 // Task 23's x86-64 sequences on P6's forms. An object's offset is its Ref word's address (lsr #32), and every
@@ -1057,59 +1022,18 @@ struct HeapRegisters
     machine::VirtualRegister bound {}; ///< The active half's region size.
 };
 
-/// The heap offset of the object @p reference names: its Ref word's address (D2), by lsr #32.
-/// @param writer Where the instructions go.
-/// @param reference The Ref's word.
-/// @return The offset, zero-extended.
-[[nodiscard]] machine::VirtualRegister objectOffsetOf(Writer const& writer,
-                                                      machine::VirtualRegister reference);
-
-/// An object's offset checked against the heap's bound (D12), as checkObject() left it: what a later access
+/// An object's offset checked against the heap's bound (D12), as its check's row left it: what a later access
 /// of the same object under the same heapBase reuses rather than checking again (P20b).
 struct CheckedObject
 {
-    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended (objectOffsetOf()).
+    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended.
     machine::VirtualRegister relative {}; ///< The offset less the active half's start, zero-extended.
     uint64_t reach = 0;                   ///< The bytes past the object's start checked so far.
-    /// The object's first byte off heapBase (objectPointer()), once a struct access formed it.
+    /// The object's first byte off heapBase, once a struct access formed it.
     std::optional<machine::VirtualRegister> pointer;
     /// An array's length, once an access loaded it (the ArrayCheck rows): an array's length never changes.
     std::optional<machine::VirtualRegister> length;
 };
-
-/// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
-/// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, the subtraction a
-/// W one, so that an offset below the active half fails too; with the registers a later access reuses.
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers.
-/// @param reference The Ref's word.
-/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
-/// @return The offset, its half-relative form and the reach checked.
-[[nodiscard]] CheckedObject checkObject(Writer const& writer,
-                                        HeapRegisters const& heap,
-                                        machine::VirtualRegister reference,
-                                        uint64_t reach);
-
-/// Checks @p object, checked before for its reach, for @p reach as well, where that reaches further: a
-/// trap (HeapCorrupted) unless its half-relative offset + @p reach <= bound.
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers, those @p object was checked against.
-/// @param object The object, its reach raised to @p reach where that is further.
-/// @param reach The bytes past the object's start the access reaches.
-void extendObjectReach(Writer const& writer,
-                       HeapRegisters const& heap,
-                       CheckedObject& object,
-                       uint64_t reach);
-
-/// @p base + uxtw(@p offset): `add x, base, w, uxtw`, an object's first byte off heapBase (or an element's
-/// off checkArrayIndex's address).
-/// @param writer Where the instructions go.
-/// @param base heapBase, or an element's address.
-/// @param offset An object's offset.
-/// @return The pointer.
-[[nodiscard]] machine::VirtualRegister objectPointer(Writer const& writer,
-                                                     machine::VirtualRegister base,
-                                                     machine::VirtualRegister offset);
 
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------

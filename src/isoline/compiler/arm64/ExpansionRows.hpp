@@ -319,7 +319,7 @@ namespace expansionRows
     using namespace machine::expansion;
 
     /// The table form @p form.
-    constexpr uint16_t table(ExclusiveForm form) noexcept
+    consteval uint16_t table(ExclusiveForm form) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(form));
     }
@@ -337,7 +337,7 @@ namespace expansionRows
     }
 
     /// The form @p mnemonic.
-    constexpr uint16_t form(Mnemonic mnemonic) noexcept
+    consteval uint16_t form(Mnemonic mnemonic) noexcept
     {
         return std::to_underlying(mnemonic);
     }
@@ -480,21 +480,27 @@ namespace expansionRows
         return machine::expansionTableForm(std::to_underlying(form));
     }
 
+    /// The immediate @p status, what a typed leaf host adapter returned.
+    consteval machine::ExpansionOperand statusOf(machine::HostAdapterStatus status) noexcept
+    {
+        return imm(std::to_underlying(status));
+    }
+
     /// The condition @p code, as an immediate.
-    constexpr machine::ExpansionOperand conditionOf(ConditionCode code) noexcept
+    consteval machine::ExpansionOperand conditionOf(ConditionCode code) noexcept
     {
         return imm(std::to_underlying(code));
     }
 
     /// The UnwindOperation @p operation, as an unwind step's immediate.
-    constexpr machine::ExpansionOperand unwindOperation(UnwindOperation operation) noexcept
+    consteval machine::ExpansionOperand unwindOperation(UnwindOperation operation) noexcept
     {
         return imm(std::to_underlying(operation));
     }
 
     /// The facts @p facts.
     template <typename... Members>
-    constexpr machine::ExpansionFacts factsOf(Members... facts) noexcept
+    consteval machine::ExpansionFacts factsOf(Members... facts) noexcept
     {
         return machine::ExpansionFacts { facts... };
     }
@@ -551,7 +557,7 @@ namespace expansionRows
     inline constexpr auto MoveSource = tableOperand(std::to_underlying(TailOperand::MoveSource));
     inline constexpr auto MoveTarget = tableOperand(std::to_underlying(TailOperand::MoveTarget));
     /// The General register @p reg itself.
-    constexpr machine::ExpansionOperand general(GeneralRegister reg) noexcept
+    consteval machine::ExpansionOperand general(GeneralRegister reg) noexcept
     {
         return machine::expansion::physical(std::to_underlying(reg));
     }
@@ -567,31 +573,31 @@ namespace expansionRows
     inline constexpr auto CellWindowBytes = int32_t { 512 };
 
     /// The part @p part of a host path's element.
-    constexpr machine::ExpansionOperand part(CallElement part) noexcept
+    consteval machine::ExpansionOperand part(CallElement part) noexcept
     {
         return element(std::to_underlying(part));
     }
 
     /// The part @p part of an element's address.
-    constexpr machine::ExpansionOperand part(AddressPart part) noexcept
+    consteval machine::ExpansionOperand part(AddressPart part) noexcept
     {
         return element(std::to_underlying(part));
     }
 
     /// The part @p part of a host path's exit.
-    constexpr machine::ExpansionOperand part(ExitPart part) noexcept
+    consteval machine::ExpansionOperand part(ExitPart part) noexcept
     {
         return element(std::to_underlying(part));
     }
 
     /// The tail call's table form @p form.
-    constexpr uint16_t table(TailForm form) noexcept
+    consteval uint16_t table(TailForm form) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(form));
     }
 
     /// The call's table form @p form.
-    constexpr uint16_t table(CallForm form) noexcept
+    consteval uint16_t table(CallForm form) noexcept
     {
         return machine::expansionTableForm(std::to_underlying(form));
     }
@@ -624,7 +630,7 @@ namespace expansionRows
         uint8_t { 5 }; ///< The generic path, for a context callable (HostTailBody).
 
     /// The row @p variant of @p pseudo, of @p steps.
-    constexpr ExpansionRow rowOf(Pseudo pseudo,
+    consteval ExpansionRow rowOf(Pseudo pseudo,
                                  uint8_t variant,
                                  std::initializer_list<machine::ExpansionStep> steps) noexcept
     {
@@ -636,11 +642,9 @@ namespace expansionRows
         return row;
     }
 
-    /// @return Whether @p pseudo expands into an exclusive loop.
-    constexpr bool isExclusive(Pseudo pseudo) noexcept
-    {
-        return pseudo == Pseudo::ExclusiveReadModifyWrite || pseudo == Pseudo::ExclusiveCompareExchange;
-    }
+    /// The pseudos that expand into an exclusive loop.
+    inline constexpr auto ExclusivePseudos =
+        std::to_array({ Pseudo::ExclusiveReadModifyWrite, Pseudo::ExclusiveCompareExchange });
 } // namespace expansionRows
 
 // clang-format off
@@ -711,12 +715,14 @@ inline constexpr auto ExpansionRowTable = [] {
 
 /// Every exclusive loop, at its ExclusiveLoop's index: ExpansionRowTable's rows of the exclusive pseudos.
 inline constexpr auto ExclusiveLoopTable = [] {
-    constexpr auto Count = static_cast<std::size_t>(std::ranges::count_if(
-        ExpansionRowTable, [](ExpansionRow const& row) { return expansionRows::isExclusive(row.pseudo); }));
+    constexpr auto Count =
+        static_cast<std::size_t>(std::ranges::count_if(ExpansionRowTable, [](ExpansionRow const& row) {
+            return std::ranges::contains(expansionRows::ExclusivePseudos, row.pseudo);
+        }));
     auto loops = std::array<ExclusiveLoopRow, Count> {};
     auto next = std::size_t { 0 };
     for (auto const& row: ExpansionRowTable)
-        if (expansionRows::isExclusive(row.pseudo))
+        if (std::ranges::contains(expansionRows::ExclusivePseudos, row.pseudo))
             loops[next++] = ExclusiveLoopRow { .pseudo = row.pseudo,
                                                .loop = static_cast<ExclusiveLoop>(row.variant),
                                                .steps = row.steps,
@@ -789,9 +795,6 @@ inline constexpr auto HostCallBody = [] {
     constexpr auto Far = factsOf(SlotPastReach);
     constexpr auto Whole = factsOf(SlotAddressWhole);
     constexpr auto SecondPart = factsOf(SlotPastReach, SwitchCountWide);
-    constexpr auto StatusOf = [](machine::HostAdapterStatus is) {
-        return imm(std::to_underlying(is));
-    };
     return machine::measured(std::to_array<machine::ExpansionStep>({
         defer(DeferredOrder::Body, HostEntry),
 #define ISOLINE_ARM64_EXIT_ADDRESS(Facts)                                                                    \
@@ -837,12 +840,12 @@ inline constexpr auto HostCallBody = [] {
         when(Typed, bind(NotTaken)),
         when(Typed,
              instruction(form(Mnemonic::SubsImmediateX),
-                         { Zero, CountScratch, StatusOf(machine::HostAdapterStatus::Generic), imm(0) })),
+                         { Zero, CountScratch, statusOf(machine::HostAdapterStatus::Generic), imm(0) })),
         when(Typed,
              branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
         when(TypedAndRecorded,
              instruction(form(Mnemonic::SubsImmediateX),
-                         { Zero, CountScratch, StatusOf(machine::HostAdapterStatus::Resumed), imm(0) })),
+                         { Zero, CountScratch, statusOf(machine::HostAdapterStatus::Resumed), imm(0) })),
         when(TypedAndRecorded,
              branchToFunction(
                  form(Mnemonic::BCond),
@@ -967,9 +970,6 @@ inline constexpr auto HostTailBody = [] {
     constexpr auto Advances = factsOf(ElementAdvances);
     constexpr auto Far = factsOf(SlotPastReach);
     constexpr auto Whole = factsOf(SlotAddressWhole);
-    constexpr auto StatusOf = [](machine::HostAdapterStatus is) {
-        return imm(std::to_underlying(is));
-    };
     constexpr auto Pointer = general(GeneralRegister::X8);
     constexpr auto Word = general(GeneralRegister::X12);
     return machine::measured(std::to_array<machine::ExpansionStep>({
@@ -997,12 +997,12 @@ inline constexpr auto HostTailBody = [] {
         when(Typed, bind(NotTaken)),
         when(Typed,
              instruction(form(Mnemonic::SubsImmediateX),
-                         { Zero, CountScratch, StatusOf(machine::HostAdapterStatus::Generic), imm(0) })),
+                         { Zero, CountScratch, statusOf(machine::HostAdapterStatus::Generic), imm(0) })),
         when(Typed,
              branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Equal), label() }, GenericCall)),
         when(TypedAndRecorded,
              instruction(form(Mnemonic::SubsImmediateX),
-                         { Zero, CountScratch, StatusOf(machine::HostAdapterStatus::Resumed), imm(0) })),
+                         { Zero, CountScratch, statusOf(machine::HostAdapterStatus::Resumed), imm(0) })),
         when(TypedAndRecorded,
              branchToFunction(
                  form(Mnemonic::BCond),
@@ -1146,7 +1146,7 @@ inline constexpr auto ExpansionRowIndex = [] {
     auto index = std::array<uint8_t, std::size_t { std::to_underlying(LastPseudo) } + 1> {};
     index.fill(NoExpansionRow);
     for (auto const position: std::views::iota(std::size_t { 0 }, ExpansionRowTable.size()))
-        if (!expansionRows::isExclusive(ExpansionRowTable[position].pseudo))
+        if (!std::ranges::contains(expansionRows::ExclusivePseudos, ExpansionRowTable[position].pseudo))
             index[std::to_underlying(ExpansionRowTable[position].pseudo)] = static_cast<uint8_t>(position);
     return index;
 }();
@@ -1169,7 +1169,7 @@ template <Pseudo P>
 struct ExpansionRowSteps
 {
     /// @return The row's steps.
-    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    [[nodiscard]] static consteval std::span<machine::ExpansionStep const> steps() noexcept
     {
         return expansionRowOf(P).used();
     }
@@ -1180,7 +1180,7 @@ static_assert(
         ExpansionRowTable,
         [](ExpansionRow const& row) {
             return machine::isWellFormedExpansion(row.used()) == machine::ExpansionWellFormedness::Ok
-                   && (expansionRows::isExclusive(row.pseudo)
+                   && (std::ranges::contains(expansionRows::ExclusivePseudos, row.pseudo)
                        || (row.variant == expansionVariants::Only
                            && std::ranges::count(ExpansionRowTable, row.pseudo, &ExpansionRow::pseudo) == 1));
         }),
@@ -1191,7 +1191,7 @@ template <std::size_t Row>
 struct ExclusiveLoopSteps
 {
     /// @return The row's steps.
-    [[nodiscard]] static constexpr std::span<machine::ExpansionStep const> steps() noexcept
+    [[nodiscard]] static consteval std::span<machine::ExpansionStep const> steps() noexcept
     {
         return ExclusiveLoopTable[Row].used();
     }

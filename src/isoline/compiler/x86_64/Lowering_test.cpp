@@ -2461,6 +2461,50 @@ TEST_CASE("Lowering.branchesFallThroughWhereTheyCan")
     }
 }
 
+TEST_CASE("Lowering.comparingBranchesFallThroughWhereTheyCan")
+{
+    // A branch on a comparison folded into it: the comparison, then as a two-way branch's, a jcc of its
+    // condition inverted when its taken target follows.
+    std::pmr::monotonic_buffer_resource memory {};
+    auto function = MachineFunction { memory };
+    auto const entry = function.createBlock(Hotness::Normal);
+    auto const ifTrue = function.createBlock(Hotness::Normal);
+    auto const ifFalse = function.createBlock(Hotness::Normal);
+    auto const other = function.createBlock(Hotness::Normal);
+    auto const operands = std::array<isoline::compiler::machine::MachineOperand, 6> {
+        x64::immediate(std::to_underlying(x64::Mnemonic::Cmp64RR)),
+        x64::conditionOperand(x64::ConditionCode::Below),
+        x64::physicalOperand(x64::Gpr::Rax),
+        x64::physicalOperand(x64::Gpr::Rcx),
+        isoline::compiler::machine::LabelOperand { .block = ifTrue },
+        isoline::compiler::machine::LabelOperand { .block = ifFalse }
+    };
+    auto const branch = function.append(entry, x64::opcodeOf(x64::Pseudo::CompareBranch), operands);
+    struct Case
+    {
+        std::optional<BlockId> next;
+        Names names;
+    };
+    for (auto const& [next, names]: { Case { .next = ifTrue, .names = { "Cmp64RR", "Jcc.ae" } },
+                                      Case { .next = ifFalse, .names = { "Cmp64RR", "Jcc.b" } },
+                                      Case { .next = other, .names = { "Cmp64RR", "Jcc.b", "Jmp" } } })
+    {
+        auto buffer = CodeBuffer { memory };
+        auto blockLabels = std::vector<CodeLabel> {};
+        for ([[maybe_unused]] auto const block: std::views::iota(0, 4))
+            blockLabels.push_back(buffer.createLabel());
+        auto const functions = std::vector<CodeLabel> {};
+        auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+        auto trace = std::pmr::vector<x64::TraceEntry> { &memory };
+        auto assembler = Assembler { buffer, blockLabels, &trace };
+        auto const frame = FrameLayout { .totalBytes = 16 };
+        auto emitter = FunctionEmitter { assembler, function, frame, systemV(), labels, memory };
+        emitter.expand(branch, next, ConditionFlags::Unknown);
+        auto const traced = namesOf(std::span<x64::TraceEntry const> { trace });
+        CHECK(Names { traced.begin(), traced.end() } == names);
+    }
+}
+
 TEST_CASE("Lowering.indexOnlyClampsTheIndex")
 {
     // An access under a capped layout, selected: a zero-extending copy of the index, compared alone, the

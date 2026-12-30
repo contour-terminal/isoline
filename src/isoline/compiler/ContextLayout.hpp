@@ -299,14 +299,6 @@ inline constexpr auto LastRuntimeStub = RuntimeStub::CopyElements;
 /// by that call's return address.
 inline constexpr auto ThrowingStubs = std::to_array({ RuntimeStub::Throw, RuntimeStub::ThrowReference });
 
-/// Whether a call of stub @p stub is a throw's site (ThrowingStubs).
-/// @param stub A RuntimeStub row, as a call's immediate names it.
-[[nodiscard]] constexpr bool isThrowingStub(uint64_t stub) noexcept
-{
-    return std::ranges::any_of(ThrowingStubs,
-                               [stub](RuntimeStub row) { return std::to_underlying(row) == stub; });
-}
-
 /// The stubs whose call records the exit frame before it (P5b Decision D17), its own return address the
 /// walk's start: a throw's (ThrowingStubs), a wait's, which may suspend its fiber while another of the
 /// store sweeps the exceptions from every stack's frames (WaitPolicy::Suspend), and an allocation's, which

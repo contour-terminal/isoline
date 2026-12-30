@@ -843,6 +843,7 @@ and one that deletes a registered table's row, which must fail.
 - `reference/Numerics.cpp`: `NumericByOpcode`, NumericTable indexed by Opcode for lookup, built from it by a lambda; other opcodes' rows are empty
 - `reference/Numerics.cpp`: `table`, the lambda's working copy that becomes NumericByOpcode
 - `reference/Simd.cpp`: `LaneTable`, keyed by Opcode, a subset: the splat, extract and replace lane operations, whose evaluators only the file runs
+- `numerics/NumericKernels.cpp`: `Evaluators`, indexed by NumericKernel, a function per row of NumericKernels.def: its evaluators are the file's own
 - `numerics/SimdKernels.cpp`: `SimdTable`, keyed by Opcode, a subset; its rows hold the kernels the file's getters hand out
 - `api/EngineChoice.cpp`: `IdentityRefusalRows`, keyed by PrecompiledRefusal, a subset: each refusal of checkIdentityRunnableHere() but the CPU features' with the EngineChoiceError only the file's chooseEngine(identity) reports
 - `api/ExecutionEngines.cpp`: `FailureLimits`, keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loweringErrorOf() reports

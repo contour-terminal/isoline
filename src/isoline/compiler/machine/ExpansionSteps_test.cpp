@@ -53,7 +53,7 @@ constexpr auto RetryLoop = std::to_array({
 });
 
 /// The loop with @p access between its load-exclusive and its store-exclusive.
-constexpr auto withAccessInPair(ExpansionAccess access)
+consteval auto withAccessInPair(ExpansionAccess access)
 {
     auto steps = std::array<machine::ExpansionStep, RetryLoop.size() + 1> {};
     steps[0] = RetryLoop[0];
@@ -65,13 +65,40 @@ constexpr auto withAccessInPair(ExpansionAccess access)
     return steps;
 }
 
+/// As many labels as a body may bind, each branched to right before it is bound. A consteval function, not a
+/// lambda: MSVC calls no immediate function of a lambda's own values (C7595).
+consteval auto branchChain()
+{
+    auto steps = std::array<machine::ExpansionStep, 2 * machine::MaxExpansionLabels> {};
+    for (auto const which: std::views::iota(std::size_t { 0 }, machine::MaxExpansionLabels))
+    {
+        auto const target = static_cast<uint8_t>(which);
+        steps[2 * which] = branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, target);
+        steps[(2 * which) + 1] = bind(target);
+    }
+    return steps;
+}
+
+/// @p Count sections of no steps, one after another, section k entered at label k.
+template <std::size_t Count>
+consteval auto emptySections()
+{
+    auto steps = std::array<machine::ExpansionStep, 2 * Count> {};
+    for (auto const which: std::views::iota(std::size_t { 0 }, Count))
+    {
+        steps[2 * which] = defer(machine::DeferredOrder::Body, static_cast<uint8_t>(which));
+        steps[(2 * which) + 1] = endDefer();
+    }
+    return steps;
+}
+
 } // namespace
 
 TEST_CASE("ExpansionSteps.memoryBetweenExclusivePairIsRefused")
 {
     static_assert(isWellFormedExpansion(RetryLoop) == ExpansionWellFormedness::Ok);
-    static_assert(isWellFormedExpansion(withAccessInPair(ExpansionAccess::Memory))
-                  == ExpansionWellFormedness::MemoryBetweenExclusivePair);
+    STATIC_CHECK(isWellFormedExpansion(withAccessInPair(ExpansionAccess::Memory))
+                 == ExpansionWellFormedness::MemoryBetweenExclusivePair);
     static_assert(isWellFormedExpansion(withAccessInPair(ExpansionAccess::Spill))
                   == ExpansionWellFormedness::MemoryBetweenExclusivePair);
     static_assert(isWellFormedExpansion(withAccessInPair(ExpansionAccess::None))
@@ -261,16 +288,7 @@ TEST_CASE("ExpansionSteps.sixteenLabels")
     STATIC_CHECK(machine::MaxExpansionLabels == 16);
     STATIC_CHECK(machine::MaxExpansionSteps == 96);
     STATIC_CHECK(machine::MaxExpansionOperands == 6);
-    constexpr auto Chain = [] {
-        auto steps = std::array<machine::ExpansionStep, 2 * machine::MaxExpansionLabels> {};
-        for (auto const which: std::views::iota(std::size_t { 0 }, machine::MaxExpansionLabels))
-        {
-            auto const target = static_cast<uint8_t>(which);
-            steps[2 * which] = branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, target);
-            steps[(2 * which) + 1] = bind(target);
-        }
-        return steps;
-    }();
+    constexpr auto Chain = branchChain();
     STATIC_CHECK(isWellFormedExpansion(Chain) == ExpansionWellFormedness::Ok);
     constexpr auto Past = std::to_array({ bind(static_cast<uint8_t>(machine::MaxExpansionLabels)) });
     STATIC_CHECK(isWellFormedExpansion(Past) == ExpansionWellFormedness::LabelOutOfRange);
@@ -663,6 +681,17 @@ TEST_CASE("ExpansionSteps.measurementsAreWhatAWalkFinds")
         return steps;
     }(Measured);
     STATIC_CHECK_FALSE(machine::isMeasuredAlike(NeverBack));
+    // Measured at run time, the same: the section's two steps and its return, the loop's one.
+    auto again = Spelled;
+    machine::measure(again);
+    CHECK(again[0].extent == 2);
+    CHECK(again[0].sectionReturn == machine::SectionReturn::Resumes);
+    CHECK(again[4].extent == 1);
+    // A section that branches to no resume never goes back.
+    auto leaving = std::array { Spelled[0], Spelled[1], Spelled[3] };
+    machine::measure(leaving);
+    CHECK(leaving[0].extent == 1);
+    CHECK(leaving[0].sectionReturn == machine::SectionReturn::Never);
 }
 
 TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
@@ -707,24 +736,12 @@ TEST_CASE("ExpansionSteps.sectionsAreWellFormed")
     constexpr auto BeforeItsDefer = std::to_array(
         { branchTo(BranchIfNonZero, { label() }, 0), defer(DeferredOrder::Body, 0), endDefer() });
     STATIC_CHECK(isWellFormedExpansion(BeforeItsDefer) == ExpansionWellFormedness::LabelCrossesSection);
-    constexpr auto TooMany = [] {
-        auto steps = std::array<machine::ExpansionStep, 2 * (machine::MaxExpansionSections + 1)> {};
-        for (auto const which: std::views::iota(std::size_t { 0 }, machine::MaxExpansionSections + 1))
-        {
-            steps[2 * which] = defer(DeferredOrder::Body, static_cast<uint8_t>(which));
-            steps[(2 * which) + 1] = endDefer();
-        }
-        return steps;
-    }();
+    constexpr auto TooMany = emptySections<machine::MaxExpansionSections + 1>();
     STATIC_CHECK(isWellFormedExpansion(TooMany) == ExpansionWellFormedness::MalformedDefer);
     // As many as a body holds, the first entered by a branch, each other falling out of the one before it.
     constexpr auto AsManyAsItHolds = [] {
         auto steps = std::array<machine::ExpansionStep, (2 * machine::MaxExpansionSections) + 1> {};
-        for (auto const which: std::views::iota(std::size_t { 0 }, machine::MaxExpansionSections))
-        {
-            steps[2 * which] = defer(DeferredOrder::Body, static_cast<uint8_t>(which));
-            steps[(2 * which) + 1] = endDefer();
-        }
+        std::ranges::copy(emptySections<machine::MaxExpansionSections>(), steps.begin());
         steps.back() = branchTo(BranchIfNonZero, { label() }, 0);
         return steps;
     }();
@@ -1093,4 +1110,64 @@ TEST_CASE("ExpansionSteps.functionLabelsAreBoundAndRoutinesAreLonger")
                  == static_cast<int64_t>(
                      isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::Pending).offset
                      + isoline::compiler::layoutOf(isoline::compiler::PendingAbruptField::Kind).offset));
+}
+
+TEST_CASE("ExpansionSteps.malformedStepsAreRefused")
+{
+    // Refusals no row's table asks for: a step of more operands than it holds, a section entered by or
+    // rejoining a label past the last, or entered at a label already bound, a pair stored without its load
+    // or under other facts than its load's, and two branches to a label not yet bound that differ in theirs.
+    using machine::ExpansionFact;
+    using machine::ExpansionFacts;
+    constexpr auto Conditional = ExpansionFacts { ExpansionFact::Probes };
+    constexpr auto TooMany = [] {
+        auto step = instruction(Load, { slot(ExpansionSlot::Operand0) });
+        step.count = machine::MaxExpansionOperands + 1;
+        return std::array { step };
+    }();
+    STATIC_CHECK(isWellFormedExpansion(TooMany) == ExpansionWellFormedness::TooManyOperands);
+    constexpr auto PastEntry = std::to_array({ defer(DeferredOrder::Body, machine::MaxExpansionLabels) });
+    STATIC_CHECK(isWellFormedExpansion(PastEntry) == ExpansionWellFormedness::LabelOutOfRange);
+    constexpr auto PastRejoin =
+        std::to_array({ deferRejoining(DeferredOrder::Body, 0, { machine::MaxExpansionLabels }) });
+    STATIC_CHECK(isWellFormedExpansion(PastRejoin) == ExpansionWellFormedness::LabelOutOfRange);
+    constexpr auto BoundEntry = std::to_array({ bind(0), defer(DeferredOrder::Body, 0) });
+    STATIC_CHECK(isWellFormedExpansion(BoundEntry) == ExpansionWellFormedness::LabelBoundTwice);
+    constexpr auto StoreAlone = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::StoreExclusive),
+    });
+    STATIC_CHECK(isWellFormedExpansion(StoreAlone) == ExpansionWellFormedness::UnpairedExclusive);
+    constexpr auto StoreUnderAFact = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        when(Conditional,
+             instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::StoreExclusive)),
+    });
+    STATIC_CHECK(isWellFormedExpansion(StoreUnderAFact) == ExpansionWellFormedness::LabelConditionsDiffer);
+    constexpr auto BranchesDiffer = std::to_array({
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 0),
+        when(Conditional, branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 0)),
+        bind(0),
+    });
+    STATIC_CHECK(isWellFormedExpansion(BranchesDiffer) == ExpansionWellFormedness::LabelConditionsDiffer);
+    // A label of a pair two branches reach, the second from outside the pair.
+    constexpr auto IntoAPair = std::to_array({
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::LoadExclusive),
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 0),
+        bind(0),
+        instruction(LoadExclusive, { slot(ExpansionSlot::Operand0) }, ExpansionAccess::StoreExclusive),
+        branchTo(BranchIfNonZero, { slot(ExpansionSlot::Scratch1), label() }, 0),
+    });
+    STATIC_CHECK(isWellFormedExpansion(IntoAPair) == ExpansionWellFormedness::BranchIntoExclusivePair);
+}
+
+TEST_CASE("ExpansionSteps.stateFieldsAreTheirDisplacements")
+{
+    // An operand of a state field is its displacement from the execution state's register, as an immediate.
+    auto sink = RecordingSink { machine::Architecture::X64 };
+    auto const trait = RecordingTrait { sink };
+    auto const displacement =
+        machine::expansionOperandOf(stateField(machine::StateField::StepsLeft), trait, std::nullopt);
+    CHECK(displacement
+          == MachineOperand { machine::Immediate {
+              .value = machine::stateFieldDisplacement(machine::StateField::StepsLeft) } });
 }

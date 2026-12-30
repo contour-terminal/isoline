@@ -21256,3 +21256,207 @@ TEST_CASE("Arm64Steps.stubCallsEmitTheOldCode")
         CHECK(labelledTextOf(*selected->function) == record.second);
     }
 }
+
+namespace
+{
+
+/// What emitSteps() makes of @p steps under no facts, their operands two General registers and @p call their
+/// lists: the instructions' text, and what they ask of the providers.
+[[nodiscard]] std::pair<std::string, std::vector<std::string>> arm64TextOf(
+    std::span<machine::Step const> steps, isoline::compiler::arm64::CallSpreads* call = nullptr)
+{
+    namespace arm64 = isoline::compiler::arm64;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = machine::MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const writer = arm64::Writer { function, block };
+    auto const operands = std::array { std::optional { writer.create(machine::RegisterClass::General) },
+                                       std::optional { writer.create(machine::RegisterClass::General) } };
+    auto log = std::vector<std::string> {};
+    auto providers = LoggingProviders { writer, log };
+    std::ignore = arm64::emitSteps(writer,
+                                   steps,
+                                   machine::Facts {},
+                                   arm64::StepInputs { .operands = operands,
+                                                       .immediates = {},
+                                                       .constants = {},
+                                                       .folded = {},
+                                                       .foldedOperation = std::nullopt,
+                                                       .foldedCondition = std::nullopt,
+                                                       .guarded = {},
+                                                       .providers = &providers,
+                                                       .call = call });
+    return { textOf(function), std::move(log) };
+}
+
+} // namespace
+
+TEST_CASE("Arm64Steps.physicalRegistersKeepTheirRole")
+{
+    // A step's physical register is read, written, or both, as its role says: a definition the register
+    // allocator must see as one.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    using machine::OperandRole;
+    using machine::Role;
+    for (auto const& [role, expected]: { std::pair { Role::Use, OperandRole::Use },
+                                         std::pair { Role::Def, OperandRole::Def },
+                                         std::pair { Role::UseDef, OperandRole::UseDef },
+                                         std::pair { Role::Early, OperandRole::Early } })
+    {
+        INFO(std::to_underlying(role));
+        auto step =
+            instruction(AddX, { physicalUse(arm64::GeneralRegister::X0), use(Operand0), use(Operand1) }).step;
+        step.operands[0].role = role;
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = machine::MachineFunction { memory };
+        auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+        auto const writer = arm64::Writer { function, block };
+        auto const operand = std::optional { writer.create(machine::RegisterClass::General) };
+        auto const operands = std::array { operand, operand };
+        std::ignore = arm64::emitSteps(writer,
+                                       std::span { &step, 1 },
+                                       machine::Facts {},
+                                       arm64::StepInputs { .operands = operands,
+                                                           .immediates = {},
+                                                           .constants = {},
+                                                           .folded = {},
+                                                           .foldedOperation = std::nullopt,
+                                                           .foldedCondition = std::nullopt,
+                                                           .guarded = {} });
+        auto const instructions = function.instructions(block);
+        REQUIRE(instructions.size() == 1);
+        auto const& written = function.operands(instructions[0]).front();
+        auto const* const reg = std::get_if<machine::RegisterOperand>(&written);
+        REQUIRE(reg != nullptr);
+        CHECK(reg->role == expected);
+        CHECK(reg->name.kind == machine::RegisterKind::Physical);
+    }
+}
+
+TEST_CASE("Arm64Steps.instructionsPlaceTheirSpreads")
+{
+    // An instruction's spread is its list's elements in their place, as if its row spelled each.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto call = arm64::CallSpreads { .arguments = std::pmr::vector<arm64::SpreadElement> { &memory },
+                                     .results = std::pmr::vector<arm64::SpreadElement> { &memory } };
+    for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { 2 }))
+        call.arguments.push_back({ .reg = static_cast<machine::VirtualRegister>(position),
+                                   .type = isoline::compiler::intermediate::Type::I64,
+                                   .position = position });
+    call.argumentPositions = 2;
+    auto const spreading =
+        instruction(AddX, { def(General0), machine::spread(machine::SpreadRule::WasmArguments) }).step;
+    auto const spelled = instruction(AddX, { def(General0), use(Operand0), use(Operand1) }).step;
+    CHECK(arm64TextOf(std::span { &spreading, 1 }, &call).first
+          == arm64TextOf(std::span { &spelled, 1 }).first);
+}
+
+TEST_CASE("Arm64Steps.stubCallsBindTheirValue")
+{
+    // A stub call's value is the register its last operand names, which a later step reads.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    auto const steps = std::array {
+        stubCall(isoline::compiler::RuntimeStub::PollSlow, { use(Operand0), use(Operand1) }, General0).step,
+        instruction(AddX, { def(General1), use(General0), use(Operand0) }).step,
+    };
+    auto const [text, log] = arm64TextOf(steps);
+    CHECK(log
+          == std::vector {
+              std::format("stub {} of 2", std::to_underlying(isoline::compiler::RuntimeStub::PollSlow)) });
+    // The operands are registers 0 and 1, the stub's value 2, the sum 3.
+    CHECK(text.contains("vg2:"));
+    CHECK(text.contains("vg3:"));
+}
+
+TEST_CASE("Arm64Steps.slotsPastEachReachHaveTheirFact")
+{
+    // A stack element past a load's scaled immediate is one past the reach, and one past what an add and a
+    // load give together has its whole offset in a register: each selects its own steps of a loop's body.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    using machine::Fact;
+    auto const steps = std::array {
+        forEachOf(machine::SpreadRule::WasmArguments).step,
+        instruction(AddX, { def(General0), use(Operand0), use(Operand1) }).when(Fact::LocationPastReach).step,
+        instruction(SubX, { def(General1), use(Operand0), use(Operand1) })
+            .when(Fact::LocationPastAddress)
+            .step,
+        endForEach().step,
+    };
+    auto const instructionsOf = [&](uint32_t offset) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto call = arm64::CallSpreads { .arguments = std::pmr::vector<arm64::SpreadElement> { &memory },
+                                         .results = std::pmr::vector<arm64::SpreadElement> { &memory } };
+        call.arguments.push_back({ .reg = static_cast<machine::VirtualRegister>(0),
+                                   .type = isoline::compiler::intermediate::Type::I64,
+                                   .position = std::nullopt,
+                                   .stackOffset = offset });
+        auto const text = arm64TextOf(steps, &call).first;
+        return std::ranges::count(text, '\n');
+    };
+    CHECK(instructionsOf(uint32_t { 1 } << 16U) == instructionsOf(8) + 1);
+    CHECK(instructionsOf(uint32_t { 1 } << 24U) == instructionsOf(8) + 2);
+}
+
+TEST_CASE("Arm64Steps.transformsOfWhatDoesNotEncodeAreZero")
+{
+    // An immediate no row's pattern matched, or an end its fact does not say encodes, transforms to 0.
+    namespace arm64 = isoline::compiler::arm64;
+    using arm64::ImmediateTransform;
+    constexpr auto Unencodable = uint64_t { 0x1234'5678 };
+    for (auto const transform:
+         { ImmediateTransform::ArithmeticImmediate12, ImmediateTransform::ArithmeticImmediateShift })
+        CHECK(arm64::transformedImmediate(transform, Unencodable, 64) == 0);
+    CHECK(arm64::transformedImmediate(ImmediateTransform::ArithmeticImmediate12, 0x123, 64) == 0x123);
+    for (auto const transform: { ImmediateTransform::DivisionMultiplier, ImmediateTransform::Divisor })
+        CHECK(arm64::transformedImmediate(transform, 0, 32) == 0);
+    CHECK(arm64::transformedImmediate(ImmediateTransform::Divisor, 7, 32) == 7);
+    for (auto const transform: { ImmediateTransform::StaticEnd12, ImmediateTransform::StaticEndShift })
+        CHECK(arm64::pairedImmediate(transform, Unencodable, 1) == 0);
+    CHECK(arm64::pairedImmediate(ImmediateTransform::StaticEnd12, 8, 4) == 12);
+    // One of a pair of immediates, or of a folded shift, is none of a single immediate's.
+    for (auto const transform: { ImmediateTransform::FoldedShiftType,
+                                 ImmediateTransform::FoldedShiftAmount,
+                                 ImmediateTransform::AlignmentRemainder,
+                                 ImmediateTransform::StaticEnd,
+                                 ImmediateTransform::StaticEnd12,
+                                 ImmediateTransform::StaticEndShift })
+        CHECK(arm64::transformedImmediate(transform, 40, 64) == 0);
+    CHECK(
+        arm64::foldedShiftImmediate(
+            ImmediateTransform::FoldedShiftAmount, isoline::compiler::intermediate::Operation::I64Shl, 40, 64)
+        == 40);
+    CHECK(
+        arm64::foldedShiftImmediate(
+            ImmediateTransform::FoldedShiftAmount, isoline::compiler::intermediate::Operation::I64Add, 40, 64)
+        == 0);
+}
+
+TEST_CASE("Arm64Steps.comparisonsAreFloatOrInteger")
+{
+    // A branch folds a float comparison and an integer one by different patterns: what reads a scalar float
+    // register first is a float's; ref.is_null is its own kind, equal of its kind byte.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    using arm64::Comparison;
+    auto const comparisonOfRow = [](arm64::StepRowId row) {
+        return arm64::comparisonOf(
+            arm64::Emission { .kind = arm64::EmitterKind::Steps, .parameter = std::to_underlying(row) });
+    };
+    CHECK(comparisonOfRow(arm64::StepRowId::I32Eq) == Comparison::Integer);
+    CHECK(comparisonOfRow(arm64::StepRowId::RefIsNull) == Comparison::RefIsNull);
+    CHECK(comparisonOfRow(arm64::StepRowId::AnyTrue) == Comparison::None);
+    CHECK(arm64::comparisonOf(arm64::Emission { .kind = arm64::EmitterKind::Nothing }) == Comparison::None);
+    CHECK(arm64::conditionOf(arm64::Emission { .kind = arm64::EmitterKind::Steps,
+                                               .parameter = std::to_underlying(arm64::StepRowId::RefIsNull) })
+          == arm64::ConditionCode::Equal);
+    CHECK_FALSE(arm64::conditionOf(arm64::Emission { .kind = arm64::EmitterKind::Nothing }).has_value());
+    CHECK(arm64::readsFloatFirst(instruction(FcmpS, { use(Operand0), use(Operand1) }).step));
+    CHECK_FALSE(arm64::readsFloatFirst(instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }).step));
+    CHECK_FALSE(
+        arm64::readsFloatFirst(pseudo(arm64::Pseudo::MoveConstant, { def(General0), imm(1), imm(0) }).step));
+}

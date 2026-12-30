@@ -290,6 +290,7 @@ compiler/arm64/Expansion.cpp | StackAllocation::StackAllocation | 1 | allocates 
 compiler/arm64/Expansion.cpp | targetOf | 1 | a throwing interface
 compiler/arm64/Hardening.cpp | verifyEmittedHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Hardening.cpp | verifyTailBranches | 1 | a throwing interface
+compiler/arm64/Immediates.cpp | partialAgreements | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Immediates.cpp | synthesizeConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Lowering.cpp | Writer::emitTrap | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -329,6 +330,7 @@ compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad
 compiler/arm64/LoweringFrame.cpp | expandRow | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | expandRowSection | 1 | calls a function that may throw
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::widenedOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::bind | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | argumentIndexOf | 1 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -462,7 +464,6 @@ compiler/x86_64/Lowering.cpp | Writer::emitTrap | 2 | calls a function that may 
 compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | callStubNow | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | Assembler::emit | 1 | calls a function that may throw
-compiler/x86_64/Lowering.cpp | allocateStack | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | FunctionEmitter::emitSection | 2 | calls a function that may throw

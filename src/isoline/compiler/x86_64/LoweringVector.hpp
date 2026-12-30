@@ -84,7 +84,7 @@ struct ShuffleShapeRow
 namespace shuffleTemplates
 {
     /// The pattern's own form of @p operands.
-    constexpr ShuffleTemplateStep patternForm(std::initializer_list<ShuffleOperand> operands) noexcept
+    consteval ShuffleTemplateStep patternForm(std::initializer_list<ShuffleOperand> operands) noexcept
     {
         auto step = ShuffleTemplateStep { .count = static_cast<uint8_t>(operands.size()) };
         std::ranges::copy(operands, step.operands.begin());
@@ -92,7 +92,7 @@ namespace shuffleTemplates
     }
 
     /// @p form of @p operands.
-    constexpr ShuffleTemplateStep formOf(Mnemonic form,
+    consteval ShuffleTemplateStep formOf(Mnemonic form,
                                          std::initializer_list<ShuffleOperand> operands) noexcept
     {
         auto step = patternForm(operands);
@@ -101,13 +101,13 @@ namespace shuffleTemplates
     }
 
     /// The lanes' constant @p indices in @p destination.
-    constexpr ShuffleTemplateStep indicesOf(ShuffleOperand destination, ShuffleIndices indices) noexcept
+    consteval ShuffleTemplateStep indicesOf(ShuffleOperand destination, ShuffleIndices indices) noexcept
     {
         return ShuffleTemplateStep { .indices = indices, .operands = { destination }, .count = 1 };
     }
 
     /// The row of @p shape of the template @p steps.
-    constexpr ShuffleShapeRow templateOf(ShuffleShape shape,
+    consteval ShuffleShapeRow templateOf(ShuffleShape shape,
                                          std::initializer_list<ShuffleTemplateStep> steps) noexcept
     {
         auto row = ShuffleShapeRow { .shape = shape, .count = static_cast<uint8_t>(steps.size()) };
@@ -118,8 +118,10 @@ namespace shuffleTemplates
 
 /// How each ShuffleShape emits a shuffle (P5b D12), at its enumerator's index: its pattern's form of the
 /// operands its match chose with its parameter, pshufb's and vpermi2b's indices pool constants, and SSE2's
-/// fallback the steps of StepRows.def's ShuffleWords.
-inline constexpr auto ShuffleShapeTable = [] {
+/// fallback the steps of StepRows.def's ShuffleWords. A consteval function, not a lambda that initializes the
+/// table: there MSVC takes templateOf() of a row that fills every step for no constant expression (C2440).
+consteval auto shuffleShapeTable()
+{
     using namespace shuffleTemplates;
     using enum ShuffleOperand;
     using enum ShuffleIndices;
@@ -148,7 +150,10 @@ inline constexpr auto ShuffleShapeTable = [] {
                    { indicesOf(Vector0, Permute), patternForm({ Result, Vector0, Operand0, Operand1 }) }),
         ShuffleShapeRow { .shape = ShuffleShape::Words, .stepRow = StepRowId::ShuffleWords },
     });
-}();
+}
+
+/// The rows of shuffleShapeTable().
+inline constexpr auto ShuffleShapeTable = shuffleShapeTable();
 
 static_assert(machine::isProviderTable(ShuffleShapeTable, &ShuffleShapeRow::shape)
                   && ShuffleShapeTable.size() == std::to_underlying(ShuffleShape::Words) + 1U,

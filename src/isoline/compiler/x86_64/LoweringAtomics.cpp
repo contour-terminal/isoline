@@ -49,11 +49,11 @@ namespace
                     auto const& row = atomicReadModifyWriteRowOf(static_cast<binary::AtomicOperation>(
                         std::get<machine::Immediate>(_operands[0]).value));
                     return size == 8 ? row.loop64 : row.loop32;
-                }
+                } // uncovered(case-return-brace)
                 case AtomicLoopForm::CompareExchange: return atomicWidthOf(size).compareExchange;
             }
             ISOLINE_INVARIANT(false); // uncovered(exhaustive-switch)
-            return Mnemonic::Ud2;
+            return Mnemonic::Ud2;     // uncovered(exhaustive-switch)
         }
 
       private:

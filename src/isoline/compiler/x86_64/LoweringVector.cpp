@@ -46,7 +46,7 @@ VectorSequenceRow shuffleSequenceOf(ShuffleShapeRow const& row,
             case ShuffleIndices::TableOfOperand0: return pshufbIndicesOf(lanes, 0);
             case ShuffleIndices::TableOfOperand1: return pshufbIndicesOf(lanes, 1);
             case ShuffleIndices::Permute: return permuteIndicesOf(lanes);
-            case ShuffleIndices::None: break;
+            case ShuffleIndices::None: break; // uncovered(exhaustive-switch)
         }
         return std::array<uint64_t, 2> {}; // uncovered(exhaustive-switch)
     };

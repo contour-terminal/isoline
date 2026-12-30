@@ -62,6 +62,27 @@ namespace
         return machine::OperandRole::Use;
     }
 
+    /// @return The most machine operands the operands of @p step make: one each, an immediate pair's two,
+    ///         a bulk memory operation's head its memories, zero and span, the host's clobbers their
+    ///         Defs.
+    [[nodiscard]] consteval std::size_t machineOperandCountOf(Step const& step) noexcept
+    {
+        auto count = std::size_t { 0 };
+        for (auto const& operand: std::span(step.operands).first(step.count))
+        {
+            if (operand.slot == Slot::InstructionImmediate
+                && static_cast<ImmediateTransform>(operand.b) == ImmediateTransform::Pair)
+                count += 2;
+            else if (operand.slot == Slot::Immediate && operand.a == BulkHeadImmediate)
+                count += static_cast<std::size_t>(operand.value & 0xFF) + 2;
+            else if (operand.slot == Slot::Clobber && operand.a == HostClobber)
+                count += 1U + operand.b;
+            else
+                ++count;
+        }
+        return count;
+    }
+
     /// Interprets one row's steps: its slots' registers as the steps bind them.
     class StepRun
     {
@@ -94,12 +115,12 @@ namespace
                 case StepKind::Derive: derive(static_cast<StepProvider>(step.derive), operands); return;
                 case StepKind::Bind: bind(operands); return;
                 case StepKind::Pseudo: emitForm(static_cast<Pseudo>(step.form), operands); return;
-                case StepKind::ForEach:
-                case StepKind::EndForEach:
+                case StepKind::ForEach:    // uncovered(exhaustive-switch)
+                case StepKind::EndForEach: // uncovered(exhaustive-switch)
                     // emitSteps() runs a loop by loop(), its body by run().
-                    Require(false); // uncovered(exhaustive-switch)
-                    return;         // uncovered(exhaustive-switch)
-                case StepKind::Copy:
+                    Require(false);  // uncovered(exhaustive-switch)
+                    return;          // uncovered(exhaustive-switch)
+                case StepKind::Copy: // uncovered(step-form-no-row-uses)
                     // No row of x86-64's is spelled with one yet: Instruction steps copy.
                     Require(false); // uncovered(step-form-no-row-uses)
                     return;         // uncovered(step-form-no-row-uses)
@@ -371,13 +392,13 @@ namespace
                 case machine::SlotKind::Float: return _writer.vector();
                 case machine::SlotKind::Vector: return _writer.wide();
                 case machine::SlotKind::General: return _writer.general();
-                case machine::SlotKind::Result:
-                case machine::SlotKind::Operand:
-                case machine::SlotKind::Entry:
-                case machine::SlotKind::Value: break;
+                case machine::SlotKind::Result:       // uncovered(exhaustive-switch)
+                case machine::SlotKind::Operand:      // uncovered(exhaustive-switch)
+                case machine::SlotKind::Entry:        // uncovered(exhaustive-switch)
+                case machine::SlotKind::Value: break; // uncovered(exhaustive-switch)
             }
-            Require(false); // uncovered(exhaustive-switch)
-            return _writer.general();
+            Require(false);
+            return _writer.general(); // uncovered(exhaustive-switch)
         }
 
         /// Binds @p operand's slot, a definition, to @p reg.
@@ -481,7 +502,8 @@ namespace
                                ? static_cast<uint64_t>(std::countr_zero(bytes))
                                : (runtime::BulkPollBytes / bytes) - 1;
                 }
-                case ImmediateTransform::Pair: break; // emitForm() spreads it into two operands
+                // emitForm() spreads it into two operands.
+                case ImmediateTransform::Pair: break; // uncovered(exhaustive-switch)
                 case ImmediateTransform::TimesTypeId: return value * sizeof(runtime::TypeId);
                 case ImmediateTransform::TimesFunctionAddress: return value * sizeof(runtime::FuncAddr);
                 case ImmediateTransform::NullReference:
@@ -505,10 +527,10 @@ namespace
                 case ImmediateTransform::TailCallJump:
                     Require(_inputs.call != nullptr);
                     return std::to_underlying(_inputs.call->tailJump);
-                case ImmediateTransform::CallStub: break; // above
+                case ImmediateTransform::CallStub: break; // uncovered(exhaustive-switch): above
             }
-            Require(false); // uncovered(exhaustive-switch)
-            return value;   // uncovered(exhaustive-switch)
+            Require(false);
+            return value; // uncovered(exhaustive-switch)
         }
 
         /// @p transform, one of an unsigned division's, of the division by @p divisor.
@@ -698,9 +720,9 @@ namespace
                     return _writer.indexed(
                         base, registerOf(static_cast<Slot>(operand.b)), scaleOf(operand.value), displacement);
                 }
-                default: break;
+                default: break; // uncovered(step-form-no-row-uses)
             }
-            Require(false);      // uncovered(step-form-no-row-uses)
+            Require(false);
             return immediate(0); // uncovered(step-form-no-row-uses)
         }
 
@@ -750,27 +772,6 @@ namespace
                                                   std::index_sequence<Index...> /*operands*/)
         {
             (appendOperand(machineOperands, count, Steps[Position].operands[Index]), ...);
-        }
-
-        /// @return The most machine operands the operands of @p step make: one each, an immediate pair's two,
-        ///         a bulk memory operation's head its memories, zero and span, the host's clobbers their
-        ///         Defs.
-        [[nodiscard]] static constexpr std::size_t machineOperandCountOf(Step const& step) noexcept
-        {
-            auto count = std::size_t { 0 };
-            for (auto const& operand: std::span(step.operands).first(step.count))
-            {
-                if (operand.slot == Slot::InstructionImmediate
-                    && static_cast<ImmediateTransform>(operand.b) == ImmediateTransform::Pair)
-                    count += 2;
-                else if (operand.slot == Slot::Immediate && operand.a == BulkHeadImmediate)
-                    count += static_cast<std::size_t>(operand.value & 0xFF) + 2;
-                else if (operand.slot == Slot::Clobber && operand.a == HostClobber)
-                    count += 1U + operand.b;
-                else
-                    ++count;
-            }
-            return count;
         }
 
         /// Appends the machine operands of @p operand to @p machineOperands, past their first @p count, and
@@ -896,8 +897,8 @@ namespace
                     auto const copy = _writer.zeroExtensionOf(source);
                     Require(copy.has_value());
                     bindTo(operands[0], *copy);
-                }
                     return;
+                }
                 case StepProvider::BoundLess: {
                     // Fact::LimitKnown: the bound's shared limit or the block's; of a Use first, the limit
                     // the row's lea just made, kept as the block's.
@@ -913,8 +914,8 @@ namespace
                         _inputs.sharedLimit ? _inputs.sharedLimit : _writer.boundLessOf(bound, size);
                     Require(limit.has_value());
                     bindTo(operands[0], *limit);
-                }
                     return;
+                }
                 case StepProvider::Reserve: {
                     Require(operands.size() == 1 && operands[0].slot == Slot::Immediate);
                     auto const slot = static_cast<Slot>(operands[0].value);
@@ -1048,8 +1049,8 @@ namespace
                 }
                     return;
             }
-            Require(false); // uncovered(exhaustive-switch)
-        }
+            Require(false);
+        } // uncovered(exhaustive-switch)
 
         /// A CheckedArray step of @p operands: the registers of the block's check of an array, under the
         /// heapBase of the instruction's operand 0. Of four Defs, operand 1's array: its half-relative
@@ -1162,9 +1163,6 @@ namespace
     ISOLINE_ALWAYS_INLINE inline void runCompiled(StepRun& run, machine::Facts facts)
     {
         constexpr auto const& Current = Steps[Position];
-        constexpr auto Emits =
-            (Current.kind == StepKind::Instruction || Current.kind == StepKind::Pseudo)
-            && std::ranges::none_of(std::span(Current.operands).first(Current.count), machine::isSpread);
         if constexpr (Current.kind == StepKind::ForEach)
             run.loop(Current, machine::forEachBodyOf(std::span<Step const> { Steps }, Position));
         else if constexpr (!Current.when.empty() || !Current.unless.empty())
@@ -1174,7 +1172,7 @@ namespace
         }
         if constexpr (Current.kind == StepKind::ForEach)
             return;
-        else if constexpr (Emits)
+        else if constexpr (machine::emitsItsOperands(Current))
             run.template emitCompiled<Steps, Position>();
         else
             run.run(Current);

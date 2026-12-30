@@ -422,17 +422,8 @@ struct CallLayout
     std::size_t arguments = 0; ///< How many argument positions follow them.
     std::size_t results = 0;   ///< How many result positions follow the clobber set.
 
-    /// The position of argument register @p index (General first, then Float).
-    [[nodiscard]] constexpr std::size_t argument(std::size_t index) const noexcept { return lead + index; }
-
     /// The position of the clobber set.
     [[nodiscard]] constexpr std::size_t clobber() const noexcept { return lead + arguments; }
-
-    /// The position of result register @p index (General first, then Float).
-    [[nodiscard]] constexpr std::size_t result(std::size_t index) const noexcept
-    {
-        return lead + arguments + 1 + index;
-    }
 
     /// How many operands the call has before any trailing Immediates.
     [[nodiscard]] constexpr std::size_t size() const noexcept { return lead + arguments + 1 + results; }

@@ -335,7 +335,7 @@ static_assert(machine::isProviderTable(IterationSourceTable, &IterationSourceRow
             auto const start =
                 facts.contains(machine::Fact::ShuffleStartsSecond) ? uint8_t { 1 } : uint8_t { 0 };
             return shuffleWordFactsOf(shuffleLanesOf(immediates), start, iteration);
-        }
+        } // uncovered(case-return-brace)
     }
     return {}; // uncovered(exhaustive-switch)
 }
@@ -542,14 +542,14 @@ namespace rowSteps
     inline constexpr auto NoDisplacement = Displacement {};
 
     /// The displacement of immediate @p which, through @p transform.
-    [[nodiscard]] constexpr Displacement displacementOf(
+    [[nodiscard]] consteval Displacement displacementOf(
         uint8_t which, ImmediateTransform transform = ImmediateTransform::Itself) noexcept
     {
         return Displacement { .source = static_cast<uint8_t>(which + 1U), .transform = transform };
     }
 
     /// The fixed displacement @p fixed.
-    [[nodiscard]] constexpr Displacement fixedDisplacement(FixedOffset fixed) noexcept
+    [[nodiscard]] consteval Displacement fixedDisplacement(FixedOffset fixed) noexcept
     {
         return Displacement { .fixed = fixed };
     }
@@ -557,7 +557,7 @@ namespace rowSteps
     /// The `value` of a Memory operand of @p scale and @p displacement: the scale in bits 0 to 7, the
     /// displacement's source in bits 8 to 15, its transform in bits 16 to 23, its FixedOffset in bits 24 to
     /// 30.
-    [[nodiscard]] constexpr int32_t memoryValueOf(uint8_t scale, Displacement displacement) noexcept
+    [[nodiscard]] consteval int32_t memoryValueOf(uint8_t scale, Displacement displacement) noexcept
     {
         return static_cast<int32_t>(scale | (uint32_t { displacement.source } << 8U)
                                     | (uint32_t { std::to_underlying(displacement.transform) } << 16U)
@@ -592,13 +592,13 @@ namespace rowSteps
     }
 
     /// @p slot, defined before the step reads its uses (an early clobber).
-    [[nodiscard]] constexpr StepOperand early(Slot slot) noexcept
+    [[nodiscard]] consteval StepOperand early(Slot slot) noexcept
     {
         return { .slot = slot, .role = Role::Early };
     }
 
     /// The physical register @p reg, in @p role: one the step names itself, outside the allocator's.
-    [[nodiscard]] constexpr StepOperand physicalRegister(Gpr reg, Role role) noexcept
+    [[nodiscard]] consteval StepOperand physicalRegister(Gpr reg, Role role) noexcept
     {
         return { .slot = Slot::Physical,
                  .role = role,
@@ -606,13 +606,13 @@ namespace rowSteps
     }
 
     /// @p slot, read and written (a two-address form's).
-    [[nodiscard]] constexpr StepOperand useDef(Slot slot) noexcept
+    [[nodiscard]] consteval StepOperand useDef(Slot slot) noexcept
     {
         return { .slot = slot, .role = Role::UseDef };
     }
 
     /// The memory operand [@p base + @p index × @p scale + @p displacement]; @p index Slot::None for none.
-    [[nodiscard]] constexpr StepOperand memory(Slot base,
+    [[nodiscard]] consteval StepOperand memory(Slot base,
                                                Slot index,
                                                uint8_t scale,
                                                Displacement displacement) noexcept
@@ -625,7 +625,7 @@ namespace rowSteps
     }
 
     /// The memory operand [r14 + @p displacement]: a field of the instance context.
-    [[nodiscard]] constexpr StepOperand instanceContextAt(Displacement displacement) noexcept
+    [[nodiscard]] consteval StepOperand instanceContextAt(Displacement displacement) noexcept
     {
         return { .slot = Slot::Memory,
                  .role = Role::Value,
@@ -635,7 +635,7 @@ namespace rowSteps
     }
 
     /// The memory operand [r15 + @p displacement]: a field of the execution state.
-    [[nodiscard]] constexpr StepOperand executionStateAt(Displacement displacement) noexcept
+    [[nodiscard]] consteval StepOperand executionStateAt(Displacement displacement) noexcept
     {
         return { .slot = Slot::Memory,
                  .role = Role::Value,
@@ -645,7 +645,7 @@ namespace rowSteps
     }
 
     /// The memory operand [rsp + @p displacement]: a slot of a call's outgoing area (#541's L4).
-    [[nodiscard]] constexpr StepOperand stackAt(Displacement displacement) noexcept
+    [[nodiscard]] consteval StepOperand stackAt(Displacement displacement) noexcept
     {
         return { .slot = Slot::Memory,
                  .role = Role::Value,
@@ -655,7 +655,7 @@ namespace rowSteps
     }
 
     /// The condition code @p condition.
-    [[nodiscard]] constexpr StepOperand condition(ConditionCode condition) noexcept
+    [[nodiscard]] consteval StepOperand condition(ConditionCode condition) noexcept
     {
         return { .slot = Slot::Condition, .role = Role::Value, .value = std::to_underlying(condition) };
     }
@@ -667,7 +667,7 @@ namespace rowSteps
     }
 
     /// The constant @p constant, which no 32-bit value holds (WideConstant).
-    [[nodiscard]] constexpr StepOperand wideConstant(WideConstant constant) noexcept
+    [[nodiscard]] consteval StepOperand wideConstant(WideConstant constant) noexcept
     {
         return { .slot = Slot::Immediate,
                  .role = Role::Value,
@@ -676,39 +676,39 @@ namespace rowSteps
     }
 
     /// The condition of the comparison the row's FoldedComparison step emitted.
-    [[nodiscard]] constexpr StepOperand foldedCondition() noexcept
+    [[nodiscard]] consteval StepOperand foldedCondition() noexcept
     {
         return { .slot = Slot::Condition, .role = Role::Value, .value = FoldedConditionValue };
     }
 
     /// The Mnemonic of the instruction's chosen form @p which (StepInputs::chosen), as an immediate.
-    [[nodiscard]] constexpr StepOperand chosenFormValue(uint8_t which) noexcept
+    [[nodiscard]] consteval StepOperand chosenFormValue(uint8_t which) noexcept
     {
         return { .slot = Slot::Immediate, .role = Role::Value, .a = ChosenFormImmediate, .value = which };
     }
 
     /// The memory operand of the load folded into the instruction's operand @p position.
-    [[nodiscard]] constexpr StepOperand foldedLoad(uint8_t position) noexcept
+    [[nodiscard]] consteval StepOperand foldedLoad(uint8_t position) noexcept
     {
         return { .slot = Slot::FoldedLoad, .role = Role::Value, .a = position };
     }
 
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is
     /// (a RhsFloatConst or LhsFloatConst row's), as a memory operand (IStepSelection::floatConstantAt()).
-    [[nodiscard]] constexpr StepOperand floatConstantOperand(uint8_t position) noexcept
+    [[nodiscard]] consteval StepOperand floatConstantOperand(uint8_t position) noexcept
     {
         return { .slot = Slot::Pool, .role = Role::Value, .a = position };
     }
 
     /// The function's pool entry of the instruction's immediate @p which, its bits (a float constant's), as a
     /// memory operand.
-    [[nodiscard]] constexpr StepOperand immediatePool(uint8_t which) noexcept
+    [[nodiscard]] consteval StepOperand immediatePool(uint8_t which) noexcept
     {
         return { .slot = Slot::Pool, .role = Role::Value, .a = which, .b = ImmediatePoolEntry };
     }
 
     /// The function's V128 pool entry of @p constant in both quadwords, as a memory operand.
-    [[nodiscard]] constexpr StepOperand vectorSplatPool(WideConstant constant) noexcept
+    [[nodiscard]] consteval StepOperand vectorSplatPool(WideConstant constant) noexcept
     {
         return { .slot = Slot::Pool,
                  .role = Role::Value,
@@ -717,13 +717,13 @@ namespace rowSteps
     }
 
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
-    [[nodiscard]] constexpr StepOperand clampZero() noexcept
+    [[nodiscard]] consteval StepOperand clampZero() noexcept
     {
         return { .slot = Slot::ClampZero, .role = Role::Value };
     }
 
     /// The instruction's immediate @p which, through @p transform.
-    [[nodiscard]] constexpr StepOperand immediateOf(
+    [[nodiscard]] consteval StepOperand immediateOf(
         uint8_t which, ImmediateTransform transform = ImmediateTransform::Itself) noexcept
     {
         return { .slot = Slot::InstructionImmediate,
@@ -734,7 +734,7 @@ namespace rowSteps
 
     /// The instruction's immediate @p which + @p stride × the index of the ForEach iteration that reads it,
     /// through @p transform.
-    [[nodiscard]] constexpr StepOperand iterationImmediateOf(
+    [[nodiscard]] consteval StepOperand iterationImmediateOf(
         uint8_t which, int32_t stride, ImmediateTransform transform = ImmediateTransform::Itself) noexcept
     {
         return { .slot = Slot::IterationImmediate,
@@ -746,7 +746,7 @@ namespace rowSteps
 
     /// A ForEach over @p source's iterations (its IterationSourceTable count), carrying, where @p carry is
     /// not Slot::None, the register @p next holds at the end of an iteration that defines it into @p carry.
-    [[nodiscard]] constexpr Step forEachOf(IterationSource source,
+    [[nodiscard]] consteval Step forEachOf(IterationSource source,
                                            Slot carry = Slot::None,
                                            Slot next = Slot::None) noexcept
     {
@@ -754,14 +754,14 @@ namespace rowSteps
     }
 
     /// @p slot bound to the register @p from names, emitting nothing.
-    [[nodiscard]] constexpr Step alias(Slot slot, Slot from, Facts when = {}, Facts unless = {}) noexcept
+    [[nodiscard]] consteval Step alias(Slot slot, Slot from, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Bind, 0, { def(slot), use(from) }, when, unless);
     }
 
     /// The instruction's immediates @p first and @p second, spread into two operands of the step's form
     /// (ImmediateTransform::Pair).
-    [[nodiscard]] constexpr StepOperand immediatePair(uint8_t first, uint8_t second) noexcept
+    [[nodiscard]] consteval StepOperand immediatePair(uint8_t first, uint8_t second) noexcept
     {
         return { .slot = Slot::InstructionImmediate,
                  .role = Role::Value,
@@ -772,7 +772,7 @@ namespace rowSteps
 
     /// The instruction's chosen form @p which (StepInputs::chosen) of @p operands, in its encoding row's
     /// order.
-    [[nodiscard]] constexpr Step chosenForm(uint8_t which,
+    [[nodiscard]] consteval Step chosenForm(uint8_t which,
                                             std::initializer_list<StepOperand> operands,
                                             Facts when = {},
                                             Facts unless = {}) noexcept
@@ -782,7 +782,7 @@ namespace rowSteps
     }
 
     /// The instruction @p form of @p operands, in its encoding row's order.
-    [[nodiscard]] constexpr Step instruction(Mnemonic form,
+    [[nodiscard]] consteval Step instruction(Mnemonic form,
                                              std::initializer_list<StepOperand> operands,
                                              Facts when = {},
                                              Facts unless = {}) noexcept
@@ -791,14 +791,14 @@ namespace rowSteps
     }
 
     /// The row's constant operand (StepInputs::constant), through @p transform.
-    [[nodiscard]] constexpr StepOperand constantOperand(
+    [[nodiscard]] consteval StepOperand constantOperand(
         ImmediateTransform transform = ImmediateTransform::Itself) noexcept
     {
         return immediateOf(ConstantOperandIndex, transform);
     }
 
     /// A branch to a trap site of @p code on @p cc (Pseudo::TrapIf).
-    [[nodiscard]] constexpr Step trapIf(ConditionCode cc,
+    [[nodiscard]] consteval Step trapIf(ConditionCode cc,
                                         runtime::TrapCode code,
                                         Facts when = {},
                                         Facts unless = {}) noexcept
@@ -809,7 +809,7 @@ namespace rowSteps
     }
 
     /// A branch to a trap site on @p cc (Pseudo::TrapIf), its code the instruction's immediate @p which.
-    [[nodiscard]] constexpr Step trapIfCode(ConditionCode cc,
+    [[nodiscard]] consteval Step trapIfCode(ConditionCode cc,
                                             uint8_t which,
                                             Facts when = {},
                                             Facts unless = {}) noexcept
@@ -819,40 +819,40 @@ namespace rowSteps
 
     /// A branch to a trap site on the condition of the comparison the row's FoldedComparison step emitted
     /// (Pseudo::TrapIf), its code the instruction's immediate @p which (#541's L1).
-    [[nodiscard]] constexpr Step trapIfFoldedCode(uint8_t which) noexcept
+    [[nodiscard]] consteval Step trapIfFoldedCode(uint8_t which) noexcept
     {
         return stepOf(StepKind::Trap, 0, { foldedCondition(), immediateOf(which) }, {}, {});
     }
 
     /// An unconditional trap site of the code the instruction's immediate @p which names (Pseudo::Trap): a
     /// Trap step of no condition (#541's L1).
-    [[nodiscard]] constexpr Step trapAlways(uint8_t which) noexcept
+    [[nodiscard]] consteval Step trapAlways(uint8_t which) noexcept
     {
         return stepOf(StepKind::Trap, 0, { immediateOf(which) }, {}, {});
     }
 
     /// The registers a call of @p convention clobbers, as one operand (Slot::Clobber, #541's L2).
-    [[nodiscard]] constexpr StepOperand clobber(machine::Convention convention) noexcept
+    [[nodiscard]] consteval StepOperand clobber(machine::Convention convention) noexcept
     {
         return { .slot = Slot::Clobber, .role = Role::Value, .value = std::to_underlying(convention) };
     }
 
     /// @p slot bound to the register of the iteration's element, which a later step of the iteration then
     /// replaces (#541's L4).
-    [[nodiscard]] constexpr Step elementInto(Slot slot, Facts when = {}, Facts unless = {}) noexcept
+    [[nodiscard]] consteval Step elementInto(Slot slot, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Bind, 0, { def(slot), iterationOperand() }, when, unless);
     }
 
     /// The block's successors set to none (StepKind::SetEdges of no edges): a trap's.
-    [[nodiscard]] constexpr Step setEdges() noexcept
+    [[nodiscard]] consteval Step setEdges() noexcept
     {
         return machine::setEdges();
     }
 
     /// The pseudo-instruction @p form of @p operands, emitted as an instruction (Writer::emit()), not a trap
     /// site.
-    [[nodiscard]] constexpr Step pseudo(Pseudo form,
+    [[nodiscard]] consteval Step pseudo(Pseudo form,
                                         std::initializer_list<StepOperand> operands,
                                         Facts when = {},
                                         Facts unless = {}) noexcept
@@ -862,7 +862,7 @@ namespace rowSteps
 
     /// @p slot, a new General register holding the instruction's immediate @p which through @p transform, at
     /// 64 bits (materializeInteger()).
-    [[nodiscard]] constexpr Step constant(
+    [[nodiscard]] consteval Step constant(
         Slot slot, uint8_t which, ImmediateTransform transform, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Constant,
@@ -874,7 +874,7 @@ namespace rowSteps
 
     /// @p slot, a new General register holding the instruction's immediate @p which at @p width
     /// (materializeInteger()): a 32-bit one zero-extended.
-    [[nodiscard]] constexpr Step constantOfWidth(IntegerWidth width,
+    [[nodiscard]] consteval Step constantOfWidth(IntegerWidth width,
                                                  Slot slot,
                                                  uint8_t which,
                                                  ImmediateTransform transform = ImmediateTransform::Itself,
@@ -890,7 +890,7 @@ namespace rowSteps
 
     /// @p slot, a new General register holding @p value, an Immediate operand, at @p width
     /// (materializeInteger()).
-    [[nodiscard]] constexpr Step constantValue(
+    [[nodiscard]] consteval Step constantValue(
         IntegerWidth width, Slot slot, StepOperand value, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Constant, std::to_underlying(width), { def(slot), value }, when, unless);
@@ -931,7 +931,7 @@ namespace rowSteps
 
     /// The guarded address the instruction's operand @p position is (StepInputs::addresses), moved on by
     /// @p displacement.
-    [[nodiscard]] constexpr StepOperand operandAddress(uint8_t position, Displacement displacement) noexcept
+    [[nodiscard]] consteval StepOperand operandAddress(uint8_t position, Displacement displacement) noexcept
     {
         return { .slot = Slot::OperandAddress,
                  .role = Role::Value,
@@ -942,7 +942,7 @@ namespace rowSteps
     /// The access through the guarded address the instruction's operand @p position is, of the memory its
     /// immediate 0 names (IStepSelection::accessAt()): a fault site where its guard relies on the guard
     /// pages.
-    [[nodiscard]] constexpr StepOperand operandAccess(uint8_t position) noexcept
+    [[nodiscard]] consteval StepOperand operandAccess(uint8_t position) noexcept
     {
         return {
             .slot = Slot::OperandAddress, .role = Role::Value, .a = position, .b = AccessThroughAddress
@@ -963,7 +963,7 @@ namespace rowSteps
 
     /// The result, the guarded address @p address (a Memory operand, or an OperandAddress) folded into the
     /// accesses of it.
-    [[nodiscard]] constexpr Step bind(StepOperand address, Facts when = {}, Facts unless = {}) noexcept
+    [[nodiscard]] consteval Step bind(StepOperand address, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Bind, 0, { def(Slot::Result), address }, when, unless);
     }
@@ -995,7 +995,7 @@ namespace rowSteps
     inline constexpr auto FunctionKind = static_cast<int32_t>(std::to_underlying(runtime::RefKind::Func));
 
     /// The kind and heap kind of a new struct's Ref word: RefKind::Struct, and AbstractHeapType::Any above it
-    /// (D2; GcSelection.hpp's reservationOf()).
+    /// (D2).
     inline constexpr auto StructReferenceBits = static_cast<int32_t>(
         std::to_underlying(runtime::RefKind::Struct)
         | (std::to_underlying(binary::AbstractHeapType::Any) << intermediate::RefWordHeapKindShift));
@@ -1036,7 +1036,7 @@ namespace rowSteps
 
     /// The call of runtime stub @p stub with @p words, its value into @p result unless Slot::None
     /// (machine::stubCallStep()).
-    [[nodiscard]] constexpr Step stubCall(RuntimeStub stub,
+    [[nodiscard]] consteval Step stubCall(RuntimeStub stub,
                                           std::initializer_list<StepOperand> words,
                                           Slot result = Slot::None) noexcept
     {
@@ -1045,7 +1045,7 @@ namespace rowSteps
 
     /// A bulk memory operation's head (BulkHeadImmediate): the constants of its @p memories leading operands,
     /// its zero (@p zero) and its offset span.
-    [[nodiscard]] constexpr StepOperand bulkHead(uint8_t memories, BulkZero zero) noexcept
+    [[nodiscard]] consteval StepOperand bulkHead(uint8_t memories, BulkZero zero) noexcept
     {
         return { .slot = Slot::Immediate,
                  .role = Role::Value,
@@ -1054,7 +1054,7 @@ namespace rowSteps
     }
 
     /// The host convention's clobbers, then @p defs Defs of fresh General registers (HostClobber).
-    [[nodiscard]] constexpr StepOperand hostClobber(uint8_t defs = 0) noexcept
+    [[nodiscard]] consteval StepOperand hostClobber(uint8_t defs = 0) noexcept
     {
         return { .slot = Slot::Clobber, .role = Role::Value, .a = HostClobber, .b = defs };
     }
@@ -1085,7 +1085,7 @@ namespace rowSteps
 
 /// @return The instruction operands @p steps read, bit k for Operand k: the selector makes a register of
 ///         those only, so that a constant operand an immediate reads is not materialized.
-[[nodiscard]] constexpr uint8_t operandsReadBy(std::span<machine::Step const> steps) noexcept
+[[nodiscard]] consteval uint8_t operandsReadBy(std::span<machine::Step const> steps) noexcept
 {
     auto read = uint8_t { 0 };
     auto const note = [&read](uint8_t slot) {
@@ -1111,7 +1111,7 @@ namespace rowSteps
 /// @return Whether @p steps read an operand's guarded address (Slot::OperandAddress,
 ///         StepProvider::AddressIndex): the selector looks up the operands' guarded addresses only for those
 ///         (StepInputs::addresses, #541).
-[[nodiscard]] constexpr bool readsGuardedAddresses(std::span<machine::Step const> steps) noexcept
+[[nodiscard]] consteval bool readsGuardedAddresses(std::span<machine::Step const> steps) noexcept
 {
     // Loops, not std::ranges::any_of(): each row (stepRows) is made in a constant evaluation within the
     // build's constexpr budget, where each call through a standard algorithm costs steps (libstdc++'s more).
@@ -1203,7 +1203,7 @@ inline constexpr auto CallFacts = machine::Facts { machine::Fact::PassesResultAr
                                                    machine::Fact::HasPayload };
 
 /// @return The FactSource of a row whose steps name @p named.
-[[nodiscard]] constexpr FactSource factSourceOf(machine::Facts named) noexcept
+[[nodiscard]] consteval FactSource factSourceOf(machine::Facts named) noexcept
 {
     auto const [low, high] = named.bits();
     auto const [iterationLow, iterationHigh] = machine::IterationFacts.bits();
@@ -1238,7 +1238,7 @@ struct StepRow
 };
 
 /// @return The row @p row, named @p name, of @p steps.
-[[nodiscard]] constexpr StepRow stepRowOf(StepRowId row,
+[[nodiscard]] consteval StepRow stepRowOf(StepRowId row,
                                           std::string_view name,
                                           std::span<machine::Step const> steps) noexcept
 {
@@ -1380,6 +1380,16 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::AccessIsNa
     return ComputedFacts.containsAll(named);
 }
 
+/// @param row A row of StepRowTable.
+/// @param index Where the table has it.
+/// @return Whether @p row sits at its StepRowId's index, names only facts x86-64 computes
+///         (namesOnlyComputedFacts()) and is well formed.
+[[nodiscard]] constexpr bool stepRowIsWellFormedAt(StepRow const& row, std::size_t index) noexcept
+{
+    return std::to_underlying(row.row) == index && namesOnlyComputedFacts(row.named)
+           && stepRowWellFormednessOf(row.steps, row.result) == machine::WellFormedness::Ok;
+}
+
 /// Whether StepRowTable's rows from index @p first, below @p last, sit at their StepRowId's index, name
 /// only facts x86-64 computes (namesOnlyComputedFacts()) and are well formed.
 /// @param first The first row's index.
@@ -1387,13 +1397,9 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::AccessIsNa
 /// @return Whether every row checked is.
 [[nodiscard]] constexpr bool stepRowsAreWellFormed(std::size_t first, std::size_t last) noexcept
 {
-    for (auto const index: std::views::iota(first, std::min(last, StepRowTable.size())))
-        if (std::to_underlying(StepRowTable[index].row) != index
-            || !namesOnlyComputedFacts(StepRowTable[index].named)
-            || stepRowWellFormednessOf(StepRowTable[index].steps, StepRowTable[index].result)
-                   != machine::WellFormedness::Ok)
-            return false;
-    return true;
+    return std::ranges::all_of(
+        std::views::iota(first, std::min(last, StepRowTable.size())),
+        [](std::size_t index) { return stepRowIsWellFormedAt(StepRowTable[index], index); });
 }
 
 /// @return Whether every row of StepRowTable sits at its StepRowId's index, names only facts x86-64 computes
@@ -1407,7 +1413,7 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::AccessIsNa
 /// of facts, as arm64's checkWorkOf() counts it: its steps under each combination of the facts it names (2^k
 /// of k facts), its steps' operands and loops checked once (about 40 units a step), and the row's own (about
 /// 100).
-[[nodiscard]] constexpr std::size_t checkWorkOf(StepRow const& row) noexcept
+[[nodiscard]] consteval std::size_t checkWorkOf(StepRow const& row) noexcept
 {
     auto facts = 0;
     for (auto const word: row.named.bits())
@@ -1423,10 +1429,10 @@ inline constexpr auto StepRowCheckWork = std::size_t { 16384 };
 /// How many parts the well-formedness check runs in (StepRowCheckBounds).
 inline constexpr auto StepRowCheckParts = std::size_t { 16 };
 
-/// Where each part of the well-formedness check begins, the table's size after the last: StepRowTable cut
-/// into runs of rows of at most StepRowCheckWork together (a dearer row alone), so that a row's facts and
-/// steps, not its place, decide what a part holds (#528's split, as arm64's StepRows.hpp does).
-inline constexpr auto StepRowCheckBounds = [] {
+/// The bounds StepRowCheckBounds holds. A consteval function, not a lambda: MSVC calls no immediate function
+/// of a lambda's own values (C7595).
+[[nodiscard]] consteval std::array<std::size_t, StepRowCheckParts + 1> stepRowCheckBounds() noexcept
+{
     auto bounds = std::array<std::size_t, StepRowCheckParts + 1> {};
     auto part = std::size_t { 0 };
     auto work = std::size_t { 0 };
@@ -1443,17 +1449,30 @@ inline constexpr auto StepRowCheckBounds = [] {
     for (auto const rest: std::views::iota(part + 1, StepRowCheckParts + 1))
         bounds[rest] = StepRowTable.size();
     return bounds;
-}();
+}
 
-static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, StepRowCheckParts),
-                                  [](std::size_t part) {
-                                      auto work = std::size_t { 0 };
-                                      for (auto const index: std::views::iota(StepRowCheckBounds[part],
-                                                                              StepRowCheckBounds[part + 1]))
-                                          work += checkWorkOf(StepRowTable[index]);
-                                      return work <= StepRowCheckWork
-                                             || StepRowCheckBounds[part + 1] - StepRowCheckBounds[part] == 1;
-                                  }),
+/// Where each part of the well-formedness check begins, the table's size after the last: StepRowTable cut
+/// into runs of rows of at most StepRowCheckWork together (a dearer row alone), so that a row's facts and
+/// steps, not its place, decide what a part holds (#528's split, as arm64's StepRows.hpp does).
+inline constexpr auto StepRowCheckBounds = stepRowCheckBounds();
+
+/// @return Whether each part of the well-formedness check stays within StepRowCheckWork, or holds one row.
+[[nodiscard]] consteval bool stepRowCheckPartsFit() noexcept
+{
+    for (auto const part: std::views::iota(std::size_t { 0 }, StepRowCheckParts))
+    {
+        auto const first = StepRowCheckBounds[part];
+        auto const last = StepRowCheckBounds[part + 1];
+        auto work = std::size_t { 0 };
+        for (auto const index: std::views::iota(first, last))
+            work += checkWorkOf(StepRowTable[index]);
+        if (work > StepRowCheckWork && last - first != 1)
+            return false;
+    }
+    return true;
+}
+
+static_assert(stepRowCheckPartsFit(),
               "every part of the well-formedness check must stay within StepRowCheckWork (or hold one row): "
               "raise StepRowCheckParts");
 

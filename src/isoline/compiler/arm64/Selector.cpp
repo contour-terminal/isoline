@@ -201,7 +201,7 @@ namespace
     /// @return Whether the stub rows from @p first on are those of @p table's opcodes, in its order, each of
     ///         @p stub.
     template <typename Table>
-    [[nodiscard]] constexpr bool stubRowsFollow(StubRowId first,
+    [[nodiscard]] consteval bool stubRowsFollow(StubRowId first,
                                                 RuntimeStub stub,
                                                 Table const& table) noexcept
     {
@@ -214,6 +214,15 @@ namespace
         return true;
     }
 
+    static_assert(std::ranges::all_of(SelectionTable,
+                                      [](SelectionRow const& row) {
+                                          return row.emitter.kind != EmitterKind::StubCall
+                                                 || std::ranges::contains(
+                                                     StubChoiceTable,
+                                                     static_cast<StubRowId>(row.emitter.parameter),
+                                                     &StubChoiceRow::row);
+                                      }),
+                  "every selection row that calls a stub needs its choice in StubChoiceTable");
     static_assert(stubRowsFollow(StubRowId::AllocateArrayNewDefault,
                                  RuntimeStub::AllocateObject,
                                  ArraySourceOpcodeTable),
@@ -852,8 +861,7 @@ namespace
         [[nodiscard]] std::optional<uint32_t> addressFoldedCheckOf(uint32_t index) const noexcept
         {
             auto const operands = operandsOf(index);
-            if (operands.empty())
-                return std::nullopt;
+            ISOLINE_INVARIANT(!operands.empty()); // its callers read an operand of it
             auto const definition = definitionOf(operands[0]);
             if (!definition || _coverage[*definition] != Coverage::AddressFolded)
                 return std::nullopt;
@@ -1413,9 +1421,6 @@ namespace
             return _function.immediates(_function.instruction(index).immediates);
         }
 
-        /// The use of @p value's register.
-        [[nodiscard]] MachineOperand use(ValueId value) { return _writer.use(registerOf(value)); }
-
         // --- Emission
         // -----------------------------------------------------------------------------------------
 
@@ -1586,7 +1591,7 @@ namespace
             if (*_call->resultAreaOffset > AddImmediateReach)
                 facts = facts.with(machine::Fact::ResultAreaPastReach);
             if (*_call->resultAreaOffset > StackAddressReach)
-                facts = facts.with(machine::Fact::ResultAreaPastAddress);
+                facts = facts.with(machine::Fact::ResultAreaPastAddress); // uncovered(outgoing-past-16-mib)
             return facts;
         }
 
@@ -2171,7 +2176,7 @@ namespace
                     Require(condition.has_value()); // compareMatch() folds comparisons only
                     std::ignore = emitStepsOf(emitter, row, StepRowPart::ComparisonFlags, compare);
                     return *condition;
-                }
+                } // uncovered(case-return-brace)
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::Shuffle:
@@ -2180,9 +2185,9 @@ namespace
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
                     break;
+                    // uncovered-end(flags-of-a-non-comparison)
             }
-            return ConditionCode::Always;
-            // uncovered-end(flags-of-a-non-comparison)
+            return ConditionCode::Always; // uncovered(flags-of-a-non-comparison)
         }
 
         /// @return Whether @p value's instruction is folded into the row of the instruction using it, which
@@ -2315,8 +2320,9 @@ namespace
             for (auto const [position, value]: core::views::enumerate(immediates))
                 if (layout.fieldAt(static_cast<std::size_t>(position)) == field)
                     return value;
-            ISOLINE_INVARIANT(false); // a row names the field's facts of an operation with that field only
-            return 0;
+            ISOLINE_INVARIANT(false); // uncovered(field-of-another-operation): a row names the field's facts
+                                      // of an operation with that field only
+            return 0;                 // uncovered(field-of-another-operation)
         }
 
         /// The bits of the float constant at @p index, masked to its type's width.
@@ -2373,14 +2379,13 @@ namespace
         }
 
         /// The plan of a division by the constant second operand (RhsNonZeroConstant matched it nonzero).
-        [[nodiscard]] machine::Facts divisionFactsOf(uint32_t index) const
+        [[nodiscard]] machine::Facts divisionFactsOf(uint32_t index) const noexcept
         {
             auto facts = machine::Facts {};
             auto const constant = constantOf(operandsOf(index)[1]);
             auto const plan =
                 constant ? machine::unsignedDivision32(static_cast<uint32_t>(*constant)) : std::nullopt;
-            if (!plan)
-                return facts;
+            ISOLINE_INVARIANT(plan.has_value());
             if (plan->kind == machine::UnsignedDivisionKind::Shift)
                 facts = facts.with(machine::Fact::DivisionByShift);
             if (plan->kind == machine::UnsignedDivisionKind::MultiplyAdd)
@@ -2594,15 +2599,16 @@ namespace
                 case SelectedValue::ScaledTopBit: return 63 - elementShift();
                 case SelectedValue::GranuleElementsLessOne:
                     return (runtime::BulkPollBytes >> elementShift()) - 1;
-                case SelectedValue::PointerBias:
-                case SelectedValue::GuardedOffset:
-                case SelectedValue::CodeIndex:
-                case SelectedValue::ResultAreaOffset:
-                case SelectedValue::Stub:
-                case SelectedValue::TestedBit: break;
+                case SelectedValue::PointerBias:      // uncovered(exhaustive-switch)
+                case SelectedValue::GuardedOffset:    // uncovered(exhaustive-switch)
+                case SelectedValue::CodeIndex:        // uncovered(exhaustive-switch)
+                case SelectedValue::ResultAreaOffset: // uncovered(exhaustive-switch)
+                case SelectedValue::Stub:             // uncovered(exhaustive-switch)
+                case SelectedValue::TestedBit: break; // uncovered(exhaustive-switch)
             }
-            Require(false); // an access's address facts give the others (AddressFacts), a bit test its bit
-            return 0;
+            // An access's address facts give the others (AddressFacts), a bit test its bit.
+            Require(false);
+            return 0; // uncovered(exhaustive-switch)
         }
 
         /// An atomic read-modify-write's operation (immediate 2) transforms its operand for its FEAT_LSE
@@ -3175,7 +3181,7 @@ namespace
                         selected[std::to_underlying(SelectedValue::TestedBit)] = bitTest->bit;
                         return TableForms { .form = bitTest->test == ZeroTest::IsZero ? Mnemonic::Tbz
                                                                                       : Mnemonic::Tbnz };
-                    }
+                    } // uncovered(case-return-brace)
                     case FormTable::ZeroTestBranch: {
                         auto const zeroTest = zeroTestOf(index, operands[0]);
                         Require(zeroTest.has_value()); // ZeroTestIntoBranch matched it
@@ -3185,7 +3191,7 @@ namespace
                         return TableForms { .form = zeroTest->first.test == ZeroTest::IsZero
                                                         ? zeroForms.ifZero
                                                         : zeroForms.ifNonZero };
-                    }
+                    } // uncovered(case-return-brace)
                     default:
                         return tableFormsOf(emitter.forms, immediatesOf(index), movedTypeOf(index), facts);
                 }
@@ -3286,7 +3292,7 @@ namespace
                                         .start = registerAt(machine::Slot::General2),
                                         .bound = registerAt(machine::Slot::General3) };
                     return;
-                }
+                } // uncovered(case-return-brace)
                 case StepRowId::LoadField:
                 case StepRowId::StoreField: {
                     if (elementCheckOf(index))
@@ -3417,7 +3423,7 @@ namespace
 
         void emitRow(SelectionRow const& row, uint32_t index);
 
-        // --- Garbage collection (P20b Task 24; LoweringAggregates.cpp)
+        // --- Garbage collection (P20b Task 24)
         // ---------------------------------------------------------------------------------------------
 
         /// Calls runtime stub @p stub of @p words, each a 64-bit word, for the instruction at @p index, by
@@ -3434,9 +3440,9 @@ namespace
         /// order (machine::stubWordRegisters()), each constant by Pseudo::MoveConstant, callStubOf(), and the
         /// instruction's result the stub's value where the row says.
         void emitStubCall(StubRowId row, uint32_t index);
-        /// The stub row the instruction at @p index chooses from @p row on (StubChoiceTable): @p row itself
-        /// where none is chosen.
-        [[nodiscard]] StubRowId chosenStubRow(StubRowId row, uint32_t index) const;
+        /// The stub row the instruction at @p index chooses from @p row on (StubChoiceTable), which names
+        /// @p row.
+        [[nodiscard]] StubRowId chosenStubRow(StubRowId row, uint32_t index) const noexcept;
 
         /// i8x16.shuffle at @p index (shufflePattern()): ShufflePatternTable's cheapest pattern
         /// (selectShuffle()), emitted by the steps of its shape's ShuffleShapeTable row in the pattern's
@@ -3626,12 +3632,9 @@ namespace
         [[nodiscard]] std::optional<VirtualRegister> widenedOf(uint32_t index)
         {
             auto const value = operandsOf(index)[0];
-            if (_function.typeOf(value) != Type::I32)
-                return std::nullopt;
+            Require(_function.typeOf(value) == Type::I32); // Fact::IndexWidened, of a 32-bit check
             if (isZeroExtendedI32(value))
                 return registerOf(value);
-            if (!sharesItsWidening(index, memoryCheckShapeOf(index)))
-                return std::nullopt;
             auto const& widened = _widened[std::to_underlying(value)];
             if (widened && widened->first == _blockOf[index])
                 return widened->second;
@@ -3783,11 +3786,10 @@ namespace
                 // uncovered-end(unlowered-refused-before-emission)
         }
     }
-    StubRowId FunctionSelection::chosenStubRow(StubRowId row, uint32_t index) const
+    StubRowId FunctionSelection::chosenStubRow(StubRowId row, uint32_t index) const noexcept
     {
         auto const found = std::ranges::find(StubChoiceTable, row, &StubChoiceRow::row);
-        if (found == StubChoiceTable.end())
-            return row;
+        ISOLINE_INVARIANT(found != StubChoiceTable.end()); // asserted of every row beside the table
         auto const offset = [&]() -> uint64_t {
             switch (found->choice)
             {

@@ -1026,7 +1026,7 @@ inline constexpr auto RowFormFirstValue = RowAlternateValue;
 /// @param when The facts that must all hold.
 /// @param unless The facts none of which may hold.
 /// @return The step.
-[[nodiscard]] constexpr Step rowForm(std::initializer_list<StepOperand> operands,
+[[nodiscard]] consteval Step rowForm(std::initializer_list<StepOperand> operands,
                                      Facts when = {},
                                      Facts unless = {}) noexcept
 {
@@ -1038,7 +1038,7 @@ inline constexpr auto RowFormFirstValue = RowAlternateValue;
 /// @param when The facts that must all hold.
 /// @param unless The facts none of which may hold.
 /// @return The step.
-[[nodiscard]] constexpr Step rowAlternate(std::initializer_list<StepOperand> operands,
+[[nodiscard]] consteval Step rowAlternate(std::initializer_list<StepOperand> operands,
                                           Facts when = {},
                                           Facts unless = {}) noexcept
 {
@@ -1200,56 +1200,56 @@ inline constexpr auto SpreadBound = uint8_t { 1 };
 /// The value a return passes in result register @p position of the internal convention, or the immediate 0
 /// (Slot::ResultRegister).
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand resultRegister(uint8_t position) noexcept
+[[nodiscard]] consteval StepOperand resultRegister(uint8_t position) noexcept
 {
     return { .slot = Slot::ResultRegister, .role = Role::Value, .a = position };
 }
 
 /// The bytes of the function's stack parameters its ret pops, as an immediate (Slot::PoppedBytes).
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand poppedBytes() noexcept
+[[nodiscard]] consteval StepOperand poppedBytes() noexcept
 {
     return { .slot = Slot::PoppedBytes, .role = Role::Value };
 }
 
 /// The element of the ForEach iteration over a spread that runs the step, in @p role.
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand iterationOperand(Role role = Role::Use) noexcept
+[[nodiscard]] consteval StepOperand iterationOperand(Role role = Role::Use) noexcept
 {
     return { .slot = Slot::IterationOperand, .role = role };
 }
 
 /// Where the convention passes the element of the ForEach iteration over a spread, as an immediate.
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand iterationLocation() noexcept
+[[nodiscard]] consteval StepOperand iterationLocation() noexcept
 {
     return { .slot = Slot::IterationLocation, .role = Role::Value };
 }
 
 /// The label of the instruction's successor @p successor (#541's E14).
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand edge(uint8_t successor) noexcept
+[[nodiscard]] consteval StepOperand edge(uint8_t successor) noexcept
 {
     return { .slot = Slot::Edge, .role = Role::Value, .a = successor };
 }
 
 /// The labels of every successor of the instruction from @p first on, one operand each, in order.
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand edgeList(uint8_t first = 0) noexcept
+[[nodiscard]] consteval StepOperand edgeList(uint8_t first = 0) noexcept
 {
     return { .slot = Slot::EdgeList, .role = Role::Value, .a = first };
 }
 
 /// @p rule's list of the instruction from element @p first on, one operand each, in order (#541's E15).
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand spread(SpreadRule rule, uint8_t first = 0) noexcept
+[[nodiscard]] consteval StepOperand spread(SpreadRule rule, uint8_t first = 0) noexcept
 {
     return { .slot = Slot::Spread, .role = Role::Value, .a = first, .b = std::to_underlying(rule) };
 }
 
 /// How many elements @p rule's list of the instruction has from element @p first on, as an immediate.
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand spreadCount(SpreadRule rule, uint8_t first = 0) noexcept
+[[nodiscard]] consteval StepOperand spreadCount(SpreadRule rule, uint8_t first = 0) noexcept
 {
     return { .slot = Slot::SpreadCount, .role = Role::Value, .a = first, .b = std::to_underlying(rule) };
 }
@@ -1265,6 +1265,14 @@ inline constexpr auto SpreadBound = uint8_t { 1 };
 [[nodiscard]] constexpr bool isSpread(StepOperand const& operand) noexcept
 {
     return operand.slot == Slot::EdgeList || operand.slot == Slot::Spread;
+}
+
+/// @return Whether @p step, a constant of a compiled row, passes its operands to the Writer as they are: an
+///         instruction or a pseudo-instruction without a spread.
+[[nodiscard]] consteval bool emitsItsOperands(Step const& step) noexcept
+{
+    return (step.kind == StepKind::Instruction || step.kind == StepKind::Pseudo)
+           && std::ranges::none_of(std::span(step.operands).first(step.count), isSpread);
 }
 
 /// Visits @p operands in order, each spread (isSpread()) as its elements from its first on, in order: what
@@ -1292,7 +1300,7 @@ constexpr void forEachExpandedOperand(std::span<StepOperand const> operands, Siz
 /// @return Whether @p steps name the instruction's edges (an edge, a list of them, their count, or a
 ///         SetEdges step of edges): the selector makes the edges of those only (StepInputs::edges, #541's
 ///         E14). A SetEdges step of none (a trap's block) names none: the block has no successor to make.
-[[nodiscard]] constexpr bool namesEdges(std::span<Step const> steps) noexcept
+[[nodiscard]] consteval bool namesEdges(std::span<Step const> steps) noexcept
 {
     // Loops, not std::ranges::any_of(): the targets' step-row tables ask this of every row in one constant
     // evaluation, where each call through a standard algorithm costs steps (libstdc++'s more than libc++'s).
@@ -1312,7 +1320,7 @@ constexpr void forEachExpandedOperand(std::span<StepOperand const> operands, Siz
 /// The step that sets the block's successors to the edges @p operands name (Slot::Edge, EdgeList), none for
 /// none (#541's E14).
 /// @return The step.
-[[nodiscard]] constexpr Step setEdges(std::initializer_list<StepOperand> operands = {}) noexcept
+[[nodiscard]] consteval Step setEdges(std::initializer_list<StepOperand> operands = {}) noexcept
 {
     return makeStep(StepKind::SetEdges, 0, operands);
 }
@@ -1324,7 +1332,7 @@ constexpr void forEachExpandedOperand(std::span<StepOperand const> operands, Siz
 /// @param when The facts that must all hold.
 /// @param unless The facts none of which may hold.
 /// @return The step.
-[[nodiscard]] constexpr Step entryOperand(uint8_t position,
+[[nodiscard]] consteval Step entryOperand(uint8_t position,
                                           StepOperand value,
                                           Facts when = {},
                                           Facts unless = {}) noexcept
@@ -1334,7 +1342,7 @@ constexpr void forEachExpandedOperand(std::span<StepOperand const> operands, Siz
 
 /// The index of the iteration of the ForEach whose body the step is in, as an immediate operand.
 /// @return The operand.
-[[nodiscard]] constexpr StepOperand iterationIndex() noexcept
+[[nodiscard]] consteval StepOperand iterationIndex() noexcept
 {
     return { .slot = Slot::Iteration, .role = Role::Value };
 }

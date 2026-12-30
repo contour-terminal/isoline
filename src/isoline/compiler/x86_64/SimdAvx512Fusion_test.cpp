@@ -416,6 +416,23 @@ TEST_CASE("X86_64Simd.rotatesFuseOnlyWhenCountsSumToTheWidth")
                                                   "(i32x4.shr_u (local.get 1) (i32.const 25)))"),
                                        features);
         CHECK(apart->statistics.hitsOf(SelectionRowId::V128OrRotateWordsAvx512) == 0);
+        auto const leftOnly = selectionAt(functionOf("(v128.or (i32x4.shl (local.get 0) (i32.const 7))"
+                                                     " (i32x4.shl (local.get 0) (i32.const 25)))"),
+                                          features);
+        CHECK(leftOnly->statistics.hitsOf(SelectionRowId::V128OrRotateWordsAvx512) == 0);
+        // A count no constant gives, of either shift.
+        for (auto const& [left, right]: { std::pair { "(local.get 1)", "(i32.const 25)" },
+                                          std::pair { "(i32.const 7)", "(local.get 1)" } })
+        {
+            INFO("by " << left << " and " << right);
+            auto const variable = selectionAt(
+                std::format("(module (func (param v128 i32) (result v128)"
+                            " (v128.or (i32x4.shl (local.get 0) {}) (i32x4.shr_u (local.get 0) {}))))",
+                            left,
+                            right),
+                features);
+            CHECK(variable->statistics.hitsOf(SelectionRowId::V128OrRotateWordsAvx512) == 0);
+        }
         auto const avx2 = selectionAt(rotate("i32x4", 7, 25), tierNamed("AVX2").features);
         CHECK(avx2->statistics.hitsOf(SelectionRowId::V128OrRotateWordsAvx512) == 0);
     }

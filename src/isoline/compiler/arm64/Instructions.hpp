@@ -343,9 +343,6 @@ struct CallLayout
     std::size_t resultPointer = 0; ///< 1 where the result area's pointer has a position, else 0.
     std::size_t results = 0;       ///< How many result positions follow the clobber set.
 
-    /// The position of argument register @p index (General first, then Float).
-    [[nodiscard]] constexpr std::size_t argument(std::size_t index) const noexcept { return lead + index; }
-
     /// The position of the result area's pointer (Require: resultPointer is 1).
     [[nodiscard]] constexpr std::size_t pointer() const noexcept { return lead + arguments; }
 

@@ -294,14 +294,6 @@ void expandConstantMove(IAssembler& assembler,
                         machine::Location const& to,
                         std::pmr::memory_resource& memory);
 
-/// Whether an emitter records the prologue instructions it emits (IAssembler::recordUnwind()): a frame's
-/// prologue does, code that moves sp within a frame already described does not.
-enum class UnwindRecording : uint8_t
-{
-    Omitted,  ///< Nothing is recorded.
-    Recorded, ///< Every instruction that moves sp or saves a register is.
-};
-
 /// One part of a number no immediate holds whole, an element of machine::ExpansionIteration::CostParts and
 /// the lists after it: an instruction's immediate, its shift, and the bytes it stands for.
 struct NumberPart
@@ -387,12 +379,9 @@ class StackAllocation
 };
 
 /// Moves sp down by @p bytes (Require: a multiple of 16): past ProbePageBytes the pages below sp are touched
-/// first, top down, x16 walking and x17 counting; then sp moves in at most two subs, each recorded as
-/// @p recording asks.
-void allocateStack(IAssembler& assembler,
-                   uint64_t bytes,
-                   std::pmr::memory_resource& memory,
-                   UnwindRecording recording);
+/// first, top down, x16 walking and x17 counting; then sp moves in at most two subs. No unwind step
+/// is recorded: sp moves within a frame already described.
+void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resource& memory);
 
 /// Expands an LL/SC loop's pseudo-instruction, Pseudo::ExclusiveReadModifyWrite or
 /// Pseudo::ExclusiveCompareExchange, its operands allocated (LoweringAtomics.cpp): its ExclusiveLoopTable

@@ -83,7 +83,7 @@ namespace routineRows
     using namespace frameRows;
 
     /// The routine's table operand @p which.
-    constexpr machine::ExpansionOperand operand(RoutineOperand which) noexcept
+    consteval machine::ExpansionOperand operand(RoutineOperand which) noexcept
     {
         return tableOperand(std::to_underlying(which));
     }
@@ -95,7 +95,7 @@ namespace routineRows
     }
 
     /// The immediate @p status, what an entry returns.
-    constexpr machine::ExpansionOperand entryStatus(EntryStatus status) noexcept
+    consteval machine::ExpansionOperand entryStatus(EntryStatus status) noexcept
     {
         return imm(static_cast<int32_t>(std::to_underlying(status)));
     }
@@ -176,11 +176,5 @@ inline constexpr auto RoutineTable = std::to_array<machine::RoutineRow<RoutineKi
 
 static_assert(machine::isWellFormedRoutineTable<RoutineKind>(RoutineTable),
               "every arm64 routine must have one row, and its body be well formed");
-
-/// The body of @p kind (Require: Routines.def has its row).
-[[nodiscard]] constexpr std::span<machine::ExpansionStep const> routineOf(RoutineKind kind) noexcept
-{
-    return std::ranges::find(RoutineTable, kind, &machine::RoutineRow<RoutineKind>::kind)->steps;
-}
 
 } // namespace isoline::compiler::arm64
