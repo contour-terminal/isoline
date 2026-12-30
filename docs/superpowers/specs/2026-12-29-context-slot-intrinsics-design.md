@@ -165,7 +165,9 @@ left to the builder.
 - **Cache:** the same module bytes alone and in two components that wire them differently get an entry each, through the
   C API too; an object with another list is compiled again; a loader that returns a module with another list, or none,
   is refused.
-- **Unchanged:** the cross-host goldens of core modules.
+- **Unchanged:** the cross-host goldens of core modules, with one deliberate exception (2026-12-30): on arm64 the
+  out-of-line trap site of an indirect call through a null element zero-extends its i32 index, so that the trap names
+  the right one. The defect was there before; a context slot's 64-bit load made it reachable.
 
 ## Measuring
 
