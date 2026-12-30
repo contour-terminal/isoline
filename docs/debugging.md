@@ -189,7 +189,7 @@ whole cannot be changed: the editor shows
 `the value cannot be changed: its text is not that of one value`.
 
 Large containers come in pages of 100. The C++ library's strings, containers and smart pointers show their elements by
-built-in rules. You can write rules for your own types, in JSON; see
+built-in rules, and so do strings, vectors and slices of [Rust](#rust). You can write rules for your own types, in JSON; see
 [Rules for your own types](debug-symbols.md#rules-for-your-own-types). For a
 `struct Item { std::string name; int count; double price; };` this rule shows an item as `3 x "apples"`:
 
@@ -290,7 +290,8 @@ and so on, and a step is one instruction. Use the editor's disassembly view.
 Rust programs are read as far as their compiler describes them like C++. This was tried by hand, not tested, and not
 for this page. Breakpoints, call stacks, steps, numbers, structures and pointers worked. Enums with data, `Option` and
 `Result` among them, showed their variant and its fields, `Some(6)`, and `some.0` in a watch was the `6`. `String` and `Vec`
-showed their inner members. See [Languages](debug-symbols.md#limits).
+showed their text and their elements, `Some("x")` within an `Option`. `HashMap` and other types without a rule show their
+inner members. See [Languages](debug-symbols.md#limits).
 
 ## Editors
 
@@ -372,7 +373,7 @@ ignored. Any other unknown key is named on the console, so a typo does not go un
 | `program` | string | required | The module (`.wasm`, `.wat`) or component to debug. | `"program": "shop.wasm"` |
 | `stopOnEntry` | true or false | `false` | Stops at the first instruction. To stop in `main`, set a breakpoint on it instead. | `"stopOnEntry": true` |
 | `noDebug` | true or false | `false` | Runs the program without stopping it anywhere. | `"noDebug": true` |
-| `builtInFormatters` | true or false | `true` | Whether the built-in rules for the types of the C++ library are used. | `"builtInFormatters": false` |
+| `builtInFormatters` | true or false | `true` | Whether the built-in rules for the types of the C++ library and of Rust's are used. | `"builtInFormatters": false` |
 | `cwd` | string | the server's directory | A directory of the host: the launch's relative paths are taken from it. | `"cwd": "/home/me/shop"` |
 | `args` | array of strings | none | A component's arguments. | `"args": ["--verbose", "apples"]` |
 | `invokeArgs` | array of strings | none | The arguments of the export a core module is run by. | `"invokeArgs": ["2", "3"]` |
@@ -446,7 +447,8 @@ but not changed. While all threads wait, the stacks alone are shown. Only the th
 **Machine names.** In a program built without `-g` whose libraries have debug information, as with the wasi-sdk's, a
 watch, a condition or a log message may not find `local0` and the like; the variables view still shows them.
 
-**Rust.** `String`, `&str`, `Vec` and slices show their inner members, not their text or elements.
+**Rust.** `HashMap`, `VecDeque`, `BTreeMap`, `Rc<str>` and `Rc<[T]>` show their inner members, not their text or
+elements.
 
 **Exit codes.** A code other than 0 that `main` returns arrives as 1; `exit()` arrives with its own code. A trap arrives
 as 134. A program that you end with the editor's stop button arrives as 1, wherever it

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "How the types of libc++ are shown, as wasi-sdk 34 (LLVM 23, ABI version 2) lays them out. FormatterRules.hpp describes the format. Names of members were checked against its headers; a library with other members is shown as it is.",
+  "comment": "How the types of libc++ are shown, as wasi-sdk 34 (LLVM 23, ABI version 2) lays them out, and those of Rust's library, as rustc 1.99.1 does. FormatterRules.hpp describes the format. Names of members were checked against libc++'s headers and against what rustc writes; a library with other members is shown as it is.",
   "rules": [
     {
       "comment": "The capacity counts the zero at the end, so the size is less. It is kept divided by __endian_factor.",
@@ -324,6 +324,70 @@
     {
       "type": "std::priority_queue<*, **>",
       "variants": [{ "readOnly": true, "adapter": { "member": "c" } }]
+    },
+    {
+      "comment": "No pointer in it is ever null: that of an empty one leads to nowhere in particular.",
+      "type": "alloc::string::String",
+      "language": "rust",
+      "variants": [
+        {
+          "valid": "vec.buf.inner.ptr.pointer.pointer != 0",
+          "items": {
+            "data": "vec.buf.inner.ptr.pointer.pointer",
+            "size": "vec.len",
+            "capacity": "vec.buf.inner.cap.__0",
+            "text": "utf8"
+          }
+        }
+      ]
+    },
+    {
+      "type": ["&str", "&mut str", "alloc::boxed::Box<str, **>"],
+      "language": "rust",
+      "variants": [
+        { "valid": "data_ptr != 0", "items": { "data": "data_ptr", "size": "length", "text": "utf8" } }
+      ]
+    },
+    {
+      "type": ["&[*]", "&mut [*]", "alloc::boxed::Box<[*], **>"],
+      "language": "rust",
+      "variants": [{ "valid": "data_ptr != 0", "items": { "data": "data_ptr", "size": "length" } }]
+    },
+    {
+      "comment": "The buffer is one of bytes whatever the elements are. The capacity is 0 where they have no bytes.",
+      "type": "alloc::vec::Vec<*, **>",
+      "language": "rust",
+      "variants": [
+        {
+          "valid": "buf.inner.ptr.pointer.pointer != 0",
+          "items": {
+            "data": "buf.inner.ptr.pointer.pointer",
+            "size": "len",
+            "capacity": "buf.inner.cap.__0",
+            "element": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "comment": "The last one that owns the value destroys it, and there is no value where none does.",
+      "type": "alloc::rc::Rc<*, **>",
+      "language": "rust",
+      "variants": [
+        { "valid": "ptr.pointer.strong.value.value != 0", "choice": { "value": "ptr.pointer.value" } }
+      ]
+    },
+    {
+      "type": "alloc::sync::Arc<*, **>",
+      "language": "rust",
+      "variants": [
+        { "valid": "ptr.pointer.strong.v.value.__0 != 0", "choice": { "value": "ptr.pointer.data" } }
+      ]
+    },
+    {
+      "type": ["core::cell::Cell<*>", "core::cell::RefCell<*>"],
+      "language": "rust",
+      "variants": [{ "choice": { "value": "value.value" } }]
     }
   ]
 }

@@ -85,6 +85,8 @@ class DwarfValue final: public ITypedValue
     using IValue::child;
     [[nodiscard]] std::optional<Value> elementAt(int64_t index) override;
 
+    [[nodiscard]] std::string textWith(PartTexts& parts) override;
+    [[nodiscard]] SourceLanguage language() override;
     [[nodiscard]] std::string plainTypeName() override;
     [[nodiscard]] TypedValuePtr member(std::string_view name) override;
     [[nodiscard]] std::vector<TypedValuePtr> bases() override;
@@ -186,13 +188,9 @@ class DwarfValue final: public ITypedValue
                                                 std::unordered_set<uint64_t>& seen,
                                                 uint32_t& share) const;
 
-    /// text(), as a part of the text of another value.
-    /// @param fields How many fields of variants may still be written, which become fewer: each one within
-    ///               another takes one, so that no type makes this recurse for long.
-    [[nodiscard]] std::string textWithin(uint32_t& fields);
-
-    /// The text of a variant: `None`, `Some(6)`, or `Square {…}` for one whose fields have names.
-    [[nodiscard]] std::string variantText(Holder const& holder, uint32_t& fields) const;
+    /// The text of a variant: `None`, `Some(6)`, or `Square {…}` for one whose fields have names. Each field
+    /// takes one of the parts, also one within another, so that no type makes this recurse for long.
+    [[nodiscard]] std::string variantText(Holder const& holder, PartTexts& parts) const;
 
     /// The child that an entry of a structure describes.
     /// @param structure The structure.

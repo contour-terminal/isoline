@@ -324,14 +324,17 @@ it the answer is `TextTooLarge`.
 
 A type of a program or a library is shown by its members, unless a rule says otherwise. Rules are data, never code: a
 file of JSON, which `FormatterRules::read()` reads. `SymbolOptions::formatters` takes those of the person who debugs and
-those of the embedder. They come before the built-in ones, which are for the C++ library (libc++) of wasi-sdk 34:
+those of the embedder. They come before the built-in ones. Those are for the C++ library (libc++) of wasi-sdk 34:
 strings, views, spans, arrays, all sequences, maps and sets, `pair`, `tuple`, `optional`, `variant`, `expected`, the smart
-pointers and the adapters. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
+pointers and the adapters. And for the library of Rust, as rustc 1.99.1 lays it out: `String`, `&str`, `Box<str>`, slices,
+`Vec`, `Rc`, `Arc`, `Cell` and `RefCell`. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
 `BuiltInRules::Ignored` in the options they do not count: for another library whose types have the same names.
 
 A rule names a type by a pattern, in which `*` stands for a template argument and `$1` for what the first `*` was. Its
 first variant whose members exist and whose conditions hold is taken. `when` tells variants apart; `valid` is what must be
-true of a sound value, or the value is shown as damaged. There are seven kinds of variants. In each example the comment
+true of a sound value, or the value is shown as damaged. With `"language": "rust"`, or `"c"` for C and C++, a rule is for
+types in that language alone. The pattern for a slice of Rust is `&[*]`, and for a text `&str`: they look like references,
+but are structures. There are seven kinds of variants. In each example the comment
 is the type:
 
 **`items`**: elements that lie one behind the other. With `"text": "utf8"` they are the characters of a text.
@@ -344,6 +347,11 @@ constexpr auto Items = std::string_view { R"({ "version": 1, "rules": [
     "variants": [ { "valid": "used_ <= room_",
                     "items": { "data": "data_", "size": "used_" } } ] } ] })" };
 ```
+
+Where the pointer has another type than the elements, `element` names theirs, such as `"$1"`: one of the template
+arguments, or a type of the program. If nothing describes it, the rule does not fit. With `"capacity"`, how many there is
+room for, a greater size is one of a damaged value. A `Vec` of Rust has a buffer of bytes and needs both: see its rule in
+`FormatterRules::builtInText()`.
 
 **`list`**: nodes that lead from one to the next, up to a null pointer.
 
@@ -437,7 +445,7 @@ segments: 1 rule
 fields: 1 rule
 choice: 1 rule
 adapter: 1 rule
-line 3, column 49: unknown key `length` in `items`: expected one of `data`, `array`, `size`, `end`, `text`, `textEnd`
+line 3, column 49: unknown key `length` in `items`: expected one of `data`, `array`, `size`, `end`, `text`, `textEnd`, `element`, `capacity`
 ```
 
 Where a rule is right as JSON but does not fit the type, the value is shown by its members, and `Value::explanation()`
@@ -535,7 +543,8 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   module gives; a client that has the file passes its sections to `createFrom()`.
 - Programs compiled with `-gsimple-template-names` have types without template arguments, so no rule applies to their
   containers.
-- Rules are for libc++ of wasi-sdk 34. With another library a container is shown by its members.
+- The built-in rules are for libc++ of wasi-sdk 34 and for the library of Rust that comes with rustc 1.99.1. With another
+  library a container is shown by its members.
 - DWARF 2 and 3, `.debug_types`, `.debug_frame`, `.debug_names` and `.debug_aranges`, compressed sections, and object
   files before they are linked.
 - Lines of a function whose code another tool rewrote, so that its rows do not fit any more.
@@ -549,7 +558,12 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   variant is one, too (`shape.Square.side`). A text has 8 fields at most. Variants that cannot exist, as one that holds an
   `Infallible`, do not count, so `Result<i32, Infallible>` shows `Ok(12)`. Where it is not certain which variant it is, the
   value is `not available` with the reason. The future of an `async fn` is such an enum, too: `Suspend0 {…}`. `()` shows
-  `()`. `String`, `Vec`, `&str` and the like show their inner members, as there are no rules for them.
+  `()`.
+- The built-in rules show Rust's `String`, `&str` and `Box<str>` as their text, `Vec`, `&[T]` and `Box<[T]>` as their size and
+  elements, and `Rc`, `Arc`, `Cell` and `RefCell` as the value in them, also within an enum: `Some("x")`, `Ok(size 3)`. The
+  names of members in Rust's library may change with any rustc. The rules know those of 1.99.1; from another library with
+  other names these types show their inner members. So do `Rc<str>` and `Arc<[T]>`, `Weak`, `HashMap`, `VecDeque`, `BTreeMap`
+  and raw pointers to slices, `*const [T]`, which rustc sometimes gives to a `&[T]` in optimised code.
 - Other languages are read as far as their compilers describe them in the same way.
 - Names and values of all of them are written as C++ writes them, but a pointer type of Rust that has a name keeps it, as
   most do: `&i32`, `*const i32`. An array of three of them is `&i32[3]`. rustc does not name the pointers within `&str`,

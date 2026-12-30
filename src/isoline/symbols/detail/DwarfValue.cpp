@@ -366,11 +366,14 @@ std::string DwarfValue::memberPointerText(Subject const& subject) const
 
 std::string DwarfValue::text()
 {
-    auto fields = MostFieldsInText;
-    return textWithin(fields);
+    auto parts = PartTexts { .left = MostFieldsInText };
+    parts.textOf = [&parts](ITypedValue& part) {
+        return part.textWith(parts);
+    };
+    return textWith(parts);
 }
 
-std::string DwarfValue::variantText(Holder const& holder, uint32_t& fields) const
+std::string DwarfValue::variantText(Holder const& holder, PartTexts& parts) const
 {
     auto const& [places, extent] = *holder.list;
     auto const isWhole = extent == MemberList::Extent::Whole;
@@ -383,19 +386,19 @@ std::string DwarfValue::variantText(Holder const& holder, uint32_t& fields) cons
     for (auto const place: places)
     {
         auto const separator = result.empty() ? "" : ", ";
-        if (fields == 0)
+        if (parts.left == 0 || result.size() > LongestText)
         {
             result += std::format("{}{}", separator, MoreFieldsText);
             return std::format("{}({})", holder.variant, result);
         }
-        --fields;
-        result += std::format("{}{}", separator, childAt(holder.structure, place)->textWithin(fields));
+        --parts.left;
+        result += std::format("{}{}", separator, parts.textOf(*childAt(holder.structure, place)));
     }
     return std::format(
         "{}({}{})", holder.variant, result, isWhole ? "" : std::format(", {}", MoreFieldsText));
 }
 
-std::string DwarfValue::textWithin(uint32_t& fields)
+std::string DwarfValue::textWith(PartTexts& parts)
 {
     auto const found = subject();
     if (!found.has_value())
@@ -421,7 +424,7 @@ std::string DwarfValue::textWithin(uint32_t& fields)
                 if (!holder.has_value())
                     return holder.error();
                 if (!holder->variant.empty())
-                    return variantText(*holder, fields);
+                    return variantText(*holder, parts);
             }
             return std::string { childCount() == uint64_t { 0 } ? "{}" : MembersText };
         }
@@ -737,6 +740,12 @@ std::expected<void, SymbolError> DwarfValue::write(std::string_view text)
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
                                                .detail = "a reference stays with its function" } };
     return writeScalar(_context->types, _context->guest, found->place, found->type, found->bits, text);
+}
+
+SourceLanguage DwarfValue::language()
+{
+    auto const type = subjectType();
+    return type.actual.has_value() ? Names::languageIn(type.actual->unit()) : SourceLanguage::Unknown;
 }
 
 std::string DwarfValue::plainTypeName()

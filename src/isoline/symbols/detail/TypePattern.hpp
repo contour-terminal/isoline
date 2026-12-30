@@ -16,7 +16,8 @@ namespace isoline::symbols::detail
 
 /// The types a rule is for: a type's name in which `*` stands for any one template argument, and `**` at the
 /// end of the arguments for any number of further ones, also none. `X[N]` counts as a name with the arguments
-/// X and N, so that `char[*]` is an array of any size and `*[]` an array without one.
+/// X and N, so that `char[*]` is an array of any size and `*[]` an array without one. The slices of Rust,
+/// `[X]`, `&[X]` and `&mut [X]`, count as names with the argument X; its arrays, `[X; N]`, are none.
 class TypePattern
 {
   public:
@@ -53,9 +54,19 @@ class TypePattern
     /// @return It; empty for the pattern `*`, which describes any type.
     [[nodiscard]] std::string const& key() const noexcept { return _root.text; }
 
+    /// Whether rules can show values of the types that it describes.
+    enum class Values : uint8_t
+    {
+        NoneOfAPointer, ///< A pointer or a reference is shown as such.
+        NoneOfASlice,   ///< `[T]` of Rust is only ever behind a reference or in a box.
+        Some,           ///< Also of `&[T]` and `&str`, which are structures with a pointer and a length.
+    };
+    [[nodiscard]] Values values() const noexcept;
+
     /// What to look patterns up by.
     /// @param name The name of a type.
-    /// @return The name without its template arguments, `[]` for an array.
+    /// @return The name without its template arguments, `[]` for an array, and `&[_]` and the like for a
+    /// slice.
     [[nodiscard]] static std::string keyOf(std::string_view name);
 
   private:

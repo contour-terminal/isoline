@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +28,13 @@ struct TypedChildren
     WalkEnd end = WalkEnd::Complete;      ///< Why there are no more of them.
 };
 
+/// How the texts of a value's parts get into the text of the value, as `6` into `Some(6)`.
+struct PartTexts
+{
+    std::function<std::string(ITypedValue&)> textOf {}; ///< Gives the text of a part.
+    uint32_t left = 0; ///< How many parts may still be written, which become fewer: those within a part, too.
+};
+
 /// The number of the element that a name is for.
 /// @param name The name, `[3]`, as elements are called.
 /// @return The number; nothing for any other name.
@@ -40,6 +48,15 @@ struct TypedChildren
 class ITypedValue: public IValue
 {
   public:
+    /// text(), with the texts of its parts from somebody else, who may show them by rules.
+    /// @param parts Who gives them, and how many more there may be.
+    /// @return The text.
+    [[nodiscard]] virtual std::string textWith(PartTexts& parts) = 0;
+
+    /// The language its type was written in.
+    /// @return It; Unknown for `void` and what has no type.
+    [[nodiscard]] virtual SourceLanguage language() = 0;
+
     /// The name of its type for a formatter to recognise: without the typedefs, `const` and references
     /// around it, but with all template arguments.
     /// @return The name, `std::vector<int, std::allocator<int>>`.
@@ -76,12 +93,14 @@ class ITypedValue: public IValue
     /// @return It, named `[index]`; null if there is none.
     [[nodiscard]] virtual TypedValuePtr element(uint64_t index) = 0;
 
-    /// Another object, of a type that is found by its name where this value's type is.
+    /// Another object, of a type that is found by its name: one of the template arguments of this value's
+    /// type, else one where this value's type is.
     /// @param typeName The name, however it is spaced, with or without inline namespaces and default
     ///                 template arguments.
     /// @param address Where the object is.
-    /// @return It, named `*`; null if there is no such type, if it is only declared, and if there are several
-    ///         of that name and this value's type does not tell which one it is used with.
+    /// @return It, named `*`; null if there is no such type, and if there are several of that name and this
+    ///         value's type does not tell which one it is used with. A template argument that nothing
+    ///         describes has no byteSize().
     [[nodiscard]] virtual TypedValuePtr objectAt(std::string_view typeName, uint64_t address) = 0;
 
     /// The instances of a template that the program names where this value's type is.

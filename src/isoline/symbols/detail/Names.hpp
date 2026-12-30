@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <map>
 #include <memory>
@@ -16,6 +17,7 @@
 
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
@@ -133,17 +135,25 @@ class Names
     /// @return The name; empty if it has none.
     [[nodiscard]] std::string variableName(dwarf::Entry const& variable);
 
+    /// The language that a unit was written in.
+    /// @param unit The unit.
+    /// @return It; Unknown if the unit does not say.
+    [[nodiscard]] static SourceLanguage languageIn(dwarf::Unit const& unit);
+
     /// Finds a type by its name in one unit. The first call for a name goes through all types of the unit;
     /// what it finds, or that there is none, is kept for the next.
     /// @param unit The unit.
     /// @param name The name, with or without default arguments, inline namespaces and blanks.
-    /// @param user A type of the unit that is made with the wanted one, as a container is with its nodes.
-    /// Names
-    ///             are not unique: a type within a function is a template's argument by its bare name. So the
-    ///             template arguments of both, and what the wanted one has as members, must be the same
-    ///             types, and not just types of one name.
-    /// @return The type of that name that is not just declared; nothing if there is none, or if it cannot be
-    ///         told which of several is meant.
+    /// @param user A type of the unit that is made with the wanted one, as a container is with its nodes. One
+    ///             of its template arguments that has the name is the wanted one, also where the unit has no
+    ///             name for it, as for an array; then no other type is looked for. Names are not unique: a
+    ///             type within a function is a template's argument by its bare name. So the template
+    ///             arguments of both, and what the wanted one has as members, must be the same types, and not
+    ///             just types of one name. And a type within a function is the wanted one only for a user
+    ///             that is in the function, too, or is made with something in it. What is found for a user is
+    ///             kept, too.
+    /// @return The type of that name, which is just declared only if it is such an argument; nothing if there
+    ///         is none, or if it cannot be told which of several is meant.
     [[nodiscard]] std::optional<dwarf::Entry> typeNamed(dwarf::Unit const& unit,
                                                         std::string_view name,
                                                         std::optional<dwarf::Entry> const& user = {});
@@ -228,6 +238,29 @@ class Names
         std::function<std::vector<uint32_t>(UnitIndex const&)> const& search,
         ReadMeter const* meter = nullptr);
 
+    /// Why a type has no template argument of a name.
+    enum class NoArgument : uint8_t
+    {
+        OfThatName, ///< None is written so.
+        ThatIsTold, ///< One is, but its entry does not say which type it is, or several are not the same.
+    };
+
+    /// Finds a template argument of a type by how it is written in the name of the type.
+    /// @return The argument's type, which may be just declared; or why there is none.
+    [[nodiscard]] std::expected<dwarf::Entry, NoArgument> argumentNamed(dwarf::Entry const& user,
+                                                                        std::string_view name);
+
+    /// Looks for what typeNamed() gives.
+    [[nodiscard]] std::optional<dwarf::Entry> lookForType(dwarf::Unit const& unit,
+                                                          std::string_view name,
+                                                          std::optional<dwarf::Entry> const& user);
+
+    /// The functions that a type is within.
+    /// @param type The entry of the type.
+    /// @return The places of their declarations; empty for a type outside of all, or of a unit without an
+    ///         index.
+    [[nodiscard]] std::set<uint64_t> functionsAround(dwarf::Entry const& type);
+
     /// Goes through the types of a unit for typeNamed().
     [[nodiscard]] std::vector<uint32_t> search(dwarf::Unit const& unit,
                                                UnitIndex const& index,
@@ -242,10 +275,15 @@ class Names
             forgetFound();
     }
 
-    /// Lets go of what foundBy() keeps.
+    /// Counts a look-up that is to be kept, and lets go of the others if there is no room for it beside them.
+    /// @return Whether there is room.
+    [[nodiscard]] bool makeRoomFor(uint64_t bytes);
+
+    /// Lets go of what foundBy() and typeNamed() keep.
     void forgetFound() noexcept
     {
         _found.clear();
+        _usedTypes.clear();
         _foundBytes = 0;
     }
 
@@ -262,7 +300,9 @@ class Names
 
     /// What foundBy() keeps, by the place of the unit and the key: the places of types.
     std::map<uint32_t, std::map<std::string, std::vector<uint32_t>, std::less<>>> _found;
-    uint64_t _foundBytes = 0; ///< What _found takes, about.
+    /// What typeNamed() keeps, by the place of the user and the name.
+    std::map<uint64_t, std::map<std::string, std::optional<dwarf::Entry>, std::less<>>> _usedTypes;
+    uint64_t _foundBytes = 0; ///< What _found and _usedTypes take, about.
 };
 
 /// The units whose indexes one question has asked for.
