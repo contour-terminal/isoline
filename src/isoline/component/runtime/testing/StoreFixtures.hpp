@@ -31,6 +31,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/Component.hpp>
@@ -45,6 +46,7 @@
 #include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/text/SExpression.hpp>
@@ -338,6 +340,27 @@ inline constexpr auto StackPointerSlots = std::to_array<isoline::runtime::Contex
                   .width = isoline::runtime::ContextSlotWidth::Bits32,
                   .slot = 0 } },
 });
+
+/// How many calls a function of a compiled module makes, of functions and of imports alike: its call sites,
+/// which the compiled engine records where exceptions are enabled, as they are by default. An access of a
+/// context slot made inline is none.
+/// @param module The module, of the compiled engine.
+/// @param codeIndex The function, by code index.
+/// @return Its call sites.
+[[nodiscard]] inline std::size_t compiledCallsIn(isoline::api::Module const& module, uint32_t codeIndex)
+{
+    auto const* const code = dynamic_cast<isoline::execution::CompiledModuleCode const*>(module.code().get());
+    REQUIRE(code != nullptr);
+    auto const& compiled = code->compiled();
+    REQUIRE(compiled.config.features.has(isoline::Feature::ExceptionHandling));
+    auto const& offsets = compiled.functionOffsets;
+    auto const begin = offsets.at(codeIndex);
+    auto const end = codeIndex + 1 < offsets.size() ? offsets[codeIndex + 1] : compiled.trampolineOffset;
+    return static_cast<std::size_t>(
+        std::ranges::count_if(compiled.exceptionSites, [&](isoline::compiler::ExceptionSite const& site) {
+            return site.returnOffset > begin && site.returnOffset <= end;
+        }));
+}
 
 /// The options of a harness of the component model's async half (WASI 0.3's features and the stackful form)
 /// on @p engine.

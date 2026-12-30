@@ -75,6 +75,7 @@ using isoline::component::runtime::TaskInProgress;
 using isoline::component::runtime::taskReturn;
 using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
+using isoline::component::runtime::testing::compiledCallsIn;
 using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::CoreStore;
 using isoline::component::runtime::testing::embedderFailure;
@@ -1351,6 +1352,92 @@ TEST_CASE("AsyncBuiltins.contextSlotsCostNoStep")
         else
             CHECK(outcome.result == sum);
     }
+}
+
+namespace
+{
+
+/// A component of the context type @p type whose `mixed` sets each slot by a direct call and through a table,
+/// in both orders, reads it by the other way and by its own, and returns in how many of those it read another
+/// value than was set. The values differ in both halves of a slot. Its functions of code index 0 to 3 are the
+/// direct set and get of slot 0, then the same through the table.
+[[nodiscard]] std::string mixedContextRoutes(std::string_view type)
+{
+    auto text = std::string { R"((component
+  (core func $get0 (canon context.get TYPE 0))
+  (core func $set0 (canon context.set TYPE 0))
+  (core func $get1 (canon context.get TYPE 1))
+  (core func $set1 (canon context.set TYPE 1))
+  (core module $m
+    (type $getter (func (result TYPE)))
+    (type $setter (func (param TYPE)))
+    (import "" "get0" (func $get0 (type $getter)))
+    (import "" "set0" (func $set0 (type $setter)))
+    (import "" "get1" (func $get1 (type $getter)))
+    (import "" "set1" (func $set1 (type $setter)))
+    (table 4 funcref)
+    (elem (i32.const 0) func $get0 $set0 $get1 $set1)
+    (global $wrong (mut i32) (i32.const 0))
+    (func (type $setter) (call $set0 (local.get 0)))
+    (func (type $getter) (call $get0))
+    (func (type $setter) (call_indirect (type $setter) (local.get 0) (i32.const 1)))
+    (func (type $getter) (call_indirect (type $getter) (i32.const 0)))
+    (func $expect (param $value TYPE) (param $read TYPE)
+      (global.set $wrong (i32.add (global.get $wrong) (TYPE.ne (local.get $value) (local.get $read)))))
+    (func (export "mixed") (result i32)
+      (call $set0 (TYPE.const FIRST))
+      (call $set1 (TYPE.const SECOND))
+      (call $expect (TYPE.const FIRST) (call_indirect (type $getter) (i32.const 0)))
+      (call $expect (TYPE.const SECOND) (call_indirect (type $getter) (i32.const 2)))
+      (call $expect (TYPE.const FIRST) (call $get0))
+      (call_indirect (type $setter) (TYPE.const SECOND) (i32.const 1))
+      (call_indirect (type $setter) (TYPE.const -1) (i32.const 3))
+      (call $expect (TYPE.const SECOND) (call $get0))
+      (call $expect (TYPE.const -1) (call $get1))
+      (call $expect (TYPE.const SECOND) (call_indirect (type $getter) (i32.const 0)))
+      (call $set0 (TYPE.const -1))
+      (call $expect (TYPE.const -1) (call_indirect (type $getter) (i32.const 0)))
+      (call $expect (TYPE.const -1) (call $get1))
+      (global.get $wrong)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "get0" (func $get0)) (export "set0" (func $set0))
+    (export "get1" (func $get1)) (export "set1" (func $set1))))))
+  (func (export "mixed") (result u32) (canon lift (core func $i "mixed"))))
+)" };
+    auto const isWide = type == "i64";
+    auto const values = std::to_array<std::pair<std::string_view, std::string_view>>(
+        { { "TYPE", type },
+          { "FIRST", isWide ? "0x1_8000_0007" : "0x8000_0007" },
+          { "SECOND", isWide ? "0x2_8000_0007" : "7" } });
+    for (auto const& [name, value]: values)
+        for (auto at = text.find(name); at != std::string::npos; at = text.find(name, at + value.size()))
+            text.replace(at, name.size(), value);
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("AsyncBuiltins.inlineAndHostPathsShareTheSlots")
+{
+    // On the compiled engine a direct call of a context built-in is a load or a store, one through a table
+    // the host-call path: either reads what the other set, whole, on the host's stack and on a fiber.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    auto const fibers = GENERATE(FiberPolicy::Static, FiberPolicy::Always);
+    auto const type = GENERATE(std::string_view { "i32" }, std::string_view { "i64" });
+    CAPTURE(engine, type);
+    auto options = threadingOptions(engine, fibers);
+    options.features = options.features.with(isoline::component::ComponentFeature::Memory64);
+    auto harness = Harness { componentOfText(mixedContextRoutes(type)), options };
+    if (engine == isoline::api::ExecutionEngine::Compiled)
+    {
+        auto const& module = harness.component->coreModules()[0];
+        CHECK(compiledCallsIn(module, 0) == 0);
+        CHECK(compiledCallsIn(module, 1) == 0);
+        CHECK(compiledCallsIn(module, 2) == 1);
+        CHECK(compiledCallsIn(module, 3) == 1);
+    }
+    CHECK(u32Result(call(*harness.store, harness.instance(), "mixed")) == 0);
 }
 
 TEST_CASE("AsyncBuiltins.contextSlotCalledByTheHostCostsNoStep")

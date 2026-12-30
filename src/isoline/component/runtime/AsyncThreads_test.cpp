@@ -435,7 +435,8 @@ enum class TicksOn : uint8_t
 TEST_CASE("AsyncThreads.eachThreadKeepsItsContextSlots")
 {
     // Two component threads take turns through thread.yield, each setting and reading context slot 0: each
-    // reads what it set, never what the other did, also when its fiber goes on on another OS thread.
+    // reads what it set, never what the other did, also when its fiber goes on on another OS thread. The
+    // compiled engine makes both accesses inline: `run` calls thread.yield alone.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
     auto const ticksOn = GENERATE(TicksOn::OneThread, TicksOn::ChangingOsThreads);
@@ -445,6 +446,9 @@ TEST_CASE("AsyncThreads.eachThreadKeepsItsContextSlots")
                            .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
     auto harness =
         Harness { isoline::component::runtime::testing::componentOfText(YieldsBetweenSetAndGet), options };
+    if (engine == isoline::api::ExecutionEngine::Compiled)
+        CHECK(isoline::component::runtime::testing::compiledCallsIn(harness.component->coreModules()[0], 0)
+              == 1);
     auto& store = *harness.store;
     auto const instance = harness.instance();
     auto const& run = isoline::component::runtime::testing::liftedExport(store, instance, "run").core;

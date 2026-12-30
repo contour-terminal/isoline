@@ -39,6 +39,7 @@
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
 
 using isoline::component::ComponentLimit;
@@ -634,6 +635,26 @@ TEST_CASE("Component.loaderGetsTheContextSlotImports")
     CHECK(modules[1].contextSlots().empty());
     if (engine == isoline::api::ExecutionEngine::Compiled)
         CHECK(std::ranges::equal(modules[0].code()->contextSlots(), fixtures::StackPointerSlots));
+}
+
+TEST_CASE("Component.contextSlotAccessesLeaveNoCall")
+{
+    // Wired as wit-component wires a wasm32-wasip3 program, whose stack pointer is context slot 0: the
+    // compiled function that gets it, sets it and gets it again calls nothing. Loaded alone, the same module
+    // calls its import each time.
+    namespace fixtures = isoline::component::runtime::testing;
+    if (!isoline::execution::hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Compiled = isoline::api::ExecutionEngine::Compiled;
+    auto loading = Loading { fixtures::engineConfigOf(Compiled) };
+    auto const loaded = loading.load(fixtures::componentOfText(fixtures::stackPointerComponent()));
+    REQUIRE(loaded.has_value());
+    CHECK(fixtures::compiledCallsIn(loaded->coreModules()[0], 0) == 0);
+
+    auto const alone = loading.engine.load(
+        fixtures::coreModule("(module" + std::string { fixtures::StackPointerProgram } + ")"));
+    REQUIRE(alone.has_value());
+    CHECK(fixtures::compiledCallsIn(*alone, 0) == 3);
 }
 
 TEST_CASE("Component.theEngineLoaderPassesTheContextSlotImportsOn")
