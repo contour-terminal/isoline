@@ -1,0 +1,8 @@
+# The age recipients of every fuzz campaign's sealed output (P15a D5; docs/fuzzing.md, "Crash custody"): one public
+# key per line, an X25519 or post-quantum age key (`age-keygen` prints it as "Public key: age1...") or an SSH public
+# key. scripts/fuzz-campaign.py seal encrypts each run's logs and artifacts to all of them, and refuses while this
+# file names none, so nothing a fuzzer printed leaves a runner before the owner adds a key.
+#
+# Owner input 2 of #186: replace the line below with the maintainers' public keys. Each key's private half decrypts
+# every bundle; keep those off the runners and out of the repository's secrets.
+REPLACE-WITH-AN-AGE-PUBLIC-KEY

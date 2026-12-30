@@ -73,11 +73,23 @@ class Harnesses(unittest.TestCase):
     def test_every_row_names_existing_inputs_and_seeds(self):
         for row in ROWS:
             with self.subTest(row=row["row"]):
-                if row["inputs"] != "-":
-                    self.assertTrue((FUZZ / "regressions" / row["inputs"]).is_dir(),
-                                    f"no tests/fuzz/regressions/{row['inputs']}")
+                for name in fuzzTables.regressionNames(row):
+                    self.assertTrue((FUZZ / "regressions" / name).is_dir(), f"no tests/fuzz/regressions/{name}")
                 for seed in fuzzTables.sourceSeeds(row):
                     self.assertTrue((ROOT / seed).is_dir(), f"no seed directory {seed}")
+
+    def test_every_regression_directory_is_a_rows(self):
+        # One no row names is one no campaign starts from, and no finding's regression could go there.
+        named = {name for row in ROWS for name in fuzzTables.regressionNames(row)}
+        self.assertEqual({path.name for path in (FUZZ / "regressions").iterdir() if path.is_dir()}, named)
+
+    def test_gc_rows_of_a_shared_target_have_regressions_of_their_own(self):
+        # differential/ replays without the GC rows' flags (FuzzTargets_test.cpp), so an input there proves nothing.
+        rows = [row for row in ROWS if row["feature-set"] == "gc" and row["kind"] == "differential"]
+        self.assertTrue(rows)
+        for row in rows:
+            with self.subTest(row=row["row"]):
+                self.assertEqual(fuzzTables.regressionNames(row), ["differential", "differential-gc"])
 
     def test_rows_sharing_a_target_agree_on_source_and_depends(self):
         first = {}

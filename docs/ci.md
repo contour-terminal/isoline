@@ -344,7 +344,7 @@ its runner:
   smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
   every processor.
 - **`scripts/hosted-build.sh`** runs the build command of every job of `build.yml` whose Build step builds a whole Linux
-  tree. The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
+  tree, and the builds of a milestone's fuzz campaign (`fuzz-campaign.yml`). The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
   `cmake --build` `-- -k 0`, so that a failing build reports every error in one run and not the first alone. There it also
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
   container job mounts those under `/host`. The largest tree, clang-asan's, took 77.0 GB on x86-64 and 84.2 GB on arm64
@@ -449,6 +449,10 @@ Three workflows test master every night: Build's nightly lane, the whole differe
   expired, gets the late scheduled run in full. So does one whose check fails. A cancelled run was no run.
 - **The report covers both.** A failed nightly lane opens the issue *Nightly full CI fails on master*, or comments on
   it, and the next green one closes it, whoever started it.
+
+A milestone's fuzz campaign (`fuzz-campaign.yml`, [fuzzing.md](fuzzing.md#a-milestones-campaign)) is no
+nightly run of these: GitHub's own schedule starts it, late or not, while a row of the milestone is not done, and its
+`custody-check` job reads back every log and artifact of the run before it is green.
 
 ## The full lane
 

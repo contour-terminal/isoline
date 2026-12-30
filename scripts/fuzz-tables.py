@@ -37,7 +37,7 @@ class TableError(Exception):
 TARGET_COLUMNS = (
     "row", "target", "source", "main", "depends", "inputs", "bounds", "kind", "milestone", "feature-set",
     "participants", "lane", "hosts", "build-kinds", "smoke", "max-len", "timeout-s", "rss-mb", "budget-cpu-hours",
-    "asan-share", "plateau-edges", "asan-options", "flags", "dictionary", "seeds",
+    "asan-share", "plateau-edges", "asan-options", "flags", "dictionary", "seeds", "regressions",
 )
 
 # The columns that describe the target, not the run: every row of one target agrees on them.
@@ -82,12 +82,16 @@ BUILD_KIND_COLUMNS = ("kind", "preset", "cap-mechanism", "cap-value", "outer-hea
 # How a kind caps one process: as cmake/IsolineCappedTest.cmake does (prlimit's limit, or a sanitizer's options).
 CAP_MECHANISMS = ("prlimit", "environment", "-")
 
-# campaign-policy.txt's keys and the values each may hold (None: a positive integer).
+# campaign-policy.txt's keys and the values each may hold (None: a positive integer; PRESET_LIST: presets of
+# CMakePresets.json, separated by `|`).
+PRESET_LIST = "presets"
 POLICY_KEYS = {
     "hour-credit": ("per-pair", "every-pair"),
     "checkpoint-percent": None,
     "extension-percent": None,
     "default-plateau-edges": None,
+    "replay-presets": PRESET_LIST,
+    "corpus-limit-mb": None,
 }
 
 
@@ -201,7 +205,12 @@ def loadPolicy(text=None, path=POLICY):
         if key in policy:
             raise TableError(f"{name}: line {number}: key '{key}' twice")
         allowed = POLICY_KEYS[key]
-        if allowed is None:
+        if allowed == PRESET_LIST:
+            presets = buildPresetTargets()
+            for preset in value.split("|"):
+                if preset not in presets:
+                    raise TableError(f"{name}: line {number}: {key} '{preset}' is no build preset")
+        elif allowed is None:
             if not value.isdigit() or int(value) == 0:
                 raise TableError(f"{name}: line {number}: {key} '{value}' is not a positive whole number")
         elif value not in allowed:
@@ -219,6 +228,12 @@ def sourceSeeds(row):
     if row["seeds"] == "-":
         return []
     return [seed for seed in row["seeds"].split("|") if not seed.startswith("build:")]
+
+
+def regressionNames(row):
+    """The directories under tests/fuzz/regressions/ that @p row starts from and replays: its target's inputs, then
+    its own where it has one. The last is where the regression of its findings goes."""
+    return [row[column] for column in ("inputs", "regressions") if row[column] != "-"]
 
 
 def buildPresetTargets():

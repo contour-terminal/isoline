@@ -17,9 +17,12 @@
 # unsanitized: 12 GiB of address space, room for P7's two Wasmtime-parity reservations (4 GiB + 32 MiB each)
 # beside the process, so that a runaway still dies small. asan and tsan cap resident memory instead: a sanitizer
 # reserves terabytes of shadow memory, which an address-space cap would refuse at start. The timeout factor is 1 in
-# every kind: the differential target already sizes each input's steps to the build (WorkBudget.hpp's BuildCosts),
-# and CI's smoke runs every kind at the row's own -timeout.
+# every kind that fuzzes: the differential target already sizes each input's steps to the build (WorkBudget.hpp's
+# BuildCosts), and CI's smoke runs every kind at the row's own -timeout. coverage only replays a row's merged corpus
+# for the campaign's plateau (scripts/fuzz-campaign.py checkpoint, D4): source-based coverage counts every edge, which
+# its timeout factor of 2 leaves room for (P15a D2); it is capped as unsanitized.
 kind        preset          cap-mechanism cap-value                                                                                 outer-headroom-mb timeout-factor
 unsanitized clang-fuzz      prlimit       --as=12884901888                                                                          2048              1
 asan        clang-fuzz-asan environment   ASAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1:allow_user_segv_handler=1 2048              1
 tsan        clang-fuzz-tsan environment   TSAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1                           2048              1
+coverage    clang-fuzz-coverage prlimit   --as=12884901888                                                                          2048              2
