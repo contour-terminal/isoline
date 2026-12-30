@@ -1,5 +1,5 @@
-# CodeQL static analysis (the Scorecard's SAST check): the C++ libraries and their tests, built by the GCC
-# Release lane's preset without sanitizers (the fastest build that compiles every source), and the workflows.
+# CodeQL static analysis (the Scorecard's SAST check): the C++ libraries, the CLI and the rest of a build without
+# tests, by the GCC Release lane's preset without sanitizers (the fastest build), and the workflows.
 # Results go to the repository's code scanning alerts.
 name: CodeQL
 
@@ -30,7 +30,8 @@ jobs:
     name: Analyze (${{ matrix.language }})
     # A standard GitHub-hosted runner, free on the Team plan; no larger runners.
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # docs/ci.md, "Twice the slowest".
+    timeout-minutes: 350
     permissions:
       # Uploading the results to code scanning.
       security-events: write
@@ -66,6 +67,7 @@ jobs:
             paths-ignore:
               - out
               - vendor
+      # Without the tests: with them the build has 3265 steps, and the 180 minutes ended at 1165 and 1337 of them.
       - name: Configure
         if: matrix.build-mode == 'manual'
         run: >
@@ -74,6 +76,7 @@ jobs:
           -DCMAKE_CXX_COMPILER="g++-$GCC_VERSION"
           -DISOLINE_EXPECT_LANGUAGE_FEATURES=fallback
           -DISOLINE_FETCH_DEPS=ON
+          -DISOLINE_TESTING=OFF
       - name: Build
         if: matrix.build-mode == 'manual'
         run: cmake --build --preset gcc-release

@@ -85,7 +85,9 @@ and the runners stay free for the other pull requests' runs.
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64
 
-CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark is a workflow of its own
+CodeQL runs on master pushes and weekly, not on pull requests. It scans a build without tests
+(`-DISOLINE_TESTING=OFF`), not the test binaries: with them the build has 3265 steps, and runs cut at 180
+minutes had made 1165 and 1337. The arm64 benchmark is a workflow of its own
 (`benchmark-arm64.yml`): the compiled engine's bars on arm64 (docs/performance.md). It takes hours, so on a pull
 request it is the nightly-tier `bench-arm64` group, run only when the pull request carries `ci:bench`; neither
 `ci:full` nor a change to the compiler runs it. A tag `bench-arm64/<name>` or a dispatch runs it on any commit, and
@@ -418,7 +420,8 @@ twice its slowest successful run, rounded up to a half hour, and at most 350 min
 are those of five runs of 2026-12-26 and 27. `linux-clang-tidy` had no full run that passed: it was cancelled at 120
 minutes, and is split into shards. The slowest of six took 170 minutes (job 161089088968), the slowest of
 eight, three units at a time, 167 (run 52146417035), so the job has the 350. The Documentation site was cancelled at 75,
-its tests passing until then. A job that nears its limit gets a new one by the same rule.
+its tests passing until then. The Website workflow's job runs the same gate: it took up to 56 minutes and was cancelled
+at 60, so it has 120. A job that nears its limit gets a new one by the same rule.
 
 ## Draft pull requests
 
