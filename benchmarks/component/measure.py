@@ -53,11 +53,12 @@ without valgrind counts no instructions, and one without taskset (macOS) times u
 the bars (CONTEXT_SLOT_BARS) and enforces none. It writes out/component-context-slots-benchmark.json unless --json
 names another file.
 
-`check` counts the same rows' instructions. It holds the bars against the core module (`sin` and `malloc`), by
-instructions, as a time is no check's to judge on a shared machine; the bars against Wasmtime (`get` and `getset`) it
-reports. And it holds the counts the baseline pins under contextSlots.instructions for the tree's processor, to within
-the tolerance or CONTEXT_SLOT_PIN_SLACK: the loops run generated code alone, so neither the compiler nor its flags move
-them. For a processor without pins it prints the measured counts as the JSON to pin.
+`check` counts the same rows' instructions and holds every bar by them, as a time is no check's to judge on a shared
+machine: `sin` and `malloc` at most 1.10 times the core module's, `get` and `getset` no more than Wasmtime's (without
+Wasmtime it says that these two are not judged). And it holds the counts the baseline pins under
+contextSlots.instructions for the tree's processor, to within the tolerance or CONTEXT_SLOT_PIN_SLACK: the loops run
+generated code alone, so neither the compiler nor its flags move them. For a processor without pins it prints the
+measured counts as the JSON to pin.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -66,7 +67,6 @@ a session's first load pays, the one-time set-up included, which the bar does no
 import argparse
 import json
 import math
-import operator
 import os
 import pathlib
 import platform
@@ -592,25 +592,25 @@ CONTEXT_SLOT_JUDGED = "isoline-component"
 
 
 class ContextSlotBar(typing.NamedTuple):
-    """A phase's bar, which a run judges: CONTEXT_SLOT_JUDGED's time over the runner over's is timeHolds() the limit,
-    and, where countsToo, its instructions are at most over's. `check` times nothing: where enforced, it holds the
-    ratio of the instructions to the limit instead, and fails above it."""
+    """A phase's bar: CONTEXT_SLOT_JUDGED's time is at most limit times the runner over's; where ties, limit plus the
+    larger of the two rows' A/A spreads, and its instructions are no more than over's. `check` judges instructions
+    alone: no more than over's where ties, else at most limit times over's."""
     phase: str
     over: str
-    timeHolds: typing.Callable
     limit: float
-    countsToo: bool
-    enforced: bool
+    ties: bool
 
 
-# The bars ("Measuring" of docs/superpowers/specs/2026-12-29-context-slot-intrinsics-design.md): a bare access beats
-# Wasmtime's by time with no more instructions, and a libc call that keeps a stack frame comes within 10 % of the
-# core module's. sqrt, which keeps none, is the control.
+# The bars ("Measuring" of docs/superpowers/specs/2026-12-29-context-slot-intrinsics-design.md, "Bars" of
+# 2026-12-30-back-edge-poll-design.md): a bare access ties with Wasmtime's, and a libc call that keeps a stack frame
+# comes within 10 % of the core module's. sqrt, which keeps none, is the control. A tie, as the loop around the access
+# polls in as many instructions as Wasmtime's does, and takes the same time: two equal times differ by the
+# measurement's spread, either way.
 CONTEXT_SLOT_BARS = (
-    ContextSlotBar("get", "wasmtime-component", operator.lt, 1.00, True, False),
-    ContextSlotBar("getset", "wasmtime-component", operator.lt, 1.00, True, False),
-    ContextSlotBar("sin", "isoline-core", operator.le, 1.10, False, True),
-    ContextSlotBar("malloc", "isoline-core", operator.le, 1.10, False, True),
+    ContextSlotBar("get", "wasmtime-component", 1.00, True),
+    ContextSlotBar("getset", "wasmtime-component", 1.00, True),
+    ContextSlotBar("sin", "isoline-core", 1.10, False),
+    ContextSlotBar("malloc", "isoline-core", 1.10, False),
 )
 # The runners whose counts are pinned: Isoline's own, as Wasmtime's are not this tree's to hold.
 CONTEXT_SLOT_PINNED = ("isoline-component", "isoline-core")
@@ -713,11 +713,17 @@ def measureContextSlotTimes(programs, runners, core, runs, target):
     return times
 
 
-def contextSlotVerdicts(seconds, instructions):
-    """[(bar, verdict, what was measured)] for CONTEXT_SLOT_BARS, over {phase: {runner: seconds}} and
+def noMoreInstructions(counts):
+    """Whether the first of the two counts is no more than the second, in whole instructions, as a program's start
+    varies by some thousands of them between two processes."""
+    return round(counts[0]) <= round(counts[1])
+
+
+def contextSlotVerdicts(times, instructions):
+    """[(bar, verdict, what was measured)] for CONTEXT_SLOT_BARS, over {phase: {runner: {per_call, aa_spread}}} and
     {phase: {runner: instructions}}, either None where it was not measured. "missed" is a part that does not hold,
     "held" is every part measured and holding, and "open" is the rest. A time that is not above zero is noise, and
-    counts as not measured."""
+    counts as not measured; so does a tie's whose spread is AA_SPREAD_LIMIT or more, which would excuse anything."""
     def both(measured, bar):
         cells = (measured or {}).get(bar.phase, {})
         if not {CONTEXT_SLOT_JUDGED, bar.over} <= cells.keys():
@@ -726,17 +732,22 @@ def contextSlotVerdicts(seconds, instructions):
 
     verdicts = []
     for bar in CONTEXT_SLOT_BARS:
-        parts = []
-        found = []
-        times = both(seconds, bar)
-        if times and min(times) <= 0:
-            times = None
-        parts.append(times and bar.timeHolds(times[0] / times[1], bar.limit))
-        found.append(f"time {times[0] / times[1]:.3f} of {bar.over}'s" if times else "time not measured")
-        if bar.countsToo:
-            # Whole instructions, as a program's start varies by some thousands of them between two processes.
+        rows = both(times, bar)
+        if rows and min(row["per_call"] for row in rows) <= 0:
+            rows = None
+        if not rows:
+            parts = [None]
+            found = ["time not measured"]
+        else:
+            quotient = rows[0]["per_call"] / rows[1]["per_call"]
+            spread = max(row["aa_spread"] for row in rows) if bar.ties else 0.0
+            quiet = spread < AA_SPREAD_LIMIT
+            parts = [quotient <= bar.limit + spread if quiet else None]
+            found = [f"time {quotient:.3f} of {bar.over}'s"
+                     + (f", A/A spread {spread:.3f}{'' if quiet else ': not quiet, not judged'}" if bar.ties else "")]
+        if bar.ties:
             counts = both(instructions, bar)
-            parts.append(counts and round(counts[0]) <= round(counts[1]))
+            parts.append(counts and noMoreInstructions(counts))
             found.append(f"{counts[0]:.1f} instructions against {counts[1]:.1f}" if counts
                          else "instructions not counted")
         verdict = "missed" if False in parts else "open" if None in parts else "held"
@@ -744,12 +755,11 @@ def contextSlotVerdicts(seconds, instructions):
     return verdicts
 
 
-def contextSlotBarLines(seconds, instructions):
+def contextSlotBarLines(times, instructions):
     """The report's line on each bar."""
-    signs = {operator.lt: "below", operator.le: "at most"}
-    return [f"{bar.phase}: {verdict}: {found} (the bar: {signs[bar.timeHolds]} {bar.limit:.2f}"
-            f"{', no more instructions' if bar.countsToo else ''})."
-            for bar, verdict, found in contextSlotVerdicts(seconds, instructions)]
+    return [f"{bar.phase}: {verdict}: {found} (the bar: at most {bar.limit:.2f}"
+            f"{' plus the spread, no more instructions' if bar.ties else ''})."
+            for bar, verdict, found in contextSlotVerdicts(times, instructions)]
 
 
 def contextSlotReportMarkdown(result):
@@ -775,8 +785,7 @@ def contextSlotReportMarkdown(result):
             lines.append(f"| {phase} | {cells} |")
         lines += ["", f"Instructions per iteration (callgrind {result['valgrind']}, W + N iterations less W, over N).",
                   ""]
-    seconds = {phase: {name: row["per_call"] for name, row in rows.items()} for phase, rows in result["times"].items()}
-    lines += [f"- {line}" for line in contextSlotBarLines(seconds, result["instructions"])]
+    lines += [f"- {line}" for line in contextSlotBarLines(result["times"], result["instructions"])]
     return "\n".join(lines) + "\n"
 
 
@@ -811,12 +820,19 @@ def runContextSlots(arguments):
 
 
 def contextSlotCountVerdicts(instructions):
-    """[(bar, ratio, "held" or "missed")] of the enforced bars, by instructions, {phase: {runner: count}}."""
+    """[(bar, ratio, "held" or "missed")] of the bars, by instructions, {phase: {runner: count}}: no more than over's in
+    whole instructions where the bar ties, else at most its limit. A bar over a runner that was not counted has no
+    ratio, and is "not judged"."""
     verdicts = []
     for bar in CONTEXT_SLOT_BARS:
-        if bar.enforced:
-            quotient = instructions[bar.phase][CONTEXT_SLOT_JUDGED] / instructions[bar.phase][bar.over]
-            verdicts.append((bar, quotient, "held" if quotient <= bar.limit else "missed"))
+        cells = instructions[bar.phase]
+        if bar.over not in cells:
+            verdicts.append((bar, None, "not judged"))
+            continue
+        counts = cells[CONTEXT_SLOT_JUDGED], cells[bar.over]
+        quotient = counts[0] / counts[1]
+        holds = noMoreInstructions(counts) if bar.ties else quotient <= bar.limit
+        verdicts.append((bar, quotient, "held" if holds else "missed"))
     return verdicts
 
 
@@ -860,22 +876,21 @@ def contextSlotPins(baseline, architecture, instructions):
 
 
 def checkContextSlots(tree, scratch, baseline):
-    """Counts the context-slots rows' instructions, and holds them to the enforced bars and to the pins of the tree's
+    """Counts the context-slots rows' instructions, and holds them to the bars and to the pins of the tree's
     processor; how many it found missed or moved."""
     programs = contextSlotPrograms(tree)
     if not programs["isoline"]:
         raise Refused(f"{tree} has no {ISOLINE_CLI}")
     runners = contextSlotRunnersPresent(programs)
     instructions = measureContextSlotInstructions(programs, runners, scratch)
-    for bar, line in zip(CONTEXT_SLOT_BARS, contextSlotBarLines(None, instructions)):
-        if not bar.enforced:
-            print(f"measure.py check: context-slots, reported: {line}")
     findings = 0
     for bar, quotient, verdict in contextSlotCountVerdicts(instructions):
         missed = verdict == "missed"
         findings += missed
-        print(f"measure.py check: context-slots, enforced: {bar.phase}: {verdict}: {CONTEXT_SLOT_JUDGED} / {bar.over} "
-              f"{quotient:.3f} in instructions (the bar: at most {bar.limit:.2f})",
+        found = (f"no count of {bar.over}" if quotient is None
+                 else f"{CONTEXT_SLOT_JUDGED} / {bar.over} {quotient:.3f} in instructions")
+        print(f"measure.py check: context-slots, enforced: {bar.phase}: {verdict}: {found} (the bar: at most "
+              f"{bar.limit:.2f}{', in whole instructions' if bar.ties else ''})",
               file=sys.stderr if missed else sys.stdout)
     architecture = architectureOf(tree)
     pins = contextSlotPins(baseline, architecture, instructions)
