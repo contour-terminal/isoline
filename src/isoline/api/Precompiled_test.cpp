@@ -56,6 +56,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -1317,9 +1318,9 @@ TEST_CASE("Precompiled.anotherContextSlotListIsRefused")
     using List = std::vector<isoline::runtime::ContextSlotImport>;
     auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
     auto const engine = Engine { compiledConfig(memory) };
-    auto const module = wasmOf(isoline::object::testing::ContextSlotModule);
-    auto const both = List { isoline::object::testing::ContextSlotModuleList.begin(),
-                             isoline::object::testing::ContextSlotModuleList.end() };
+    auto const module = wasmOf(isoline::runtime::testing::ContextSlotModule);
+    auto const both = List { isoline::runtime::testing::ContextSlotModuleList.begin(),
+                             isoline::runtime::testing::ContextSlotModuleList.end() };
     auto otherSlot = both;
     otherSlot[0].access.slot = 1;
     auto const lists = std::vector<List> { {}, both, { both[0] }, { both[1] }, otherSlot };
@@ -1365,8 +1366,8 @@ TEST_CASE("Precompiled.hostileContextSlotsAreRefused")
     requireCompiledHost();
     // A payload whose list is malformed is refused although the very same list is asked for.
     auto const engine = Engine { compiledConfig() };
-    auto const module = wasmOf(isoline::object::testing::ContextSlotModule);
-    auto const& both = isoline::object::testing::ContextSlotModuleList;
+    auto const module = wasmOf(isoline::runtime::testing::ContextSlotModule);
+    auto const& both = isoline::runtime::testing::ContextSlotModuleList;
     auto const payload = engine.precompileWithProof(module, both);
     REQUIRE(payload.has_value());
     auto slotPastTheLast = both[0];

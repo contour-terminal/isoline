@@ -12,7 +12,6 @@
 #include <expected>
 #include <functional>
 #include <iterator>
-#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -1308,16 +1307,11 @@ namespace
     [[nodiscard]] Checked checkContextSlots(StructureSubject const& subject)
     {
         auto const& imports = subject.code.contextSlots;
-        if (imports.empty())
-            return {};
         if (std::ranges::adjacent_find(
                 imports, std::ranges::greater_equal {}, &runtime::ContextSlotImport::function)
             != imports.end())
             return std::unexpected { PayloadError::NotAscending };
-        if (!compiler::translation::areContextSlotImports(
-                compiler::translation::ModuleIndex { subject.module.module(),
-                                                     *std::pmr::new_delete_resource() },
-                imports))
+        if (!compiler::translation::areContextSlotImports(subject.module.module(), imports))
             return std::unexpected { PayloadError::ValueMismatch };
         return {};
     }

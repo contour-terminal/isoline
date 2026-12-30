@@ -41,6 +41,7 @@
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 using isoline::component::ComponentLimit;
 using isoline::component::api::Component;
@@ -628,13 +629,14 @@ TEST_CASE("Component.loaderGetsTheContextSlotImports")
     auto const loaded = loading.load(bytes);
     REQUIRE(loaded.has_value());
     REQUIRE(loading.loader.lists.size() == 2);
-    CHECK(std::ranges::equal(loading.loader.lists[0], fixtures::StackPointerSlots));
+    CHECK(std::ranges::equal(loading.loader.lists[0], isoline::runtime::testing::ContextSlotModuleList));
     CHECK(loading.loader.lists[1].empty());
     auto const modules = loaded->coreModules();
-    CHECK(std::ranges::equal(modules[0].contextSlots(), fixtures::StackPointerSlots));
+    CHECK(std::ranges::equal(modules[0].contextSlots(), isoline::runtime::testing::ContextSlotModuleList));
     CHECK(modules[1].contextSlots().empty());
     if (engine == isoline::api::ExecutionEngine::Compiled)
-        CHECK(std::ranges::equal(modules[0].code()->contextSlots(), fixtures::StackPointerSlots));
+        CHECK(std::ranges::equal(modules[0].code()->contextSlots(),
+                                 isoline::runtime::testing::ContextSlotModuleList));
 }
 
 TEST_CASE("Component.contextSlotAccessesLeaveNoCall")
@@ -651,8 +653,8 @@ TEST_CASE("Component.contextSlotAccessesLeaveNoCall")
     REQUIRE(loaded.has_value());
     CHECK(fixtures::compiledCallsIn(loaded->coreModules()[0], 0) == 0);
 
-    auto const alone = loading.engine.load(
-        fixtures::coreModule("(module" + std::string { fixtures::StackPointerProgram } + ")"));
+    auto const alone =
+        loading.engine.load(fixtures::coreModule(isoline::runtime::testing::ContextSlotModule));
     REQUIRE(alone.has_value());
     CHECK(fixtures::compiledCallsIn(*alone, 0) == 3);
 }
@@ -666,8 +668,8 @@ TEST_CASE("Component.theEngineLoaderPassesTheContextSlotImportsOn")
     CAPTURE(isoline::api::executionEngineName(engine));
     auto harness = fixtures::Harness { fixtures::componentOfText(fixtures::stackPointerComponent()),
                                        { .engine = engine } };
-    CHECK(
-        std::ranges::equal(harness.component->coreModules()[0].contextSlots(), fixtures::StackPointerSlots));
+    CHECK(std::ranges::equal(harness.component->coreModules()[0].contextSlots(),
+                             isoline::runtime::testing::ContextSlotModuleList));
     auto const instance = harness.instance();
     for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
         CHECK(fixtures::u32Result(fixtures::call(*harness.store, instance, "run")) == 42);
@@ -681,7 +683,8 @@ TEST_CASE("Component.refusesAModuleOfAnotherContextSlotList")
     auto const bytes = fixtures::componentOfText(fixtures::stackPointerComponent());
     auto const engine = GENERATE(Catch::Generators::from_range(fixtures::enginesWithCompiled()));
     CAPTURE(isoline::api::executionEngineName(engine));
-    auto const slots = std::vector(fixtures::StackPointerSlots.begin(), fixtures::StackPointerSlots.end());
+    auto const slots = std::vector(isoline::runtime::testing::ContextSlotModuleList.begin(),
+                                   isoline::runtime::testing::ContextSlotModuleList.end());
     auto otherSlot = slots;
     otherSlot[1].access.slot = 1;
     for (auto const& list: std::vector<std::vector<ContextSlotImport>> { {}, { slots[0] }, otherSlot })
@@ -692,9 +695,15 @@ TEST_CASE("Component.refusesAModuleOfAnotherContextSlotList")
     }
     // And a list where the component gives none, as it never instantiates the module.
     auto plain = ComponentBuilder {};
-    std::ignore =
-        plain.coreModule(fixtures::coreModule(std::format("(module{})", fixtures::StackPointerProgram)));
+    std::ignore = plain.coreModule(
+        fixtures::coreModule(std::format("(module{})", isoline::runtime::testing::ContextSlotModuleFields)));
     auto loading = Loading { fixtures::engineConfigOf(engine) };
     loading.loader.substituteSlots = slots;
     CHECK(errorOf<CoreModuleContextSlotsMismatch>(loading.load(plain.build())).ordinal == 0);
+    // Another module's bytes with the component's list: an error of the load, never the end of the process.
+    auto miskeyed = Loading { fixtures::engineConfigOf(engine) };
+    miskeyed.loader.substitute = taggedModule("another");
+    auto const error = errorOf<CoreModuleLoadError>(miskeyed.load(bytes));
+    CHECK(error.ordinal == 0);
+    CHECK(std::holds_alternative<isoline::api::ContextSlotImportsRefused>(error.error));
 }

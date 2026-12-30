@@ -517,10 +517,11 @@ class Engine
     /// the list too (Module::contextSlots()).
     /// @param bytes The module's bytes, from the magic number on; not referenced after the call.
     /// @param contextSlots The list, which component::api::Component::load() hands its loader: ascending by
-    ///                     function, without repeats, each a function import of its access's type (a compiled
-    ///                     engine's precondition, checked). Not referenced after the call.
+    ///                     function, without repeats, each a function import of its access's type. Not
+    ///                     referenced after the call.
     /// @param cancellation What cancels it; outlives the call.
-    /// @return As load().
+    /// @return As load(); or ContextSlotImportsRefused, on every engine, for a list that does not fit the
+    ///         module, once the module is validated.
     [[nodiscard]] std::expected<Module, LoadError> load(
         std::span<std::byte const> bytes,
         std::span<runtime::ContextSlotImport const> contextSlots,
@@ -550,7 +551,7 @@ class Engine
     /// in the object's source (cache::CoreModuleSource::contextSlots).
     /// @param moduleBytes The core module's bytes, as the other overload's.
     /// @param contextSlots The list, as load()'s.
-    /// @return As the other overload's.
+    /// @return As the other overload's; or ContextSlotImportsRefused, as load() refuses the list.
     [[nodiscard]] std::expected<PrecompiledModule, LoadError> precompileWithProof(
         std::span<std::byte const> moduleBytes,
         std::span<runtime::ContextSlotImport const> contextSlots) const noexcept;

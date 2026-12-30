@@ -152,6 +152,7 @@ bool isImplementationLimit(LoadError const& error) noexcept
         }
         bool operator()(EngineUnavailable const&) const noexcept { return false; }
         bool operator()(PrecompiledRefused const&) const noexcept { return false; }
+        bool operator()(ContextSlotImportsRefused const&) const noexcept { return false; }
         bool operator()(binary::DecodeError const& decode) const noexcept
         {
             return binary::isImplementationLimit(decode.code);
@@ -222,6 +223,9 @@ std::string describe(LoadError const& error)
                     return std::format(
                         "precompiled code refused: {} ({})", text, object::toString(*refused.payload));
                 return std::format("precompiled code refused: {}", text);
+            },
+            [](ContextSlotImportsRefused const&) {
+                return std::string { "the context slot imports it was given with do not fit it" };
             },
         },
         error);

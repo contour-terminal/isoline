@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <isoline/cache/ObjectError.hpp>
+#include <isoline/cache/detail/LittleEndian.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::cache::detail
@@ -48,10 +49,11 @@ namespace
 std::array<std::byte, ContextSlotImportBytes> encodeContextSlotImport(
     runtime::ContextSlotImport import) noexcept
 {
-    return { std::byte { static_cast<uint8_t>(import.function) },
-             std::byte { static_cast<uint8_t>(import.function >> 8U) },
-             std::byte { static_cast<uint8_t>(import.function >> 16U) },
-             std::byte { static_cast<uint8_t>(import.function >> 24U) },
+    auto const function = littleEndian(import.function);
+    return { function[0],
+             function[1],
+             function[2],
+             function[3],
              std::byte { std::to_underlying(import.access.direction) },
              std::byte { std::to_underlying(import.access.width) },
              std::byte { import.access.slot },

@@ -28,6 +28,7 @@
 #include <isoline/cli/testing/ToolWorld.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 using isoline::cli::ExitCode;
 using isoline::cli::GuestEndKind;
@@ -382,8 +383,9 @@ TEST_CASE("GuestDrive.aLoadedComponentHasItsContextSlotImports")
             loadComponent(world.context(), arguments, world.binary(fixtures::stackPointerComponent()));
         REQUIRE(loaded.has_value());
         auto const& program = loaded->component.coreModules()[0];
-        CHECK(std::ranges::equal(program.contextSlots(), fixtures::StackPointerSlots));
+        CHECK(std::ranges::equal(program.contextSlots(), isoline::runtime::testing::ContextSlotModuleList));
         if (std::string_view { engine } == "compiled")
-            CHECK(std::ranges::equal(program.code()->contextSlots(), fixtures::StackPointerSlots));
+            CHECK(std::ranges::equal(program.code()->contextSlots(),
+                                     isoline::runtime::testing::ContextSlotModuleList));
     }
 }

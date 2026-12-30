@@ -35,6 +35,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `loadPrecompiled()`, and add them to the key of a cache that keys modules by their bytes; `Component::load()` refuses a
   module loaded with another list (`CoreModuleContextSlotsMismatch`). See
   [embedding.md](docs/embedding.md).
+- **Breaking: `api::LoadError` has a new last alternative, `ContextSlotImportsRefused`**, for a list of context slot
+  imports that does not fit the module it is given with. Code that visits every alternative must handle it (#576).
 - **`debug::PausedGuest::call()` refuses a function that may reach `context.get` or `context.set` where no component
   thread runs**, with the new `CallRefusal::NoThread`: there is no stack pointer it could use. It ended the process
   before, and still does where the way there leads through a function reference in a GC object or an exception, or

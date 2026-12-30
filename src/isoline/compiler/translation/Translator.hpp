@@ -151,6 +151,14 @@ struct TranslationInput
 [[nodiscard]] bool areContextSlotImports(ModuleIndex const& index,
                                          std::span<runtime::ContextSlotImport const> imports) noexcept;
 
+/// areContextSlotImports() of a module without an index: one is made where @p imports holds any.
+/// @param module The module.
+/// @param imports The list.
+/// @return Whether it may.
+/// @throws std::bad_alloc When the host has no memory for the index.
+[[nodiscard]] bool areContextSlotImports(binary::Module const& module,
+                                         std::span<runtime::ContextSlotImport const> imports);
+
 /// The most entries translate() lets a function's operand pool, or its immediate pool, hold: the
 /// CompileLimits::maxPoolEntries of @p limits, never more than half of what a pool index addresses
 /// (intermediate::MaxPoolEntries / 2). The other half is headroom for the translation's backstop, which

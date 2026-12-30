@@ -151,8 +151,9 @@ add_library(isoline::core ALIAS isoline_core)
 # isoline_identity (isoline::identity, P8 D1): the complete, standard-library-only EngineIdentity, the one
 # identityOf() the engine and an embedder that never links it both call, the CPU and page-size probes, and the
 # published memory layouts. Engine-free: it links core-cpp's base alone, maps no executable memory and installs
-# no handler, and its header set is exactly the closure of EngineIdentity.hpp and IdentityOf.hpp, which the lint
-# identity-headers-std-only holds it to, with ContextSlot.hpp, by a list of which the cache keys code (#576). Its files keep their directories and namespaces; isoline_core links it.
+# no handler. Its header set is exactly the closure of EngineIdentity.hpp, IdentityOf.hpp and ContextSlot.hpp (the
+# cache keys code by a list of context slot imports, #576), which the lint identity-headers-std-only holds it to. Its
+# files keep their directories and namespaces; isoline_core links it.
 # The target operating system, once, from the compiler's predefined macros: the probes' rows and the execution
 # directory's chains are keyed off it.
 if(ISOLINE_TARGET_WINDOWS)

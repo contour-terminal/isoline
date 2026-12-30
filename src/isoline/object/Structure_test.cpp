@@ -32,6 +32,7 @@
 #include <isoline/object/RegisterFiles.hpp>
 #include <isoline/object/Structure.hpp>
 #include <isoline/object/testing/CompiledSamples.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 using isoline::compiler::CompiledCode;
 using isoline::compiler::FrameDescription;
@@ -1890,7 +1891,7 @@ struct Sample
     if (sample == DefectSample::Exceptions)
         config = isoline::object::testing::withExceptionHandling(config);
     auto const list = sample == DefectSample::ContextSlots
-                          ? std::span<isoline::runtime::ContextSlotImport const> { isoline::object::testing::
+                          ? std::span<isoline::runtime::ContextSlotImport const> { isoline::runtime::testing::
                                                                                        ContextSlotModuleList }
                           : std::span<isoline::runtime::ContextSlotImport const> {};
     auto code = compiled(*module, config, list);
@@ -1906,7 +1907,7 @@ struct Sample
         if (row.sample == DefectSample::Simd)
             return isoline::object::testing::SimdModule;
         if (row.sample == DefectSample::ContextSlots)
-            return isoline::object::testing::ContextSlotModule;
+            return isoline::runtime::testing::ContextSlotModule;
         return DefectModule;
     }();
     return sampleFor(wat, row.architecture, row.abi, row.sample);
@@ -2194,7 +2195,7 @@ TEST_CASE("Structure.refusesContextSlotsOfNoFunctionImport")
                             X64,
                             SystemV);
     auto const listed = [&](uint32_t function) {
-        sample.code.contextSlots = { isoline::object::testing::ContextSlotModuleList[0] };
+        sample.code.contextSlots = { isoline::runtime::testing::ContextSlotModuleList[0] };
         sample.code.contextSlots[0].function = function;
         return checkStructure(sample.code, *sample.module, sample.code.config.target);
     };

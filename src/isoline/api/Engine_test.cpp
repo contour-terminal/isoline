@@ -46,6 +46,7 @@
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -1568,10 +1569,10 @@ TEST_CASE("Engine.probesWhetherTheProcessRunsOnAShadowStack")
 TEST_CASE("Engine.everyEngineRecordsTheContextSlotImports")
 {
     // The compiled engine's code relies on the list; every other engine only records it.
-    auto const bytes =
-        isoline::text::compileText(isoline::object::testing::ContextSlotModule, isoline::text::TextLimits {});
+    auto const bytes = isoline::text::compileText(isoline::runtime::testing::ContextSlotModule,
+                                                  isoline::text::TextLimits {});
     REQUIRE(bytes.has_value());
-    auto const& list = isoline::object::testing::ContextSlotModuleList;
+    auto const& list = isoline::runtime::testing::ContextSlotModuleList;
     auto const cancellation = isoline::api::LoadCancellation {};
     for (auto const kind:
          { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
@@ -1596,4 +1597,70 @@ TEST_CASE("Engine.everyEngineRecordsTheContextSlotImports")
             CHECK(alone->code()->contextSlots().empty());
         }
     }
+}
+
+TEST_CASE("Engine.refusesContextSlotImportsThatDoNotFitTheModule")
+{
+    // A value on every engine and from both entries, never the end of the process: a component's loader whose
+    // cache hands out another module's bytes comes here with the component's list.
+    using List = std::vector<isoline::runtime::ContextSlotImport>;
+    auto const bytes = isoline::text::compileText(isoline::runtime::testing::ContextSlotModule,
+                                                  isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const [get, set] = isoline::runtime::testing::ContextSlotModuleList;
+    auto const changed = [get, set](auto const& change) {
+        auto import = set;
+        change(import);
+        return List { get, import };
+    };
+
+    struct Row
+    {
+        std::string_view name;
+        List list;
+    };
+    auto const rows = std::vector<Row> {
+        { .name = "unsorted", .list = { set, get } },
+        { .name = "repeated", .list = { get, get } },
+        { .name = "the module's own function", .list = { get, { .function = 2, .access = get.access } } },
+        { .name = "past every function",
+          .list = changed([](auto& import) { import.function = 0xFFFF'FFFF; }) },
+        { .name = "of another width", .list = changed([](auto& import) {
+                                          import.access.width = isoline::runtime::ContextSlotWidth::Bits64;
+                                      }) },
+        { .name = "of the other direction", .list = changed([](auto& import) {
+                                                import.access.direction =
+                                                    isoline::runtime::ContextSlotDirection::Get;
+                                            }) },
+        { .name = "past the last slot", .list = changed([](auto& import) { import.access.slot = 2; }) },
+    };
+    auto const refused = isoline::api::LoadError { isoline::api::ContextSlotImportsRefused {} };
+    for (auto const kind:
+         { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
+    {
+        if (kind == ExecutionEngine::Compiled
+            && isoline::api::bestExecutionEngine().engine != ExecutionEngine::Compiled)
+            continue;
+        auto const engine =
+            Engine { EngineConfig { .features = isoline::api::compiledFeatures(),
+                                    .engine = kind,
+                                    .cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features() } };
+        for (auto const& row: rows)
+        {
+            CAPTURE(isoline::api::executionEngineName(kind), row.name);
+            auto const loaded = engine.load(*bytes, row.list, isoline::api::LoadCancellation {});
+            REQUIRE_FALSE(loaded.has_value());
+            CHECK(loaded.error() == refused);
+            auto const precompiled = engine.precompileWithProof(*bytes, row.list);
+            REQUIRE_FALSE(precompiled.has_value());
+            // An engine that precompiles nothing says so first.
+            CHECK((precompiled.error() == refused) == (kind == ExecutionEngine::Compiled));
+        }
+        // The module's own error comes first.
+        auto const malformed = engine.load({}, rows[0].list, isoline::api::LoadCancellation {});
+        REQUIRE_FALSE(malformed.has_value());
+        CHECK(std::holds_alternative<isoline::binary::DecodeError>(malformed.error()));
+    }
+    CHECK_FALSE(isoline::api::isImplementationLimit(refused));
+    CHECK(isoline::api::describe(refused) == "the context slot imports it was given with do not fit it");
 }

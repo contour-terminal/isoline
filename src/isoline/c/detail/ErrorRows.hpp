@@ -765,6 +765,16 @@ struct ErrorRow<api::PrecompiledRefused>
     }
 };
 
+/// Context slot imports that do not fit their module. No C caller gives any: a component's loader does.
+template <>
+struct ErrorRow<api::ContextSlotImportsRefused>
+{
+    static auto report(api::ContextSlotImportsRefused const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_INVALID_ARGUMENT, .message = api::describe(api::LoadError { error }) };
+    }
+};
+
 /// The host out of memory is the immortal error itself, which needs none: a row that names an error
 /// instead of reporting one.
 template <>

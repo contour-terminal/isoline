@@ -834,6 +834,20 @@ TEST_CASE("Envelope.refusesHostileContextSlots")
     checkRefused(std::move(embedded), ObjectError::BadSource);
 }
 
+TEST_CASE("Envelope.fitsWithinChecksTheContextSlots")
+{
+    // What sealObject() would refuse as a contract violation is answered with a value here.
+    CHECK(isoline::cache::fitsWithin(listedContents(), ObjectLimits {}));
+    auto const fitsWith = [](auto const& change) {
+        auto contents = listedContents();
+        change(std::get<CoreModuleSource>(contents.source).contextSlots);
+        return isoline::cache::fitsWithin(contents, ObjectLimits {});
+    };
+    CHECK_FALSE(fitsWith([](auto& list) { std::ranges::reverse(list); }));
+    CHECK_FALSE(fitsWith([](auto& list) { list[1] = list[0]; }));
+    CHECK_FALSE(fitsWith([](auto& list) { list[1].access.slot = 2; }));
+}
+
 TEST_CASE("Envelope.sealRefusesContextSlotsOutOfOrder", "[.precondition]")
 {
     core::setFailHandler([](std::string_view text, std::string_view message, std::string_view, int) {

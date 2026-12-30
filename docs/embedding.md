@@ -727,8 +727,9 @@ builds with MSVC, and every other standard library, refuse as described; the mem
 ## Errors
 
 `Engine::load()` fails with a `LoadError`: `ModuleTooLarge` (before a byte is decoded),
-`HostMemoryExhausted`, a `DecodeError`, a `ValidationError`, or `CompileLimitExceeded` when lowering it
-for the interpreter would exceed one of its limits (`CompileLimit`). The refusal names the limit, the
+`HostMemoryExhausted`, a `DecodeError`, a `ValidationError`, `ContextSlotImportsRefused` for a list of context slot
+imports that does not fit the module, or `CompileLimitExceeded` when lowering it
+for the interpreter would exceed one of its limits (`CompileLimit`). That refusal names the limit, the
 function it came at (its index in the code section, or `ModuleLevel`), and what was asked for and allowed,
 in the limit's unit:
 
@@ -1016,6 +1017,9 @@ empty one.
   (`CoreModuleKey`) tells them apart already. One keyed by the module's bytes adds the list to its key, as
   `cache::CoreModuleSource { .moduleHash, .contextSlots }` does; with the empty list, a component's module shares its
   entry with the same module loaded alone.
+- The engine checks the list against the module on every engine: one that is out of order, or names anything but a
+  function import of the access's type, is refused `ContextSlotImportsRefused`. A cache that hands out another module's
+  bytes meets this, or `CoreModuleShapeMismatch`.
 - `Module::contextSlots()` is the list a module was loaded with, on every engine; only the compiled engine's code
   depends on it. `Component::load()` refuses a module of another list, or of none where the component gives one
   (`CoreModuleContextSlotsMismatch`): the first would be wrong, and the second right but slow.

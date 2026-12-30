@@ -123,6 +123,12 @@ bool areContextSlotImports(ModuleIndex const& index,
            });
 }
 
+bool areContextSlotImports(binary::Module const& module, std::span<runtime::ContextSlotImport const> imports)
+{
+    return imports.empty()
+           || areContextSlotImports(ModuleIndex { module, *std::pmr::new_delete_resource() }, imports);
+}
+
 binary::Instruction const* ModuleIndex::constantInitializer(uint32_t global) const noexcept
 {
     if (global < _importedGlobals.size())

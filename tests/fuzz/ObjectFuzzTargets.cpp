@@ -32,6 +32,7 @@
 #include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -40,18 +41,6 @@ namespace isoline::fuzz::objects
 
 namespace
 {
-
-    /// The context slot imports of the sample module that has some.
-    constexpr auto SlotImports = std::to_array<runtime::ContextSlotImport>({
-        { .function = 0,
-          .access = { .direction = runtime::ContextSlotDirection::Get,
-                      .width = runtime::ContextSlotWidth::Bits32,
-                      .slot = 0 } },
-        { .function = 1,
-          .access = { .direction = runtime::ContextSlotDirection::Set,
-                      .width = runtime::ContextSlotWidth::Bits32,
-                      .slot = 0 } },
-    });
 
     /// A sample module, and the context slot imports it is compiled for.
     struct ModuleRow
@@ -77,13 +66,8 @@ namespace
 ))" },
         { .wat = R"((module))" },
         { .wat = R"((module (func (export "id") (param i64) (result i64) (local.get 0))))" },
-        { .wat = R"((module
-  (import "env" "get" (func (result i32)))
-  (import "env" "set" (func (param i32)))
-  (func (export "run") (result i32)
-    (call 1 (i32.add (call 0) (i32.const 1)))
-    (call 0))))",
-          .contextSlots = SlotImports },
+        { .wat = runtime::testing::ContextSlotModule,
+          .contextSlots = runtime::testing::ContextSlotModuleList },
     });
 
     /// The cap of the limits below: the payload's, the object's.

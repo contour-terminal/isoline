@@ -552,6 +552,10 @@ TEST_CASE("Verbs.loadFailure")
           == std::format("a.wat: error: {}",
                          isoline::api::describe(isoline::api::LoadError { isoline::api::PrecompiledRefused {
                              .reason = isoline::api::PrecompiledRefusal::WrongBuild } })));
+    auto const misfit = loadFailure(isoline::api::ContextSlotImportsRefused {}, "a.wat");
+    CHECK(misfit.refusal == Refusal::InternalError);
+    CHECK(misfit.message
+          == "a.wat: error: internal error: the context slot imports it was given with do not fit it");
 }
 
 TEST_CASE("Verbs.documentationListsEveryRefusal")

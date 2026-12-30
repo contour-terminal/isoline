@@ -129,6 +129,13 @@ namespace
         return contextSlotsOf(source).size() * detail::ContextSlotImportBytes;
     }
 
+    /// @return Whether a reader accepts the context slot imports of @p source.
+    [[nodiscard]] bool hasReadableContextSlots(ModuleSource const& source)
+    {
+        return detail::decodeContextSlotImports(detail::encodeContextSlotImports(contextSlotsOf(source)))
+            .has_value();
+    }
+
     /// @return The ordinal a source names its module by: 0 for a core module.
     [[nodiscard]] std::uint32_t ordinalOf(ModuleSource const& source) noexcept
     {
@@ -298,7 +305,7 @@ namespace detail
         auto const identity = encodeIdentity(contents.identity);
         auto const contextSlots = encodeContextSlotImports(contextSlotsOf(contents.source));
         // Nor would a verifier accept a list that is not one.
-        Require(decodeContextSlotImports(contextSlots).has_value());
+        Require(hasReadableContextSlots(contents.source));
         // Encode inputs are trusted, so an object no verifier of these limits would accept is a bug of the
         // caller's. The limits also keep each length within its field.
         Require(fitsTheLimits(limits,
@@ -399,7 +406,7 @@ bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexce
 
 bool fitsWithin(ObjectContents const& contents, ObjectLimits const& limits)
 {
-    return isCanonicalIdentity(contents.identity)
+    return isCanonicalIdentity(contents.identity) && hasReadableContextSlots(contents.source)
            && fitsTheLimits(limits,
                             encodeIdentity(contents.identity).size(),
                             contextSlotBytesOf(contents.source),

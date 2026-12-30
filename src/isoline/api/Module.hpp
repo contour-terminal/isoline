@@ -380,9 +380,20 @@ struct PrecompiledRefused
     bool operator==(PrecompiledRefused const&) const = default;
 };
 
+/// A list of context slot imports that does not fit the module it was given with (Engine::load(),
+/// Engine::precompileWithProof()): out of order, with a function twice, or naming anything but a function
+/// import of its access's type. The caller's mistake, not the module's: a cache that handed out another
+/// module's bytes, say.
+struct ContextSlotImportsRefused
+{
+    /// All such refusals are equal.
+    bool operator==(ContextSlotImportsRefused const&) const = default;
+};
+
 /// Why Engine::load() refused a module: too large to decode, the host out of memory, malformed, invalid,
-/// too large to lower or to compile, refused by the compiler, or not runnable by the engine on this host; and
-/// why Engine::precompile() or Engine::loadPrecompiled() refused precompiled code.
+/// too large to lower or to compile, refused by the compiler, not runnable by the engine on this host, or
+/// given with context slot imports that are not its own; and why Engine::precompile() or
+/// Engine::loadPrecompiled() refused precompiled code.
 using LoadError = std::variant<ModuleTooLarge,
                                HostMemoryExhausted,
                                DecodeError,
@@ -390,7 +401,8 @@ using LoadError = std::variant<ModuleTooLarge,
                                CompileLimitExceeded,
                                CompileRefused,
                                EngineUnavailable,
-                               PrecompiledRefused>;
+                               PrecompiledRefused,
+                               ContextSlotImportsRefused>;
 
 /// Whether @p error refuses a module only for an implementation limit rather than for being malformed or
 /// invalid, which no limits change. Raising LoadLimits lifts ModuleTooLarge, a decode or validation limit,

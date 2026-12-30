@@ -30,6 +30,7 @@
 #include <isoline/c/isoline.h>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 namespace detail = isoline::c::detail;
 namespace componentApi = isoline::component::api;
@@ -136,7 +137,7 @@ auto runOf(wasm_engine_t* engine, isoline_component_t const* component) -> uint6
     return value;
 }
 
-/// What run() of the StackPointerProgram @p module gives, instantiated alone with host functions: a get that
+/// What run() of the ContextSlotModule @p module gives, instantiated alone with host functions: a get that
 /// gives 5, and a set that forgets.
 auto runAlone(isoline::api::Engine const& engine, isoline::api::Module const& module) -> uint32_t
 {
@@ -309,7 +310,8 @@ TEST_CASE("Component.sameModuleWiredTwoWaysThroughTheCache", "[c-api][component]
     auto* const engine = engineOf(ISOLINE_EXECUTION_ENGINE_COMPILED);
     auto* const options = cachedOptions(cache);
     // Named as in the components, as the name is among the bytes.
-    auto const module = fixtures::coreModule(std::format("(module $main{})", fixtures::StackPointerProgram));
+    auto const module = fixtures::coreModule(
+        std::format("(module $main{})", isoline::runtime::testing::ContextSlotModuleFields));
     for (auto const round: { 0U, 1U })
     {
         CAPTURE(round);
@@ -320,8 +322,9 @@ TEST_CASE("Component.sameModuleWiredTwoWaysThroughTheCache", "[c-api][component]
 
         auto* const context = componentOf(engine, options, fixtures::stackPointerComponent());
         auto const& listed = context->component.coreModules()[0];
-        CHECK(std::ranges::equal(listed.contextSlots(), fixtures::StackPointerSlots));
-        CHECK(std::ranges::equal(listed.code()->contextSlots(), fixtures::StackPointerSlots));
+        CHECK(std::ranges::equal(listed.contextSlots(), isoline::runtime::testing::ContextSlotModuleList));
+        CHECK(std::ranges::equal(listed.code()->contextSlots(),
+                                 isoline::runtime::testing::ContextSlotModuleList));
         CHECK(runOf(engine, context) == 42);
         isoline_component_delete(context);
 
@@ -351,7 +354,7 @@ TEST_CASE("Component.contextSlotsWithoutTheCache", "[c-api][component][cache]")
         auto* const engine = engineOf(kind);
         auto* const component = componentOf(engine, options, fixtures::stackPointerComponent());
         CHECK(std::ranges::equal(component->component.coreModules()[0].contextSlots(),
-                                 fixtures::StackPointerSlots));
+                                 isoline::runtime::testing::ContextSlotModuleList));
         CHECK(runOf(engine, component) == 42);
         isoline_component_delete(component);
         wasm_engine_delete(engine);

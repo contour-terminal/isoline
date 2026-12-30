@@ -35,6 +35,7 @@
 #include <isoline/object/testing/CompiledSamples.hpp>
 #include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 using isoline::binary::Bytes;
 using isoline::cache::Digest;
@@ -389,8 +390,8 @@ TEST_CASE("Payload.contextSlotsRoundTrip")
     REQUIRE(result.has_value());
     CHECK(result->code == code);
 
-    auto const module = isoline::execution::testing::moduleOf(isoline::object::testing::ContextSlotModule);
-    auto const& list = isoline::object::testing::ContextSlotModuleList;
+    auto const module = isoline::execution::testing::moduleOf(isoline::runtime::testing::ContextSlotModule);
+    auto const& list = isoline::runtime::testing::ContextSlotModuleList;
     for (auto const& [architecture, abi]: isoline::object::testing::Targets)
     {
         auto const listed =

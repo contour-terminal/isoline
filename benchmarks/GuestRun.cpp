@@ -60,14 +60,16 @@ namespace
     }
 
     /// What each kind of load error is, in api::LoadError's order.
-    constexpr auto LoadErrorNames = std::to_array<std::string_view>({ "the module is too large",
-                                                                      "out of host memory",
-                                                                      "the module is malformed",
-                                                                      "the module is invalid",
-                                                                      "lowering it is past a compile limit",
-                                                                      "the compiler refused it",
-                                                                      "the engine cannot run on this host",
-                                                                      "the precompiled code was refused" });
+    constexpr auto LoadErrorNames =
+        std::to_array<std::string_view>({ "the module is too large",
+                                          "out of host memory",
+                                          "the module is malformed",
+                                          "the module is invalid",
+                                          "lowering it is past a compile limit",
+                                          "the compiler refused it",
+                                          "the engine cannot run on this host",
+                                          "the precompiled code was refused",
+                                          "its context slot imports do not fit it" });
     static_assert(LoadErrorNames.size() == std::variant_size_v<api::LoadError>);
 
     /// What each way a call can fail is, in api::CallFailure's order.

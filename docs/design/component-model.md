@@ -79,9 +79,9 @@ while building it are folded in.
   type arena, charged to the store's live-bytes budget before it grows and released when destroyed, so
   destroying one never recurses.
 - **D10, core modules validated decode-only, loaded after, keyed by hash and ordinal.** Validation never
-  compiles; only a component that validated reaches `ICoreModuleLoader::load(CoreModuleKey, bytes)`, so a
-  cache (P8) serves compiled modules by the component's SHA-256 and the module's ordinal, and by the
-  engine's identity, which load checks.
+  compiles; only a component that validated reaches `ICoreModuleLoader::load(CoreModuleKey, bytes, contextSlots)`,
+  so a cache (P8) serves compiled modules by the component's SHA-256 and the module's ordinal, and by the
+  engine's identity, which load checks, as it checks the context slot imports the module was loaded with (#576).
 - **D11, async decoded, refused, its seams reserved.** Superseded by P12: the asynchronous half is built on
   those seams and turned on (below).
 - **D12, conformance.** The component model's, wasm-tools' and a curated list of Wasmtime's suites run

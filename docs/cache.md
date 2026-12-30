@@ -168,8 +168,8 @@ of variable length is decoded before the MAC:
 4. the key id (a different one is `ForeignKey`);
 5. the MAC over bytes [0, size - 32), in constant time (`MacMismatch`);
 6. only then: the reserved bytes, the lengths (each within its cap, their sum equal to the size, no
-   overflow), the source kind and its context slot imports, the identity (`decodeIdentity`, which refuses a non-canonical one) and the
-   module hash.
+   overflow), the source kind and its context slot imports, the identity (`decodeIdentity`, which refuses a
+   non-canonical one) and the module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
 payload's sections, bumps the format version (now `10`: `4` for the exception records' loader checks, `5` for
@@ -428,9 +428,9 @@ The key is `SHA-256("isoline-cache-key-v2" || key id || source || build identity
 for the core module embedded in a component. The module hash is `cache::hashModule()` of the module's bytes,
 computed by the embedder. The same module bytes compiled for other context slot imports are other code, so the list is
 in the key: a module loaded alone and one whose component binds no context built-in have the empty list and share an
-entry. An embedded core module needs none, as the component's hash and the build decide its list. The key id is in the key so that two key holders who share a directory never
-collide on a name and never delete each other's entries as foreign. The key names the entry; it is an index,
-not an integrity mechanism (the MAC is).
+entry. An embedded core module needs none, as the component's hash and the build decide its list. The key id is in the
+key so that two key holders who share a directory never collide on a name and never delete each other's entries as
+foreign. The key names the entry; it is an index, not an integrity mechanism (the MAC is).
 
 ## The cache directory
 

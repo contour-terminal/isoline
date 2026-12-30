@@ -36,9 +36,10 @@ target_sources(isoline_cache
     PRIVATE
         Cache.cpp
         CacheKey.cpp
-        # Not installed: how a key and an envelope spell a list of context slot imports.
+        # Not installed: how a key and an envelope spell a number and a list of context slot imports.
         detail/ContextSlotEncoding.cpp
         detail/ContextSlotEncoding.hpp
+        detail/LittleEndian.hpp
         # Not installed: the envelope's seams and its unauthenticated parser (P8 D11), which only the roots
         # the lint parse-object-roots names call.
         detail/EnvelopeSeams.hpp
@@ -174,7 +175,7 @@ if(ISOLINE_TESTING)
     add_test(NAME isoline_cache_precondition.envelope.sealRefusesContextSlotsOutOfOrder
              COMMAND isoline_cache_test "Envelope.sealRefusesContextSlotsOutOfOrder")
     set_tests_properties(isoline_cache_precondition.envelope.sealRefusesContextSlotsOutOfOrder PROPERTIES
-                         LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] decodeContextSlotImports[(]contextSlots[)][.]has_value[(][)]")
+                         LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] hasReadableContextSlots[(]contents[.]source[)]")
 
     # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,
     # which Wine has not; under Wine they skip, which Catch2 reports with exit code 4.
