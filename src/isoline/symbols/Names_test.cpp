@@ -65,6 +65,56 @@ using Texts = std::vector<std::string>;
 
 } // namespace
 
+TEST_CASE("Names.pointersWithANameOfTheirOwn", "[symbols]")
+{
+    constexpr auto Rust = uint64_t { 0x1c };
+    constexpr auto Cxx14 = uint64_t { 0x21 };
+    auto made = Description { {}, { number(At::Language, Rust) } };
+    auto const integer = made.integer();
+    auto const called = [&](std::string_view name) {
+        return made.add(Tag::PointerType, { named(name), ofType(integer) });
+    };
+    auto const reference = called("&mut i32");
+    auto const raw = called("*const i32");
+    auto const box = called("alloc::boxed::Box<dyn core::fmt::Debug, alloc::alloc::Global>");
+    auto const function =
+        made.add(Tag::PointerType, { named("fn(i32) -> i32"), ofType(made.add(Tag::SubroutineType, {})) });
+    auto const references = made.array(reference, { 3 });
+    auto const plain = made.leading(Tag::PointerType, reference);
+    auto const nameless = called("");
+    // Blanks are a part of the name.
+    auto const nested = called("*const *const u8");
+    auto const reader = called("fn(&i32) -> *const u8");
+
+    // clang names the type of the pointer to the virtual functions, which the source does not have.
+    made.unit({ number(At::Language, Cxx14) });
+    auto const table = made.add(Tag::PointerType, { named("__vtbl_ptr_type"), ofType(made.integer()) });
+    auto const toTable = made.leading(Tag::PointerType, table);
+    made.unit();
+    auto const untold = made.add(Tag::PointerType, { named("&i32"), ofType(made.integer()) });
+
+    auto const info = made.open();
+    auto const rows = std::to_array<std::pair<uint32_t, std::string_view>>({
+        { reference, "&mut i32" },
+        { raw, "*const i32" },
+        { box, "alloc::boxed::Box<dyn core::fmt::Debug, alloc::alloc::Global>" },
+        { function, "fn(i32) -> i32" },
+        { references, "&mut i32[3]" },
+        { plain, "&mut i32*" },
+        { nameless, "int*" },
+        { nested, "*const *const u8" },
+        { reader, "fn(&i32) -> *const u8" },
+        { table, "int*" },
+        { toTable, "int**" },
+        { untold, "int*" },
+    });
+    for (auto const& [type, name]: rows)
+    {
+        CAPTURE(name);
+        CHECK(typeName(info, type) == name);
+    }
+}
+
 TEST_CASE("Names.declarators", "[symbols]")
 {
     auto made = Description {};

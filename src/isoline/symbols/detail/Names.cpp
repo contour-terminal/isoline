@@ -21,9 +21,11 @@
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
+#include <isoline/symbols/detail/Scalar.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
@@ -249,6 +251,14 @@ namespace
         return tag == Tag::StructureType || tag == Tag::ClassType || tag == Tag::UnionType;
     }
 
+    /// Whether a unit was written in Rust.
+    [[nodiscard]] bool isRust(dwarf::Unit const& unit)
+    {
+        auto const root = unit.root();
+        auto const language = root.has_value() ? numberOf(*root, At::Language) : std::nullopt;
+        return languageOf(language.value_or(0)) == SourceLanguage::Rust;
+    }
+
     /// Takes the words of a qualifier off the front of a declarator: `const` of `const[3]`.
     [[nodiscard]] std::string_view takeQualifiers(std::string_view& declarator)
     {
@@ -391,6 +401,10 @@ class Names::Writer
         --_steps;
 
         auto const tag = entry->tag();
+        // rustc names nearly every pointer: `&i32`, `*const *const u8`. A name in C++, such as clang's
+        // `__vtbl_ptr_type`, is one that the source does not have.
+        if (tag == Tag::PointerType && !nameOf(*entry).empty() && isRust(entry->unit()))
+            return joined(shownName(nameOf(*entry)), declarator);
         if (auto const row = std::ranges::find(Modifiers, tag, &ModifierRow::tag); row != Modifiers.end())
             return target(*entry, joined(row->text, declarator));
         switch (tag)

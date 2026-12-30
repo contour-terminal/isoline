@@ -289,8 +289,8 @@ and so on, and a step is one instruction. Use the editor's disassembly view.
 
 Rust programs are read as far as their compiler describes them like C++. This was tried by hand, not tested, and not
 for this page. Breakpoints, call stacks, steps, numbers, structures and pointers worked. Enums with data, `Option` and
-`Result` among them, showed no contents, and `String` and `Vec` showed their inner members. See
-[Languages](debug-symbols.md#limits).
+`Result` among them, showed their variant and its fields, `Some(6)`, and `some.0` in a watch was the `6`. `String` and `Vec`
+showed their inner members. See [Languages](debug-symbols.md#limits).
 
 ## Editors
 
@@ -446,7 +446,7 @@ but not changed. While all threads wait, the stacks alone are shown. Only the th
 **Machine names.** In a program built without `-g` whose libraries have debug information, as with the wasi-sdk's, a
 watch, a condition or a log message may not find `local0` and the like; the variables view still shows them.
 
-**Rust.** Enums with data, `Option` and `Result` among them, `String` and `Vec` show no contents yet.
+**Rust.** `String`, `&str`, `Vec` and slices show their inner members, not their text or elements.
 
 **Exit codes.** A code other than 0 that `main` returns arrives as 1; `exit()` arrives with its own code. A trap arrives
 as 134. A program that you end with the editor's stop button arrives as 1, wherever it

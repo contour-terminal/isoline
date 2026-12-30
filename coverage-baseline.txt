@@ -2615,6 +2615,8 @@ src/isoline/symbols/detail/VariableSource.cpp             100.00 94.11
 src/isoline/symbols/detail/VariableSource.hpp             100.00 -
 src/isoline/symbols/detail/Variables.cpp                  100.00 93.15
 src/isoline/symbols/detail/Variables.hpp                  100.00 -
+src/isoline/symbols/detail/VariantPart.cpp                100.00 100.00
+src/isoline/symbols/detail/VariantPart.hpp                100.00 -
 src/isoline/symbols/detail/Wide.cpp                       100.00 98.07
 src/isoline/symbols/detail/Wide.hpp                       100.00 100.00
 src/isoline/text/Annotations.cpp                          100.00 98.44

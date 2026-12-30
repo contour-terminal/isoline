@@ -236,6 +236,7 @@ namespace
                                                             At::UpperBound,
                                                             At::ConstValue,
                                                             At::DiscrValue,
+                                                            At::DiscrList,
                                                             At::Virtuality,
                                                             At::BitStride,
                                                             At::ByteStride,
@@ -249,6 +250,8 @@ namespace
             std::string_view name {};
             std::optional<dwarf::Entry> type {};
             std::optional<dwarf::Entry> container {}; ///< Whose members a pointer to members leads to.
+            std::optional<dwarf::Entry>
+                discriminant {};        ///< Of variants: the member that tells which one it is.
             bool isDeclaration = false; ///< Whether it says that the type is described elsewhere.
             bool hasParts = false;      ///< Whether what follows from its children was read.
             std::array<std::optional<dwarf::Attribute>, Numbers.size()> numbers {};
@@ -279,6 +282,13 @@ namespace
                         if (!type.has_value())
                             return std::nullopt;
                         (each.name() == At::Type ? result.type : result.container) = *type;
+                        break;
+                    }
+                    case At::Discr: {
+                        auto const member = each.asReference();
+                        if (!member.has_value())
+                            return std::nullopt;
+                        result.discriminant = *member;
                         break;
                     }
                     case At::Declaration:
@@ -472,9 +482,11 @@ namespace
                 return Likeness::Differ;
             for (auto const& [left, right]: std::views::zip(from->parts, to->parts))
                 _open.push_back({ .one = left, .other = right, .reach = reach });
-            auto const container = meet(from->container, to->container, Reach::Behind);
-            return container == Likeness::Alike ? meet(from->type, to->type, reachThrough(tag, reach))
-                                                : container;
+            for (auto const found: { meet(from->discriminant, to->discriminant, reach),
+                                     meet(from->container, to->container, Reach::Behind) })
+                if (found != Likeness::Alike)
+                    return found;
+            return meet(from->type, to->type, reachThrough(tag, reach));
         }
 
         dwarf::Entry _one;

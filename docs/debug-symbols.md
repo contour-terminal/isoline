@@ -544,10 +544,16 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 
 - C and C++ are tested with real guests.
 - Rust was tried with real guests, but no test has one. Breakpoints, call stacks, steps, numbers, structures and pointers
-  work. Enums with data, `Option` and `Result` among them, show no contents yet. `String`, `Vec` and the like show their
-  inner members, as there are no rules for them.
+  work. An enum whose variants have fields, `Option` and `Result` among them, shows the variant that the value has: `None`,
+  `Some(6)`, or `Square {…}` where the fields have names. Its children are the fields, and only these are found by name; the
+  variant is one, too (`shape.Square.side`). A text has 8 fields at most. Variants that cannot exist, as one that holds an
+  `Infallible`, do not count, so `Result<i32, Infallible>` shows `Ok(12)`. Where it is not certain which variant it is, the
+  value is `not available` with the reason. The future of an `async fn` is such an enum, too: `Suspend0 {…}`. `()` shows
+  `()`. `String`, `Vec`, `&str` and the like show their inner members, as there are no rules for them.
 - Other languages are read as far as their compilers describe them in the same way.
-- Names and values of all of them are written as C++ writes them.
+- Names and values of all of them are written as C++ writes them, but a pointer type of Rust that has a name keeps it, as
+  most do: `&i32`, `*const i32`. An array of three of them is `&i32[3]`. rustc does not name the pointers within `&str`,
+  slices and `&dyn` references, which are `u8*` and the like.
 
 **Damaged or hostile debug information** is safe to open. What cannot be read is left out, and everything is bounded.
 `SymbolOptions` has the bounds:

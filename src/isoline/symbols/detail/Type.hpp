@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
+#include <isoline/symbols/detail/VariantPart.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
 namespace isoline::symbols::detail
@@ -36,7 +38,8 @@ enum class TypeKind : uint8_t
     MethodPointer, ///< A pointer to a member function: two words.
     Function,      ///< A function, which no variable is.
     Array,         ///< An array, or one dimension of it.
-    Structure,     ///< A structure, class or union.
+    Structure,     ///< A structure, class or union; a Rust enum whose variants have fields, too.
+    Unit,          ///< `()` of Rust, whose only value takes no bytes.
 };
 
 /// Whether characters are those of a text.
@@ -65,6 +68,15 @@ struct ReachedType
     dwarf::Entry entry; ///< It.
     Origin origin;      ///< How the question came to it.
 };
+
+/// Tells apart what is known of an entry by the way to it: what lies behind may be another answer.
+/// @param place The place of the entry, which has 32 bits.
+/// @param origin How the question came to it.
+/// @return A number for both; the place itself for one that was reached without completion.
+[[nodiscard]] constexpr uint64_t reachedKey(uint64_t place, Origin origin) noexcept
+{
+    return place | (origin == Origin::Completed ? uint64_t { 1 } << 32U : 0);
+}
 
 /// A type, looked through once: a small value that lives as long as the debug information.
 struct Type
@@ -169,6 +181,18 @@ class Types
     /// @return The type; an Unknown one if it cannot be read.
     [[nodiscard]] Type typeOf(dwarf::Entry const& holder, Origin origin = Origin::OfTheUnit) const;
 
+    /// Looks at a type alone, which takes as long for each one: of an array, an enumeration and a pointer to
+    /// a member it tells no kind, but Incomplete.
+    /// @param entry Its entry.
+    /// @param origin As for of().
+    /// @return What of() returns, but for those.
+    [[nodiscard]] Type outlineOf(dwarf::Entry const& entry, Origin origin) const;
+
+    /// Whether what a member holds may have members itself, which is known without a look through its type.
+    /// @param holder The entry of the member, or of a base.
+    /// @return Whether it is a structure, a class or a union, described or only declared.
+    [[nodiscard]] static bool mayHaveMembers(dwarf::Entry const& holder);
+
     /// What a pointer or a reference leads to, or the elements of an array.
     /// @param type The type.
     /// @return The other type; an Unknown one if it leads nowhere.
@@ -209,6 +233,24 @@ class Types
     /// @return Them; cut short where the share is spent.
     [[nodiscard]] std::shared_ptr<MemberList const> membersOf(Type const& type, uint32_t& share) const;
 
+    /// The variants that an entry of a structure describes. Those asked for last are kept.
+    /// @param part The entry, a DW_TAG_variant_part among membersOf() the structure.
+    /// @param origin Type::origin of the structure.
+    /// @return Them, never null; or why it is not known what they are.
+    [[nodiscard]] std::expected<std::shared_ptr<VariantPart const>, WhyNoVariant> variantsOf(
+        dwarf::Entry const& part, Origin origin) const
+    {
+        return variantsOf(part, origin, _walks->left);
+    }
+
+    /// variantsOf() for a caller that is not a page.
+    /// @param part The entry.
+    /// @param origin As above.
+    /// @param share As for membersOf().
+    /// @return As above; TooMany where the share is spent.
+    [[nodiscard]] std::expected<std::shared_ptr<VariantPart const>, WhyNoVariant> variantsOf(
+        dwarf::Entry const& part, Origin origin, uint32_t& share) const;
+
     /// The enumerators of an Enumeration, in their order. Those of the types asked for last are kept.
     /// @param type The enumeration.
     /// @return Them, never null; none if there are more than MostMembers, if one cannot be read, or if the
@@ -220,8 +262,18 @@ class Types
     [[nodiscard]] Names& names() const noexcept { return *_names; }
 
   private:
+    /// How much of a type is looked at.
+    enum class Detail : uint8_t
+    {
+        Outline, ///< As outlineOf() has it.
+        Whole,
+    };
+
     /// Looks through a type that @p depth others are made of.
-    [[nodiscard]] Type look(std::optional<dwarf::Entry> const& entry, Origin origin, uint32_t depth) const;
+    [[nodiscard]] Type look(std::optional<dwarf::Entry> const& entry,
+                            Origin origin,
+                            uint32_t depth,
+                            Detail detail = Detail::Whole) const;
 
     /// Asks for what describes a type, within what the page or the search may read.
     [[nodiscard]] CompleteTypes::Answer completed(dwarf::Entry const& type) const;
@@ -240,6 +292,9 @@ class Types
         IndexedUnits indexed {};                              ///< The units whose indexes that did not count.
         RecentlyUsed<MemberList, 2 * MostStructures> members; ///< By the place of the type.
         RecentlyUsed<std::vector<Enumerator>> enumerators;    ///< By the place of the type.
+        /// By the reachedKey() of the variant part; or why one is refused, which reading it again would not
+        /// change.
+        RecentlyUsed<std::expected<VariantPart, WhyNoVariant>, MostStructures> variants;
     };
 
     /// What the lists of either kind may take that are kept, in bytes.
