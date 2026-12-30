@@ -1,6 +1,8 @@
 # Component context slots, read and written inline
 
 Issue [#576](https://github.com/contour-terminal/isoline/issues/576). Status: approved by the owner, 2026-12-29.
+The first two steps of its order of work are built and measured (`docs/performance.md`, 2026-12-30); the third, the
+back-edge poll, is open.
 
 "Owner" marks what the owner decided. "Our call" marks what the author filled in, which the owner may overturn.
 
