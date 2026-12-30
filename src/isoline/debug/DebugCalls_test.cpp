@@ -301,6 +301,7 @@ TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsWithoutAThread")
         { "itself",
           R"((module (import "host" "get" (func $get (result i32))) (table (export "table") 1 funcref)
               (elem (i32.const 0) $reads)
+              (global (export "global") (mut funcref) (ref.func $reads))
               (func $reads (export "reads") (result i32) (call $get))))",
           CallRefusal::NoThread },
         { "the built-in", R"((module (import "host" "get" (func (result i32)))))", CallRefusal::NoThread },
@@ -312,6 +313,12 @@ TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsWithoutAThread")
           R"((module (import "0" "table" (table 1 funcref))
               (func (result i32) (call_indirect (result i32) (i32.const 0)))))",
           CallRefusal::NoThread },
+        { "by a global",
+          R"((module (import "0" "global" (global $g (mut funcref)))
+              (table 1 funcref)
+              (func (result i32) (table.set (i32.const 0) (global.get $g))
+                (call_indirect (result i32) (i32.const 0)))))",
+          CallRefusal::NoThread },
         { "never", R"((module (table 1 funcref) (func (result i32) (i32.const 5))))", CallRefusal::None },
     });
     // Each row's instance has the row's index.
@@ -322,6 +329,7 @@ TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsWithoutAThread")
             continue;
         debugged.imports.define("0", "reads", instance, "reads");
         debugged.imports.define("0", "table", instance, "table");
+        debugged.imports.define("0", "global", instance, "global");
     }
     auto slots = std::array<uint64_t, runtime::ContextSlotCount> { 7, 0 };
     auto const main = debugged.load("main", R"((module (func (export "main") (param i32) (result i32)
@@ -363,6 +371,47 @@ TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsWithoutAThread")
     };
     CHECK(debugged.call(instance, "main", 3) == 3U);
     CHECK(stops == 1);
+    debugged.intercept = {};
+}
+
+TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsGivenAsAnArgument")
+{
+    // As above, of a function whose instance leads to no reader, but which is given one to call.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const access = runtime::ContextSlotAccess { .direction = runtime::ContextSlotDirection::Get,
+                                                     .width = runtime::ContextSlotWidth::Bits32,
+                                                     .slot = 0 };
+    debugged.imports.define(
+        "host", "get", runtime::contextSlotType(access), runtime::makeContextSlotFunction(access));
+    std::ignore = debugged.instantiate(debugged.load("reader",
+                                                     R"((module (import "host" "get" (func $get (result i32)))
+                          (func (result i32) (call $get))))"));
+    auto const main = debugged.load("main",
+                                    R"((module (type $getter (func (result i32)))
+        (func (export "main") (param i32) (result i32) nop (local.get 0))
+        (func (param funcref) (result i32) (call_ref $getter (ref.cast (ref $getter) (local.get 0))))
+        (func (result i32) (i32.const 5))))");
+    auto const instance = debugged.instantiate(main);
+    breakAtNops(debugged, main);
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        auto const calls = guest.function(1, 1);
+        REQUIRE(calls.has_value());
+        auto const callOf = [&](uint32_t ofInstance, uint32_t index) {
+            auto const given = guest.function(ofInstance, index);
+            REQUIRE(given.has_value());
+            auto const args = std::array { Value { Ref { .kind = runtime::RefKind::Func,
+                                                         .heap = binary::FuncRef.heap,
+                                                         .address = given->address() } } };
+            auto results = std::array<Value, 1> {};
+            return guest.call(*calls, args, results, Ample).transform([&] { return results[0]; });
+        };
+        CHECK(callOf(1, 2) == Value { I32 { 5 } });
+        auto const refused = callOf(0, 1);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().refusal == CallRefusal::NoThread);
+        return Resume {};
+    };
+    CHECK(debugged.call(instance, "main", 3) == 3U);
     debugged.intercept = {};
 }
 

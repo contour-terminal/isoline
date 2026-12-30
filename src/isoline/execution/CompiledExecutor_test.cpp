@@ -2917,8 +2917,8 @@ constexpr auto WriteSlots = uint32_t { 1 };
 constexpr auto ReadAroundTheHost = uint32_t { 2 };
 
 /// A module that imports ContextAccesses and "m" "host": function ReadSlots returns both slots, WriteSlots
-/// sets them to its parameters, and ReadAroundTheHost adds its parameter to slot 0, calls the host, and
-/// returns both slots. Every access is inline.
+/// sets them to its parameters, and ReadAroundTheHost adds its parameter to slot 0, multiplies slot 1 by it,
+/// calls the host, and returns both slots. Every access is inline.
 constexpr auto ContextSlotThreadModule = std::string_view { R"((module
   (import "m" "a" (func $get32of0 (result i32))) (import "m" "b" (func $set32of0 (param i32)))
   (import "m" "c" (func $get64of0 (result i64))) (import "m" "d" (func $set64of0 (param i64)))
@@ -2929,6 +2929,7 @@ constexpr auto ContextSlotThreadModule = std::string_view { R"((module
   (func (param i64 i64) (call $set64of0 (local.get 0)) (call $set64of1 (local.get 1)))
   (func (param i64) (result i64 i64)
     (call $set64of0 (i64.add (call $get64of0) (local.get 0)))
+    (call $set64of1 (i64.mul (call $get64of1) (local.get 0)))
     (call $host)
     (call $get64of0) (call $get64of1))))" };
 
@@ -3004,6 +3005,15 @@ TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
     auto interrupted = false;
     auto const host = [&](HostContext&, std::span<Value const>, std::span<Value>) {
         auto& store = running->store();
+        // What the guest set inline before the call is what the host finds.
+        auto found = std::array<Value, 1> {};
+        isoline::runtime::callContextSlot(store,
+                                          { .direction = isoline::runtime::ContextSlotDirection::Get,
+                                            .width = isoline::runtime::ContextSlotWidth::Bits64,
+                                            .slot = 0 },
+                                          {},
+                                          found);
+        CHECK(found[0] == Value { isoline::runtime::I64 { .bits = 11 } });
         isoline::runtime::callContextSlot(store,
                                           { .direction = isoline::runtime::ContextSlotDirection::Set,
                                             .width = isoline::runtime::ContextSlotWidth::Bits64,
@@ -3026,7 +3036,7 @@ TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
     auto const argument = std::vector<Value> { isoline::runtime::I64 { .bits = 10 } };
     SECTION("that returned")
     {
-        CHECK(instance->call(ReadAroundTheHost, argument) == valuesOf({ 12, 2 }));
+        CHECK(instance->call(ReadAroundTheHost, argument) == valuesOf({ 12, 20 }));
     }
     SECTION("that trapped")
     {
@@ -3035,7 +3045,7 @@ TEST_CASE("Contract.contextSlotsAreTheCallersAfterAHostCall")
     }
     CHECK(second == ThreadSlots { 5, 6 });
     instance->store().setContextSlots(nullptr);
-    CHECK(first == ThreadSlots { 12, 2 });
+    CHECK(first == ThreadSlots { 12, 20 });
 }
 
 TEST_CASE("Contract.everyPathReachesTheSlotsGeneratedCodeUses")

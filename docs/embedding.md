@@ -2444,7 +2444,8 @@ then, and besides:
   The same holds where a trap of the component model ended the call, which then ends the call alone.
   Where the guest stopped in a component that uses no `context.get` or `context.set`, a function that may reach another
   one's is refused with `CallRefusal::NoThread`, before it runs: no thread is there whose slots, and so whose stack
-  pointer, it could use.
+  pointer, it could use. Not seen is a way there through a function reference that a GC object or an exception holds, or
+  through guest code that a host function calls: such a call ends the process where it reaches a slot.
 - **`onStop()` runs on a fiber's stack** as a rule, the stopped thread's: `ComponentLimits::fiberHostReserveBytes`, 1 MiB
   unless set. At a breakpoint of a plain program all but some 11 KB of it is left, but a guest that nests calls through
   the host deeply takes nearly all, and past the end the process ends. So neither recurse deeply there nor keep large

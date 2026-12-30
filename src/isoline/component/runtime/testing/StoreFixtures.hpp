@@ -343,7 +343,8 @@ inline constexpr auto StackPointerSlots = std::to_array<isoline::runtime::Contex
 
 /// How many calls a function of a compiled module makes, of functions and of imports alike: its call sites,
 /// which the compiled engine records where exceptions are enabled, as they are by default. An access of a
-/// context slot made inline is none.
+/// context slot made inline is none. A call of a runtime stub that is no call of the guest's, such as a
+/// poll's slow path, is not counted.
 /// @param module The module, of the compiled engine.
 /// @param codeIndex The function, by code index.
 /// @return Its call sites.
@@ -353,13 +354,9 @@ inline constexpr auto StackPointerSlots = std::to_array<isoline::runtime::Contex
     REQUIRE(code != nullptr);
     auto const& compiled = code->compiled();
     REQUIRE(compiled.config.features.has(isoline::Feature::ExceptionHandling));
-    auto const& offsets = compiled.functionOffsets;
-    auto const begin = offsets.at(codeIndex);
-    auto const end = codeIndex + 1 < offsets.size() ? offsets[codeIndex + 1] : compiled.trampolineOffset;
+    REQUIRE(codeIndex < compiled.functionOffsets.size());
     return static_cast<std::size_t>(
-        std::ranges::count_if(compiled.exceptionSites, [&](isoline::compiler::ExceptionSite const& site) {
-            return site.returnOffset > begin && site.returnOffset <= end;
-        }));
+        std::ranges::count(compiled.exceptionSites, codeIndex, &isoline::compiler::ExceptionSite::codeIndex));
 }
 
 /// The options of a harness of the component model's async half (WASI 0.3's features and the stackful form)

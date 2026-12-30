@@ -660,6 +660,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
         function.contextSlot = function.host->contextSlot();
     // The engines size an access's cells by its function's type.
     Require(!function.contextSlot || *function.type == contextSlotType(*function.contextSlot));
+    _hasContextSlotFunctions |= function.contextSlot.has_value();
     ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));

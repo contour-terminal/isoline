@@ -9,6 +9,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -246,9 +247,13 @@ TEST_CASE("HostCall.contextSlotIsRecordedAsTheStoreAddsIt")
     auto const access = ContextSlotAccess { .direction = ContextSlotDirection::Get,
                                             .width = ContextSlotWidth::Bits32,
                                             .slot = 1 };
+    // The store knows whether it ever added one, an ordinary host function being none.
+    std::ignore = fixture.host(FuncType {}, [](HostContext&, auto, auto) noexcept -> Outcome { return {}; });
+    CHECK_FALSE(fixture.store.hasContextSlotFunctions());
     auto const get = fixture.store.addHostFunction(
         FuncType { .params = {}, .results = { isoline::binary::I32 } }, makeContextSlotFunction(access));
     REQUIRE(get.has_value());
+    CHECK(fixture.store.hasContextSlotFunctions());
     CHECK(fixture.store.function(*get).contextSlot == access);
     auto const other =
         fixture.host(FuncType {}, [](HostContext&, auto, auto) noexcept -> Outcome { return {}; });

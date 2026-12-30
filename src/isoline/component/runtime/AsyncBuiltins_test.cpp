@@ -1425,7 +1425,7 @@ TEST_CASE("AsyncBuiltins.inlineAndHostPathsShareTheSlots")
     auto const engine = GENERATE(from_range(enginesWithCompiled()));
     auto const fibers = GENERATE(FiberPolicy::Static, FiberPolicy::Always);
     auto const type = GENERATE(std::string_view { "i32" }, std::string_view { "i64" });
-    CAPTURE(engine, type);
+    CAPTURE(engine, fibers, type);
     auto options = threadingOptions(engine, fibers);
     options.features = options.features.with(isoline::component::ComponentFeature::Memory64);
     auto harness = Harness { componentOfText(mixedContextRoutes(type)), options };

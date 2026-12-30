@@ -110,12 +110,23 @@ namespace
                                 refusal };
     }
 
-    /// Whether calling @p function may reach a component's `context.get` or `context.set`: through the
-    /// functions and the tables of its instance, and of every instance those lead to.
-    [[nodiscard]] bool mayReachContextSlots(runtime::Store const& store, runtime::FuncAddr function)
+    /// Whether calling @p function with @p args may reach a component's `context.get` or `context.set`:
+    /// through the functions among them, and the functions, the tables and the globals of each one's
+    /// instance. A reference in an object or an exception is not followed.
+    [[nodiscard]] bool mayReachContextSlots(runtime::Store const& store,
+                                            runtime::FuncAddr function,
+                                            std::span<runtime::Value const> args)
     {
         auto seen = std::vector<bool>(store.moduleInstanceCount());
         auto pending = std::vector { function };
+        auto const follow = [&](runtime::Value const& value) {
+            // An argument's address may be another store's, which the call refuses or takes as it does.
+            if (auto const* const held = std::get_if<runtime::Ref>(&value);
+                held != nullptr && held->kind == runtime::RefKind::Func
+                && held->address < store.functionCount())
+                pending.push_back(held->address);
+        };
+        std::ranges::for_each(args, follow);
         while (!pending.empty())
         {
             auto const& next = store.function(pending.back());
@@ -129,8 +140,9 @@ namespace
             pending.insert(pending.end(), instance.functions.begin(), instance.functions.end());
             for (auto const table: instance.tables)
                 for (auto const& slot: store.table(table).slots())
-                    if (auto const held = slot.ref(); held.kind == runtime::RefKind::Func)
-                        pending.push_back(held.address);
+                    follow(slot.ref());
+            for (auto const global: instance.globals)
+                follow(store.global(global).value());
         }
         return false;
     }
@@ -529,9 +541,9 @@ std::expected<void, GuestCallError> PausedGuest::call(api::Function const& funct
     if (std::this_thread::get_id() != _runsOn)
         return std::unexpected { refusedCall(CallRefusal::OtherThread) };
     // A foreign function is the store's to refuse, below.
-    if (auto const& store = _store->runtimeStore({}); store.contextSlots() == nullptr
-                                                      && function.isOf(_store->id())
-                                                      && mayReachContextSlots(store, function.address()))
+    if (auto const& store = _store->runtimeStore({});
+        store.hasContextSlotFunctions() && store.contextSlots() == nullptr && function.isOf(_store->id())
+        && mayReachContextSlots(store, function.address(), args))
         return std::unexpected { refusedCall(CallRefusal::NoThread) };
     // Every loan ends first, also where no debug code is entered, which the debugger would be told of.
     ++*_period;

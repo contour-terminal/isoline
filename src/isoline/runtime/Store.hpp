@@ -1353,6 +1353,11 @@ class Store
                    : _threadContextSlots;
     }
 
+    /// Whether the store ever added a function that reads or writes a context slot
+    /// (FunctionInstance::contextSlot): where not, no code of it reaches one.
+    /// @return Whether it did.
+    [[nodiscard]] bool hasContextSlotFunctions() const noexcept { return _hasContextSlotFunctions; }
+
     /// Whether an outermost host entry's step budget is running: an invocation in progress on the thread's
     /// context, or a held one (isStepBudgetHeld()). What an invocation on a fiber's context requires, since
     /// it charges that budget (P12 D6).
@@ -1844,8 +1849,9 @@ class Store
     uint64_t _typeUnits = 0;        ///< The type units of every interned type, charged against maxTypes.
     uint32_t _hostCalls = 0;        ///< The host functions running, nested ones included.
     uint64_t _steps = 0;            ///< The steps the latest outermost invocation took.
-    StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
-    CallsIn _callsIn = CallsIn::Open;     ///< Whether the store takes calls into it (callsIn()).
+    StepsHeld _stepsHeld = StepsHeld::No;  ///< Whether the step budget is held across outermost calls.
+    CallsIn _callsIn = CallsIn::Open;      ///< Whether the store takes calls into it (callsIn()).
+    bool _hasContextSlotFunctions = false; ///< hasContextSlotFunctions(), which asks just this.
     /// The current thread's storage of its context slots (setContextSlots()), stale under a lease.
     /// Non-owning.
     uint64_t* _threadContextSlots = nullptr;
