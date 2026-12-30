@@ -519,28 +519,34 @@ class ContextSlotsTest(unittest.TestCase):
         self.assertEqual(largest, {"core": 2**31 - 1, "component": 2**31 - 1})
         self.assertAlmostEqual(times["get"]["wasmtime-component"]["per_call"], 0.2e-9, delta=1e-13)
 
-    def check(self, count, pins=None):
-        """(status, output) of a check of a tree for "arm", whose loops count as count(label) says, against pins, the
-        baseline's contextSlots.instructions."""
+    def check(self, count, pins=None, contextSlots=None):
+        """(status, output) of a check of an aarch64 tree, whose loops count as count(label) says, against pins, the
+        baseline's contextSlots.instructions, or against a whole contextSlots."""
+        slots = {"instructions": pins or {}} if contextSlots is None else contextSlots
         with (unittest.mock.patch.object(measure, "tablesOf", lambda tree: {}),
               unittest.mock.patch.object(measure, "measureCells", lambda *_: {}),
               unittest.mock.patch.object(measure, "pinsSkipReason", lambda *_: "another compiler"),
               unittest.mock.patch.object(measure, "compilerOf", lambda tree: ""),
-              unittest.mock.patch.object(measure, "architectureOf", lambda tree: "arm"),
+              unittest.mock.patch.object(measure, "architectureOf", lambda tree: "aarch64"),
               tempfile.TemporaryDirectory() as scratch):
             path = pathlib.Path(scratch) / "baseline.json"
-            path.write_text(measure.json.dumps({**baselineOf({}), "contextSlots": {"instructions": pins or {}}}))
+            path.write_text(measure.json.dumps({**baselineOf({}), "contextSlots": slots}))
             return self.main("check", "--baseline", str(path), count=count)[:2]
+
+    @staticmethod
+    def pins(count):
+        """Every pin at count."""
+        return {phase: {name: count for name in measure.CONTEXT_SLOT_PINNED
+                        if name == "isoline-component" or "core.wasm" in guests}
+                for phase, _, _, guests in measure.CONTEXT_SLOT_PHASES}
 
     def testACheckWithoutPinsPrintsTheCountsToPin(self):
         # Wasmtime's are not pinned, and get, which counts more than Wasmtime's, is reported alone.
         status, output = self.check(lambda label: 9.04 if "isoline" in label else 5.0)
         self.assertEqual(status, 0)
         self.assertIn("instructions sin isoline-core: 9.0 per iteration", output)
-        self.assertIn("get: missed", output)
-        self.assertIn("no counts are pinned for arm", output)
-        self.assertIn('{"get": {"isoline-component": 9.0}, "getset": {"isoline-component": 9.0}, '
-                      '"sqrt": {"isoline-component": 9.0, "isoline-core": 9.0}', output)
+        self.assertIn("reported: get: missed", output)
+        self.assertIn("no counts are pinned for aarch64; measured: " + measure.json.dumps(self.pins(9.0)), output)
 
     def testACheckEnforcesTheBarsAgainstTheCoreModule(self):
         # (loop, the component's instructions, the core module's 100, the check's status)
@@ -550,25 +556,53 @@ class ContextSlotsTest(unittest.TestCase):
                 counted = f"context-slots.{loop}.isoline-component"
                 status, output = self.check(lambda label: component if label == counted else 100.0)
                 self.assertEqual(status, expected)
-                self.assertEqual("above the bar's 1.10" in output, expected == 1)
+                if loop == "sqrt":
+                    self.assertNotIn("enforced: sqrt", output)
+                else:
+                    verdict = "missed" if expected else "held"
+                    self.assertIn(f"enforced: {loop}: {verdict}: isoline-component / isoline-core "
+                                  f"{component / 100:.3f} in instructions (the bar: at most 1.10)", output)
+                # An enforced bar is judged by instructions alone, so no line calls it open for want of a time.
+                self.assertNotIn(f"{loop}: open", output)
 
     def testACheckHoldsTheProcessorsPins(self):
         # A count may differ by 0.2 %, or by half an instruction where that is less.
-        pins = {"get": {"isoline-component": 8.0}, "sin": {"isoline-component": 1000.0, "isoline-core": 1000.0}}
+        pins = {**self.pins(1000.0), "get": {"isoline-component": 8.0}}
         for loop, count, expected in [("get", 8.4, 0), ("get", 8.6, 1), ("get", 7.4, 1), ("sin", 1001.9, 0),
                                       ("sin", 1002.1, 1), ("sin", 997.9, 1)]:
             with self.subTest(loop=loop, count=count):
                 moved = f"context-slots.{loop}.isoline-component"
                 status, output = self.check(
-                    lambda label: count if label == moved else 8.0 if ".get." in label else 1000.0, {"arm": pins})
+                    lambda label: count if label == moved else 8.0 if ".get." in label else 1000.0, {"aarch64": pins})
                 self.assertEqual(status, expected)
                 self.assertEqual(f"context-slots {loop} isoline-component: {count:.1f}" in output, expected == 1)
                 self.assertNotIn("no counts are pinned", output)
 
     def testACheckIgnoresAnotherProcessorsPins(self):
-        status, output = self.check(lambda label: 9.0, {"x86": {"get": {"isoline-component": 1.0}}})
+        status, output = self.check(lambda label: 9.0, {"x86_64": {"get": {"isoline-component": 1.0}}})
         self.assertEqual(status, 0)
-        self.assertIn("no counts are pinned for arm", output)
+        self.assertIn("no counts are pinned for aarch64", output)
+
+    def testACheckRefusesPinsThatWouldHoldNothing(self):
+        whole = self.pins(9.0)
+        rows = [
+            ("empty", {"aarch64": {}}, "get isoline-component"),
+            ("a loop missing", {"aarch64": {name: whole[name] for name in whole if name != "sin"}}, "sin isoline-core"),
+            ("a loop without runners", {"aarch64": {**whole, "get": {}}}, "get isoline-component"),
+            ("a runner missing", {"aarch64": {**whole, "sin": {"isoline-component": 9.0}}}, "sin isoline-core"),
+            ("a loop misspelt", {"aarch64": {**whole, "sine": whole["sin"]}}, "sine isoline-component"),
+            ("a runner misspelt", {"aarch64": {**whole, "get": {"isoline": 9.0}}}, "get isoline"),
+            ("a processor misspelt", {"arm64": whole}, "arm64"),
+        ]
+        for name, pins, named in rows:
+            with self.subTest(name):
+                status, output = self.check(lambda label: 9.0, pins)
+                self.assertEqual(status, 1)
+                self.assertIn(named, output.splitlines()[-1])
+        status, output = self.check(lambda label: 9.0, contextSlots={"instruction": {"aarch64": whole}})
+        self.assertEqual(status, 1)
+        self.assertIn("contextSlots names no instructions", output)
+        self.assertEqual(self.check(lambda label: 9.0, {"aarch64": whole})[0], 0)
 
     def result(self):
         """A run's json: every loop 2 ns and 5 instructions an iteration on every runner, sin 20 ns in the component."""

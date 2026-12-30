@@ -586,9 +586,9 @@ CONTEXT_SLOT_JUDGED = "isoline-component"
 
 
 class ContextSlotBar(typing.NamedTuple):
-    """A phase's bar: CONTEXT_SLOT_JUDGED's time over the runner over's is timeHolds() the limit, and, where
-    countsToo, its instructions are at most over's. `check` fails where enforced and the instructions, too, are not
-    within the limit."""
+    """A phase's bar, which a run judges: CONTEXT_SLOT_JUDGED's time over the runner over's is timeHolds() the limit,
+    and, where countsToo, its instructions are at most over's. `check` times nothing: where enforced, it holds the
+    ratio of the instructions to the limit instead, and fails above it."""
     phase: str
     over: str
     timeHolds: typing.Callable
@@ -611,6 +611,8 @@ CONTEXT_SLOT_PINNED = ("isoline-component", "isoline-core")
 # How far a count may be from its pin where the tolerance allows less: half an instruction, as a loop has whole ones,
 # and a program's start varies by some thousands of them between two processes.
 CONTEXT_SLOT_PIN_SLACK = 0.5
+# The processors the baseline may pin counts for, as architectureOf() names Linux's: those with a code generator.
+CONTEXT_SLOT_PROCESSORS = ("aarch64", "x86_64")
 
 
 def wasmtimePath():
@@ -801,15 +803,14 @@ def runContextSlots(arguments):
     return 0
 
 
-def missedContextSlotBars(instructions):
-    """[(bar, ratio)] of the enforced bars that instructions, {phase: {runner: count}}, miss."""
-    missed = []
+def contextSlotCountVerdicts(instructions):
+    """[(bar, ratio, "held" or "missed")] of the enforced bars, by instructions, {phase: {runner: count}}."""
+    verdicts = []
     for bar in CONTEXT_SLOT_BARS:
         if bar.enforced:
             quotient = instructions[bar.phase][CONTEXT_SLOT_JUDGED] / instructions[bar.phase][bar.over]
-            if quotient > bar.limit:
-                missed.append((bar, quotient))
-    return missed
+            verdicts.append((bar, quotient, "held" if quotient <= bar.limit else "missed"))
+    return verdicts
 
 
 def movedContextSlots(pins, instructions, tolerance):
@@ -826,6 +827,31 @@ def contextSlotPinsOf(instructions):
             for phase, counts in instructions.items()}
 
 
+def contextSlotPins(baseline, architecture, instructions):
+    """The baseline's pins for the processor, None where it has none. Refused where it names a processor there is no
+    code for, or where its pins are not of the very cells contextSlotPinsOf() gives: a pin that is missing, or whose
+    name is misspelt, would hold nothing and say nothing."""
+    pinned = baseline["contextSlots"].get("instructions")
+    if pinned is None:
+        raise Refused("the baseline's contextSlots names no instructions")
+    unknown = sorted(set(pinned) - set(CONTEXT_SLOT_PROCESSORS))
+    if unknown:
+        raise Refused(f"the baseline's contextSlots names processors other than {', '.join(CONTEXT_SLOT_PROCESSORS)}: "
+                      f"{', '.join(unknown)}")
+    if architecture not in pinned:
+        return None
+
+    def cellsOf(counts):
+        return {(phase, runner) for phase, runners in counts.items() for runner in runners or [""]}
+    pins = pinned[architecture]
+    mismatched = sorted(cellsOf(pins) ^ cellsOf(contextSlotPinsOf(instructions)))
+    if mismatched:
+        raise Refused(f"the baseline's contextSlots pins for {architecture} are not of the measured cells: missing or "
+                      f"unknown are {', '.join(' '.join(cell).strip() for cell in mismatched)}; measured: "
+                      f"{json.dumps(contextSlotPinsOf(instructions))}")
+    return pins
+
+
 def checkContextSlots(tree, scratch, baseline):
     """Counts the context-slots rows' instructions, and holds them to the enforced bars and to the pins of the tree's
     processor; how many it found missed or moved."""
@@ -834,23 +860,27 @@ def checkContextSlots(tree, scratch, baseline):
         raise Refused(f"{tree} has no {ISOLINE_CLI}")
     runners = contextSlotRunnersPresent(programs)
     instructions = measureContextSlotInstructions(programs, runners, scratch)
-    for line in contextSlotBarLines(None, instructions):
-        print(f"measure.py check: context-slots, reported: {line}")
-    missed = missedContextSlotBars(instructions)
-    for bar, quotient in missed:
-        print(f"measure.py check: context-slots {bar.phase}: {CONTEXT_SLOT_JUDGED} / {bar.over} {quotient:.4f} in "
-              f"instructions, above the bar's {bar.limit:.2f}", file=sys.stderr)
+    for bar, line in zip(CONTEXT_SLOT_BARS, contextSlotBarLines(None, instructions)):
+        if not bar.enforced:
+            print(f"measure.py check: context-slots, reported: {line}")
+    findings = 0
+    for bar, quotient, verdict in contextSlotCountVerdicts(instructions):
+        missed = verdict == "missed"
+        findings += missed
+        print(f"measure.py check: context-slots, enforced: {bar.phase}: {verdict}: {CONTEXT_SLOT_JUDGED} / {bar.over} "
+              f"{quotient:.3f} in instructions (the bar: at most {bar.limit:.2f})",
+              file=sys.stderr if missed else sys.stdout)
     architecture = architectureOf(tree)
-    pins = baseline["contextSlots"]["instructions"].get(architecture)
+    pins = contextSlotPins(baseline, architecture, instructions)
     if pins is None:
         print(f"measure.py check: context-slots: no counts are pinned for {architecture}; measured: "
               f"{json.dumps(contextSlotPinsOf(instructions))}")
-        return len(missed)
+        return findings
     moved = movedContextSlots(pins, instructions, baseline["tolerance"])
     for phase, runner, pinned, count in moved:
         print(f"measure.py check: context-slots {phase} {runner}: {count:.1f} instructions per iteration, pinned at "
               f"{pinned}: update the baseline's contextSlots with the cause", file=sys.stderr)
-    return len(missed) + len(moved)
+    return findings + len(moved)
 
 
 # ---- the report ------------------------------------------------------------------------------------------
