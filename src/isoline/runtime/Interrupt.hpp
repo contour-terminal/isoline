@@ -53,7 +53,7 @@ class Interrupter
     /// out is not async-signal-safe to copy).
     void interrupt() noexcept
     {
-        _state.store(static_cast<uint8_t>(InterruptState::Interrupted), std::memory_order_release);
+        _stepWord.store(InterruptedStepWord, std::memory_order_release);
         if (_wakeTarget != nullptr)
             _wakeTarget->wake();
     }
@@ -62,27 +62,43 @@ class Interrupter
     /// @return Interrupted once interrupt() was called on any thread, Running before.
     [[nodiscard]] InterruptState state() const noexcept
     {
-        return static_cast<InterruptState>(_state.load(std::memory_order_acquire));
+        return _stepWord.load(std::memory_order_acquire) == RunningStepWord ? InterruptState::Running
+                                                                            : InterruptState::Interrupted;
     }
 
-    /// The interrupt's word itself, for generated code, which tests it at every poll with one plain
-    /// load and no other way: InterruptState::Running is 0, anything else is Interrupted. The load is
-    /// only a hint. Acting on an interrupt goes through Store::poll(), which reads state() with
-    /// acquire, so the argument holds on every target and not by x86-64's store order alone.
+    /// The step word while running: the one step a charging poll takes.
+    static constexpr auto RunningStepWord = uint64_t { 1 };
+
+    /// The step word once interrupted: no countdown is higher.
+    static constexpr auto InterruptedStepWord = ~uint64_t { 0 };
+
+    /// Where generated code that tests one byte of the step word reads it: its most significant byte, 0 while
+    /// running and 0xFF once interrupted, on the little-endian targets it is made for. The least significant
+    /// one is set in both states.
+    static constexpr auto InterruptByteOffset = int32_t { 7 };
+
+    /// The interrupt itself, for generated code, which tests it at every poll with one plain load and no
+    /// other way: the step word, RunningStepWord or InterruptedStepWord. The load is only a hint. Acting on
+    /// an interrupt goes through Store::poll(), which reads state(), the same atomic, with acquire, so the
+    /// argument holds on every target and not by x86-64's store order alone.
     /// @return The word's address; stable, and valid as long as the interrupter.
-    [[nodiscard]] std::atomic<uint8_t> const* flagForGeneratedCode() const noexcept { return &_state; }
+    [[nodiscard]] std::atomic<uint64_t> const* stepWordForGeneratedCode() const noexcept
+    {
+        return &_stepWord;
+    }
 
   private:
-    std::atomic<uint8_t> _state { static_cast<uint8_t>(InterruptState::Running) };
+    std::atomic<uint64_t> _stepWord { RunningStepWord };
     std::shared_ptr<IInterruptWake> _wake; ///< Shares the wake's ownership; never read by interrupt().
     /// _wake's, raw: what interrupt() calls through, one plain load.
     IInterruptWake* _wakeTarget = nullptr;
 
-    static_assert(std::atomic<uint8_t>::is_always_lock_free, "interrupt() must be wait-free");
-    static_assert(sizeof(std::atomic<uint8_t>) == sizeof(uint8_t),
-                  "generated code reads the interrupt word as one byte");
-    static_assert(static_cast<uint8_t>(InterruptState::Running) == 0,
-                  "generated code tests the interrupt word against 0");
+    static_assert(std::atomic<uint64_t>::is_always_lock_free, "interrupt() must be wait-free");
+    static_assert(sizeof(std::atomic<uint64_t>) == sizeof(uint64_t),
+                  "generated code reads the step word as eight bytes");
+    static_assert(RunningStepWord >> (8 * InterruptByteOffset) == 0
+                      && InterruptedStepWord >> (8 * InterruptByteOffset) != 0,
+                  "generated code tests the interrupt byte against 0");
 };
 
 /// The places every executor polls the store (Store::poll()): the rows of PollSiteTable, in order.

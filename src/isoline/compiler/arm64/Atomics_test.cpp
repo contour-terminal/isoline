@@ -747,7 +747,7 @@ TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
 TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
 {
     // A loop's back-edge poll tests the interrupt flag at an address a register holds
-    // (Operation::InterruptFlagAddress): ldrb w16, [xN], N not x16. A loop that calls nothing leaves the
+    // (Operation::InterruptFlagAddress): ldrb w16, [xN, #7], N not x16. A loop that calls nothing leaves the
     // address with its constants (HoistLoopConstants), so no ldr from the execution state's flag field stays
     // between its header and its back edge; a loop around a call hoists nothing, and loads it where it polls.
     // In Production code that call covers the back edge, which tests no flag at all (#42 item 1).
@@ -757,7 +757,7 @@ TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
         std::string_view name;
         ExecutionMode mode;       ///< The compile's mode.
         std::size_t addressLoads; ///< ldr xN, [x28, #InterruptFlag] within the loop.
-        std::size_t flagLoads;    ///< ldrb w16, [xN] within the loop.
+        std::size_t flagLoads;    ///< ldrb w16, [xN, #7] within the loop.
     };
     auto const cases = isoline::execution::testing::loops::loopCases();
     constexpr auto FlagWord =
@@ -807,8 +807,8 @@ TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
             return (word & 0xFFC0'03E0U) == (0xF940'0000U | (28U << 5))
                    && ((word >> 10) & 0xFFFU) == FlagWord;
         };
-        auto const isFlagLoad = [](uint32_t word) { // ldrb w16, [xN], N not x16
-            return (word & 0xFFFF'FC1FU) == 0x3940'0010U && ((word >> 5) & 0x1FU) != 16;
+        auto const isFlagLoad = [](uint32_t word) { // ldrb w16, [xN, #7], N not x16
+            return (word & 0xFFFF'FC1FU) == 0x3940'1C10U && ((word >> 5) & 0x1FU) != 16;
         };
         auto const addressLoads = static_cast<std::size_t>(std::ranges::count_if(body, isAddressLoad));
         auto const flagLoads = static_cast<std::size_t>(std::ranges::count_if(body, isFlagLoad));

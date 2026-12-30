@@ -717,7 +717,7 @@ TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
     using isoline::runtime::Ref;
     using isoline::runtime::RefKind;
     using isoline::runtime::wordOf;
-    constexpr auto FlagAt = std::size_t { 6400 };      // the interrupt flag
+    constexpr auto FlagAt = std::size_t { 6400 };      // the step word
     constexpr auto DisplaysAt = std::size_t { 6464 };  // the display entries, by TypeId
     constexpr auto AncestorsAt = std::size_t { 6592 }; // their ancestors, four TypeIds each
     constexpr auto RowsAt = std::size_t { 6720 };      // the store's dispatch rows
@@ -726,7 +726,7 @@ TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
     auto records = Records {};
     records.put(StateAt + layoutOf(ExecutionStateField::GcHeap).offset, HeapViewAt);
     records.put(StateAt + layoutOf(ExecutionStateField::InterruptFlag).offset, FlagAt);
-    records.put(FlagAt, 0, 1);
+    records.put(FlagAt, isoline::runtime::Interrupter::RunningStepWord);
     auto variables = contextVariables();
 
     SECTION("reserve_object and reserve_array")
@@ -774,7 +774,7 @@ TEST_CASE("OperationMeanings.allocationsAndCastsAgreeWithTheRuntime")
             CHECK(resultOn(row, variables, starved) == word(0));
             CHECK(stepsAfter(writtenOn(row, variables, starved)) == steps - 1);
             auto interrupted = records;
-            interrupted.put(FlagAt, 1, 1);
+            interrupted.put(FlagAt, isoline::runtime::Interrupter::InterruptedStepWord);
             CHECK(resultOn(row, variables, interrupted) == word(0));
             CHECK(bumpAfter(writtenOn(row, variables, interrupted)) == Bump);
         }

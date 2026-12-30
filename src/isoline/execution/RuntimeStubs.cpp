@@ -528,7 +528,7 @@ namespace
                                              uint64_t count) noexcept
     {
         if (count - 1 >= runtime::BulkPollBytes || state.stepsLeft == 0
-            || state.interruptFlag->load(std::memory_order_relaxed) != 0)
+            || state.interruptFlag->load(std::memory_order_relaxed) != runtime::Interrupter::RunningStepWord)
             return GranuleCopy::Settle;
         auto const& to = *context.memories[destinationMemory];
         auto const& from = *context.memories[sourceMemory];

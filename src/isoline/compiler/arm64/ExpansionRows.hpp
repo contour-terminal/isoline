@@ -105,8 +105,8 @@ enum class PollImmediate : uint8_t
 /// An operand of a poll's table (machine::ExpansionSlot::TableOperand), made of its registers.
 enum class PollOperand : uint8_t
 {
-    FlagAddress, ///< The interrupt flag, [flag]: at its flag operand's register, or at x16 a stored poll
-                 ///< loaded.
+    InterruptByte, ///< The step word's interrupt byte, [flag, #7] (runtime::Interrupter): at its flag
+                   ///< operand's register, or at x16 a stored poll loaded.
 };
 
 /// A form of a frame's table (#541's L3, FrameRows.def): the first instruction that makes a number past what
@@ -139,7 +139,7 @@ enum class FrameOperand : uint8_t
     PushedRecord,    ///< [sp], #pushed: its pop.
     PushKept,        ///< [sp, #-kept]!: the entry poll's slow path's own frame record.
     KeptRecord,      ///< [sp], #kept: its pop.
-    AtScratch,       ///< [x16]: the interrupt flag the entry poll loaded.
+    AtInterruptByte, ///< [x16, #7]: the interrupt byte of the step word whose address the entry poll loaded.
     ContextSlot,     ///< [x29, #slot]: the frame's context slot (contextSlot()).
     CostFirstValue,  ///< The cost's first instruction's second operand.
     CostFirstShift,  ///< Its third.
@@ -406,7 +406,7 @@ namespace expansionRows
     inline constexpr auto PollFlag = slot(ExpansionSlot::Scratch0);    ///< x16: the flag's address, its byte.
     inline constexpr auto StoredSteps = slot(ExpansionSlot::Scratch1); ///< x17: the stored countdown.
     inline constexpr auto PollSiteWord = tableImmediate(std::to_underlying(PollImmediate::Site));
-    inline constexpr auto FlagAddress = tableOperand(std::to_underlying(PollOperand::FlagAddress));
+    inline constexpr auto InterruptByte = tableOperand(std::to_underlying(PollOperand::InterruptByte));
     inline constexpr auto StackRegister = role(machine::ExpansionRole::StackPointer); ///< sp.
     inline constexpr auto KeptBytes = frameValue(machine::FrameQuantity::KeptBytes);  ///< pollPathBytes().
     /// Where its site charges a step.
@@ -432,7 +432,7 @@ namespace expansionRows
     inline constexpr auto PushedRecord = tableOperand(std::to_underlying(FrameOperand::PushedRecord));
     inline constexpr auto PushKept = tableOperand(std::to_underlying(FrameOperand::PushKept));
     inline constexpr auto KeptRecord = tableOperand(std::to_underlying(FrameOperand::KeptRecord));
-    inline constexpr auto AtScratch = tableOperand(std::to_underlying(FrameOperand::AtScratch));
+    inline constexpr auto AtInterruptByte = tableOperand(std::to_underlying(FrameOperand::AtInterruptByte));
     inline constexpr auto ContextSlotAddress = tableOperand(std::to_underlying(FrameOperand::ContextSlot));
     inline constexpr auto CostFirstValue = tableOperand(std::to_underlying(FrameOperand::CostFirstValue));
     inline constexpr auto CostFirstShift = tableOperand(std::to_underlying(FrameOperand::CostFirstShift));

@@ -822,8 +822,9 @@ namespace
                    immediate(std::to_underlying(x86AllocationOf(static_cast<uint64_t>(call.bytes)))));
         // The call's cost against the host frame's stack values left: its parameters, results and frame.
         values.set(RoutineValue::Cost, immediate(cost));
-        values.set(RoutineValue::RaxTop, at(Gpr::Rax));
-        values.set(RoutineValue::R11Top, at(HostAdapterRecord));
+        values.set(RoutineValue::RaxInterruptByte, at(Gpr::Rax, runtime::Interrupter::InterruptByteOffset));
+        values.set(RoutineValue::R11InterruptByte,
+                   at(HostAdapterRecord, runtime::Interrupter::InterruptByteOffset));
         values.set(RoutineValue::StackTop, at(Gpr::Rsp));
         values.set(RoutineValue::VectorScratch, xmm(Xmm::Xmm15));
         values.set(RoutineValue::VectorReturn, xmm(Xmm::Xmm0));

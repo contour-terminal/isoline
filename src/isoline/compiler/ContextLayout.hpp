@@ -102,9 +102,9 @@ inline constexpr auto StubOperandWords = std::size_t { 5 };
 /// alignas, of which MSVC warns (C4324) in every type that holds it.
 struct ExecutionState
 {
-    /// The store's interrupt word (runtime::Interrupter::flagForGeneratedCode()), which every poll's
-    /// fast path loads as a hint.
-    std::atomic<uint8_t> const* interruptFlag = nullptr;
+    /// The store's interrupt, its step word (runtime::Interrupter::stepWordForGeneratedCode()), which every
+    /// poll's fast path loads, whole or its interrupt byte, as a hint.
+    std::atomic<uint64_t> const* interruptFlag = nullptr;
     uint64_t stepsLeft = 0;       ///< The steps the lease left (runtime::Lease::steps).
     uint64_t stackValuesLeft = 0; ///< The stack values the lease left (runtime::Lease::stackValues).
     uint32_t callDepthLeft = 0;   ///< The calls that may still nest, across every invocation in progress.

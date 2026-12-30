@@ -1070,8 +1070,8 @@ TEST_CASE("Arm64Expansion.farExitsEmitTheOldCode")
     // emitted them, by size and hash (Arm64Expansion.captureOldCallBytes at 3b5b03e7c, since removed, run on
     // the tree before HostCallBody), their host adapter's bytes as master's ef690f50f made them, merged
     // since, and their null slot's trap site zero-extending its index since #576.
-    CHECK(farExitTextOf(1000) == "6588 e9dfd0fb8ae24e21");
-    CHECK(farExitTextOf(280'000) == "1122652 460e491f7f8a04ff");
+    CHECK(farExitTextOf(1000) == "6588 e383418bf8bbedc1");
+    CHECK(farExitTextOf(280'000) == "1122652 7d4b3698b346f2ef");
 }
 
 TEST_CASE("Arm64Expansion.tailCallsEmitTheOldBytes")

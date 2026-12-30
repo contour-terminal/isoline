@@ -131,7 +131,7 @@ ISOLINE_X86_64_EXPANSION_ROW(Poll,
         instruction(form(Mnemonic::Mov64RM), { Operand0, StoredCountdown }, ExpansionAccess::Memory),
         branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
     endDefer(),
-    instruction(form(Mnemonic::Cmp8MI), { FlagAddress, imm(0) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Cmp8MI), { InterruptByte, imm(0) }, ExpansionAccess::Memory),
     branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, Slow),
     when(Charges, instruction(form(Mnemonic::Sub64RI8), { Operand0, imm(1) })),
     unless(Charges, instruction(form(Mnemonic::Test64RR), { Operand0, Operand0 })),
@@ -193,7 +193,7 @@ ISOLINE_X86_64_EXPANSION_ROW(PollStored,
         branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
     endDefer(),
     instruction(form(Mnemonic::Mov64RM), { PollScratchRegister, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory),
-    instruction(form(Mnemonic::Cmp8MI), { FlagAddress, imm(0) }, ExpansionAccess::Memory),
+    instruction(form(Mnemonic::Cmp8MI), { InterruptByte, imm(0) }, ExpansionAccess::Memory),
     branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, Slow),
     when(Charges, instruction(form(Mnemonic::Sub64MI8), { StoredCountdown, imm(1) }, ExpansionAccess::Memory)),
     unless(Charges, instruction(form(Mnemonic::Mov64RM), { PollScratchRegister, StoredCountdown }, ExpansionAccess::Memory)),
@@ -425,7 +425,7 @@ ISOLINE_X86_64_EXPANSION_ROW(TailCallDispatched,
     instruction(form(Mnemonic::Cmp64RI), { BulkScratch, GranuleLessOne }),                                      \
     branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow),                    \
     instruction(form(Mnemonic::Mov64RM), { BulkScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory), \
-    instruction(form(Mnemonic::Cmp8MI), { ScratchByte, imm(0) }, ExpansionAccess::Memory),                       \
+    instruction(form(Mnemonic::Cmp8MI), { BulkInterruptByte, imm(0) }, ExpansionAccess::Memory),                 \
     branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, BulkSlow),                 \
     instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewSource }, ExpansionAccess::Memory),  \
     unless(DestinationZero, instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewEntry },     \
@@ -511,7 +511,7 @@ ISOLINE_X86_64_EXPANSION_ROW(SharedCopyMemory,
     instruction(form(Mnemonic::Cmp64RI), { BulkScratch, GranuleLessOne }),                                      \
     branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::Above), label() }, BulkSlow),                    \
     instruction(form(Mnemonic::Mov64RM), { BulkScratch, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory), \
-    instruction(form(Mnemonic::Cmp8MI), { ScratchByte, imm(0) }, ExpansionAccess::Memory),                       \
+    instruction(form(Mnemonic::Cmp8MI), { BulkInterruptByte, imm(0) }, ExpansionAccess::Memory),                 \
     branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, BulkSlow),                 \
     instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewSource }, ExpansionAccess::Memory),  \
     unless(DestinationZero, instruction(form(Mnemonic::Mov64RM), { DestinationView, DestinationViewEntry },     \

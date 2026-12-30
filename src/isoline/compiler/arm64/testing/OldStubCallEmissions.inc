@@ -4,6 +4,7 @@
 // Arm64Steps.captureOldStubCallEmissions at 20b44ab0e, since removed: each case's name, then labelledTextOf() its
 // function. Selection reads no OS ABI (pseudoRows::Host is arm64's one stub convention); the bytes under each ABI are
 // OldStubCallBytes.inc's.
+// Since #576 the interrupt is read at offset 7, its step word's last byte (runtime::Interrupter).
 // clang-format off
     { "struct.new i32",
       R"text(Entry #1 #1 #5
@@ -21,7 +22,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -92,7 +93,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -163,7 +164,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -234,7 +235,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -305,7 +306,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -376,7 +377,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -448,7 +449,7 @@ LdrX vg8:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg8:u #1 #0
 CsincW vg9:d pg32:u pg32:u #3
 LdrX vg10:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg11:d [vg10,-,s1,x0,f0,c-,0]
+LdrB vg11:d [vg10,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg11:u #0 #0
 CsincW vg12:d pg32:u pg32:u #1
 AndW vg13:d vg7:u vg9:u
@@ -518,7 +519,7 @@ LdrX vg6:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg6:u #1 #0
 CsincW vg7:d pg32:u pg32:u #3
 LdrX vg8:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg9:d [vg8,-,s1,x0,f0,c-,0]
+LdrB vg9:d [vg8,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg9:u #0 #0
 CsincW vg10:d pg32:u pg32:u #1
 AndW vg11:d vg5:u vg7:u
@@ -588,7 +589,7 @@ LdrX vg15:d [pg28,-,s1,x0,f0,c-,8]
 SubsX pg32:d vg15:u vg14:u
 CsincW vg16:d pg32:u pg32:u #3
 LdrX vg17:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg18:d [vg17,-,s1,x0,f0,c-,0]
+LdrB vg18:d [vg17,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg18:u #0 #0
 CsincW vg19:d pg32:u pg32:u #1
 AndW vg20:d vg12:u vg16:u
@@ -694,7 +695,7 @@ LdrX vg13:d [pg28,-,s1,x0,f0,c-,8]
 SubsX pg32:d vg13:u vg12:u
 CsincW vg14:d pg32:u pg32:u #3
 LdrX vg15:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg16:d [vg15,-,s1,x0,f0,c-,0]
+LdrB vg16:d [vg15,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg16:u #0 #0
 CsincW vg17:d pg32:u pg32:u #1
 AndW vg18:d vg10:u vg14:u
@@ -763,7 +764,7 @@ LdrX vg7:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg7:u #1 #0
 CsincW vg8:d pg32:u pg32:u #3
 LdrX vg9:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg10:d [vg9,-,s1,x0,f0,c-,0]
+LdrB vg10:d [vg9,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg10:u #0 #0
 CsincW vg11:d pg32:u pg32:u #1
 AndW vg12:d vg6:u vg8:u
