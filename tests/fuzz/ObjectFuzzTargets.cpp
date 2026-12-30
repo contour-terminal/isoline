@@ -100,7 +100,7 @@ namespace
         Require(target.has_value());
         auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
         auto const cancellation = compiler::CompileCancellation {};
-        auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module);
+        auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module, {});
         Require(code.has_value());
         return std::move(*code);
     }

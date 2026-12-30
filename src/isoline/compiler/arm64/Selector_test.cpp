@@ -1467,6 +1467,11 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     std::ranges::move(frameExamples(), std::back_inserter(all));
     std::ranges::move(memoryExamples(), std::back_inserter(all));
     std::ranges::move(vectorExamples(), std::back_inserter(all));
+    auto slots = isoline::compiler::translation::testing::contextSlotSample();
+    all.push_back(
+        Example { .name = "context slots",
+                  .module = std::move(slots.module),
+                  .options = SelectionOptions { .translation = { .contextSlots = std::move(slots.list) } } });
     for (auto const& example: all)
     {
         INFO(example.name);

@@ -407,7 +407,7 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
     auto const cancellation = compiler::CompileCancellation {};
     auto const config = compiler::CompileConfig { (*target)->description(), request.mode };
     auto const compiler = compiler::Compiler { config, **target, arena, cancellation };
-    auto const compiled = compiler.compile(**loaded);
+    auto const compiled = compiler.compile(**loaded, {});
     if (compiled)
         return CompileVerdict::Compiled;
     if (isCompileFinding(request.source,

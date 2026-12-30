@@ -19,12 +19,14 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
@@ -46,6 +48,7 @@
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/compiler/x86_64/testing/StepGuards.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -5920,4 +5923,108 @@ TEST_CASE("X86_64Steps.aRowIsWellFormedAtItsOwnIndexOnly")
     namespace x64 = isoline::compiler::x86_64;
     CHECK(x64::stepRowIsWellFormedAt(x64::StepRowTable[1], 1));
     CHECK_FALSE(x64::stepRowIsWellFormedAt(x64::StepRowTable[1], 2));
+}
+
+TEST_CASE("X86_64Steps.contextSlotAccessesAreOneMemoryInstruction")
+{
+    // A get is one load of its width, an i32's of the slot's low half, which zero-extends it; a set is one
+    // store of the whole slot, after a mov r32 where the I32's high half may be dirty (a parameter's) and of
+    // its own register where a 32-bit write left it zero (i32.add's). None is a fault site (#576).
+    namespace machine = isoline::compiler::machine;
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    struct Case
+    {
+        std::string_view name;
+        isoline::runtime::ContextSlotDirection direction;
+        isoline::runtime::ContextSlotWidth width;
+        std::string_view wat;
+        std::string_view access;  ///< The instruction that reads or writes the slot.
+        std::string_view writer;  ///< The one that writes the register it takes or gives.
+        std::string_view operand; ///< Its operands, {} for the slot's displacement from r15.
+    };
+    auto const cases = std::to_array<Case>({
+        { "get i32",
+          Get,
+          Bits32,
+          R"((module (import "m" "f" (func $f (result i32))) (func (drop (call $f)))))",
+          "Mov32RM",
+          "Mov32RM",
+          "def [p0.15+-*1+{} x0 f0 m0 c-]" },
+        { "get i64",
+          Get,
+          Bits64,
+          R"((module (import "m" "f" (func $f (result i64))) (func (drop (call $f)))))",
+          "Mov64RM",
+          "Mov64RM",
+          "def [p0.15+-*1+{} x0 f0 m0 c-]" },
+        { "set i32 of a parameter",
+          Set,
+          Bits32,
+          R"((module (import "m" "f" (func $f (param i32))) (func (param i32) (call $f (local.get 0)))))",
+          "Mov64MR",
+          "Mov32RR",
+          "[p0.15+-*1+{} x0 f0 m0 c-] use" },
+        { "set i32 of a 32-bit write",
+          Set,
+          Bits32,
+          R"((module (import "m" "f" (func $f (param i32)))
+  (func (param i32) (call $f (i32.add (local.get 0) (local.get 0))))))",
+          "Mov64MR",
+          "Lea32RM",
+          "[p0.15+-*1+{} x0 f0 m0 c-] use" },
+        { "set i64",
+          Set,
+          Bits64,
+          R"((module (import "m" "f" (func $f (param i64)))
+  (func (param i64) (call $f (i64.add (local.get 0) (local.get 0))))))",
+          "Mov64MR",
+          "Lea64RM",
+          "[p0.15+-*1+{} x0 f0 m0 c-] use" },
+    });
+    for (auto const& row: cases)
+        for (auto const slot: { uint8_t { 0 }, uint8_t { 1 } })
+        {
+            INFO(row.name << " of slot " << int { slot });
+            auto options = SelectionOptions {};
+            options.translation.contextSlots =
+                isoline::compiler::translation::testing::contextSlotOf(row.direction, row.width, slot);
+            auto const bytes = isoline::text::compileText(row.wat, isoline::text::TextLimits {});
+            REQUIRE(bytes.has_value());
+            auto const selected = selectOf(*bytes, options);
+            auto const& function = *selected->function;
+            INFO(textOf(function));
+            auto const first = layoutOf(ExecutionStateField::ContextSlots).offset;
+            auto accesses = std::vector<uint32_t> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                for (auto const& operand: function.operands(index))
+                    if (auto const* memory = std::get_if<machine::MemoryOperand>(&operand);
+                        memory != nullptr && std::cmp_greater_equal(memory->displacement, first))
+                        accesses.push_back(index);
+            REQUIRE(accesses.size() == 1);
+            CHECK(opcodeName(function.instruction(accesses[0]).opcode) == row.access);
+            // Its register, spelled by its role alone, and the slot's address.
+            auto reg = machine::RegisterName {};
+            auto operands = std::string {};
+            for (auto const& operand: function.operands(accesses[0]))
+            {
+                auto const* named = std::get_if<machine::RegisterOperand>(&operand);
+                if (named != nullptr)
+                    reg = named->name;
+                auto const text = textOf(operand);
+                operands += (operands.empty() ? "" : " ")
+                            + (named != nullptr ? text.substr(text.find(':') + 1) : text);
+            }
+            auto const displacement = first + (std::size_t { 8 } * slot);
+            CHECK(operands == std::vformat(row.operand, std::make_format_args(displacement)));
+            auto writers = std::vector<std::string_view> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                for (auto const& operand: function.operands(index))
+                    if (auto const* named = std::get_if<machine::RegisterOperand>(&operand);
+                        named != nullptr && named->name == reg && named->role != machine::OperandRole::Use)
+                        writers.push_back(opcodeName(function.instruction(index).opcode));
+            CHECK(writers == std::vector { row.writer });
+        }
 }

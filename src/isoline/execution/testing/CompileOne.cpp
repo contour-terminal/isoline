@@ -284,7 +284,8 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     std::shared_ptr<FaultHandler> const& handler,
     ICodeMemory* memory,
     IrRewrite rewrite,
-    std::optional<FeatureSet> lowered)
+    std::optional<FeatureSet> lowered,
+    std::span<runtime::ContextSlotImport const> contextSlots)
 {
     auto created = compiler::machine::createTarget(config.target);
     if (!created)
@@ -295,7 +296,7 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     auto arena = runtime::CountingArena { uint64_t { 4 } << 30, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
     auto const compiler = compiler::Compiler { config, *target, arena, cancellation };
-    auto compiled = compiler.compile(module);
+    auto compiled = compiler.compile(module, contextSlots);
     if (!compiled)
         return std::unexpected { compiled.error() };
     auto sealed =
@@ -313,8 +314,13 @@ std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> Compile
     InstanceOptions options,
     IrRewrite rewrite)
 {
-    auto code = compileModule(
-        *module, config, options.faultHandler, options.codeMemory, std::move(rewrite), options.lowered);
+    auto code = compileModule(*module,
+                              config,
+                              options.faultHandler,
+                              options.codeMemory,
+                              std::move(rewrite),
+                              options.lowered,
+                              options.contextSlots);
     if (!code)
         return std::unexpected { code.error() };
     return std::unique_ptr<CompiledInstance> { new CompiledInstance {

@@ -96,7 +96,8 @@ namespace
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto code = isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*moduleOf(wat));
+    auto code =
+        isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*moduleOf(wat), {});
     REQUIRE(code.has_value());
     return std::move(*code);
 }

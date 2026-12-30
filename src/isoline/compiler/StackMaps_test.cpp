@@ -444,7 +444,7 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
                 isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
             auto const cancellation = isoline::compiler::CompileCancellation {};
             auto compiled =
-                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module, {});
             REQUIRE(compiled.has_value());
             return std::move(*compiled);
         };
@@ -538,7 +538,7 @@ TEST_CASE("StackMaps.deadCallResultIsStoredToItsRootCell")
                 isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
             auto const cancellation = isoline::compiler::CompileCancellation {};
             auto const compiled =
-                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module, {});
             INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             REQUIRE(compiled.has_value());
             // The throw's map holds the dead result, one slot, in Deterministic mode; Production code roots
@@ -582,7 +582,7 @@ TEST_CASE("StackMaps.rootLiveIntoACallBlockIsStoredAtItsDefinitionAlone")
                 isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
             auto const cancellation = isoline::compiler::CompileCancellation {};
             auto const compiled =
-                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module, {});
             INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             CHECK(compiled.has_value());
         }
@@ -623,7 +623,7 @@ TEST_CASE("StackMaps.landingPadsToALoopStayWithinTheirCap")
                 isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
             auto const cancellation = isoline::compiler::CompileCancellation {};
             auto const compiled =
-                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module, {});
             INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             CHECK(compiled.has_value());
         }
@@ -670,7 +670,7 @@ TEST_CASE("StackMaps.landingPadsToALoopGrowAsForwardEdges")
                 isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
             auto const cancellation = isoline::compiler::CompileCancellation {};
             auto const compiled =
-                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module, {});
             INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             REQUIRE(compiled.has_value());
             return static_cast<std::ptrdiff_t>(compiled->adapterOffsets[1])
@@ -769,7 +769,7 @@ constexpr auto DeadAndLiveExternrefs = R"((module
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = isoline::compiler::CompileCancellation {};
     auto const compiled =
-        isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+        isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module, {});
     INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
     REQUIRE(compiled.has_value());
     REQUIRE(compiled->stackMaps.size() == 1);

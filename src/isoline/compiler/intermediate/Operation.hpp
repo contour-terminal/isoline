@@ -19,6 +19,7 @@
 
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -148,8 +149,8 @@ enum class Effect : uint8_t
 {
     Pure,         ///< Nothing: removable when unused, freely movable.
     MayTrap,      ///< May trap: never removed, never moved across another effect but Pure.
-    ReadsMemory,  ///< Reads guest memory, a table or a global.
-    WritesMemory, ///< Writes guest memory, a table or a global.
+    ReadsMemory,  ///< Reads guest memory, a table, a global or a context slot.
+    WritesMemory, ///< Writes guest memory, a table, a global or a context slot.
     ReadsContext, ///< Reads a value of the execution or instance context, invalidated only by a Call.
     Call,         ///< Calls a function or a stub: reads and writes everything, may trap.
     /// A sequentially consistent access or fence of a shared memory, or a read of its length (D4): reads and
@@ -579,10 +580,11 @@ enum class ImmediateField : uint8_t
     /// The bytes an object takes in the GC heap (D3): what reserveObject reserves, at most
     /// runtime::InlineAllocationWindowBytes.
     Bytes,
+    ContextSlot, ///< A component thread's context slot, below runtime::ContextSlotCount.
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::Bytes;
+inline constexpr auto LastImmediateField = ImmediateField::ContextSlot;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -767,6 +769,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "bytes",
       .values = ImmediateValues::UpTo,
       .maximum = runtime::InlineAllocationWindowBytes },
+    { .field = ImmediateField::ContextSlot,
+      .name = "slot",
+      .values = ImmediateValues::UpTo,
+      .maximum = runtime::ContextSlotCount - 1 },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -836,10 +842,11 @@ enum class ImmediateSchema : uint8_t
     Extension, ///< {extension}: i31.get.
     /// {type_index, bytes}: reserveObject, of an object of the type that takes the bytes (P20b).
     Reservation,
+    ContextSlot, ///< {slot}: contextSlotGet32 to contextSlotSet64.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::Reservation;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::ContextSlot;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -937,6 +944,7 @@ namespace detail
     inline constexpr auto BulkArrayFields = std::to_array({ BulkArray, TypeIndex, Source });
     inline constexpr auto ExtensionFields = std::to_array({ Extension });
     inline constexpr auto ReservationFields = std::to_array({ TypeIndex, Bytes });
+    inline constexpr auto ContextSlotFields = std::to_array({ ContextSlot });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -1050,6 +1058,9 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::Extension, .fixed = detail::ExtensionFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::Reservation,
       .fixed = detail::ReservationFields,
+      .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::ContextSlot,
+      .fixed = detail::ContextSlotFields,
       .repeated = detail::NoFields },
 });
 

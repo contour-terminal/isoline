@@ -565,7 +565,8 @@ TEST_CASE("Translator.refusesPastTheEdgeCap")
                                .observerPolls = isoline::compiler::ObserverPolls::Omitted,
                                .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
                                .tracedReferences =
-                                   isoline::compiler::translation::TracedReferences::Exceptions },
+                                   isoline::compiler::translation::TracedReferences::Exceptions,
+                               .contextSlots = {} },
             memory);
         REQUIRE_FALSE(outcome.has_value());
         CHECK(outcome.error().code == CompileErrorCode::TooManyExceptionEdges);

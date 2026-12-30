@@ -14,6 +14,7 @@
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/WideValues.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::compiler
 {
@@ -156,6 +157,9 @@ struct CompiledCode
     /// call (translation::contextReloadOf(): a module with a cross-instance tail call, or with a try_table,
     /// whose frames the unwinder reads the instance of from that slot; P5b Decisions D6 and D7).
     machine::ContextReload contextReload = machine::ContextReload::None;
+    /// The function imports whose direct calls the code makes as context slot accesses, as
+    /// Compiler::compile() was given them: the code is right only where each is bound to that access.
+    std::vector<runtime::ContextSlotImport> contextSlots {};
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;

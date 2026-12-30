@@ -287,7 +287,8 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto const code = isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*module);
+    auto const code =
+        isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*module, {});
     REQUIRE(code.has_value());
     auto const map =
         isoline::compiler::codeMapOf(*code, isoline::compiler::functionNamesOf(module->module()));

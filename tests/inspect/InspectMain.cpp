@@ -233,7 +233,7 @@ struct Arguments
                                       **target,
                                       arena,
                                       cancellation }
-            .compile(**module);
+            .compile(**module, {});
     if (!compiled)
     {
         std::println(stderr,

@@ -216,7 +216,7 @@ struct Encoded
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = isoline::compiler::CompileCancellation {};
     auto compiled = isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(
-        *isoline::execution::testing::moduleOf(wat));
+        *isoline::execution::testing::moduleOf(wat), {});
     REQUIRE(compiled.has_value());
     return std::move(*compiled);
 }

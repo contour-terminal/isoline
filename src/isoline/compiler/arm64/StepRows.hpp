@@ -111,6 +111,8 @@ enum class ImmediateTransform : uint8_t
     // An offset from the stack pointer as its address' two add immediates (#541's L4).
     LowTwelveBits,    ///< Its low 12 bits.
     BitsFromTwelveOn, ///< Its bits from 12 on, which an add shifts by 12.
+    /// The offset in the execution state of the context slot immediate `a` (contextSlotOffsetOf(), #576).
+    ContextSlotOffset,
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -627,6 +629,7 @@ inline constexpr auto LaneStoreForms = std::to_array(
                        : 0;
         case ImmediateTransform::LowTwelveBits: return static_cast<int64_t>(value & 0xFFFU);
         case ImmediateTransform::BitsFromTwelveOn: return static_cast<int64_t>(value >> 12U);
+        case ImmediateTransform::ContextSlotOffset: return static_cast<int64_t>(contextSlotOffsetOf(value));
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -1267,6 +1270,15 @@ namespace stepRows
                  .value = PinnedStateMemory | static_cast<int32_t>(layoutOf(field).offset) };
     }
 
+    /// The execution state's context slot the instruction's immediate @p which names: [x28, #offset]
+    /// (PinnedStateMemory of an immediate's displacement, ImmediateTransform::ContextSlotOffset).
+    consteval machine::StepOperand contextSlotAt(uint8_t which) noexcept
+    {
+        auto operand = memoryAt(machine::Slot::None, which, ImmediateTransform::ContextSlotOffset);
+        operand.value |= PinnedStateMemory;
+        return operand;
+    }
+
     /// The memory operand [@p base, #@p displacement]: a Memory slot without an index, of a constant
     /// displacement, never negative and below MemoryFlags' lowest bit.
     consteval machine::StepOperand memoryAtOffset(machine::Slot base, int32_t displacement) noexcept
@@ -1469,6 +1481,8 @@ inline constexpr auto ResultlessStepRows = std::to_array<StepRowId>({
     StepRowId::StoreGuardPage,
     StepRowId::StoreTableElement,
     StepRowId::StoreGlobal,
+    StepRowId::ContextSlotSet32,
+    StepRowId::ContextSlotSet64,
     StepRowId::StoreLane,
     StepRowId::StoreField,
     StepRowId::Jump,

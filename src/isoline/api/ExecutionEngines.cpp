@@ -192,7 +192,7 @@ namespace
         // Engine's constructor gives every compiled engine one.
         Require(config.codeMemory != nullptr);
         auto sealer = CodeMemorySealer { *config.codeMemory };
-        auto compiled = compiler.compile(module, sealer);
+        auto compiled = compiler.compile(module, {}, sealer);
         if (!compiled)
             return std::unexpected { loadErrorOf(compiled.error()) };
         return sealer.take()
@@ -486,7 +486,7 @@ std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(validate::Val
             auto arena = compileArenaOf(config);
             auto const cancellation = compiler::CompileCancellation {};
             return compilerOf(identity, *target, arena, cancellation)
-                .compile(module)
+                .compile(module, {})
                 .transform_error([](compiler::CompileError const& error) { return loadErrorOf(error); });
         });
 }

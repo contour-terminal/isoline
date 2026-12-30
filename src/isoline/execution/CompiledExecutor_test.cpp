@@ -61,6 +61,8 @@
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingInstructionCache.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -2635,4 +2637,263 @@ TEST_CASE("CompiledExecutor.readsTheShadowStackPointerUnlessTheProcessRunsOnNone
               .shadowStacks
           == ShadowStackEnforcement::Enforced);
     CHECK(isoline::compiler::ExecutionState {}.shadowStackSave == ShadowStackSave::Read);
+}
+
+namespace
+{
+
+/// The context accesses contextSlotModule() imports, in import order.
+constexpr auto ContextAccesses = [] {
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    return std::to_array<isoline::runtime::ContextSlotImport>({
+        { .function = 0, .access = { .direction = Get, .width = Bits32, .slot = 0 } },
+        { .function = 1, .access = { .direction = Set, .width = Bits32, .slot = 0 } },
+        { .function = 2, .access = { .direction = Get, .width = Bits64, .slot = 0 } },
+        { .function = 3, .access = { .direction = Set, .width = Bits64, .slot = 0 } },
+        { .function = 4, .access = { .direction = Get, .width = Bits32, .slot = 1 } },
+        { .function = 5, .access = { .direction = Set, .width = Bits32, .slot = 1 } },
+        { .function = 6, .access = { .direction = Get, .width = Bits64, .slot = 1 } },
+        { .function = 7, .access = { .direction = Set, .width = Bits64, .slot = 1 } },
+    });
+}();
+
+/// A module that imports ContextAccesses, whose function 0 stores its i64 parameter whole in slot 1, then
+/// runs @p body with the slot's i32, a dirty high half and all, as a call of $value.
+std::string contextSlotModule(std::string_view body)
+{
+    return std::format(R"((module
+  (import "m" "a" (func $get32of0 (result i32))) (import "m" "b" (func $set32of0 (param i32)))
+  (import "m" "c" (func $get64of0 (result i64))) (import "m" "d" (func $set64of0 (param i64)))
+  (import "m" "e" (func $value (result i32))) (import "m" "f" (func $set32of1 (param i32)))
+  (import "m" "g" (func $whole (result i64))) (import "m" "h" (func $set64of1 (param i64)))
+  (type $unary (func (param i32) (result i64)))
+  (type $bytes (array (mut i8)))
+  (memory 1) (data (i32.const 0) "\01\02\03\04\05\06\07\08\09\0a\0b\0c\0d\0e\0f\10")
+  (global $g (mut i32) (i32.const 0))
+  (table 4 funcref) (elem (i32.const 0) $extended $negated $extended $negated)
+  (func (param $v i64) (result i64) (local $i i32) (call $set64of1 (local.get $v)) {})
+  (func $extended (type $unary) (i64.extend_i32_u (local.get 0)))
+  (func $negated (type $unary) (i64.extend_i32_s (i32.sub (i32.const 0) (local.get 0))))
+  (func $low (result i32) (call $value)))
+)",
+                       body);
+}
+
+/// InstanceOptions that import ContextAccesses as the component runtime makes them, over @p slots for the
+/// store's current thread, and list them for the compiler.
+InstanceOptions contextSlotOptions(std::span<uint64_t, isoline::runtime::ContextSlotCount> slots)
+{
+    return InstanceOptions {
+        .imports =
+            [slots](Store& store) {
+                store.setContextSlots(slots.data());
+                auto imports = std::vector<ExternValue> {};
+                for (auto const& [function, access]: ContextAccesses)
+                {
+                    auto const isGet = access.direction == isoline::runtime::ContextSlotDirection::Get;
+                    auto const type = std::vector { access.width == isoline::runtime::ContextSlotWidth::Bits32
+                                                        ? isoline::binary::I32
+                                                        : isoline::binary::I64 };
+                    auto const address = store.addHostFunction(
+                        isoline::binary::FuncType {
+                            .params = isGet ? std::vector<isoline::binary::ValueType> {} : type,
+                            .results = isGet ? type : std::vector<isoline::binary::ValueType> {} },
+                        isoline::runtime::makeContextSlotFunction(access));
+                    REQUIRE(address.has_value());
+                    imports.push_back(
+                        ExternValue { .kind = isoline::binary::ExternKind::Func, .address = *address });
+                }
+                return imports;
+            },
+        .contextSlots = { ContextAccesses.begin(), ContextAccesses.end() },
+    };
+}
+
+/// A use of an i32 read from a slot whose high half is not zero: its name and its function's body.
+struct SlotUse
+{
+    std::string_view name;
+    std::string_view body;
+};
+
+} // namespace
+
+TEST_CASE("Contract.contextSlotAccessesRunAsTheReferenceMakesThem")
+{
+    // Compiled to a load or a store of the execution state's slots, each access leaves what the reference's
+    // call of the built-in does, and as many steps: an i32 get of a slot an i64 was stored in is right in
+    // every use, and an i32 set clears the slot's high half (#576).
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const uses = std::to_array<SlotUse>({
+        { "zero-extended", "(i64.extend_i32_u (call $value))" },
+        { "sign-extended", "(i64.extend_i32_s (call $value))" },
+        { "added to", "(i64.extend_i32_u (i32.add (call $value) (i32.const 1)))" },
+        { "divided", "(i64.extend_i32_u (i32.div_u (call $value) (i32.const 3)))" },
+        { "shifted right", "(i64.extend_i32_u (i32.shr_u (call $value) (i32.const 1)))" },
+        { "a shift's count", "(i64.shl (i64.const 1) (i64.extend_i32_u (call $value)))" },
+        { "rotated", "(i64.extend_i32_u (i32.rotr (call $value) (call $value)))" },
+        { "counted", "(i64.extend_i32_u (i32.popcnt (call $value)))" },
+        { "leading zeros", "(i64.extend_i32_u (i32.clz (call $value)))" },
+        { "converted", "(i64.reinterpret_f64 (f64.convert_i32_u (call $value)))" },
+        { "converted signed", "(i64.reinterpret_f64 (f64.convert_i32_s (call $value)))" },
+        { "compared with zero", "(i64.extend_i32_u (i32.eqz (call $value)))" },
+        { "compared", "(i64.extend_i32_u (i32.lt_u (call $value) (i32.const 5)))" },
+        { "a branch's condition",
+          "(if (result i64) (call $value) (then (i64.const 1)) (else (i64.const 2)))" },
+        { "a select's condition", "(select (i64.const 1) (i64.const 2) (call $value))" },
+        { "a switch's index",
+          "(block $c (block $b (block $a (br_table $a $b $c (call $value))) (return (i64.const 10)))"
+          " (return (i64.const 20))) (i64.const 30)" },
+        { "a load's address", "(i64.load (call $value))" },
+        { "a load's address with an offset", "(i64.load8_u offset=4 (call $value))" },
+        { "two loads' address",
+          "(local.set $i (call $value)) (i64.add (i64.load8_u (local.get $i)) (i64.load8_u offset=1 "
+          "(local.get $i)))" },
+        { "a store's address", "(i64.store (call $value) (i64.const -1)) (i64.load (i32.const 0))" },
+        { "stored", "(i32.store (i32.const 32) (call $value)) (i64.load (i32.const 32))" },
+        { "a fill's destination and count",
+          "(memory.fill (call $value) (i32.const 255) (call $value)) (i64.load (i32.const 0))" },
+        { "a copy's operands",
+          "(memory.copy (i32.const 64) (call $value) (call $value)) (i64.load (i32.const 64))" },
+        { "a grow's pages", "(i64.extend_i32_u (memory.grow (call $value)))" },
+        { "a global's value", "(global.set $g (call $value)) (i64.extend_i32_u (global.get $g))" },
+        { "an argument", "(call $extended (call $value))" },
+        { "a result", "(i64.extend_i32_u (call $low))" },
+        { "an atomic's address", "(i64.extend_i32_u (i32.atomic.rmw.add (call $value) (i32.const 1)))" },
+        { "an atomic's operand",
+          "(i64.add (i64.extend_i32_u (i32.atomic.rmw.add (i32.const 0) (call $value)))"
+          " (i64.load (i32.const 0)))" },
+        { "a compare-exchange's expected value",
+          "(i32.store (i32.const 0) (i32.const 1)) (i64.add (i64.extend_i32_u (i32.atomic.rmw.cmpxchg"
+          " (i32.const 0) (call $value) (i32.const 5))) (i64.load (i32.const 0)))" },
+        { "an i31's payload", "(i64.extend_i32_u (i31.get_u (ref.i31 (call $value))))" },
+        { "an array's length", "(i64.extend_i32_u (array.len (array.new_default $bytes (call $value))))" },
+        { "an array's index",
+          "(i64.extend_i32_u (array.get_u $bytes (array.new $bytes (i32.const 7) (i32.const 3))"
+          " (call $value)))" },
+        { "every lane", "(i64x2.extract_lane 0 (i32x4.splat (call $value)))" },
+        { "a vector shift's count",
+          "(i64x2.extract_lane 0 (i64x2.shl (v128.const i64x2 1 1) (call $value)))" },
+        { "a table's index", "(call_indirect (type $unary) (i32.const 7) (call $value))" },
+        { "a loop's local",
+          "(local.set $i (call $value)) (loop $l (br_if $l (i32.eq (local.tee $i (i32.add (local.get $i)"
+          " (i32.const 1))) (i32.const 3)))) (i64.extend_i32_u (local.get $i))" },
+        { "kept across a call",
+          "(local.set $i (call $value)) (drop (call $extended (i32.const 1)))"
+          " (i64.extend_i32_u (local.get $i))" },
+        { "merged",
+          "(i64.extend_i32_u (if (result i32) (i64.eqz (local.get $v)) (then (i32.const 9))"
+          " (else (call $value))))" },
+        { "set in the other slot",
+          "(call $set64of0 (i64.const -1)) (call $set32of0 (call $value))"
+          " (call $get64of0)" },
+        { "set back", "(call $set32of1 (call $value)) (call $whole)" },
+        { "a set of a sum", "(call $set32of1 (i32.add (call $value) (i32.const -1))) (call $whole)" },
+        { "the whole slot", "(call $whole)" },
+        { "the slots are apart",
+          "(call $set32of0 (i32.const 3)) (i64.add (call $whole) (i64.extend_i32_u (call $get32of0)))" },
+    });
+    for (auto const& use: uses)
+        for (auto const value: std::to_array<uint64_t>({ 2,
+                                                         0xDEAD'BEEF'0000'0000,
+                                                         0xFFFF'FFFF'0000'0001,
+                                                         0x0000'0001'0000'0003,
+                                                         0xFFFF'FFFF'FFFF'FFFF,
+                                                         0x1234'5678'8000'0000 }))
+        {
+            CAPTURE(use.name, value);
+            auto const wat = contextSlotModule(use.body);
+            auto const arguments = std::vector<Value> { isoline::runtime::I64 { .bits = value } };
+            auto referenceSlots = std::array<uint64_t, isoline::runtime::ContextSlotCount> {};
+            auto const reference =
+                runReference(moduleOf(wat), 0, arguments, contextSlotOptions(referenceSlots));
+            for (auto const mode: { Deterministic, Production })
+            {
+                CAPTURE(static_cast<int>(mode));
+                auto threadSlots = std::array<uint64_t, isoline::runtime::ContextSlotCount> {};
+                auto instance = compiled(wat, contextSlotOptions(threadSlots), mode);
+                CHECK(instance->call(0, arguments) == reference.outcome);
+                CHECK(instance->store().used(Limit::Steps) == reference.steps);
+                // The state's slots hold what the reference's thread's do; no built-in was called.
+                CHECK(instance->state().contextSlots == referenceSlots);
+                CHECK(threadSlots == std::array<uint64_t, isoline::runtime::ContextSlotCount> {});
+            }
+        }
+}
+
+TEST_CASE("GuardPages.contextSlotGetIsAnAddress", "[guardpages]")
+{
+    // As above, of the uses as an address, whose checks guard-page code leaves to the index's low half: under
+    // each published layout an access is where, and traps where, the reference's does.
+    isoline::execution::testing::requireGuardPageCode();
+    auto limits = HarnessLimits;
+    limits.maxMemoryBytes = uint64_t { 16 } << 16;
+    auto handler = isoline::execution::FaultHandler::install(isoline::execution::FaultHandlerConfig {},
+                                                             isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto const pageSize = isoline::platform::SystemVirtualMemory {}.pageSize();
+    for (auto const& row: isoline::runtime::MemoryLayoutTable)
+        for (auto const body:
+             { "(i64.load (call $value))",
+               "(i64.load8_u offset=4 (call $value))",
+               "(i64.store offset=8 (call $value) (i64.const -1)) (i64.load (i32.const 8))" })
+            for (auto const value:
+                 std::to_array<uint64_t>({ 2, 0xFFFF'FFFF'0000'0001, 0x0000'0001'0000'0003, 0x1'8000'0000 }))
+            {
+                CAPTURE(row.name, body, value);
+                auto const wat = contextSlotModule(body);
+                auto const arguments = std::vector<Value> { isoline::runtime::I64 { .bits = value } };
+                auto slots = std::array<uint64_t, isoline::runtime::ContextSlotCount> {};
+                auto options = contextSlotOptions(slots);
+                options.limits = limits;
+                auto const reference = runReference(moduleOf(wat), 0, arguments, options);
+                options.faultHandler = *handler;
+                auto created = CompiledInstance::create(
+                    moduleOf(wat),
+                    isoline::execution::testing::guardConfig(
+                        Production, isoline::runtime::layoutOf(row.row, limits.maxMemoryBytes, pageSize)),
+                    std::move(options));
+                REQUIRE(created.has_value());
+                CHECK((*created)->call(0, arguments) == reference.outcome);
+            }
+}
+
+TEST_CASE("Contract.contextSlotTailCallsReturn")
+{
+    // return_call of a listed import is its access and the function's return: its results and steps the
+    // reference's, whoever called the function.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const rows = std::to_array<SlotUse>({
+        { "of a get", "(return_call $whole)" },
+        { "of a get in a loop",
+          "(loop $l (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i)"
+          " (i32.const 1))) (i32.const 4))) (return_call $whole)) (unreachable)" },
+        { "of a set, by a call", "(call $tailSet (i32.const 5)) (call $whole)" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto wat = contextSlotModule(row.body);
+        wat.insert(wat.rfind(')'),
+                   "(func $tailSet (param i32) (local i32) (local.set 1 (i32.const 3))"
+                   " (return_call $set32of1 (local.get 0)))");
+        auto const arguments =
+            std::vector<Value> { isoline::runtime::I64 { .bits = 0xABCD'EF01'2345'6789U } };
+        auto referenceSlots = std::array<uint64_t, isoline::runtime::ContextSlotCount> {};
+        auto const reference = runReference(moduleOf(wat), 0, arguments, contextSlotOptions(referenceSlots));
+        REQUIRE(reference.outcome.has_value());
+        auto threadSlots = std::array<uint64_t, isoline::runtime::ContextSlotCount> {};
+        auto instance = compiled(wat, contextSlotOptions(threadSlots));
+        CHECK(instance->call(0, arguments) == reference.outcome);
+        CHECK(instance->store().used(Limit::Steps) == reference.steps);
+        CHECK(instance->store().chargedStackValues() == 0);
+        CHECK(instance->state().contextSlots == referenceSlots);
+        // A dirty high half does not reach a result either: $low returns the i32 to the embedder.
+        auto const low = instance->call(3, {});
+        REQUIRE(low.has_value());
+        CHECK(*low == std::vector { i32(static_cast<uint32_t>(referenceSlots[1])) });
+    }
 }

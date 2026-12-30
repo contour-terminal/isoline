@@ -276,6 +276,16 @@ ISOLINE_OPERATION(RefIsNull, "ref.is_null", Ref, I32, Pure, None)
 ISOLINE_OPERATION(LoadGlobal, "load_global", None, FromImmediate, ReadsMemory, GlobalType)
 ISOLINE_OPERATION(StoreGlobal, "store_global", Wasm, None, WritesMemory, Global)
 
+// The context slots of the component thread whose code runs (ExecutionState::contextSlots): what a direct call
+// of `canon context.get` or `context.set` compiles to (#576). They trap nowhere, are no safepoints and charge
+// nothing. A callee or a poll may switch threads, so no access is moved or merged across one, nor a get across a
+// set. A set writes the whole slot, an i32's high half zero; an i32's get is the slot's low half, whose register
+// may hold the high half too.
+ISOLINE_OPERATION(ContextSlotGet32, "context_slot_get32", None, I32, ReadsMemory, ContextSlot)
+ISOLINE_OPERATION(ContextSlotGet64, "context_slot_get64", None, I64, ReadsMemory, ContextSlot)
+ISOLINE_OPERATION(ContextSlotSet32, "context_slot_set32", I32, None, WritesMemory, ContextSlot)
+ISOLINE_OPERATION(ContextSlotSet64, "context_slot_set64", I64, None, WritesMemory, ContextSlot)
+
 // The context values (the step countdown, memory 0's base and bound): loaded at entry and after every
 // call or stub, the countdown stored back before every call, stub and exit. A trap site's countdown is
 // stored only when it traps: trapCountdown names it to the block's trap sites after it, which store it on

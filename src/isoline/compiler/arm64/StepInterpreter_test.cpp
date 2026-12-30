@@ -26,6 +26,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
@@ -46,6 +47,7 @@
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/testing/GcModule.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -21459,4 +21461,88 @@ TEST_CASE("Arm64Steps.comparisonsAreFloatOrInteger")
     CHECK_FALSE(arm64::readsFloatFirst(instruction(SubsX, { def(Zero), use(Operand0), use(Operand1) }).step));
     CHECK_FALSE(
         arm64::readsFloatFirst(pseudo(arm64::Pseudo::MoveConstant, { def(General0), imm(1), imm(0) }).step));
+}
+
+TEST_CASE("Arm64Steps.contextSlotAccessesAreOneMemoryInstruction")
+{
+    // A get is one ldr x of the whole slot, an i32's too, so that the last set's str x forwards to it; a set
+    // is one str x, after a W move where the I32's high half may be dirty (a parameter's) and of its own
+    // register where a W write left it zero (i32.add's). None is a fault site (#576).
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    struct Case
+    {
+        std::string_view name;
+        isoline::runtime::ContextSlotDirection direction;
+        isoline::runtime::ContextSlotWidth width;
+        std::string_view wat;
+        std::string_view printed; ///< With {} for the slot's displacement from x28.
+    };
+    auto const cases = std::to_array<Case>({
+        { "get i32",
+          Get,
+          Bits32,
+          R"((module (import "m" "f" (func $f (result i32))) (func (drop (call $f)))))",
+          "Entry #0 #0 #0\nB ?3\nLdrX vg0:d [pg28,-,s1,x0,f0,c-,{}]\nB ?3\nB ?3\n" },
+        { "get i64",
+          Get,
+          Bits64,
+          R"((module (import "m" "f" (func $f (result i64))) (func (drop (call $f)))))",
+          "Entry #0 #0 #0\nB ?3\nLdrX vg0:d [pg28,-,s1,x0,f0,c-,{}]\nB ?3\nB ?3\n" },
+        { "set i32 of a parameter",
+          Set,
+          Bits32,
+          R"((module (import "m" "f" (func $f (param i32))) (func (param i32) (call $f (local.get 0)))))",
+          "Entry #0 #0 #0\nOrrX vg0:d pg32:u pg0:u\nB ?3\nOrrW vg1:d pg32:u vg0:u\n"
+          "StrX vg1:u [pg28,-,s1,x0,f0,c-,{}]\nB ?3\nB ?3\n" },
+        { "set i32 of a W write",
+          Set,
+          Bits32,
+          R"((module (import "m" "f" (func $f (param i32)))
+  (func (param i32) (call $f (i32.add (local.get 0) (local.get 0))))))",
+          "Entry #0 #0 #0\nOrrX vg0:d pg32:u pg0:u\nB ?3\nAddW vg1:d vg0:u vg0:u\n"
+          "StrX vg1:u [pg28,-,s1,x0,f0,c-,{}]\nB ?3\nB ?3\n" },
+        { "set i64",
+          Set,
+          Bits64,
+          R"((module (import "m" "f" (func $f (param i64))) (func (param i64) (call $f (local.get 0)))))",
+          "Entry #0 #0 #0\nOrrX vg0:d pg32:u pg0:u\nB ?3\nStrX vg0:u [pg28,-,s1,x0,f0,c-,{}]\nB ?3\nB ?3\n" },
+    });
+    for (auto const& row: cases)
+        for (auto const slot: { uint8_t { 0 }, uint8_t { 1 } })
+        {
+            INFO(row.name << " of slot " << int { slot });
+            auto options = SelectionOptions {};
+            options.translation.contextSlots =
+                isoline::compiler::translation::testing::contextSlotOf(row.direction, row.width, slot);
+            auto const selected = testing::selectOf(testing::bytesOf(row.wat), options);
+            auto const displacement =
+                layoutOf(ExecutionStateField::ContextSlots).offset + (std::size_t { 8 } * slot);
+            CHECK(textOf(*selected->function)
+                  == std::vformat(row.printed, std::make_format_args(displacement)));
+        }
+}
+
+TEST_CASE("Arm64Steps.contextSlotGetOfAnI32MayHoldADirtyHighHalf")
+{
+    // ldr x leaves the slot's high half in the register, which an i64 set may have filled: the i32 is
+    // zero-extended again wherever its high half is read, here by i64.extend_i32_u and by a set.
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    auto options = SelectionOptions {};
+    options.translation.contextSlots = {
+        { .function = 0, .access = { .direction = Get, .width = Bits32, .slot = 0 } },
+        { .function = 1, .access = { .direction = Set, .width = Bits32, .slot = 1 } },
+    };
+    auto const selected = testing::selectOf(testing::bytesOf(R"((module
+  (import "m" "get" (func $get (result i32))) (import "m" "set" (func $set (param i32)))
+  (func (result i64) (local i32) (local.set 0 (call $get)) (call $set (local.get 0))
+    (i64.extend_i32_u (local.get 0)))))"),
+                                            options);
+    auto const names = testing::namesOf(*selected->function);
+    CHECK(std::ranges::count(names, "LdrX") == 1);
+    CHECK(std::ranges::count(names, "StrX") == 1);
+    CHECK(std::ranges::count(names, "OrrW") == 2);
 }

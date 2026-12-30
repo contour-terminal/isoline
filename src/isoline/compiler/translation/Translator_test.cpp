@@ -31,6 +31,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
@@ -45,6 +46,7 @@
 #include <isoline/compiler/translation/VectorTranslation.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -975,7 +977,8 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
                            .features = loweredFeatures,
                            .observerPolls = isoline::compiler::ObserverPolls::Omitted,
                            .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
-                           .tracedReferences = isoline::compiler::translation::TracedReferences::Exceptions },
+                           .tracedReferences = isoline::compiler::translation::TracedReferences::Exceptions,
+                           .contextSlots = {} },
         memory);
 }
 
@@ -1260,7 +1263,8 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .observerPolls = isoline::compiler::ObserverPolls::Omitted,
                                    .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
                                    .tracedReferences =
-                                       isoline::compiler::translation::TracedReferences::Exceptions },
+                                       isoline::compiler::translation::TracedReferences::Exceptions,
+                                   .contextSlots = {} },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -2459,4 +2463,284 @@ TEST_CASE("Translator.contextOnReturnFollowsTheTailCalls")
     CHECK(isoline::compiler::translation::contextOnReturnOf(*translated->module)
           == std::vector<ContextOnReturn> {
               Kept, MayDiffer, MayDiffer, MayDiffer, MayDiffer, Kept, Kept, Kept, Kept, Kept, MayDiffer });
+}
+
+namespace
+{
+
+using isoline::runtime::ContextSlotDirection;
+using isoline::runtime::ContextSlotImport;
+using isoline::runtime::ContextSlotWidth;
+
+/// The get and the set of slot 0 as an i32, functions 0 and 1 of slotModule()'s modules.
+std::vector<ContextSlotImport> const& stackPointerSlots()
+{
+    static auto const slots = std::vector<ContextSlotImport> {
+        { .function = 0,
+          .access = { .direction = ContextSlotDirection::Get,
+                      .width = ContextSlotWidth::Bits32,
+                      .slot = 0 } },
+        { .function = 1,
+          .access = { .direction = ContextSlotDirection::Set,
+                      .width = ContextSlotWidth::Bits32,
+                      .slot = 0 } },
+    };
+    return slots;
+}
+
+/// A module that imports a get, a set and another function, and defines @p function.
+std::string slotModule(std::string_view function)
+{
+    return std::format(R"((module
+  (import "m" "get" (func $get (result i32)))
+  (import "m" "set" (func $set (param i32)))
+  (import "m" "other" (func $other))
+  {}))",
+                       function);
+}
+
+/// Whether a test runs the optimization passes after translation.
+enum class Passes : uint8_t
+{
+    Skipped, ///< The translation as it is.
+    Run,     ///< PassTable's passes, verified after each.
+};
+
+/// Function 0 of slotModule() of @p function, translated with @p contextSlots.
+std::unique_ptr<Translated> translatedSlots(std::string_view function,
+                                            std::vector<ContextSlotImport> const& contextSlots,
+                                            Passes passes = Passes::Skipped)
+{
+    namespace optimization = isoline::compiler::optimization;
+    auto const bytes = isoline::text::compileText(slotModule(function), isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto translated = translateOf(*bytes, Options { .contextSlots = contextSlots });
+    REQUIRE(translated->function.has_value());
+    if (passes == Passes::Skipped)
+        return translated;
+    auto const config =
+        isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {
+                                               .architecture =
+                                                   isoline::compiler::machine::Architecture::Arm64,
+                                               .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
+                                               .features = {} },
+                                           ExecutionMode::Production,
+                                           isoline::compiler::SpectreGuard::Enabled };
+    auto const cancellation = CompileCancellation {};
+    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+    auto const& module = *translated->module;
+    auto const minimums = optimization::memoryMinimumBytesOf(module, translated->memory);
+    auto const pageSizes = optimization::memoryPageSizeLog2sOf(module, translated->memory);
+    auto context = optimization::PassContext { .module = module,
+                                               .config = config,
+                                               .interruption = interruption,
+                                               .memory = translated->memory,
+                                               .verification = optimization::Verification::AfterEachPass,
+                                               .codeIndex = 0,
+                                               .memoryMinimumBytes = minimums,
+                                               .memoryPageSizeLog2s = pageSizes };
+    REQUIRE(optimization::runPasses(*translated->function, context, optimization::PassTable).has_value());
+    return translated;
+}
+
+} // namespace
+
+TEST_CASE("Translator.contextSlotImportsAreNoCalls")
+{
+    // A direct call of a listed import is one operation: no call, no countdown stored for a callee and no
+    // context reloaded after one. A call of any other import is still a call, and so is every call of a
+    // module compiled without a list.
+    constexpr auto Function =
+        std::string_view { "(func (param i32) (result i32) (call $set (local.get 0)) (call $get))" };
+    auto const listed = translatedSlots(Function, stackPointerSlots());
+    auto const cost = std::to_string(listed->module->frameCost(0));
+    CHECK(listed->text()
+          == "b0(v0:i32):\n"
+             "  poll_stored [site=0]\n"
+             "  enter_frame [frame_cost="
+                 + cost
+                 + "]\n"
+                   "  v1 = load_context [field=step_countdown, type=i64]\n"
+                   "  context_slot_set32 v0 [slot=0]\n"
+                   "  v2 = context_slot_get32 [slot=0]\n"
+                   "  leave_frame [frame_cost="
+                 + cost
+                 + "]\n"
+                   "  return v2\n");
+
+    auto const unlisted = translatedSlots(Function, {});
+    CHECK(instructionsOf(*unlisted->function, Operation::CallImport).size() == 2);
+    CHECK(instructionsOf(*unlisted->function, Operation::ContextSlotGet32).empty());
+    CHECK(instructionsOf(*unlisted->function, Operation::ContextSlotSet32).empty());
+
+    auto const other = translatedSlots("(func (call $other) (drop (call $get)))", stackPointerSlots());
+    CHECK(instructionsOf(*other->function, Operation::CallImport).size() == 1);
+    CHECK(instructionsOf(*other->function, Operation::ContextSlotGet32).size() == 1);
+}
+
+TEST_CASE("Translator.contextSlotAccessesStoreNoCountdown")
+{
+    // In a loop, whose polls change the countdown, only the function's exit stores it.
+    auto const translated = translatedSlots(
+        "(func (param i32) (loop $l (call $set (call $get)) (br_if $l (local.get 0))))", stackPointerSlots());
+    auto const text = translated->text();
+    INFO(text);
+    CHECK(countOf(text, "store_context") == 1);
+    CHECK(countOf(text, "load_context") == 1);
+    CHECK(text.find("store_context") > text.find("context_slot_set32"));
+}
+
+TEST_CASE("Translator.contextSlotImportTakesItsAccess")
+{
+    // Each direction, width and slot of the list is its operation, and the slot its immediate.
+    struct Row
+    {
+        ContextSlotDirection direction;
+        ContextSlotWidth width;
+        std::string_view type;
+        std::string_view operation;
+    };
+    auto const rows = std::to_array<Row>({
+        { ContextSlotDirection::Get, ContextSlotWidth::Bits32, "i32", "= context_slot_get32 [slot={}]\n" },
+        { ContextSlotDirection::Get, ContextSlotWidth::Bits64, "i64", "= context_slot_get64 [slot={}]\n" },
+        { ContextSlotDirection::Set, ContextSlotWidth::Bits32, "i32", "  context_slot_set32 v0 [slot={}]\n" },
+        { ContextSlotDirection::Set, ContextSlotWidth::Bits64, "i64", "  context_slot_set64 v0 [slot={}]\n" },
+    });
+    for (auto const& row: rows)
+        for (auto const slot: { uint8_t { 0 }, uint8_t { 1 } })
+        {
+            CAPTURE(row.operation, slot);
+            auto const isGet = row.direction == ContextSlotDirection::Get;
+            auto const wat = std::format(R"((module (import "m" "f" (func $f ({} {})))
+  (func (param {}) {}))
+)",
+                                         isGet ? "result" : "param",
+                                         row.type,
+                                         row.type,
+                                         isGet ? "(drop (call $f))" : "(call $f (local.get 0))");
+            auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+            REQUIRE(bytes.has_value());
+            auto const translated = translateOf(
+                *bytes,
+                Options {
+                    .contextSlots = {
+                        { .function = 0,
+                          .access = { .direction = row.direction, .width = row.width, .slot = slot } } } });
+            CHECK(countOf(translated->text(), std::vformat(row.operation, std::make_format_args(slot))) == 1);
+        }
+}
+
+TEST_CASE("Translator.tailCallOfAContextSlotReturns")
+{
+    // return_call of a listed import is its access, then the function's ordinary return.
+    CHECK(translatedSlots("(func (result i32) (return_call $get))", stackPointerSlots())->text()
+          == translatedSlots("(func (result i32) (return (call $get)))", stackPointerSlots())->text());
+    CHECK(translatedSlots("(func (param i32) (return_call $set (local.get 0)))", stackPointerSlots())->text()
+          == translatedSlots("(func (param i32) (call $set (local.get 0)) (return))", stackPointerSlots())
+                 ->text());
+    // Below other operands, and out of a loop: the operands left over are dropped, the loop left.
+    auto const nested = translatedSlots(
+        "(func (result i32) (i32.const 7) (loop (return_call $get)) (unreachable))", stackPointerSlots());
+    CHECK(instructionsOf(*nested->function, Operation::ContextSlotGet32).size() == 1);
+    CHECK(instructionsOf(*nested->function, Operation::ReturnCallImport).empty());
+    CHECK(instructionsOf(*nested->function, Operation::LeaveFrame).size() == 1);
+}
+
+TEST_CASE("Translator.contextSlotAccessIsNoSafepoint")
+{
+    // Inside a try_table every call is a safepoint with an edge per clause; an access has neither.
+    auto const translated = translatedSlots(
+        "(func (result i32) (block $h (result exnref) (try_table (result i32) (catch_all_ref $h) (call $get))"
+        " (return)) (drop) (i32.const 0))",
+        stackPointerSlots());
+    auto const text = translated->text();
+    INFO(text);
+    CHECK(countOf(text, "= context_slot_get32 [slot=0]\n") == 1);
+    CHECK(countOf(text, "call_import") == 0);
+}
+
+TEST_CASE("Translator.accessesAreNotMergedAcrossCalls")
+{
+    // A callee may switch threads, and a set changes the slot: the passes keep every access, in order.
+    SECTION("get, call, get")
+    {
+        auto const translated =
+            translatedSlots("(func (result i32) (call $get) (call $other) (i32.add (call $get)))",
+                            stackPointerSlots(),
+                            Passes::Run);
+        auto const text = translated->text();
+        INFO(text);
+        auto const lines = linesOf(text);
+        auto const first = lineWith(lines, "context_slot_get32");
+        REQUIRE(first.has_value());
+        auto const called = lineWith(lines, "call_import", *first);
+        REQUIRE(called.has_value());
+        CHECK(lineWith(lines, "context_slot_get32", *called).has_value());
+        CHECK(countOf(text, "context_slot_get32") == 2);
+    }
+    SECTION("get, set, get")
+    {
+        auto const translated = translatedSlots(
+            "(func (param i32) (result i32) (drop (call $get)) (call $set (local.get 0)) (call $get))",
+            stackPointerSlots(),
+            Passes::Run);
+        auto const& function = *translated->function;
+        INFO(translated->text());
+        auto const gets = instructionsOf(function, Operation::ContextSlotGet32);
+        auto const returns = instructionsOf(function, Operation::Return);
+        REQUIRE(gets.size() == 2);
+        REQUIRE(returns.size() == 1);
+        // The value returned is the one read after the set.
+        CHECK(function.operands(function.instruction(returns[0]).operands)[0]
+              == function.operands(function.instruction(gets[1]).results)[0]);
+    }
+    SECTION("a get in a loop stays behind the back edge's poll")
+    {
+        auto const translated = translatedSlots("(func (param i32) (result i32) (local i32)"
+                                                " (loop $l (local.set 1 (i32.add (local.get 1) (call $get)))"
+                                                " (br_if $l (local.get 0))) (local.get 1))",
+                                                stackPointerSlots(),
+                                                Passes::Run);
+        auto const text = translated->text();
+        INFO(text);
+        // The header's line comes first: the get is in the loop's body, not before it.
+        CHECK(text.find("context_slot_get32") > text.find("\nb1("));
+        CHECK(countOf(text, "context_slot_get32") == 1);
+    }
+}
+
+TEST_CASE("Translator.contextSlotImportsNameImportsOfTheirType")
+{
+    // What a compile requires of its list: ascending functions without repeats, each an import whose type is
+    // its access's, of a slot there is.
+    using isoline::compiler::translation::areContextSlotImports;
+    auto const bytes = isoline::text::compileText(slotModule("(func (result i32) (i32.const 0))"),
+                                                  isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const loaded = ValidatedModule::load(*bytes, FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(loaded.has_value());
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const index = ModuleIndex { (*loaded)->module(), memory };
+    auto const get = stackPointerSlots()[0];
+    auto const set = stackPointerSlots()[1];
+    auto const changed = [](ContextSlotImport import, auto change) {
+        change(import);
+        return import;
+    };
+    CHECK(areContextSlotImports(index, {}));
+    CHECK(areContextSlotImports(index, std::array { get, set }));
+    CHECK(areContextSlotImports(index, std::array { set }));
+    CHECK_FALSE(areContextSlotImports(index, std::array { set, get }));
+    CHECK_FALSE(areContextSlotImports(index, std::array { get, get }));
+    // A function of the module's own, whose type fits.
+    CHECK_FALSE(areContextSlotImports(index, std::array { changed(get, [](auto& it) { it.function = 3; }) }));
+    // Another type: a set for a get, an i64 for an i32, () -> ().
+    CHECK_FALSE(areContextSlotImports(index, std::array { changed(get, [](auto& it) { it.function = 1; }) }));
+    CHECK_FALSE(areContextSlotImports(
+        index, std::array { changed(get, [](auto& it) { it.access.width = ContextSlotWidth::Bits64; }) }));
+    CHECK_FALSE(areContextSlotImports(index, std::array { changed(set, [](auto& it) { it.function = 2; }) }));
+    // A slot past the last.
+    CHECK_FALSE(areContextSlotImports(index, std::array { changed(get, [](auto& it) {
+                                          it.access.slot = isoline::runtime::ContextSlotCount;
+                                      }) }));
 }

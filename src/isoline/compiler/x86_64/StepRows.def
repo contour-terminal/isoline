@@ -1370,6 +1370,17 @@ ISOLINE_X86_64_STEP_ROW(StoreGlobal,
     instruction(Mnemonic::Mov64MR, { memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)), use(General3) },
                 Facts { ReferenceValue }))
 
+// The context slots (#576): one access of the slot in the execution state. An i32's get loads the low half alone,
+// which zero-extends it and which a store of the whole slot forwards to; a set stores the whole slot, an i32
+// zero-extended first unless its high half is known to be zero.
+ISOLINE_X86_64_STEP_ROW(ContextSlotGet32, instruction(Mnemonic::Mov32RM, { def(Result), contextSlotAt(0) }))
+ISOLINE_X86_64_STEP_ROW(ContextSlotGet64, instruction(Mnemonic::Mov64RM, { def(Result), contextSlotAt(0) }))
+ISOLINE_X86_64_STEP_ROW(ContextSlotSet32,
+    instruction(Mnemonic::Mov64MR, { contextSlotAt(0), use(Operand0) }, Facts { HighHalfZero }),
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand0) }, {}, Facts { HighHalfZero }),
+    instruction(Mnemonic::Mov64MR, { contextSlotAt(0), use(General0) }, {}, Facts { HighHalfZero }))
+ISOLINE_X86_64_STEP_ROW(ContextSlotSet64, instruction(Mnemonic::Mov64MR, { contextSlotAt(0), use(Operand0) }))
+
 // The GC heap (#540). heapBase: the heap's view through the execution state, its base (the result), the active
 // half's start and the heap's bound, each kept for the accesses under it (the selector's HeapRegisters of the
 // result).

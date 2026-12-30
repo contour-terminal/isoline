@@ -217,7 +217,7 @@ TEST_CASE("StoreForwarding.forgetsWhereTheHostMayRun")
     // A store, one instruction, then a load of the stored bytes, the pass run alone: a call, or a poll or a
     // stored poll, whose slow path may run the host, forgets them (in a function, the context a call reloads
     // gives every access after it a new address too); what writes only the execution state (the countdown,
-    // the frame accounting) or a global's cell keeps them.
+    // the frame accounting, a context slot) or a global's cell keeps them.
     /// What the instruction between reads.
     enum class Reads : uint8_t
     {
@@ -243,6 +243,8 @@ TEST_CASE("StoreForwarding.forgetsWhereTheHostMayRun")
         { "a frame entered", Operation::EnterFrame, Reads::Nothing, {}, { 1 }, 1 },
         { "a frame left", Operation::LeaveFrame, Reads::Nothing, {}, { 1 }, 1 },
         { "a global stored", Operation::StoreGlobal, Reads::Value, {}, { 0 }, 1 },
+        { "a context slot set, i32", Operation::ContextSlotSet32, Reads::Value, {}, { 0 }, 1 },
+        { "a context slot set, i64", Operation::ContextSlotSet64, Reads::Countdown, {}, { 1 }, 1 },
     });
     auto const anyModule =
         isoline::compiler::translation::testing::translateOf(moduleOf(code({ localGet(0) })));

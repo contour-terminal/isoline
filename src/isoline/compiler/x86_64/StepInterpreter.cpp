@@ -527,6 +527,7 @@ namespace
                 case ImmediateTransform::TailCallJump:
                     Require(_inputs.call != nullptr);
                     return std::to_underlying(_inputs.call->tailJump);
+                case ImmediateTransform::ContextSlotOffset: return contextSlotOffsetOf(value);
                 case ImmediateTransform::CallStub: break; // uncovered(exhaustive-switch): above
             }
             Require(false);

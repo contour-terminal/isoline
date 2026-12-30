@@ -196,7 +196,7 @@ std::expected<CompiledCode, isoline::compiler::CompileError> compiled(
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
     return Compiler { config, *backend, arena, cancellation }.compile(
-        *isoline::execution::testing::moduleOf(wat));
+        *isoline::execution::testing::moduleOf(wat), {});
 }
 
 /// A module of loads and stores of every width, in a loop and out of one.

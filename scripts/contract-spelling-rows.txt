@@ -237,7 +237,7 @@ compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_a
 compiler/Compiler.cpp | ModuleCompile::codeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::placeSafepoints | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | Compiler::Compiler | 2 | a throwing interface
-compiler/Compiler.cpp | ModuleCompile::compileModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::compileModule | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
 compiler/StackMaps.cpp | buildExceptionTables | 5 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -650,7 +650,7 @@ interpreter/Lowering.cpp | loweringReservation | 1 | a throwing interface
 interpreter/Lowering.cpp | lower | 3 | a throwing interface
 interpreter/TailCallControl.cpp | tailCallHeaderWords | 2 | a throwing interface
 interpreter/ThreadedDispatch.cpp | publishThreaded | 3 | a throwing interface
-object/Payload.cpp | encodePayload | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+object/Payload.cpp | encodePayload | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Aggregates.cpp | Execution::pop | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::peekRef | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)

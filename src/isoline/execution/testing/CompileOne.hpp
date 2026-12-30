@@ -46,6 +46,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -144,6 +145,7 @@ void withoutNumericChecks(compiler::intermediate::Function& function);
 /// @param rewrite Applied to each function before selection; none for none.
 /// @param lowered The features the target lowers; none for its backend's (compiler::moduleFeatures() of the
 ///                architecture).
+/// @param contextSlots The imports compiled as context slot accesses (Compiler::compile()).
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module,
@@ -151,7 +153,8 @@ void withoutNumericChecks(compiler::intermediate::Function& function);
     std::shared_ptr<FaultHandler> const& handler = nullptr,
     ICodeMemory* memory = nullptr,
     IrRewrite rewrite = {},
-    std::optional<FeatureSet> lowered = {});
+    std::optional<FeatureSet> lowered = {},
+    std::span<runtime::ContextSlotImport const> contextSlots = {});
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -184,6 +187,8 @@ struct InstanceOptions
     ICodeMemory* codeMemory = nullptr;
     /// The features the code's target lowers (compileModule()); none for its backend's.
     std::optional<FeatureSet> lowered {};
+    /// The imports the code takes for context slot accesses (compileModule()).
+    std::vector<runtime::ContextSlotImport> contextSlots {};
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.

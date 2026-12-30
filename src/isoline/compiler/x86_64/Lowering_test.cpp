@@ -2810,7 +2810,8 @@ DecodedFunction decodedFunctionOf(std::string_view wat, SpectreGuard spectre)
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32U, *std::pmr::new_delete_resource() };
     auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto const code = isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*module);
+    auto const code =
+        isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*module, {});
     REQUIRE(code.has_value());
     REQUIRE_FALSE(code->functionOffsets.empty());
     auto const begin = std::size_t { code->functionOffsets[0] };

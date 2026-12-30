@@ -95,8 +95,12 @@ std::vector<std::byte> encodePayload(compiler::CompiledCode const& code, cache::
                  stackMaps,
                  stackMapSlots,
                  wideValues,
-                 contextReload] = code;
+                 contextReload,
+                 contextSlots] = code;
     Require(bytes.size() == codeBytes);
+    // No section carries the list yet (#576), and code decoded without it would pass for code that calls its
+    // imports.
+    Require(contextSlots.empty());
 
     auto payload = std::vector<std::byte> {};
     auto section = binary::Bytes {};
@@ -151,7 +155,8 @@ std::expected<DecodedPayload, PayloadError> decodePayload(std::span<std::byte co
                                                                              .stackMaps = {},
                                                                              .stackMapSlots = {},
                                                                              .wideValues = {},
-                                                                             .contextReload = {} },
+                                                                             .contextReload = {},
+                                                                             .contextSlots = {} },
                                             .moduleHash = {} };
             for (auto const index: std::views::iota(std::size_t { 0 }, PayloadSections.size()))
             {
