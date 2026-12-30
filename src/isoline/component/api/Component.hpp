@@ -171,9 +171,9 @@ using ComponentLoadError = std::variant<binary::DecodeError,
                                         CoreModuleLoadError,
                                         CoreModuleEngineMismatch,
                                         CoreModuleShapeMismatch,
-                                        CoreModuleContextSlotsMismatch,
                                         CoreFeaturesMismatch,
-                                        isoline::api::HostMemoryExhausted>;
+                                        isoline::api::HostMemoryExhausted,
+                                        CoreModuleContextSlotsMismatch>;
 
 /// An import or an export of a component: its name and its type in the component's arena (types()).
 using ExternDescription = types::NamedExtern;

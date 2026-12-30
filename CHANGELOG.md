@@ -33,10 +33,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   (#576). **Breaking for an embedder with a loader of its own:** `component::api::ICoreModuleLoader::load()` takes the
   module's context slot imports as a third parameter. Pass them to `Engine::load()`, `precompileWithProof()` and
   `loadPrecompiled()`, and add them to the key of a cache that keys modules by their bytes; `Component::load()` refuses a
-  module loaded with another list (`CoreModuleContextSlotsMismatch`). See
-  [embedding.md](docs/embedding.md).
-- **Breaking: `api::LoadError` has a new last alternative, `ContextSlotImportsRefused`**, for a list of context slot
-  imports that does not fit the module it is given with. Code that visits every alternative must handle it (#576).
+  module loaded with another list. See [embedding.md](docs/embedding.md).
+- **Breaking: two load errors have a new last alternative** (#576), which code that visits every alternative must
+  handle: `api::LoadError` has `ContextSlotImportsRefused`, for a list of context slot imports that does not fit the
+  module it is given with, and `component::api::ComponentLoadError` has `CoreModuleContextSlotsMismatch`, for a core
+  module that a loader returned with another list than it was given.
+- **New refusals around context slot imports** (#576): `runtime::LinkErrorCode::ContextSlotMismatch`, where a module
+  compiled for such an import is instantiated with anything else there, and
+  `api::PrecompiledRefusal::ContextSlotsMismatch` (15 among the C API's details), where an object was compiled for
+  another list than the one asked for.
+- **Breaking for code that uses these types directly** (#576): both `compiler::Compiler::compile()` overloads take the
+  list of context slot imports as their second parameter, `cache::CoreModuleSource` has a second member, `contextSlots`,
+  and `cache::EnvelopeField::Reserved2` is `ContextSlotsLength`, the length of the list an entry records.
 - **`debug::PausedGuest::call()` refuses a function that may reach `context.get` or `context.set` where no component
   thread runs**, with the new `CallRefusal::NoThread`: there is no stack pointer it could use. It ended the process
   before, and still does where the way there leads through a function reference in a GC object or an exception, or
