@@ -1077,9 +1077,9 @@ class Store
     [[nodiscard]] uint64_t used(Limit limit) const noexcept;
 
     /// Charges a frame's static stack cost (StoreLimits::maxStackValues): what an executor does at
-    /// every callee entry. The charged sum is the store's, so it spans the invocations host
-    /// functions nest: re-entry cannot multiply the cap. Precondition (checked): the budget is
-    /// Settled (budgetState()).
+    /// every callee entry but a context.get's or context.set's (callContextSlot()), which has no frame. The
+    /// charged sum is the store's, so it spans the invocations host functions nest: re-entry cannot multiply
+    /// the cap. Precondition (checked): the budget is Settled (budgetState()).
     /// @param cost The frame's cost in stack values.
     /// @return Nothing, the cost charged; or Trap{CallStackExhausted}, nothing charged, when it
     ///         would exceed maxStackValues.

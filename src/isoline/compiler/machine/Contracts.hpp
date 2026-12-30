@@ -497,8 +497,10 @@ template <typename Enum, std::size_t N>
     return true;
 }
 
-/// @return The most operands a trap site of @p contracts has, the step countdown it may store last among
-///         them: what a Writer's emitTrap() holds one in.
+/// The most operands a trap site has, the step countdown it may store last among them: what a Writer's
+/// emitTrap() holds one in.
+/// @param contracts The target's contracts, in Pseudo order.
+/// @return Their number.
 template <std::size_t N>
 [[nodiscard]] consteval std::size_t mostTrapSiteOperandsOf(
     std::array<PseudoContract, N> const& contracts) noexcept
