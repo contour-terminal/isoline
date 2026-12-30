@@ -27,7 +27,7 @@ on:
         type: string
         default: m-contour
       hours-per-job:
-        description: "Each job's fuzzing wall hours, on four cores (at most 5: a hosted job ends at six hours)"
+        description: "The fuzzing wall hours asked of each job, on four cores (at most 5; its deadline leaves under 4)"
         type: number
         default: 5
   # Nightly while any row of the milestone is not done: the matrix job ends the run when it is.
@@ -168,7 +168,7 @@ jobs:
       # timeouts and the fork-mode fuzzer's last children, which the driver ends OVERRUN_SECONDS past the deadline.
       # The fuzzer is asked to end at the deadline they leave.
       JOB_MINUTES: 345
-      TAIL_MINUTES: 65
+      TAIL_MINUTES: 110
     steps:
       - name: Set the deadline
         run: echo "DEADLINE=$(( $(date +%s) + (JOB_MINUTES - TAIL_MINUTES) * 60 ))" >> "$GITHUB_ENV"
@@ -229,9 +229,11 @@ jobs:
       - name: Merge
         # The new entries replayed under ASan, in batches over every core (a failing one stays in the bundle's
         # artifacts), then -merge=1. Past corpus-limit-mb it records the size and writes no delta. The job's hours
-        # count only when ingest finds its merge line's delta. The checkpoint job measures the row after it.
+        # count only when ingest finds its merge line's delta, so a merge that runs out of time loses them; what it
+        # quarantined is on a line of its own by then. The pass executes the row's old corpus too, in one process: 75
+        # minutes are an estimate (docs/fuzzing.md, "On hosted runners"). The checkpoint job measures the row after it.
         if: matrix.task == 'fuzz'
-        timeout-minutes: 30
+        timeout-minutes: 75
         run: >
           python3 -I scripts/fuzz-campaign.py merge --row "$ROW" --delta "$UPLOAD/delta/$ROW"
           --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
@@ -266,8 +268,8 @@ jobs:
 
   checkpoint:
     # D4.2, once per fuzzed row after all its shards: the corpora with every job's counts and delta ingested here (the
-    # jobs' view, never pushed), so the checkpoint's CPU-hours and edges are the whole run's. Its logs stay on the
-    # runner; it uploads its counts line alone.
+    # jobs' view, never pushed), so the checkpoint's CPU-hours and edges are the whole run's. It uploads its counts
+    # line, and its logs and artifacts in a bundle, as a campaign job does.
     name: ${{ matrix.name }}
     needs: [matrix, campaign]
     # Skipped with the campaign jobs, which an unusable deploy key keeps from starting.
@@ -276,7 +278,7 @@ jobs:
       && needs.matrix.outputs.checkpoint-jobs != '0'
     runs-on: ${{ matrix.runner }}
     # Above its steps' limits together.
-    timeout-minutes: 240
+    timeout-minutes: 260
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.checkpoints) }}
@@ -301,6 +303,15 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
           packages: ninja-build
+      - name: Fetch age
+        # For the bundle, as the campaign jobs fetch and probe it.
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          age=$(python3 -I scripts/fetch-tools.py --tool age)
+          python3 -I scripts/fetch-tools.py --check-version "$age" --tool age
+          echo "ISOLINE_AGE=$age" >> "$GITHUB_ENV"
+          python3 -I scripts/fuzz-campaign.py check-recipients .github/fuzzing-recipients.txt --age "$age"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: campaign-*
@@ -330,20 +341,28 @@ jobs:
             scripts/hosted-build.sh cmake --build --preset "$preset" --target "${build#*:}"
           done
       - name: Checkpoint
-        # The corpus before the run and the merged one, both through this job's one coverage build (D4): in every run,
-        # as an increment nobody measured breaks the plateau's window.
+        # The corpus before the run, then what the run added, both through this job's one coverage build (D4): in every
+        # run, as an increment nobody measured breaks the plateau's window.
         timeout-minutes: 90
         run: >
           LLVM_PROFDATA="llvm-profdata-$LLVM_VERSION" LLVM_COV="llvm-cov-$LLVM_VERSION"
           python3 -I scripts/fuzz-campaign.py checkpoint --row "$ROW" --before "$RUNNER_TEMP/before"
           --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
-      - name: Upload the counts
+      - name: Seal
+        # Whatever happened above: a failed replay's log, and the crash input it may have written, in one age bundle.
+        if: always()
+        timeout-minutes: 10
+        run: >
+          python3 -I scripts/fuzz-campaign.py seal "out/fuzz/campaign/$ROW" --recipients .github/fuzzing-recipients.txt
+          --output "$UPLOAD/$NAME.age" --age "$ISOLINE_AGE"
+      - name: Upload the bundle and the counts
         if: always()
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checkpoint-${{ matrix.name }}
           path: |
+            ${{ env.UPLOAD }}/*.age
             ${{ env.UPLOAD }}/*.counts.jsonl
           if-no-files-found: ignore
 
@@ -369,9 +388,9 @@ jobs:
           pattern: checkpoint-*
           path: ${{ runner.temp }}/checkpoint
       - name: Push the ledger and the corpora
-        # The counts lines through the ledger's schema (a job's run, merge, checkpoint and replay records, each line
-        # once), the deltas into each row's corpus within its limit, pushed with the deploy key, whose only write
-        # access is the corpora repository. The canary's counts are the custody check's, never the ledger's. A
+        # The counts lines through the ledger's schema (a job's run, quarantine, merge, checkpoint and replay records,
+        # each line once), the deltas into each row's corpus while they fit, pushed with the deploy key, whose only
+        # write access is the corpora repository. The canary's counts are the custody check's, never the ledger's. A
         # refused counts file or delta fails the step after the push, so the rest of the run's hours are kept. A row
         # whose jobs found something a person must triage gets a warning, counts alone.
         env:

@@ -327,6 +327,7 @@ class Workflow(unittest.TestCase):
         tail = sum(timeoutOf(stepNamed(campaign_, name), 8) for name in ("Merge", "Seal", "Upload"))
         self.assertGreater(envOf(campaign_, "TAIL_MINUTES") * 60, tail * 60 + campaign.OVERRUN_SECONDS,
                            "what runs after the fuzzer fits")
+        self.assertGreaterEqual(timeoutOf(stepNamed(campaign_, "Merge"), 8), 75, "docs/fuzzing.md's estimate")
         # One the driver had to end may take the grace too; its job merges nothing.
         ended = sum(timeoutOf(stepNamed(campaign_, name), 8) for name in ("Seal", "Upload"))
         self.assertGreater(envOf(campaign_, "TAIL_MINUTES") * 60,
@@ -342,6 +343,18 @@ class Workflow(unittest.TestCase):
         # The driver fails the Fuzz step when the fuzzer never ran: its log is in the bundle.
         for name in ("Seal", "Upload"):
             self.assertRegex(stepNamed(JOBS["campaign"], name), r"(?m)^        if: always\(\)$", name)
+
+    def test_a_failed_checkpoint_is_sealed_and_uploaded(self):
+        # Its error names a log, and its replay may write a crash input: both leave the runner in a bundle.
+        checkpoint = JOBS["checkpoint"]
+        for name in ("Seal", "Upload"):
+            self.assertRegex(stepNamed(checkpoint, name), r"(?m)^        if: always\(\)$", name)
+        self.assertIn('fuzz-campaign.py seal "out/fuzz/campaign/$ROW"', stepNamed(checkpoint, "Seal"))
+        self.assertIn('--output "$UPLOAD/$NAME.age" --age "$ISOLINE_AGE"', stepNamed(checkpoint, "Seal"))
+        self.assertIn("${{ env.UPLOAD }}/*.age", stepNamed(checkpoint, "Upload"))
+        code = withoutComments(checkpoint)
+        self.assertLess(code.index("ISOLINE_AGE=$age"), code.index("name: Build"))
+        self.assertLess(code.index("name: Checkpoint"), code.index("name: Seal"))
 
     def test_every_recipient_is_probed_before_the_build(self):
         code = withoutComments(JOBS["campaign"])

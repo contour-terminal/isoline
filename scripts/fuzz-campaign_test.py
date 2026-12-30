@@ -117,27 +117,35 @@ class FakeRunner:
 
 
 class CoverageRunner(FakeRunner):
-    """The coverage build and its tools: a replay writes a profile, and llvm-cov export covers a branch per entry of
-    the first directory replayed, or @p edges in turn; @p output is what every process prints."""
+    """The coverage build and its tools: a replay writes the names of its first directory's entries as its profile,
+    llvm-profdata merges those of its inputs, and llvm-cov export covers a branch per name, or @p edges in turn;
+    @p output is what every process prints."""
 
     def __init__(self, edges=None, output=b""):
         super().__init__(output=output)
         self._edges = iter(edges) if edges is not None else None
-        self._entries = 0
 
     def run(self, command, outputPath, errorPath=None, limit=None):
         if "export" in command.argv:
             self.commands.append(command)
-            covered = next(self._edges) if self._edges is not None else self._entries
+            [profile] = [argument.split("=", 1)[1] for argument in command.argv
+                         if argument.startswith("-instr-profile=")]
+            names = pathlib.Path(profile).read_text(encoding="utf-8").split()
+            covered = next(self._edges) if self._edges is not None else len(names)
             outputPath.write_text(json.dumps({"data": [{"totals": {"branches": {"covered": covered}}}]}),
                                   encoding="utf-8")
             with errorPath.open("ab") as error:
                 error.write(self._output)
             return campaign.Outcome(status=0, cpuSeconds=0.0, wallSeconds=1.0)
         if "LLVM_PROFILE_FILE" in command.environment:
-            pathlib.Path(command.environment["LLVM_PROFILE_FILE"].replace("%p-%m", "1-1")).write_bytes(b"profile")
             directories = [argument for argument in command.argv[1:] if not argument.startswith("-")]
-            self._entries = len(list(pathlib.Path(directories[0]).iterdir()))
+            pathlib.Path(command.environment["LLVM_PROFILE_FILE"].replace("%p-%m", "1-1")).write_text(
+                "\n".join(path.name for path in pathlib.Path(directories[0]).iterdir()), encoding="utf-8")
+        elif "-sparse" in command.argv:
+            output = command.argv.index("-o")
+            names = {name for path in command.argv[command.argv.index("-sparse") + 1:output]
+                     for name in pathlib.Path(path).read_text(encoding="utf-8").split()}
+            pathlib.Path(command.argv[output + 1]).write_text("\n".join(names), encoding="utf-8")
         return super().run(command, outputPath, errorPath, limit)
 
 
@@ -200,9 +208,14 @@ def creditRecord(row, job=RUN_ID):
 
 
 def mergeRecord(row, added=(), **values):
-    return {"type": "merge", "row": row, "commit": HEAD, "replayed": 1, "quarantined": 0, "findings": 0,
+    return {"type": "merge", "row": row, "commit": HEAD, "replayed": 1, "findings": 0,
             "added": len(added), "delta": campaign.namesDigest(added), "corpus_files": 1, "corpus_bytes": 1,
             "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z", **values}
+
+
+def quarantineRecord(row, quarantined):
+    return {"type": "quarantine", "row": row, "commit": HEAD, "quarantined": quarantined, "run_id": RUN_ID,
+            "time": "2026-12-20T00:00:00Z"}
 
 
 def findingRecord(row, fingerprint="1" * 64):
@@ -518,8 +531,9 @@ class Findings(Workspace):
         self.assertEqual(sorted(entry.name for entry in (self.corpora / "interpreter-deterministic").iterdir()),
                          ["good", "known"])
         self.assertEqual(sorted(entry.name for entry in delta.iterdir()), ["good"])
-        [record] = self.ledger()
-        self.assertEqual((record["type"], record["quarantined"], record["added"]), ("merge", 1, 1))
+        quarantine, record = self.ledger()
+        self.assertEqual((quarantine["type"], quarantine["quarantined"]), ("quarantine", 1))
+        self.assertEqual((record["type"], record["replayed"], record["added"]), ("merge", 2, 1))
 
     def test_a_guard_row_merges_through_its_asan_peer(self):
         peer = campaign.asanReplayRow(BY_NAME["guard-x86-64-production"], ROWS)
@@ -711,14 +725,14 @@ class Earned(Workspace):
     def test_what_nobody_triaged_blocks_done(self):
         for name, record in (("findings", dict(runRecord(self.ROW, 0), findings=7)),
                              ("reports", dict(runRecord(self.ROW, 0), reports=1)),
-                             ("quarantined", mergeRecord(self.ROW, quarantined=5)),
+                             ("quarantined", quarantineRecord(self.ROW, 5)),
                              ("the merge pass's", mergeRecord(self.ROW, findings=1))):
             with self.subTest(name=name):
                 row = self.status([record, *completeRow()])
                 self.assertEqual((row["done"], row["blockers"]), (False, ["untriaged"]))
                 self.assertEqual(row["untriaged_jobs"], [RUN_ID])
-        triage = {"type": "triage", "row": self.ROW, "job": RUN_ID, "findings": [], "duplicates": 7,
-                  "time": "2026-12-20T00:00:00Z"}
+        triage = {"type": "triage", "row": self.ROW, "job": RUN_ID, "findings": [], "duplicates": 0,
+                  "dismissed": 7, "reason": "asan-quarantine", "time": "2026-12-20T00:00:00Z"}
         campaign.validateRecord(triage)
         found = dict(runRecord(self.ROW, 0), findings=7)
         self.assertTrue(self.status([found, triage, *completeRow()])["done"])
@@ -731,7 +745,7 @@ class Earned(Workspace):
 
     def test_triage_accounts_for_everything_the_job_left(self):
         (self.corpora / "ledger.jsonl").write_text("".join(json.dumps(record) + "\n" for record in (
-            dict(runRecord(self.ROW, 1), findings=2, reports=9), mergeRecord(self.ROW, quarantined=1))),
+            dict(runRecord(self.ROW, 1), findings=2, reports=9), quarantineRecord(self.ROW, 1))),
             encoding="utf-8")
         driver = self.campaignWith(FakeRunner())
         with self.assertRaises(campaign.CampaignError):
@@ -749,10 +763,91 @@ class Earned(Workspace):
         self.assertEqual({key: record[key] for key in ("type", "row", "job", "findings", "duplicates")},
                          {"type": "triage", "row": self.ROW, "job": RUN_ID, "findings": [fingerprint],
                           "duplicates": 2})
+        self.assertEqual((record["dismissed"], record["reason"]), (0, "none"))
         self.assertEqual(self.status(self.ledger())["untriaged_jobs"], [])
         for bad in ([MARKER.decode()], "1" * 64, [1]):
             with self.subTest(bad=bad), self.assertRaises(campaign.CampaignError):
                 campaign.validateRecord(dict(record, findings=bad))
+
+    def test_a_row_answers_for_the_finding_another_row_opened(self):
+        # Both lanes of an engine meet one bug: the second row's triage names the first one's finding.
+        first, second = self.ROW, "interpreter-production"
+        source = self.root / "source"
+        regression = f"tests/fuzz/regressions/{campaign.fuzzTables.regressionNames(BY_NAME[first])[-1]}/finding"
+        (source / regression).parent.mkdir(parents=True)
+        (source / regression).write_bytes(b"minimized")
+        (source / "src").mkdir()
+        (source / "src" / "Thing_test.cpp").write_text('TEST_CASE("Thing.works")\n', encoding="utf-8")
+        ledger = self.corpora / "ledger.jsonl"
+
+        def appended(records):
+            with ledger.open("a", encoding="utf-8") as file:
+                file.writelines(json.dumps(record) + "\n" for record in records)
+
+        def blockers(commit=HEAD, **values):
+            git = FakeGit(head=commit, **values)
+            status = statusOf(self.ledger(), campaign.readRecords(self.corpora / "findings.jsonl"), git, commit)
+            return {name: rowOf(status, name)["blockers"] for name in (first, second)}
+
+        for row in (first, second):
+            appended([dict(runRecord(row, 0), findings=1), *completeRow(row)])
+        driver = self.campaignWith(FakeRunner(), source=source)
+        fingerprint = driver.openFinding(first, source / regression, "crash", security="no")
+        driver.triage(first, RUN_ID, [fingerprint], 0)
+        # Its one input is a duplicate of a finding it must name.
+        with self.assertRaisesRegex(campaign.CampaignError, "--finding"):
+            driver.triage(second, RUN_ID, [], 1)
+        driver.triage(second, RUN_ID, [fingerprint], 0)
+        self.assertEqual(blockers(), {first: ["open-findings"], second: ["open-findings"]})
+        # Fixed: neither row's hours, checkpoints or replays ran on the fix.
+        driver.fixFinding(fingerprint, FIX, regression, "Thing.works")
+        old = ["fixes-not-covered", "replay"]
+        fixed = "c" * 40
+        self.assertEqual(blockers(fixed, ancestors=[(FIX, fixed)]), {first: old, second: old})
+        # A run of both rows on the fix: a window of their own, then their replays.
+        for row in (first, second):
+            appended([runRecord(row, 10, commit=fixed), creditRecord(row),
+                      checkpointRecord(row, 60, 1004, fixed, before=1004, previous=50), *replayRecords(row, fixed)])
+        self.assertEqual(blockers(fixed, ancestors=[(FIX, fixed)]), {first: [], second: []})
+
+    def test_a_false_alarm_is_dismissed_for_a_reason_of_the_list(self):
+        (self.corpora / "ledger.jsonl").write_text("".join(json.dumps(record) + "\n" for record in (
+            dict(runRecord(self.ROW, 0), findings=2), *completeRow())), encoding="utf-8")
+        driver = self.campaignWith(FakeRunner())
+        for dismissed, reason in ((1, "asan-quarantine"), (2, None), (0, "asan-quarantine"), (2, "not-a-reason")):
+            with self.subTest(dismissed=dismissed, reason=reason), self.assertRaises(campaign.CampaignError):
+                driver.triage(self.ROW, RUN_ID, [], 0, dismissed, reason)
+        driver.triage(self.ROW, RUN_ID, [], 0, 2, "asan-quarantine")
+        self.assertEqual((self.ledger()[-1]["dismissed"], self.ledger()[-1]["reason"]), (2, "asan-quarantine"))
+        self.assertTrue(self.status(self.ledger())["done"])
+        arguments = campaign.parseArguments(["triage", "--row", self.ROW, "--job", RUN_ID, "--dismissed", "2",
+                                             "--reason", "asan-quarantine"])
+        self.assertEqual((arguments.dismissed, arguments.reason), (2, "asan-quarantine"))
+
+    def test_a_merge_that_fails_still_records_its_quarantine(self):
+        paths = campaign.RunPaths(self.out, self.ROW)
+        paths.corpus.mkdir(parents=True)
+        for name in ("good", "bad"):
+            (paths.corpus / name).write_bytes(b"x")
+        counts = self.root / "upload" / "job.counts.jsonl"
+
+        def effect(command):
+            # The line is there before the merge pass: a job that ends within it uploads the line too.
+            if "-merge=1" in command.argv:
+                self.assertEqual([record["type"] for record in campaign.readRecords(counts)], ["quarantine"])
+                return 1
+            return int(any(pathlib.Path(argument).name == "bad" for argument in command.argv))
+
+        with self.assertRaises(campaign.CampaignError):
+            self.campaignWith(FakeRunner(effect=effect)).merge(self.ROW, counts=counts)
+        self.campaignWith(FakeRunner()).merge(self.ROW)
+        self.assertEqual([record["type"] for record in self.ledger()], ["quarantine", "merge", "credit"])
+        self.assertEqual(campaign.untriagedJobs(self.ledger()),
+                         {RUN_ID: {"findings": 0, "reports": 0, "quarantined": 1}}, "once, not twice")
+        # A job's line, which ingest takes and credits nothing for.
+        (self.corpora / "ledger.jsonl").unlink()
+        self.assertEqual(self.campaignWith(FakeRunner()).ingest([counts]), [])
+        self.assertEqual([record["type"] for record in self.ledger()], ["quarantine"])
 
     def test_ingest_warns_with_counts_alone(self):
         counts = self.root / "job.counts.jsonl"
@@ -838,7 +933,7 @@ class Earned(Workspace):
         runner = FakeRunner(effect=effect)
         self.campaignWith(runner).merge(self.ROW)
         self.assertEqual({path.name for path in (paths.artifacts / "quarantine").iterdir()}, bad)
-        self.assertEqual(self.ledger()[0]["quarantined"], len(bad))
+        self.assertEqual([record["quarantined"] for record in self.ledger() if "quarantined" in record], [len(bad)])
         self.assertLess(len(replays(runner)), 50, "no process per entry")
         passed = {pathlib.Path(argument).name for command in replays(runner) if not effect(command)
                   for argument in command.argv[1:]}
@@ -901,12 +996,33 @@ class Earned(Workspace):
         self.assertEqual(record["corpus"], campaign.namesDigest([entry * 40 for entry in "abc"]))
         replays = [command for command in runner.commands if "LLVM_PROFILE_FILE" in command.environment]
         self.assertEqual(len({command.argv[0] for command in replays}), 1)
+        # The second replay is of what was added alone, over the first one's profile: never fewer edges.
+        [_, added] = replays
+        directories = [pathlib.Path(argument) for argument in added.argv[1:] if not argument.startswith("-")]
+        self.assertEqual([[path.name for path in campaign.filesIn(directory)] for directory in directories],
+                         [["b" * 40, "c" * 40]])
+        # Nothing added, nothing to replay.
+        same = CoverageRunner()
+        self.campaignWith(same).checkpoint(self.ROW, self.corpora)
+        record = self.ledger().pop()
+        self.assertEqual((record["edges_before"], record["edges"]), (3, 3))
+        self.assertEqual(len([command for command in same.commands if "LLVM_PROFILE_FILE" in command.environment]), 1)
+        # A corpus that lost entries since would keep their edges: no measurement.
+        with self.assertRaisesRegex(campaign.CampaignError, "--before"):
+            self.campaignWith(CoverageRunner()).checkpoint(self.ROW, self.shrunk())
         with self.assertRaisesRegex(campaign.CampaignError, "--before"):
             self.campaignWith(CoverageRunner()).checkpoint(self.ROW, self.root / "none")
         # A replay that failed covered only part of its corpus: no measurement.
         with self.assertRaises(campaign.CampaignError):
             self.campaignWith(FakeRunner(effect=lambda command: 1)).checkpoint(self.ROW, before)
-        self.assertEqual(len(self.ledger()), 1)
+        self.assertEqual(len(self.ledger()), 2)
+
+    def shrunk(self):
+        """A corpora checkout whose row holds an entry that the corpora no longer do."""
+        root = self.root / "larger"
+        shutil.copytree(self.corpora, root)
+        (root / self.ROW / ("d" * 40)).write_bytes(b"x")
+        return root
 
     # --- a fuzzer that ran, from its seeds
 
@@ -1286,22 +1402,32 @@ class ReviewFixes(Workspace):
         self.assertIn("corpus-limit", rowOf(statusOf(self.ledger(), policy=SMALL_LIMIT), row)["blockers"])
 
     def test_ingest_refuses_one_rows_delta_alone(self):
-        # Two shards each under the limit, together past it; another row's delta and the counts still go in.
+        # Three shards each under the limit, together past it: the first goes in and earns its hours, whatever the
+        # order they are named in. Another row's delta and the counts still go in.
         over, other = "interpreter-deterministic", "interpreter-production"
         first = self.deltaOf("shard-0", over, [("1" * 40, MIB // 2 + 1)])
         second = self.deltaOf("shard-1", over, [("2" * 40, MIB // 2 + 1)])
         third = self.deltaOf("shard-2", other, [("3" * 40, 16)])
-        counts = self.countsOf("shard-0", [runRecord(over, 1)])
+        last = self.deltaOf("shard-3", over, [("4" * 40, 16)])
+        counts = self.countsOf("shard-0", [
+            dict(record, run_id=f"shard-{shard}") for shard, digit, hours in ((0, "1", 1), (1, "2", 2), (3, "4", 4))
+            for record in (runRecord(over, hours), mergeRecord(over, [digit * 40]))])
         driver = self.campaignWith(FakeRunner(), policy=SMALL_LIMIT)
-        refusals = driver.ingest([counts], deltas=[first, second, third])
+        refusals = driver.ingest([counts], deltas=[last, second, third, first])
         self.assertEqual(len(refusals), 1)
         self.assertIn(over, refusals[0])
-        self.assertFalse((self.corpora / over).exists() and list((self.corpora / over).iterdir()))
+        self.assertIn("2 of its 3 deltas", refusals[0])
+        self.assertEqual([path.name for path in (self.corpora / over).iterdir()], ["1" * 40])
+        self.assertEqual([record["job"] for record in self.ledger() if record["type"] == "credit"], ["shard-0"])
+        # A collect run again takes and credits the same.
+        driver.ingest([counts], deltas=[first, second, third, last])
+        self.assertEqual([path.name for path in (self.corpora / over).iterdir()], ["1" * 40])
+        self.assertEqual(rowOf(statusOf(self.ledger(), policy=SMALL_LIMIT), over)["cpu_hours"], 1)
         self.assertTrue((self.corpora / other / ("3" * 40)).exists())
         ledger = self.ledger()
-        self.assertIn(runRecord(over, 1), ledger, "the counts are kept")
+        self.assertEqual(len([record for record in ledger if record["type"] == "run"]), 3, "the counts are kept")
         sizes = {record["row"]: record["corpus_bytes"] for record in ledger if record["type"] == "corpus"}
-        self.assertEqual(sizes, {over: 2 * (MIB // 2 + 1), other: 16})
+        self.assertEqual(sizes, {over: 2 * (MIB // 2 + 1) + 16, other: 16})
         status = statusOf(ledger, policy=SMALL_LIMIT)
         self.assertIn("corpus-limit", rowOf(status, over)["blockers"])
         self.assertNotIn("corpus-limit", rowOf(status, other)["blockers"])

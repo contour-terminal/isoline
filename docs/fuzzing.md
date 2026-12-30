@@ -467,13 +467,13 @@ which its docstring lists in full, are the only way campaign hours are counted:
 | Subcommand | What it does |
 |---|---|
 | `run --row R --build-kind K --hours H [--jobs J] [--deadline EPOCH]` | One `-fork=J` run (J ≤ 8) under `nice -n 19 ionice -c 3`, the kind's cap (`build-kinds.txt`) and, with `--scope user` or `system`, a systemd scope of J × `rss-mb` + headroom with no swap; `-ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1`, so a finding does not stop it; with `--deadline`, it ends by that epoch second. Prints one counts line, and fails after it when the fuzzer executed nothing or ran for less than half the time asked. Refuses a row whose seed directory is missing |
-| `merge --row R [--delta DIR]` | Replays the run's new corpus entries under `asan` (a guard row through its explicit-bounds peer row), 64 to a process and several processes at once, a failing batch halved until each failing entry failed alone; moves a failing one to `artifacts/quarantine/`, merges the rest with `-merge=1` into the corpora checkout, and records the corpus size; past `corpus-limit-mb` it writes no delta and fails. Without `--delta` the checkout holds the entries, so it credits the job's hours |
+| `merge --row R [--delta DIR]` | Replays the run's new corpus entries under `asan` (a guard row through its explicit-bounds peer row), 64 to a process and several processes at once, a failing batch halved until each failing entry failed alone; moves the failing ones to `artifacts/quarantine/`, counted on a `quarantine` line of their own before anything else can fail, merges the rest with `-merge=1` into the corpora checkout, and records the corpus size; past `corpus-limit-mb` it writes no delta and fails. Without `--delta` the checkout holds the entries, so it credits the job's hours |
 | `measure --row R` | Records the size of the row's corpus, after the owner minimized one past its limit |
-| `ingest FILE... --deltas DIR...` | Appends campaign jobs' counts to the ledger (only `run`, `merge`, `checkpoint` and `replay` records; a file with any other or invalid line is refused whole; a line already in the ledger is skipped) and their corpus deltas to the corpora (a row's all together within `corpus-limit-mb`, or none of them, recorded either way); credits the hours of each job whose merge line's delta went in; with `--annotate`, warns of each row that awaits triage, counts alone; exits 1 when it refused anything |
-| `checkpoint --row R --before DIR` | Replays the row's corpus of the corpora checkout `DIR`, a copy from before the hours measured, and its merged corpus through the one `coverage` build (`clang-fuzz-coverage`), and records the branches each covers (`llvm-cov export -summary-only`): the row's edges before and after |
+| `ingest FILE... --deltas DIR...` | Appends campaign jobs' counts to the ledger (only `run`, `quarantine`, `merge`, `checkpoint` and `replay` records; a file with any other or invalid line is refused whole; a line already in the ledger is skipped) and their corpus deltas to the corpora (a row's one after another, in the order of their paths, up to the first that would pass `corpus-limit-mb`; the size recorded is the one with all of them); credits the hours of each job whose merge line's delta went in; with `--annotate`, warns of each row that awaits triage, counts alone; exits 1 when it refused anything |
+| `checkpoint --row R --before DIR` | Replays the row's corpus of the corpora checkout `DIR`, a copy from before the hours measured, then the entries its merged corpus added, through the one `coverage` build (`clang-fuzz-coverage`), and records the branches of the first replay and of both together (`llvm-cov export -summary-only`): the row's edges before and after, never fewer after. Refuses a corpus that lost entries of `DIR`'s |
 | `replay --row R --preset P` | The merged corpus and the row's regressions through one preset; `campaign-policy.txt`'s `replay-presets` must all be clean |
 | `finding open` / `finding fix` | A finding by the SHA-256 of its minimized input and its size, or with `--security yes` by an HMAC-SHA-256 keyed by `ISOLINE_FUZZ_FINDING_KEY` and no size; `fix` needs that input committed in the row's directory under `tests/fuzz/regressions/` (its `inputs`, or its own `regressions` where it has one, as the GC rows' `differential-gc`) and names an existing unit test |
-| `triage --row R --job RUN_ID [--finding SHA256]... [--duplicates N]` | What a job's findings, reports and quarantined entries came down to: findings already opened, and N duplicates of recorded ones; together they account for every artifact and quarantined entry the job counted |
+| `triage --row R --job RUN_ID [--finding SHA256]... [--duplicates N] [--dismissed N --reason WORD]` | What a job's findings, reports and quarantined entries came down to: findings already opened, by this row or another, N further inputs of those, and N false alarms; together they account for every artifact and quarantined entry the job counted. The reasons for a false alarm are `asan-quarantine` (only ASan's quarantine passed the RSS limit), `within-limits` (legal work that ends under a higher RSS limit) and `slow-runner` (legal work that only a slow or busy machine timed out); [Triage](#triage) says how to tell |
 | `waive --row R --reference URL` | The owner's written plateau waiver: the URL of the line |
 | `status [--json] [--milestone M] [--commit SHA]` | D4 per row, per engine pair and overall |
 
@@ -499,18 +499,18 @@ scripts/fuzz-campaign.py status
 ```
 
 `--corpora` (or `ISOLINE_FUZZ_CORPORA`; by default `~/.cache/isoline/isoline-fuzz-corpora`) is a checkout of the
-corpora repository: one directory per row, `ledger.jsonl` and `findings.jsonl`. It is public, so every line the
-driver appends is checked against a schema of counts, names, commits and fingerprints; an input's bytes or a
-report's text fit no field, and a count is a finite number below 2^53. Every `run`, `merge`, `checkpoint`, `replay`,
-`corpus` and `credit` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; the workflow's
-is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs. By default it is a
-random `local-…` name that `out/fuzz/campaign/<row>/run-id` keeps beside the row's corpus, so a local `merge` credits
-the runs of its own build tree and no other workstation's.
+corpora repository: one directory per row, `ledger.jsonl` and `findings.jsonl`. It is public, so every line the driver
+appends is checked against a schema of counts, names, commits and fingerprints; an input's bytes or a report's text
+fit no field, and a count is a finite number below 2^53. Every `run`, `quarantine`, `merge`, `checkpoint`, `replay`,
+`corpus` and `credit` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; the
+workflow's is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs. By default
+it is a random `local-…` name that `out/fuzz/campaign/<row>/run-id` keeps beside the row's corpus, so a local `merge`
+credits the runs of its own build tree and no other workstation's.
 
-The `commit` of a `run`, `merge`, `checkpoint` or `replay` line is the one its binary was built from: the build tree
-records none, so the driver takes the commit `HEAD` named, by its reflog, when the binary was written. After a pull
-without a rebuild, that is the old commit, and the driver says so. It refuses a binary older than the checkout. It does
-not see uncommitted changes, so build from a clean tree, and commit a fix before building it.
+The `commit` of a `run`, `quarantine`, `merge`, `checkpoint` or `replay` line is the one its binary was built from:
+the build tree records none, so the driver takes the commit `HEAD` named, by its reflog, when the binary was written.
+After a pull without a rebuild, that is the old commit, and the driver says so. It refuses a binary older than the
+checkout. It does not see uncommitted changes, so build from a clean tree, and commit a fix before building it.
 
 **When a row is done** (D4). All of these hold:
 
@@ -521,14 +521,15 @@ not see uncommitted changes, so build from a clean tree, and commit a fix before
    row compares (`campaign-policy.txt`'s `hour-credit per-pair`); with `every-pair`, an owner's choice, an hour of a
    row of more engines counts toward each pair it holds in its lane and feature set.
 2. **Plateau.** The checkpoints after the latest one at least a window (`checkpoint-percent` of the budget) before the
-   last together added fewer than `plateau-edges` edges. Each measures its old and its new corpus with one build, so
-   a change of master between two checkpoints adds and removes nothing. A checkpoint that lost edges, or that did not
-   start from the corpus its predecessor ended with (both name theirs by a digest), is no plateau: a checkpoint nobody
-   took, or a corpus minimized since, starts the window anew. Until the row has plateaued, the required hours grow by
+   last together added fewer than `plateau-edges` edges. Each measures its old and its new corpus with one build, so a
+   change of master between two checkpoints adds and removes nothing. A checkpoint that did not start from the corpus
+   its predecessor ended with (both name theirs by a digest), is no plateau: a checkpoint nobody took, or a corpus
+   minimized since, starts the window anew. Until the row has plateaued, the required hours grow by
    `extension-percent` of the budget at a time, unless the owner waives the plateau in writing.
-3. **No open finding** of the row, and **none untriaged**: a `run` or `merge` line that counts findings, reports or
-   quarantined entries blocks the row (`untriaged`) until a later `triage` line names its job. The row goes on fuzzing
-   meanwhile. A `slow-unit-` file is no finding.
+3. **No open finding** of the row, and **none untriaged**: a `run`, `quarantine` or `merge` line that counts findings,
+   reports or quarantined entries blocks the row (`untriaged`) until a later `triage` line names its job. The row goes
+   on fuzzing meanwhile. A finding of another row that the row's triage names is the row's own too, here and in 4 and 5:
+   two rows that met one bug both wait for its fix. A `slow-unit-` file is no finding.
 4. **Fixes covered.** The runs and checkpoints of the plateau window ran on commits that hold every fix commit.
 5. **Clean replay** under each of `replay-presets`, after the last checkpoint, on a commit that holds every fix. A
    replay of no input is not clean.
@@ -562,10 +563,14 @@ hours on four cores for its missing hours and asan share (`ubuntu-24.04` for x86
 ones), or one replay job where only the replay is missing. Before any of them, the short `deploy-key` job tries a push
 with the corpora's deploy key that sends nothing (`--dry-run`); when that fails, no job after it starts. Each
 `campaign` job first encrypts a probe to every recipient, so a mistyped key costs minutes, then builds what its entry
-names, runs, merges and seals within 345 minutes: the fuzzer ends at a deadline that leaves `TAIL_MINUTES` for the
-merge, the seal and the upload. Then one
+names, runs, merges and seals within 345 minutes: the fuzzer ends at a deadline that leaves `TAIL_MINUTES` (110) for
+the merge, the seal and the upload, so a job asked for 5 hours fuzzes 235 minutes less its builds. The merge has 75 of
+them, an estimate: its `-merge=1` pass executes the row's old corpus and the new entries in one process, at 15 to 40
+inputs a second. One that runs out of time writes no `merge` line, so its job's hours do not count, and a corpus that
+large does so every night: minimize it, or give the step more. What it quarantined is recorded all the same. Then one
 `checkpoint` job per fuzzed row copies the corpora, ingests every shard's counts and delta into its own clone and
-measures the row's corpus before and after with its one build, so its CPU-hours and edges are the whole run's;
+measures the row's corpus before and after with its one build, so its CPU-hours and edges are the whole run's, and
+seals its logs and artifacts as a `campaign` job does;
 `collect` appends the jobs' counts (the checkpoints after the runs) to the ledger and their corpus deltas to the
 corpora and pushes both with the deploy key, rebasing and retrying up to five times when another milestone's run
 pushed first (the JSON-lines files merge as a union); and `custody-check` runs last. A refused counts file or delta
