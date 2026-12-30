@@ -226,6 +226,17 @@ BuiltinFunction makeResourceRep(BuiltinBinding const& binding)
     };
 }
 
+isoline::runtime::ContextSlotAccess contextSlotAccessOf(isoline::runtime::ContextSlotDirection direction,
+                                                        std::span<uint32_t const> immediates) noexcept
+{
+    ISOLINE_PRECONDITION(immediates.size() == 2);
+    auto const isWide = static_cast<binary::CoreValueKind>(immediates[0]) == binary::CoreValueKind::I64;
+    return isoline::runtime::ContextSlotAccess { .direction = direction,
+                                                 .width = isWide ? isoline::runtime::ContextSlotWidth::Bits64
+                                                                 : isoline::runtime::ContextSlotWidth::Bits32,
+                                                 .slot = static_cast<uint8_t>(immediates[1]) };
+}
+
 BuiltinHandlerRow const& builtinHandlerRow(binary::CanonBuiltin builtin) noexcept
 {
     ISOLINE_PRECONDITION(builtin >= FirstHandledBuiltin);

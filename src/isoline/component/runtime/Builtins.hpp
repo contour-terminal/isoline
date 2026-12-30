@@ -16,6 +16,7 @@
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Threads.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::component::runtime
 {
@@ -127,6 +128,14 @@ enum class BuiltinSupport : uint8_t
     Unimplemented, ///< Validation refuses it (🔀, 🧵, 📝 and ➡️ rows): P12 implements it.
     Implemented,   ///< Instantiation makes a core function of it.
 };
+
+/// The access a `context.get` or `context.set` makes, from its immediates: its core type, i32 or i64, and its
+/// slot (validated).
+/// @param direction Which of the two it is.
+/// @param immediates Its stored immediates, as binary::CanonDefinition keeps them.
+/// @return The access.
+[[nodiscard]] isoline::runtime::ContextSlotAccess contextSlotAccessOf(
+    isoline::runtime::ContextSlotDirection direction, std::span<uint32_t const> immediates) noexcept;
 
 /// What a built-in's core function is made for: its store, the instance that defines it, what its
 /// immediates name there, and its canonical options resolved.

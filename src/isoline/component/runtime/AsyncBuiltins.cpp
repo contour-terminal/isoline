@@ -553,32 +553,21 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<uint32_t, Trap> threadSwitch(IBuiltinHos
 namespace
 {
 
-    /// The core type of a `context.get` or `context.set`: its first immediate, i32 or i64 (validated).
-    [[nodiscard]] isoline::api::ValueType contextTypeOf(BuiltinBinding const& binding) noexcept
-    {
-        ISOLINE_PRECONDITION(binding.immediates.size() == 2);
-        return static_cast<binary::CoreValueKind>(binding.immediates[0]) == binary::CoreValueKind::I64
-                   ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
-                   : CoreI32;
-    }
-
-    /// The core function of a `context.get` or `context.set`, @p direction: its type @p type, and its slot,
-    /// its second immediate, 0 or 1 (validated). It reaches the current thread's slots through the core
-    /// store, where the scheduler publishes them (IStackSwitcher::publishContextSlots()), and takes no host
-    /// call.
+    /// The core function of a `context.get` or `context.set`, @p direction, of its immediates' core type and
+    /// slot (contextSlotAccessOf()). It reaches the current thread's slots through the core store, where the
+    /// scheduler publishes them (IStackSwitcher::publishContextSlots()), and takes no host call.
     [[nodiscard]] BuiltinFunction makeContextAccess(BuiltinBinding const& binding,
-                                                    isoline::runtime::ContextSlotDirection direction,
-                                                    isoline::api::FuncType type)
+                                                    isoline::runtime::ContextSlotDirection direction)
     {
-        auto const isWide = contextTypeOf(binding).kind == isoline::api::ValueKind::I64;
-        return BuiltinFunction {
-            .type = std::move(type),
-            .function = isoline::runtime::makeContextSlotFunction(isoline::runtime::ContextSlotAccess {
-                .direction = direction,
-                .width = isWide ? isoline::runtime::ContextSlotWidth::Bits64
-                                : isoline::runtime::ContextSlotWidth::Bits32,
-                .slot = static_cast<uint8_t>(binding.immediates[1]) }),
-        };
+        auto const access = contextSlotAccessOf(direction, binding.immediates);
+        auto const carried = access.width == isoline::runtime::ContextSlotWidth::Bits64
+                                 ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
+                                 : CoreI32;
+        auto type = direction == isoline::runtime::ContextSlotDirection::Get
+                        ? isoline::api::FuncType { .params = {}, .results = { carried } }
+                        : isoline::api::FuncType { .params = { carried }, .results = {} };
+        return BuiltinFunction { .type = std::move(type),
+                                 .function = isoline::runtime::makeContextSlotFunction(access) };
     }
 
     /// Whether a `subtask.cancel` takes `async`: its one immediate.
@@ -632,16 +621,12 @@ BuiltinFunction makeTaskCancel(BuiltinBinding const& binding)
 
 BuiltinFunction makeContextGet(BuiltinBinding const& binding)
 {
-    return makeContextAccess(binding,
-                             isoline::runtime::ContextSlotDirection::Get,
-                             isoline::api::FuncType { .params = {}, .results = { contextTypeOf(binding) } });
+    return makeContextAccess(binding, isoline::runtime::ContextSlotDirection::Get);
 }
 
 BuiltinFunction makeContextSet(BuiltinBinding const& binding)
 {
-    return makeContextAccess(binding,
-                             isoline::runtime::ContextSlotDirection::Set,
-                             isoline::api::FuncType { .params = { contextTypeOf(binding) }, .results = {} });
+    return makeContextAccess(binding, isoline::runtime::ContextSlotDirection::Set);
 }
 
 BuiltinFunction makeSubtaskCancel(BuiltinBinding const& binding)

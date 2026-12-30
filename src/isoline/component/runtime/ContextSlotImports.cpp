@@ -16,6 +16,7 @@
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/component/binary/Component.hpp>
+#include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -27,21 +28,15 @@ namespace
     using isoline::runtime::ContextSlotAccess;
     using isoline::runtime::ContextSlotDirection;
     using isoline::runtime::ContextSlotImport;
-    using isoline::runtime::ContextSlotWidth;
 
     /// The access the built-in @p step makes; none for one that is no context access.
     [[nodiscard]] std::optional<ContextSlotAccess> accessOf(DefineBuiltin const& step) noexcept
     {
-        auto const isGet = step.builtin == binary::CanonBuiltin::ContextGet;
-        if (!isGet && step.builtin != binary::CanonBuiltin::ContextSet)
-            return std::nullopt;
-        // Its immediates: the core type and the slot (validated).
-        ISOLINE_INVARIANT(step.immediates.size() == 2);
-        auto const isWide =
-            static_cast<binary::CoreValueKind>(step.immediates[0]) == binary::CoreValueKind::I64;
-        return ContextSlotAccess { .direction = isGet ? ContextSlotDirection::Get : ContextSlotDirection::Set,
-                                   .width = isWide ? ContextSlotWidth::Bits64 : ContextSlotWidth::Bits32,
-                                   .slot = static_cast<uint8_t>(step.immediates[1]) };
+        if (step.builtin == binary::CanonBuiltin::ContextGet)
+            return contextSlotAccessOf(ContextSlotDirection::Get, step.immediates);
+        if (step.builtin == binary::CanonBuiltin::ContextSet)
+            return contextSlotAccessOf(ContextSlotDirection::Set, step.immediates);
+        return std::nullopt;
     }
 
     /// Names and what each is, ordered by name.
@@ -110,7 +105,8 @@ namespace
 
         [[nodiscard]] std::vector<std::vector<ContextSlotImport>> run()
         {
-            // Pool order is pre-order: a component's plan comes after the one defining it.
+            // A nested component's plan index is greater than its parent's (coreModulePositions(), which
+            // buildPlans() calls, requires it), so a parent's module slots are known before its children's.
             for (auto const [index, plan]: core::views::enumerate(_plans.plans))
             {
                 _plan = static_cast<uint32_t>(index);
@@ -246,7 +242,9 @@ namespace
         }
 
         /// Drops the candidates that the instantiation with @p arguments binds to anything else. Each core
-        /// instance is looked at once per group, which keeps the pass linear however often it instantiates.
+        /// instance is looked at once per group, so instantiating with the same ones again costs no lookup
+        /// per import. A new instance costs one per candidate of each group it supplies, however few
+        /// exports it has (contextSlotImportsOf() states the bound).
         void narrow(ByName<ImportGroup>& groups, ByName<uint32_t> const& arguments) const
         {
             for (auto& [name, group]: groups)

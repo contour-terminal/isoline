@@ -4,6 +4,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <ranges>
 #include <string>
@@ -105,6 +106,24 @@ constexpr auto Wiring = std::string_view { R"(
 
 constexpr auto Instantiate = std::string_view { R"(
   (core instance (instantiate $m (with "env" (instance $env))))
+)" };
+
+/// A second module, ordinal 1, which a case hands to somewhere else: `$m`, ordinal 0, stays listed, so a
+/// step that took the handed module for another would show in its list.
+constexpr auto Handed = std::string_view { R"(
+  (core module $h
+    (import "env" "get" (func (result i32)))
+    (import "env" "set" (func (param i32))))
+)" };
+
+/// Binds a module `$r` of the component it is in to slot 1, through a core instance numbered apart from
+/// `$env`.
+constexpr auto Rebound = std::string_view { R"(
+  (core func $get1 (canon context.get i32 1))
+  (core func $set1 (canon context.set i32 1))
+  (core instance $pad (export "get" (func $get1)))
+  (core instance $env1 (export "get" (func $get1)) (export "set" (func $set1)))
+  (core instance (instantiate $r (with "env" (instance $env1))))
 )" };
 
 struct Case
@@ -246,6 +265,29 @@ struct Case
         { .name = "reached by alias outer from two levels in",
           .text = wired(instantiated + R"((component (component (alias outer $C $m (core module $outer)))))"),
           .expected = { {} } },
+        { .name = "received by an import and instantiated",
+          .text = wired(instantiated + std::string { Handed } + R"(
+  (component $inner
+    (import "m" (core module $r
+      (import "env" "get" (func (result i32)))
+      (import "env" "set" (func (param i32))))))"
+                        + std::string { Rebound } + R"()
+  (instance (instantiate $inner (with "m" (core module $h))))
+)"),
+          .expected = { both, {} } },
+        { .name = "received by alias outer and instantiated",
+          .text = wired(instantiated + std::string { Handed } + R"(
+  (component (alias outer $C $h (core module $r)))"
+                        + std::string { Rebound } + ")"),
+          .expected = { both, {} } },
+        { .name = "exported by a nested instance, aliased and instantiated",
+          .text = wired(instantiated + R"(
+  (component $inner)" + std::string { Handed }
+                        + R"((export "m" (core module $h)))
+  (instance $i (instantiate $inner))
+  (alias export $i "m" (core module $r))
+)" + std::string { Rebound }),
+          .expected = { both, {} } },
         { .name = "reached through an inline instance's export again",
           .text = wired(R"(
   (alias core export $env "get" (core func $get2))
@@ -312,4 +354,37 @@ TEST_CASE("ContextSlotImports.manyInstantiations")
     auto limits = ComponentLimits {};
     limits.maxInstances = 2 * Count;
     CHECK(listsOf(wired(text), limits) == Lists { { get(0) } });
+}
+
+TEST_CASE("ContextSlotImports.manyDistinctInstances")
+{
+    // Each instantiation has a core instance of its own, supplying every import module name.
+    constexpr auto Groups = 8U;
+    constexpr auto Names = 8U;
+    constexpr auto Instances = 1'000U;
+    auto text = std::string { "(component (core func $get (canon context.get i32 0))"
+                              " (core func $other (canon context.get i32 1)) (core module $m" };
+    for (auto const group: std::views::iota(0U, Groups))
+        for (auto const name: std::views::iota(0U, Names))
+            text += std::format(R"( (import "g{}" "n{}" (func (result i32))))", group, name);
+    text += ")";
+    for (auto const instance: std::views::iota(0U, Instances))
+    {
+        text += std::format(" (core instance $e{}", instance);
+        // The last one binds the first name to slot 1.
+        for (auto const name: std::views::iota(0U, Names))
+            text += std::format(R"( (export "n{}" (func {})))",
+                                name,
+                                instance == Instances - 1 && name == 0 ? "$other" : "$get");
+        text += ") (core instance (instantiate $m";
+        for (auto const group: std::views::iota(0U, Groups))
+            text += std::format(R"( (with "g{}" (instance $e{})))", group, instance);
+        text += "))";
+    }
+    text += ")";
+    auto expected = std::vector<ContextSlotImport> {};
+    for (auto const function: std::views::iota(0U, Groups * Names))
+        if (function % Names != 0)
+            expected.push_back(get(function));
+    CHECK(listsOf(text) == Lists { expected });
 }

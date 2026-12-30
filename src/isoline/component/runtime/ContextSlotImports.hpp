@@ -19,6 +19,11 @@ namespace isoline::component::runtime
 /// slot and type, straight or through core instances of inline exports. A module that is exported, supplied
 /// to a component instantiation or to an instance of inline exports, or reached by an outer alias, is listed
 /// with nothing, as is one never instantiated. What is left out stays an ordinary import.
+///
+/// The work is not linear in the plans' size: one core instance supplying G import module names with K
+/// functions each costs G*K lookups each time a new one is instantiated with. It is at most one lookup per
+/// import per instantiation, which validation has walked already and charged to
+/// ComponentLimits::maxCoreMatchingSteps.
 /// @param validated The component.
 /// @param plans Its plans (buildPlans()).
 /// @return One list per core module, by ordinal.
