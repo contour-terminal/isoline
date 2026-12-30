@@ -9,7 +9,9 @@
 #include <vector>
 
 #include <isoline/dwarf/Entry.hpp>
+#include <isoline/symbols/detail/CompleteTypes.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
@@ -44,6 +46,26 @@ enum class TextCharacter : uint8_t
     Yes, ///< `char`, `wchar_t`, `char8_t`, `char16_t` and `char32_t`.
 };
 
+/// How a question came to a type.
+enum class Origin : uint8_t
+{
+    OfTheUnit, ///< From what the unit of the variable, or of the function, says itself.
+    /// Through a type that this unit only declares, and another one describes. The other one may have another
+    /// type of the name than the rest of the program, so whatever lies behind is asked for in its turn.
+    Completed,
+};
+
+/// The entry of a type, with the way to it.
+struct ReachedType
+{
+    /// @param type The entry.
+    /// @param way How the question came to it.
+    ReachedType(dwarf::Entry const& type, Origin way) noexcept: entry { type }, origin { way } {}
+
+    dwarf::Entry entry; ///< It.
+    Origin origin;      ///< How the question came to it.
+};
+
 /// A type, looked through once: a small value that lives as long as the debug information.
 struct Type
 {
@@ -55,7 +77,11 @@ struct Type
     uint32_t bits = 0;                ///< The bits of its numbers, 1 to 128; 0 for what is no number.
     std::optional<uint64_t> bytes {}; ///< The bytes a value takes; nothing if they are not told.
     std::optional<uint64_t> count {}; ///< The elements of an Array.
-    uint32_t dimension = 0;           ///< How many dimensions of the entry were left behind.
+    /// What the variable's unit has of it where `actual` is what another unit describes it by.
+    std::optional<dwarf::Entry> declaration {};
+    WhyIncomplete whyIncomplete = WhyIncomplete::NotDescribed; ///< For an Incomplete one.
+    Origin origin = Origin::OfTheUnit; ///< How to go on from here: Completed for one with a `declaration`.
+    uint32_t dimension = 0;            ///< How many dimensions of the entry were left behind.
 };
 
 /// A named value of an enumeration.
@@ -98,23 +124,61 @@ class Types
     /// The most members, and the most enumerators, of one type.
     static constexpr auto MostMembers = uint32_t { 65'536 };
 
+    /// What a page may read of other units to find what describes its types, in bytes. Some 100'000 entries
+    /// and more, which one page of a program needs only if a thousand units describe its types.
+    static constexpr auto BytesToComplete = uint64_t { 16 } << 20U;
+
+    /// What a search reads on, which its types count for, too.
+    struct Reading
+    {
+        ReadMeter* meter = nullptr;      ///< Never null in a search.
+        IndexedUnits* indexed = nullptr; ///< The same.
+    };
+
     /// @param names What gives the names, which must outlive this object.
-    explicit Types(Names& names): _names { &names }, _walks { std::make_shared<Walks>() } {}
+    /// @param complete Finds what describes a type that its unit only declares, and must outlive this object,
+    ///                 too. Null leaves such types Incomplete.
+    /// @param toComplete How many bytes each page may read for that.
+    explicit Types(Names& names, CompleteTypes* complete = nullptr, uint64_t toComplete = BytesToComplete):
+        _names { &names },
+        _complete { complete },
+        _toComplete { toComplete },
+        _walks { std::make_shared<Walks>() }
+    {
+        _walks->toComplete = toComplete;
+    }
+
+    /// For a search, which has no pages: what is read of other units counts as the search's own.
+    /// @param names As above.
+    /// @param complete As above.
+    /// @param reading What the search reads on. It must outlive this object.
+    Types(Names& names, CompleteTypes* complete, Reading const& reading):
+        _names { &names }, _complete { complete }, _reading { reading }, _walks { std::make_shared<Walks>() }
+    {
+    }
 
     /// Looks through a type.
     /// @param entry Its entry; nothing for `void`.
+    /// @param origin How the caller came to it: Type::origin of what it is a part of or is reached from.
     /// @return The type.
-    [[nodiscard]] Type of(std::optional<dwarf::Entry> const& entry) const;
+    [[nodiscard]] Type of(std::optional<dwarf::Entry> const& entry, Origin origin = Origin::OfTheUnit) const;
 
     /// The type of a variable, member or parameter.
     /// @param holder Its entry; what it completes counts.
+    /// @param origin For a member, Type::origin of its structure.
     /// @return The type; an Unknown one if it cannot be read.
-    [[nodiscard]] Type typeOf(dwarf::Entry const& holder) const;
+    [[nodiscard]] Type typeOf(dwarf::Entry const& holder, Origin origin = Origin::OfTheUnit) const;
 
     /// What a pointer or a reference leads to, or the elements of an array.
     /// @param type The type.
     /// @return The other type; an Unknown one if it leads nowhere.
     [[nodiscard]] Type targetOf(Type const& type) const;
+
+    /// targetOf() by what the unit of the type says alone: it reads no other unit, so that what is shown of a
+    /// pointer costs nothing of the page's share before somebody follows it.
+    /// @param type The type.
+    /// @return The other type; an Incomplete one if its unit only declares it.
+    [[nodiscard]] Type ownTargetOf(Type const& type) const;
 
     /// Its name, as C++ writes it.
     /// @param type The type.
@@ -123,7 +187,12 @@ class Types
 
     /// Begins a page of values, whose types share what may be looked at.
     /// @param entries How many entries they may take together.
-    void beginPage(uint32_t entries = MostEntries) const noexcept { _walks->left = entries; }
+    void beginPage(uint32_t entries = MostEntries) const noexcept
+    {
+        _walks->left = entries;
+        _walks->toComplete = _toComplete;
+        _walks->indexed.clear();
+    }
 
     /// The entries of a Structure's children, in their order. Those of the types asked for last are kept.
     /// @param type The structure.
@@ -152,18 +221,23 @@ class Types
 
   private:
     /// Looks through a type that @p depth others are made of.
-    [[nodiscard]] static Type look(std::optional<dwarf::Entry> const& entry, uint32_t depth);
+    [[nodiscard]] Type look(std::optional<dwarf::Entry> const& entry, Origin origin, uint32_t depth) const;
+
+    /// Asks for what describes a type, within what the page or the search may read.
+    [[nodiscard]] CompleteTypes::Answer completed(dwarf::Entry const& type) const;
 
     /// Fills in what is particular to a tag.
     static void lookAtBase(Type& type);
-    static void lookAtEnumeration(Type& type, uint32_t depth);
-    static void lookAtArray(Type& type, uint32_t depth);
-    static void lookAtMemberPointer(Type& type, uint32_t depth);
+    void lookAtEnumeration(Type& type, uint32_t depth) const;
+    void lookAtArray(Type& type, uint32_t depth) const;
+    void lookAtMemberPointer(Type& type, uint32_t depth) const;
 
     /// What walks over the entries of types found, shared by the copies of this object.
     struct Walks
     {
         uint32_t left = MostEntries;                          ///< What the page may still take.
+        uint64_t toComplete = 0;                              ///< What it may still read to complete types.
+        IndexedUnits indexed {};                              ///< The units whose indexes that did not count.
         RecentlyUsed<MemberList, 2 * MostStructures> members; ///< By the place of the type.
         RecentlyUsed<std::vector<Enumerator>> enumerators;    ///< By the place of the type.
     };
@@ -172,6 +246,9 @@ class Types
     static constexpr auto KeptLists = uint64_t { 4 } << 20U;
 
     Names* _names;
+    CompleteTypes* _complete;      ///< May be null.
+    uint64_t _toComplete = 0;      ///< What each page may read to complete types.
+    Reading _reading {};           ///< Of a search; null for pages.
     std::shared_ptr<Walks> _walks; ///< Never null.
 };
 

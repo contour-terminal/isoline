@@ -266,6 +266,18 @@ NamesInUnits FunctionView::named(QualifiedName const& name) const
                                            : std::string {} };
 }
 
+NamedPlaces FunctionView::typesNamed(std::span<std::string_view const> path) const
+{
+    return { .places = _index->types(path),
+             .extent = path.empty() || _index->mayLackType(path.back()) ? SearchExtent::Partly
+                                                                        : SearchExtent::Whole };
+}
+
+std::optional<uint32_t> FunctionView::scopeOfType(std::string_view name, uint64_t place) const
+{
+    return _index.has_value() ? _index->scopeOfType(name, place) : std::nullopt;
+}
+
 bool FunctionView::isMeant(std::string_view typed, dwarf::Entry const& function)
 {
     auto& names = _functions.names();

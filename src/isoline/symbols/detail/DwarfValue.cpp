@@ -130,6 +130,19 @@ namespace
         return guest.readMemory(address, into.first(size)).has_value() ? size : 0;
     }
 
+    /// Whether a pointer to a type of this kind leads to a value.
+    [[nodiscard]] bool isObject(TypeKind kind) noexcept
+    {
+        return kind != TypeKind::Void && kind != TypeKind::Function && kind != TypeKind::Unknown;
+    }
+
+    /// The text of a value whose members are not known, with the reason.
+    [[nodiscard]] std::string incompleteText(WhyIncomplete incomplete)
+    {
+        auto const why = reasonOf(incomplete);
+        return std::format("{}{}{}", IncompleteText, why.empty() ? "" : ": ", why);
+    }
+
 } // namespace
 
 Place constantPlace(dwarf::Attribute const& constant, Type const& type)
@@ -270,7 +283,7 @@ std::optional<QuotedString> DwarfValue::stringAt(uint64_t address,
 
 std::string DwarfValue::pointerText(Type const& type, uint64_t address) const
 {
-    auto const target = _context->types.targetOf(type);
+    auto const target = _context->types.ownTargetOf(type);
     if (target.kind == TypeKind::Function)
     {
         auto const code = _context->guest.get().functionAt(address);
@@ -324,7 +337,7 @@ std::string DwarfValue::text()
     auto const& type = found->type;
     switch (type.kind)
     {
-        case TypeKind::Incomplete: return std::string { IncompleteText };
+        case TypeKind::Incomplete: return incompleteText(type.whyIncomplete);
         case TypeKind::NullPointer: return std::string { NullText };
         case TypeKind::MemberPointer:
         case TypeKind::MethodPointer: return memberPointerText(*found);
@@ -362,7 +375,13 @@ ChildCount DwarfValue::childCount()
         return 0;
     auto const& type = found->type;
     if (type.kind == TypeKind::Pointer)
-        return target() != nullptr ? 1 : 0;
+    {
+        // Nobody has asked for the child yet, so nothing looks for what describes its type.
+        auto const address = found->place.read(_context->guest, found->bits);
+        return address.has_value() && !address->isZero() && isObject(_context->types.ownTargetOf(type).kind)
+                   ? 1
+                   : 0;
+    }
     if (type.kind != TypeKind::Array && type.kind != TypeKind::Structure)
         return 0;
     if (!found->place.probe(_context->guest, type.bytes.value_or(1)).has_value())
@@ -425,8 +444,8 @@ std::shared_ptr<DwarfValue> DwarfValue::childAt(Subject const& structure, uint32
     auto const isStatic =
         entry.tag() == Tag::Variable || hasFlag(entry, At::Declaration) || hasFlag(entry, At::External);
     if (isStatic)
-        return staticMember(entry);
-    auto const type = _context->types.typeOf(entry);
+        return staticMember(entry, structure.type.origin);
+    auto const type = _context->types.typeOf(entry, structure.type.origin);
     auto name = shownName(nameOf(entry));
     if (name.empty() || entry.tag() == Tag::Inheritance)
     {
@@ -445,17 +464,16 @@ std::shared_ptr<DwarfValue> DwarfValue::childAt(Subject const& structure, uint32
     return make(std::move(name), type, memberPlace(structure, entry, type, width), width);
 }
 
-std::shared_ptr<DwarfValue> DwarfValue::staticMember(dwarf::Entry const& declaration) const
+std::shared_ptr<DwarfValue> DwarfValue::staticMember(dwarf::Entry const& declaration, Origin origin) const
 {
     auto name = shownName(nameOf(declaration));
-    auto type = _context->types.typeOf(declaration);
+    auto type = _context->types.typeOf(declaration, origin);
     auto const index = _context->types.names().indexOf(declaration.unit());
     auto const definition = index != nullptr ? index->definitionOf(declaration) : std::nullopt;
     if (definition.has_value())
     {
-        // An array may get its bound there.
-        if (type.kind == TypeKind::Incomplete)
-            type = _context->types.typeOf(*definition);
+        // An array may get its bound there, and the unit that defines it surely has the right type.
+        type = _context->types.typeOf(*definition);
         auto const location = definition->attribute(At::Location);
         if (location.has_value() && location->has_value())
             if (auto const expression = (*location)->asExpression())
@@ -623,7 +641,7 @@ TypedValuePtr DwarfValue::target()
     if (!address.has_value() || address->isZero())
         return nullptr;
     auto const type = _context->types.targetOf(found->type);
-    if (type.kind == TypeKind::Void || type.kind == TypeKind::Function || type.kind == TypeKind::Unknown)
+    if (!isObject(type.kind))
         return nullptr;
     return make("*", type, Place::at(address->low));
 }
@@ -662,7 +680,8 @@ TypedValuePtr DwarfValue::objectAt(std::string_view typeName, uint64_t address)
     if (!holder.has_value())
         return nullptr;
     auto const entry = _context->types.names().typeNamed(holder->unit(), typeName, holder);
-    return entry.has_value() ? make("*", _context->types.of(entry), Place::at(address)) : nullptr;
+    return entry.has_value() ? make("*", _context->types.of(entry, type.origin), Place::at(address))
+                             : nullptr;
 }
 
 std::vector<std::string> DwarfValue::instancesOf(std::string_view templateName)
@@ -675,7 +694,11 @@ std::vector<std::string> DwarfValue::instancesOf(std::string_view templateName)
 std::optional<uint64_t> DwarfValue::typeKey()
 {
     auto const type = subjectType();
-    return type.actual.has_value() ? std::optional { type.actual->offset() } : std::nullopt;
+    if (!type.actual.has_value())
+        return std::nullopt;
+    // What is found by names from a type depends on how it was reached. Places have 32 bits.
+    constexpr auto OfCompleted = uint64_t { 1 } << 32U;
+    return type.actual->offset() | (type.origin == Origin::Completed ? OfCompleted : 0);
 }
 
 std::optional<uint64_t> DwarfValue::address()
@@ -689,7 +712,8 @@ std::optional<ValuePlace> DwarfValue::place()
     auto const found = subject();
     auto place = found.has_value() ? found->place.identity() : std::nullopt;
     if (place.has_value())
-        place->type = typeKey().value_or(0);
+        // One object is the same however it was reached.
+        place->type = static_cast<uint32_t>(typeKey().value_or(0));
     return place;
 }
 
@@ -793,7 +817,7 @@ std::optional<QuotedString> DwarfValue::quoted(uint32_t longest)
     auto const found = subject();
     if (!found.has_value() || found->type.kind != TypeKind::Pointer)
         return std::nullopt;
-    auto const target = _context->types.targetOf(found->type);
+    auto const target = _context->types.ownTargetOf(found->type);
     auto const address = asUnsigned();
     if (target.kind != TypeKind::Character || target.textCharacter != TextCharacter::Yes
         || address.value_or(0) == 0)

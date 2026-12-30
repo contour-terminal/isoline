@@ -193,6 +193,14 @@ class Names
         makeRoom();
     }
 
+    /// The types with a name that the template arguments of a type are made of, theirs and so on.
+    /// @param type An instance of a template.
+    /// @param meter What may be read for it.
+    /// @return The places of their entries in the type's unit; nothing if they cannot be read, are too many,
+    ///         or if the meter is spent.
+    [[nodiscard]] std::optional<std::vector<uint64_t>> typesInArguments(dwarf::Entry const& type,
+                                                                        ReadMeter const& meter);
+
   private:
     class Writer;
 
@@ -207,8 +215,11 @@ class Names
     };
 
     /// Goes through the template arguments of a type, theirs and so on.
+    /// @param meter What the walk may read, null for all that its own bound lets it.
     /// @return The types; nothing if there are too many.
-    [[nodiscard]] std::optional<ArgumentTypes> argumentTypesOf(dwarf::Entry const& type, Beginning beginning);
+    [[nodiscard]] std::optional<ArgumentTypes> argumentTypesOf(dwarf::Entry const& type,
+                                                               Beginning beginning,
+                                                               ReadMeter const* meter = nullptr);
 
     /// Finds places by a key, or looks for them and keeps them, unless @p meter, if any, ended the search.
     [[nodiscard]] std::vector<uint32_t> foundBy(
@@ -252,6 +263,51 @@ class Names
     /// What foundBy() keeps, by the place of the unit and the key: the places of types.
     std::map<uint32_t, std::map<std::string, std::vector<uint32_t>, std::less<>>> _found;
     uint64_t _foundBytes = 0; ///< What _found takes, about.
+};
+
+/// The units whose indexes one question has asked for.
+///
+/// Making an index does not count, for as many units as Names can keep the indexes of: else the first
+/// question would find less than the next one. That of a further unit may be made again by each question, and
+/// counts.
+class IndexedUnits
+{
+  public:
+    IndexedUnits() = default;
+
+    /// @param first A unit whose index the question has made already.
+    explicit IndexedUnits(dwarf::Unit const& first): _units { &first } {}
+
+    /// The index of a unit.
+    /// @param names What makes the indexes, and keeps them.
+    /// @param unit The unit.
+    /// @param meter What the question may read.
+    /// @return As Names::indexOf().
+    [[nodiscard]] std::shared_ptr<UnitIndex const> indexOf(Names& names,
+                                                           dwarf::Unit const& unit,
+                                                           ReadMeter& meter)
+    {
+        if (_units.size() == Names::MostIndexes || !_units.insert(&unit).second)
+        {
+            auto const before = meter.left();
+            auto index = names.indexOf(unit);
+            if (meter.left() < before)
+                ++_counted;
+            return index;
+        }
+        return meter.uncounted([&] { return names.indexOf(unit); });
+    }
+
+    /// How many indexes were made that counted. A later question may find them there, and read less.
+    /// @return Their number, which clear() leaves as it is.
+    [[nodiscard]] uint64_t counted() const noexcept { return _counted; }
+
+    /// Begins another question.
+    void clear() noexcept { _units.clear(); }
+
+  private:
+    std::set<dwarf::Unit const*> _units {};
+    uint64_t _counted = 0;
 };
 
 } // namespace isoline::symbols::detail

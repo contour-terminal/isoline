@@ -493,9 +493,41 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   what `using enum E;` and `using E::Off;` bring; the statics of a class in a friend that is defined within the class; and
   constants and enumerations that the source file does not use. Write the whole name there, `E::Off` or `Class::count`.
 - **A class that is described in another file.** Clang describes a class with virtual functions only in the file that has its
-  first one that is not inline, and a class with constructors only where one is defined or used. In the methods of such a class,
-  and of those derived from it, names from outside of the class are uncertain in every other file. `-fstandalone-debug` describes
-  all classes everywhere.
+  first one that is not inline, and a class with constructors only where one is defined or used. Its members are found there,
+  for names and for values. A class stays an `incomplete type`, and names in its methods uncertain:
+  - where no file describes it;
+  - where files describe different types of its name, or types of it with parts that differ (the text says so). What such a
+    class leads to is asked for in the same way: a pointer in it leads to an `incomplete type` where files describe
+    different types of the name that it leads to, though one of them is in the file that describes the class;
+  - where a template argument is a type of one file or one function, or may be one: the file that only declares
+    `Box<Shared>` must have `Shared` itself, at least declared, else the text says why not. `Box<int>` is no doubt, nor is
+    `Box<Vec<int>>`, but `Box<Vec<Shared>>` is where only its name tells what it is made of, and so is an instance for the
+    address of an object;
+  - for an instance of a template, with `-gsimple-template-names`;
+  - where too much would have to be read. A page of values may read 16 MiB of other files for its types, and what a look-up
+    reads of them counts for its `lookupBudget`. The text says so, and the next question looks for it again. One type may
+    read 4 MiB, so that the others get their turn; one that needs more is not found, and has a text of its own. Making
+    the indexes of the first 16 files that a page or a look-up asks for does not count, nor does the one of all files.
+    That of a further file counts, and a type that is not found for it is looked for again by the next question.
+    A static member of an instance of a template is one of the dearer names: each type among the arguments is looked for
+    in the file that defines the member. If that has many megabytes of debug information, the look-up may spend its
+    budget there, and is uncertain then.
+    What a pointer leads to is looked for when somebody opens it, not for the text of the pointer.
+
+  `-fstandalone-debug` describes all classes everywhere.
+- **A type of a function that hides a global one of its name** is taken for the global one if it is an argument of a template
+  that its file only declares: clang writes `Box<Local>` for both, and nothing of the `Local` in the function. The members
+  that another file gives its own `Box<Local>` are shown then.
+- **A static member** is looked for among the members only in the file that describes the class, and is `not available`
+  there if another one defines it. Its name in a watch, as `Shape::count`, may tell more: that is looked for in all files.
+  Of an instance of a template another file may have one that is made of its own type of the name. The linkage name of
+  the definition tells them apart, `_ZN4CellIZ5localvE6SharedE5countE` for a `Shared` in a function; without one,
+  the file that defines the member must have the types of the arguments, as above; with one that has a `Z` in it, it must
+  describe the instance, too. Where a doubt is left, the member is `not available`, and the answer is uncertain and says
+  why. If another file defines the member, that is always so for an instance for the address of an object, and for
+  every instance with `-gsimple-template-names`.
+- **In C a tag is of one file.** Where a file only declares `struct state`, and the only `struct state` that is described is an
+  unrelated one of another file, that one's members are shown: nothing tells the two apart.
 
 **What is not read**
 
@@ -524,8 +556,8 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 |---|---|---|
 | `memoryBudget` | 64 MiB | what a source keeps beside the sections |
 | `readBudget` | 256 MiB | what one question may read |
-| `lookupBudget` | 8 MiB | what may be decoded to find one name, as one in a condition; behind that the answer is uncertain, and says so; the indexes of names, which are made once, do not count |
-| `nameBudget` | 1 GiB | what is read, once, to find functions by name |
+| `lookupBudget` | 8 MiB | what may be decoded to find one name, as one in a condition, types of other files included; behind that the answer is uncertain, and says so; the indexes of names, which are made once, do not count |
+| `nameBudget` | 1 GiB | what is read, once, to find functions, globals and types of all files by name |
 | `locationBudget` | 64 MiB | the location lists that the variables of one stop may read |
 | `limits` | see `isoline/dwarf/Limits.hpp` | units, nesting, files, ranges and steps in the debug information |
 

@@ -43,11 +43,30 @@ class FunctionIndex
     /// @return Their places in .debug_info, rising.
     [[nodiscard]] std::vector<uint32_t> values(QualifiedName const& name) const;
 
+    /// The entries of types with a name that are not just declared, and that all units mean by it: none in a
+    /// function or in a namespace without a name.
+    /// @param path The names of what the type is in, the outermost first, and its own, as they are written.
+    /// @return The places in .debug_info, rising, of those that may have it.
+    [[nodiscard]] std::vector<uint32_t> types(std::span<std::string_view const> path) const;
+
+    /// The number of what a type is in: two types of one name with one number are in scopes of the same
+    /// names.
+    /// @param name The name of the type, as its entry has it.
+    /// @param place The entry of the type, which may be just declared, or of a typedef.
+    /// @return The number; nothing for one that only its unit means, and for one that there was no room for.
+    [[nodiscard]] std::optional<uint32_t> scopeOfType(std::string_view name, uint64_t place) const;
+
     /// Why values() may lack some of a name, as firstFailure(). They leave room for the functions: of many
     /// variables it may lack some where it has all functions.
     /// @param name The name.
     /// @return The failure; nothing if it has all of this name.
     [[nodiscard]] std::optional<dwarf::Error> lostValue(QualifiedName const& name) const;
+
+    /// Whether types() may lack some of a name: not all was read, there was no room for it beside the
+    /// functions and values, or one of it stands elsewhere than what it is in.
+    /// @param name A name as an entry has it, without what it is in.
+    /// @return false if it has all of this name.
+    [[nodiscard]] bool mayLackType(std::string_view name) const;
 
     /// Why it does not have all functions: the first entry that could not be read, or LimitReached where the
     /// meter was spent or the memory used up.
@@ -58,11 +77,13 @@ class FunctionIndex
     /// @return The bytes, which do not change.
     [[nodiscard]] uint64_t keptBytes() const noexcept
     {
-        return ((_rows.capacity() + _values.capacity()) * sizeof(Row)) + (_lostNames.capacity() / 8);
+        return ((_rows.capacity() + _values.capacity() + _types.capacity() + _mentioned.capacity())
+                * sizeof(Row))
+               + ((_lostValues.capacity() + _lostTypes.capacity()) / 8);
     }
 
   private:
-    /// A function or a copy with code, or a variable.
+    /// A function or a copy with code, a variable or a type.
     struct Row
     {
         uint32_t name = 0;  ///< The number of its name without template arguments.
@@ -76,11 +97,17 @@ class FunctionIndex
     /// The entries of @p rows that may have a name.
     [[nodiscard]] static std::vector<uint32_t> placesIn(std::span<Row const> rows, QualifiedName const& name);
 
+    /// Whether @p marks have one for a name.
+    [[nodiscard]] static bool isMarked(std::vector<bool> const& marks, std::string_view name);
+
     std::vector<Row> _rows;   ///< By name, then by place.
     std::vector<Row> _values; ///< The variables, as _rows.
+    std::vector<Row> _types;  ///< The types, as _rows, but with the number of all they are in as the scope.
+    std::vector<Row> _mentioned; ///< Types that are just declared, and typedefs, as _types.
     std::optional<dwarf::Error> _firstFailure;
-    std::optional<dwarf::Error> _firstLostValue;
-    std::vector<bool> _lostNames; ///< By some bits of a name's number: whether one of it was lost.
+    std::optional<dwarf::Error> _firstLost; ///< The first of _values that there was no room for.
+    std::vector<bool> _lostValues;          ///< By some bits of a name's number: whether one of it was lost.
+    std::vector<bool> _lostTypes;           ///< The same for _types.
 };
 
 } // namespace isoline::symbols::detail
