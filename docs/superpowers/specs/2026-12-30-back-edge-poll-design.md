@@ -88,6 +88,19 @@ have to return to the header's block, the poll's expansion to take over the bloc
 pseudo-instruction's branch to a block. That is a change of three layers for one direct branch, and the get and getset loops have
 the poll at the top, where it changes nothing. Left out.
 
+**The same form at function entries.** Built for arm64 on top of this change and measured (7 instructions to 6), then left
+out: it is no gain that holds. Cycles against the four-instruction poll, median of paired runs, quartiles in brackets, on an M1 Max:
+
+| guest | loop poll alone | with the entry form |
+|---|---|---|
+| shootout-ackermann (31 rounds) | 0.998 [0.987..1.019] | 1.028 [0.997..1.039] |
+| shootout-ackermann (11 rounds) | 0.999 [0.950..1.003] | 1.037 [0.973..1.093] |
+| shootout-fib2 (31 rounds) | 1.003 [0.990..1.019] | 1.008 [0.997..1.017] |
+| micro-call (11 rounds) | 0.999 [0.993..1.002] | 0.976 [0.971..0.977] |
+| shootout-ratelimit (25 rounds) | 1.000 [0.997..1.002] | 1.004 [1.003..1.007] |
+
+Why ackermann loses is not known; it repeated in two series.
+
 ## Bars
 
 The study before this design measured a tie with Wasmtime, not a win (`get`: 7.00 instructions and 0.332 ns against 7.00 and

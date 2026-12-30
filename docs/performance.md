@@ -431,6 +431,53 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 (`f7dca180` and the merge `dfcfae0b`; the fastest runs 1'009.3 and 1'005.6 ms, +0.4 %); its object 0.67 % larger,
 4'834'547 bytes against 4'802'542, with every byte of the code before it master's.
 
+### A loop's poll in three instructions (issue #576, 2026-12-30)
+
+A loop's back edge polls with 3 instructions instead of 4 ([compiler.md](compiler.md#the-poll-fast-path)). The tightest
+loops, the bare context slot accesses, now tie with Wasmtime 50.0.3. M1 Max, Release (Apple Clang), `c36e203d0`'s code before
+and `19467ef03`'s after, `measure.py run --benchmark context-slots --runs 15`; ns per iteration:
+
+| loop | before | after | Wasmtime | after / Wasmtime | instructions / cycles before | after | Wasmtime |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| get | 0.49 | 0.33 | 0.33 | 0.998 to 1.008 | 8.0 / 1.51 | 7.0 / 1.00 | 7.0 / 1.00 |
+| getset | 0.56 | 0.33 | 0.33 | 0.997 to 1.001 | 9.0 / 1.72 | 8.0 / 1.00 | 8.0 / 1.00 |
+| sqrt | 5.23 | 5.27 | 5.76 | | 5.8 / 16.1 | 5.5 / 16.0 | 7.3 / 17.6 |
+| sin | 11.77 | 11.80 | 12.35 | | 261.0 / 35.5 | 261.0 / 35.4 | 244.6 / 36.9 |
+| malloc + free | 17.18 | 17.13 | 28.30 | | 285.9 / 52.6 | 285.8 / 52.2 | 356.1 / 87.0 |
+
+The ratios are the range of three undisturbed series, the instructions and cycles macOS's counters (median of 7 and 5
+interleaved rounds), not callgrind's. The load average was 11 to 15.
+
+**The bars for `get` and `getset`** are a tie, not a win:
+
+- no more instructions than Wasmtime's, in whole instructions, which `measure.py check` enforces;
+- at most Wasmtime's time plus the measured spread, the larger of the two rows' A/A spreads, which `measure.py run`
+  reports. A spread of 2 % or more judges nothing.
+
+By time, five of the six series held. One missed: `get` at 1.008 with a spread of 0.005. An A/A spread of two medians is
+often below 0.2 %, less than two equal loops differ by from one series to the next, so a single miss of a few tenths of a
+percent says little, and the instruction bar is the one to rely on.
+
+Core guests, after over before, `isoline run --invoke run` at n and 2n, the difference; median of paired rounds with
+the quartiles:
+
+| guest | instructions | cycles | rounds |
+|---|---:|---:|---:|
+| micro-loop | 0.944 | 1.000 [0.994..1.001] | 11 |
+| micro-memory | 0.986 | 1.002 [0.999..1.003] | 11 |
+| micro-float | 0.975 | 1.002 [1.001..1.004] | 11 |
+| shootout-nestedloop | 0.962 | 0.97, the runs of both scattered by 35 % | 40 |
+| shootout-sieve | 0.932 | 0.899 [0.893..0.920] | 11 |
+| shootout-heapsort | 0.979 | 0.986 [0.980..0.992] | 11 |
+| shootout-random | 0.973 | 1.000 [0.994..1.002] | 11 |
+| shootout-gimli | 0.988 | 0.992 [0.990..0.994] | 17 |
+| shootout-matrix | 0.991 | 0.988 [0.938..1.019] | 11 |
+| shootout-ratelimit | 1.000 | 1.000 [0.997..1.002] | 25 |
+| shootout-fib2 (calls) | 1.000 | 1.003 [0.990..1.019] | 31 |
+
+Most loops retire fewer instructions and take the same time; `sieve`, with very short ones, is 10 % faster. `micro-float` may
+be 0.2 % slower. x86-64 also goes from 4 instructions to 3, which is not timed.
+
 ### Context slots, inline (issue #576, 2026-12-30)
 
 Compiled code reads and writes a component's context slots inline ([compiler.md](compiler.md#context-slots-inline)).
@@ -462,7 +509,7 @@ counts of iterations, median of 5 pairs), not by callgrind:
 
 - **`get` and `getset` miss their bars by the loop, not by the access**, which is one instruction in either engine. The
   loop's back edge polls with 4 instructions against Wasmtime's 3 ([compiler.md](compiler.md#the-poll-fast-path)): it
-  tests an interrupt flag and a step countdown, Wasmtime one epoch. That poll is the next step of #576.
+  tests an interrupt flag and a step countdown, Wasmtime one epoch. That poll has 3 since: the next section.
 - **`sin` is faster than in the core module**, whose stack pointer is a global: three loads to read it, a store and two
   loads to write it.
 - **A switch between component threads now copies the slots.** Two threads that take turns through `thread.yield`, a
@@ -472,7 +519,7 @@ counts of iterations, median of 5 pairs), not by callgrind:
   are timed as above, on a component whose two threads each run a loop of `thread.yield`.
 
 `measure.py check` counts the same loops under callgrind, and fails where the component's `sin` or `malloc` + `free`
-takes more than 1.10 times the core module's instructions. No count is pinned yet
+takes more than 1.10 times the core module's instructions, or `get` or `getset` more than Wasmtime's. No count is pinned yet
 (`contextSlots` in `benchmarks/component/baseline-instructions.json`): callgrind does not run on macOS, and `check`
 prints the counts to pin where it does. It cannot see a loop that became slower at the same count: on arm64, a get by
 `ldr w` in place of `ldr x` makes `getset` four times slower and changes no count. Only `run`, which times, shows that.
