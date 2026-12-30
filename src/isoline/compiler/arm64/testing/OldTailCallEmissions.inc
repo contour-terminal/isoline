@@ -2,6 +2,7 @@
 // What arm64's C++ emitters of the tail calls (FunctionSelection::emitRow()'s TailCall and TailCallIndirect,
 // emitTailThroughRow(), emitTailCall()) selected for tailCallCases(), captured before their rows were converted to steps
 // (#541's L5) by Arm64Steps.captureOldTailCallFamilyEmissions at 3f94437ae, since removed: each case's name, then labelledTextOf() its function.
+// TrapIfZeroSubject names its index's width since #576.
 // clang-format off
     { "tail direct i32 x0 -> i64 at 0",
       R"text(Entry #1 #1 #4
@@ -794,7 +795,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -817,7 +818,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -840,7 +841,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -864,7 +865,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -899,7 +900,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -922,7 +923,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -945,7 +946,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -969,7 +970,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1004,7 +1005,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1027,7 +1028,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1050,7 +1051,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1074,7 +1075,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1109,7 +1110,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1132,7 +1133,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1155,7 +1156,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1179,7 +1180,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1214,7 +1215,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1237,7 +1238,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1260,7 +1261,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1284,7 +1285,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1319,7 +1320,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1342,7 +1343,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1365,7 +1366,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1389,7 +1390,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1424,7 +1425,7 @@ TrapIfSubject #2 #6 vg7:u
 AddShiftedX vg8:d vg5:u vg7:u #0 #4
 CselX vg9:d vg8:u pg32:u #3
 LdurX vg10:d [vg9,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg10:u #7 vg3:u
+TrapIfZeroSubject vg10:u #7 vg3:u #0
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,16]
 LdrX vg12:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,0]
@@ -1450,7 +1451,7 @@ TrapIfSubject #2 #6 vg8:u
 AddShiftedX vg9:d vg6:u vg8:u #0 #4
 CselX vg10:d vg9:u pg32:u #3
 LdurX vg11:d [vg10,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg11:u #7 vg4:u
+TrapIfZeroSubject vg11:u #7 vg4:u #0
 LdrW vg12:d [vg11,-,s1,x0,f0,c-,16]
 LdrX vg13:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg14:d [vg13,-,s1,x0,f0,c-,0]
@@ -1476,7 +1477,7 @@ TrapIfSubject #2 #6 vg8:u
 AddShiftedX vg9:d vg6:u vg8:u #0 #4
 CselX vg10:d vg9:u pg32:u #3
 LdurX vg11:d [vg10,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg11:u #7 vg4:u
+TrapIfZeroSubject vg11:u #7 vg4:u #0
 LdrW vg12:d [vg11,-,s1,x0,f0,c-,16]
 LdrX vg13:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg14:d [vg13,-,s1,x0,f0,c-,0]
@@ -1504,7 +1505,7 @@ TrapIfSubject #2 #6 vg9:u
 AddShiftedX vg10:d vg7:u vg9:u #0 #4
 CselX vg11:d vg10:u pg32:u #3
 LdurX vg12:d [vg11,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg12:u #7 vg5:u
+TrapIfZeroSubject vg12:u #7 vg5:u #0
 LdrW vg13:d [vg12,-,s1,x0,f0,c-,16]
 LdrX vg14:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg15:d [vg14,-,s1,x0,f0,c-,0]
@@ -1536,7 +1537,7 @@ TrapIfSubject #2 #6 vg10:u
 AddShiftedX vg11:d vg8:u vg10:u #0 #4
 CselX vg12:d vg11:u pg32:u #3
 LdurX vg13:d [vg12,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg13:u #7 vg6:u
+TrapIfZeroSubject vg13:u #7 vg6:u #0
 LdrW vg14:d [vg13,-,s1,x0,f0,c-,16]
 LdrX vg15:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg16:d [vg15,-,s1,x0,f0,c-,0]

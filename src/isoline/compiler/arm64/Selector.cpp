@@ -2437,11 +2437,15 @@ namespace
             return facts;
         }
 
-        /// A guard's index is an i64, read whole; an access's, of the check whose address it folds.
+        /// A guard's index (its GuardTable row's operand; else operand 0) is an i64, read whole; an access's,
+        /// of the check whose address it folds.
         [[nodiscard]] machine::Facts indexFactsOf(uint32_t index) const
         {
             auto const check = addressFoldedCheckOf(index);
-            auto const guarded = check ? operandsOf(*check)[0] : operandsOf(index)[0];
+            auto const guard = intermediate::guardRowOf(_function.instruction(index).operation);
+            auto const position =
+                guard && guard->indexOperand != intermediate::NoIndexOperand ? guard->indexOperand : 0;
+            auto const guarded = check ? operandsOf(*check)[0] : operandsOf(index)[position];
             return _function.typeOf(guarded) == Type::I64 ? machine::Facts { machine::Fact::Index64 }
                                                           : machine::Facts {};
         }

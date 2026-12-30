@@ -1159,21 +1159,29 @@ namespace
 class FunctionLowering::TrapSubjectTrait
 {
   public:
-    /// The trait of instruction @p instruction, of @p operands, lowered by @p lowering.
+    /// The trait of instruction @p instruction, a @p pseudo of @p operands, lowered by @p lowering.
     TrapSubjectTrait(FunctionLowering& lowering,
                      uint32_t instruction,
+                     Pseudo pseudo,
                      std::span<MachineOperand const> operands) noexcept:
-        _lowering { &lowering }, _instruction { instruction }, _operands { operands }
+        _lowering { &lowering }, _instruction { instruction }, _pseudo { pseudo }, _operands { operands }
     {
     }
 
     [[nodiscard]] std::span<MachineOperand const> operands() const noexcept { return _operands; }
 
-    /// @return CountdownOperand where the pseudo names the step countdown, its fourth operand.
+    /// @return CountdownOperand where the pseudo names the step countdown, after its own operands; and
+    /// WordSubject where TrapIfZeroSubject's subject, of the width its operand 3 is, is an I32.
     [[nodiscard]] machine::ExpansionFacts facts() const noexcept
     {
-        return _operands.size() > 3 ? machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand }
-                                    : machine::ExpansionFacts {};
+        auto const isZeroTest = _pseudo == Pseudo::TrapIfZeroSubject;
+        auto const own = isZeroTest ? std::size_t { 4 } : std::size_t { 3 };
+        auto facts = machine::ExpansionFacts {};
+        if (_operands.size() > own)
+            facts = facts.with(machine::ExpansionFact::CountdownOperand);
+        if (isZeroTest && static_cast<OperandWidth>(immediateOf(_operands[3])) == OperandWidth::W32)
+            facts = facts.with(machine::ExpansionFact::WordSubject);
+        return facts;
     }
 
     /// @return The Mnemonic of @p form: the rows name no table form.
@@ -1190,6 +1198,8 @@ class FunctionLowering::TrapSubjectTrait
                              || (role == machine::ExpansionRole::Scratch && index == 0));
         return reg(role == machine::ExpansionRole::ExecutionState ? ExecutionStateRegister : Scratch);
     }
+
+    [[nodiscard]] static MachineOperand zero() noexcept { return reg(GeneralRegister::Zero); }
 
     /// @return A halfword of the pending word of the trap's code, its subject present.
     [[nodiscard]] int64_t tableImmediate(int32_t which) const noexcept
@@ -1227,6 +1237,7 @@ class FunctionLowering::TrapSubjectTrait
   private:
     FunctionLowering* _lowering;
     uint32_t _instruction;
+    Pseudo _pseudo;
     std::span<MachineOperand const> _operands;
 };
 
@@ -1693,7 +1704,7 @@ void FunctionLowering::emitSection(IAssembler& assembler, OutOfLinePath const& p
         case Pseudo::TrapIfSubject:
         case Pseudo::TrapIfZeroSubject:
             expandRowSection<Pseudo::TrapIfSubject, Pseudo::TrapIfZeroSubject>(
-                assembler, *pseudo, section, TrapSubjectTrait { *this, path.instruction, operands });
+                assembler, *pseudo, section, TrapSubjectTrait { *this, path.instruction, *pseudo, operands });
             return;
         case Pseudo::Poll:
         case Pseudo::PollCountdown:
@@ -2749,7 +2760,7 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::TrapIfSubject:
         case Pseudo::TrapIfZeroSubject:
             expandRow<Pseudo::TrapIfSubject, Pseudo::TrapIfZeroSubject>(
-                assembler, pseudo, TrapSubjectTrait { *this, instruction, operands });
+                assembler, pseudo, TrapSubjectTrait { *this, instruction, pseudo, operands });
             return;
         case Pseudo::Switch: {
             expandRow<Pseudo::Switch>(assembler, pseudo, SwitchTrait { operands, *_memory });

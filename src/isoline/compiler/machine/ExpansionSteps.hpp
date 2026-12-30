@@ -359,10 +359,13 @@ enum class ExpansionFact : uint8_t
     JumpsToCallee, ///< It jumps to its callee by a jmp rel32: a direct tail call of another function.
     LoadsCallee,   ///< It loads its callee's address into a register first: a direct one of the function
                    ///< itself.
+    /// A subject trap's subject is an i32, whose register's high half may hold anything: its site
+    /// zero-extends it (arm64's TrapIfZeroSubject, #576).
+    WordSubject,
 };
 
 /// The last ExpansionFact enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpansionFact = ExpansionFact::LoadsCallee;
+inline constexpr auto LastExpansionFact = ExpansionFact::WordSubject;
 
 /// How many ExpansionFacts there are.
 inline constexpr auto ExpansionFactCount = std::size_t { std::to_underlying(LastExpansionFact) + 1 };

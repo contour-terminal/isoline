@@ -176,6 +176,7 @@ namespace oldPseudoRows
     inline constexpr auto TrapIfZeroSubject = std::to_array({ oldRows::general(OperandRole::Use),
                                                               oldRows::NotRead,
                                                               oldRows::general(OperandRole::Use),
+                                                              oldRows::NotRead, // its subject's width (#576)
                                                               oldRows::general(OperandRole::Use) });
     inline constexpr auto Trap = std::to_array({ oldRows::NotRead, oldRows::general(OperandRole::Use) });
     /// The index, then the count, the guard and the labels, none of which is read.

@@ -477,10 +477,12 @@ ISOLINE_ARM64_STEP_ROW(CheckAlignment,
 
 // loadTableRow: the dispatch row a table slot holds (operand 0, checkTable's guarded address) at the slot's row
 // offset (immediate 1), by one ldur, then cbz of the row to the trap the instruction carries (immediate 2,
-// UninitializedElement), naming the index (operand 1): no flags.
+// UninitializedElement), naming the index (operand 1) at its own width, as an i32's register may hold a dirty high
+// half: no flags.
 ISOLINE_ARM64_STEP_ROW(LoadTableRow,
     instruction(LdurX, { def(General0), memoryAt(Operand0, 1) }),
-    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1) }),
+    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1), imm(W32) }).unless(Index64),
+    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1), imm(X64) }).when(Index64),
     bind({ def(Result), use(General0) }))
 
 // A table's view (immediate 0, #541's L9): table 0's from the instance context (TableIsZero), any other's entry of
