@@ -909,6 +909,128 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
     }
 }
 
+namespace
+{
+
+/// The doubleword at address 0 of memory 0 of @p instance: how many iterations a counting loop made.
+[[nodiscard]] uint64_t iterationsOf(CompiledInstance& instance)
+{
+    auto& store = instance.store();
+    auto const memory = store.moduleInstance(instance.context().moduleInstance).memories[0];
+    auto iterations = uint64_t { 0 };
+    std::memcpy(&iterations, store.memory(memory).bytes().data(), sizeof(iterations));
+    return iterations;
+}
+
+/// An endless loop that counts its iterations at address 0.
+constexpr auto CountingLoop = std::string_view { R"((module (memory 1)
+  (func (local i64)
+    (loop $l
+      (local.set 0 (i64.add (local.get 0) (i64.const 1)))
+      (i64.store (i32.const 0) (local.get 0))
+      (br $l)))))" };
+
+} // namespace
+
+TEST_CASE("Contract.interruptedLoopChargesExactly", "[threading]")
+{
+    // A back edge's poll subtracts the interrupter's step word from the countdown, 1 or once interrupted all
+    // ones, and its slow path gives back what it took: an interrupt at any point of a loop costs no step and
+    // loses none. Of the iterations made, every one but the last took its back edge's step, and the entry
+    // took one.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Unlimited = std::numeric_limits<uint64_t>::max();
+    constexpr auto Middle = uint64_t { 1 } << 63;
+    for (auto const mode: { Deterministic, Production })
+        for (auto const maxSteps: { Unlimited, Unlimited - 1, Middle, Middle - 1 })
+            for (auto const round: std::views::iota(0, 50))
+            {
+                CAPTURE(static_cast<int>(mode), maxSteps, round);
+                auto limits = HarnessLimits;
+                limits.maxSteps = maxSteps;
+                auto instance = compiled(CountingLoop, InstanceOptions { .limits = limits }, mode);
+                auto const interrupter = instance->store().interrupter();
+                auto thread = std::thread { [interrupter, round] {
+                    std::this_thread::sleep_for(std::chrono::microseconds { round * 7 });
+                    interrupter->interrupt();
+                } };
+                auto const called = instance->call(0, {});
+                thread.join();
+                CHECK(trapOf(called) == TrapCode::Interrupted);
+                CHECK(instance->store().used(Limit::Steps) == iterationsOf(*instance));
+            }
+}
+
+TEST_CASE("Contract.anInterruptedPollStopsAtEveryCountdown")
+{
+    // The poll of a store interrupted already, at the countdowns about its test's edges. The highest equals
+    // the interrupted step word: a test for a borrow alone would go on there, with a countdown of 0. The
+    // entry's poll, which would stop the call first, is removed, so that the first back edge polls with the
+    // whole budget. Each stops after one iteration and charges nothing, in the form that charges a step and
+    // in the one that does not.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Unlimited = std::numeric_limits<uint64_t>::max();
+    constexpr auto Middle = uint64_t { 1 } << 63;
+    for (auto const site: { PollSite::LoopBackEdge, PollSite::Atomic })
+    {
+        auto const withoutEntryPoll = IrRewrite { [site](Function& function) {
+            auto rewriter = isoline::compiler::intermediate::Builder { function };
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            {
+                auto const operation = function.instruction(index).operation;
+                if (operation == Operation::PollStored)
+                    function.remove(index);
+                else if (operation == Operation::Poll)
+                    rewriter.replaceImmediates(
+                        index, std::array { static_cast<uint64_t>(std::to_underlying(site)) });
+            }
+        } };
+        for (auto const maxSteps:
+             { Unlimited, Unlimited - 1, Middle, Middle - 1, uint64_t { 2 }, uint64_t { 1 } })
+        {
+            CAPTURE(std::to_underlying(site), maxSteps);
+            auto options = InstanceOptions { .limits = HarnessLimits };
+            options.limits.maxSteps = maxSteps;
+            auto created = CompiledInstance::create(
+                moduleOf(CountingLoop), hostConfig(Production, {}), std::move(options), withoutEntryPoll);
+            REQUIRE(created.has_value());
+            auto& instance = **created;
+            instance.store().interrupter()->interrupt();
+            CHECK(trapOf(instance.call(0, {})) == TrapCode::Interrupted);
+            CHECK(iterationsOf(instance) == 1);
+            CHECK(instance.store().used(Limit::Steps) == 0);
+        }
+    }
+}
+
+TEST_CASE("Contract.registerLoopTakesEveryStepLimit")
+{
+    // A loop that keeps its countdown in a register, under every limit about its length: the last step's,
+    // whose poll takes the slow path and goes on, and the spent ones', which trap where the reference does.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { R"((module (func (param i32) (result i32) (local i32)
+    (loop $l
+      (local.set 1 (i32.add (local.get 1) (local.get 0)))
+      (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (local.get 1))))" };
+    auto const arguments = std::vector { i32(12) };
+    for (auto const mode: { Deterministic, Production })
+        for (auto const maxSteps: std::views::iota(uint64_t { 1 }, uint64_t { 17 }))
+        {
+            CAPTURE(static_cast<int>(mode), maxSteps);
+            auto limits = HarnessLimits;
+            limits.maxSteps = maxSteps;
+            auto const options = InstanceOptions { .limits = limits };
+            auto const reference = runReference(moduleOf(Wat), 0, arguments, options);
+            auto instance = compiled(Wat, options, mode);
+            CHECK(instance->call(0, arguments) == reference.outcome);
+            CHECK(instance->store().used(Limit::Steps) == reference.steps);
+        }
+}
+
 TEST_CASE("Contract.productionLoopThatCallsChargesAsTheReference")
 {
     // #42 item 1: a Production loop whose every iteration calls a defined function leaves the interrupt test

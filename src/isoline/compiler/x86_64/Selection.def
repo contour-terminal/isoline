@@ -323,7 +323,7 @@ ISOLINE_SELECTION(StoreContext,      StoreContext,      Any,               Basel
 ISOLINE_SELECTION(TrapCountdown,     TrapCountdown,     Any,               Baseline, 0,  steps(StepRowId::TrapCountdown))
 ISOLINE_SELECTION(CountdownPastEntry, CountdownPastEntry, Any,             Baseline, 3,  steps(StepRowId::CountdownPastEntry))
 ISOLINE_SELECTION(InterruptFlagAddress, InterruptFlagAddress, Any,         Baseline, 1,  steps(StepRowId::InterruptFlagAddress))
-ISOLINE_SELECTION(Poll,              Poll,              Any,               Baseline, 6,  steps(StepRowId::Poll))
+ISOLINE_SELECTION(Poll,              Poll,              Any,               Baseline, 4,  steps(StepRowId::Poll))
 ISOLINE_SELECTION(PollCountdown,     PollCountdown,     Any,               Baseline, 3,  steps(StepRowId::PollCountdown))
 ISOLINE_SELECTION(PollStoredAtEntry,PollStored,        FunctionEntry,     Baseline, 0,  steps(StepRowId::EntryPoll))
 ISOLINE_SELECTION(PollStored,        PollStored,        Any,               Baseline, 5,  steps(StepRowId::PollStored))

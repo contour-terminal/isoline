@@ -1541,6 +1541,9 @@ class FunctionLowering::PollTrait
         return reg(index == 0 ? Scratch : SecondValue);
     }
 
+    /// @return The zero register, which a poll that charges nothing subtracts into.
+    [[nodiscard]] MachineOperand zero() const noexcept { return reg(GeneralRegister::Zero); }
+
     /// @return The bytes its slow path keeps its registers in below the frame (pollPathBytes()).
     [[nodiscard]] int64_t frameValue(machine::FrameQuantity quantity) const
     {
@@ -1582,13 +1585,14 @@ class FunctionLowering::PollTrait
         return std::to_underlying(_site);
     }
 
-    /// @return The interrupt byte: at its flag operand's register (Poll), else at x16 (PollStored).
+    /// @return The step word at its flag operand's register (Poll), or its interrupt byte at x16
+    /// (PollStored).
     [[nodiscard]] MachineOperand tableOperand(int32_t which) const
     {
-        Require(std::cmp_equal(which, std::to_underlying(PollOperand::InterruptByte)));
-        if (_pseudo == Pseudo::Poll)
-            return at(physicalOf(_operands[1]), runtime::Interrupter::InterruptByteOffset);
-        return at(Scratch, runtime::Interrupter::InterruptByteOffset);
+        auto const operand = _pseudo == Pseudo::Poll ? PollOperand::StepWord : PollOperand::InterruptByte;
+        Require(std::cmp_equal(which, std::to_underlying(operand)));
+        return operand == PollOperand::StepWord ? at(physicalOf(_operands[1]))
+                                                : at(Scratch, runtime::Interrupter::InterruptByteOffset);
     }
 
     /// Calls PollSlow of its site as callStubNow() does, a failed status to the body's pending exit.

@@ -83,8 +83,8 @@ enum class PollImmediate : uint8_t
 /// An operand of a poll's table (machine::ExpansionSlot::TableOperand), made of its registers.
 enum class PollOperand : uint8_t
 {
-    InterruptByte, ///< The step word's interrupt byte, [flag + 7] (runtime::Interrupter): at its flag
-                   ///< operand's register, or at rax a stored poll loaded.
+    StepWord,      ///< The interrupter's step word, [flag]: at a Poll's flag operand's register.
+    InterruptByte, ///< The step word's interrupt byte, [rax + 7]: at the address a stored poll loaded.
 };
 
 /// A form of a frame's table (#541's L3, FrameRows.def), chosen by the function's frame.
@@ -376,6 +376,7 @@ namespace expansionRows
     inline constexpr auto PollSiteWord = tableImmediate(std::to_underlying(PollImmediate::Site));
     inline constexpr auto ExhaustedCondition =
         tableImmediate(std::to_underlying(PollImmediate::ExhaustedCondition));
+    inline constexpr auto StepWord = tableOperand(std::to_underlying(PollOperand::StepWord));
     inline constexpr auto InterruptByte = tableOperand(std::to_underlying(PollOperand::InterruptByte));
     inline constexpr auto Charges = machine::ExpansionFacts { machine::ExpansionFact::ChargesStep };
     inline constexpr auto StateRegister = role(machine::ExpansionRole::ExecutionState);

@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -39,6 +40,7 @@
 #include <isoline/component/runtime/testing/SchedulerFixtures.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/WaiterTable.hpp>
@@ -1028,6 +1030,102 @@ TEST_CASE("AsyncThreads.suspensionNeitherLosesNorDoublesSteps")
         Harness { spinningComponent(), HarnessOptions { .engine = engine, .threads = CoreThreads::On } };
     CHECK(stepsOfTwoThreads(harness, 1) == oracle);
     CHECK(stepsOfTwoThreads(harness, 0) == oracle);
+}
+
+namespace
+{
+
+/// A component whose `run` waits on its shared word 0, sets word 4 once it goes on, takes square roots for
+/// some microseconds, then counts an endless loop's iterations at address 8. Nothing between the wait and the
+/// loop's first back edge charges a step.
+[[nodiscard]] std::vector<std::byte> waitThenLoopComponent()
+{
+    auto builder = ComponentBuilder {};
+    auto roots = std::string {};
+    for ([[maybe_unused]] auto const root: std::views::iota(0, 2'000))
+        roots += "(local.set 1 (f64.sqrt (local.get 1)))";
+    auto const module = builder.coreModule(isoline::component::runtime::testing::coreModule(R"((module
+      (memory 1 1 shared)
+      (func (export "run") (result i32) (local i64 f64)
+        (local.set 1 (f64.load (i32.const 24)))
+        (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
+        (i32.atomic.store (i32.const 4) (i32.const 1))
+        )" + roots + R"(
+        (f64.store (i32.const 16) (local.get 1))
+        (loop $again
+          (local.set 0 (i64.add (local.get 0) (i64.const 1)))
+          (i64.atomic.store (i32.const 8) (local.get 0))
+          (br $again))
+        (unreachable))))"));
+    auto const instance = builder.coreInstantiate(module, {});
+    auto const type =
+        isoline::component::runtime::testing::functionType(builder, {}, PrimitiveValueType::U32);
+    std::ignore = builder.exportItem(
+        "run",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "run", CoreSort::Func), {}, type));
+    return builder.build();
+}
+
+} // namespace
+
+TEST_CASE("AsyncThreads.aResumedFibersLoopIsInterruptedUnderAFreshBudget")
+{
+    // A fiber suspends in a wait and goes on inside a later invocation, which began a fresh step budget: its
+    // loop may poll with the whole budget left, the highest countdown there is, which no function's entry has
+    // charged. An interrupt from another thread stops it there as anywhere, and every back edge but the last
+    // charged a step.
+    auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
+    CAPTURE(engine);
+    auto const component = waitThenLoopComponent();
+    for (auto const round: std::views::iota(0, 20))
+    {
+        CAPTURE(round);
+        auto harness = Harness { component, HarnessOptions { .engine = engine, .threads = CoreThreads::On } };
+        auto& store = *harness.store;
+        auto const instance = harness.instance();
+        auto const& run = isoline::component::runtime::testing::liftedExport(store, instance, "run").core;
+        auto const shared = onlySharedMemory(store);
+        auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+        auto ended = CoreResult {};
+        auto running = store.scheduler().createThread(task, coreCaller(store, run, {}, ended));
+        REQUIRE(running.has_value());
+        {
+            auto const active = ActiveCall { store };
+            auto const scope = store.coreStore().openInvocation();
+            REQUIRE(store.scheduler().resume(running->get()));
+            REQUIRE_FALSE(ended.has_value());
+            CHECK(store.coreStore().used(isoline::api::Limit::Steps) > 0);
+        }
+        // The first rounds interrupt as soon as the fiber went on, most often ahead of its loop's first poll.
+        // Were it never to go on, the thread gives up in the end, so that the case fails rather than hangs.
+        auto const interrupter = store.coreStore().interrupter();
+        auto const interrupting = isoline::testing::JoiningThread { [shared, interrupter, round] {
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds { 60 };
+            while (isoline::runtime::AtomicCell::load<std::memory_order_seq_cst, uint32_t>(shared->base() + 4)
+                       == 0
+                   && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::yield();
+            if (round >= 10)
+                std::this_thread::sleep_for(std::chrono::microseconds { round * 10 });
+            interrupter->interrupt();
+        } };
+        {
+            auto const active = ActiveCall { store };
+            auto const scope = store.coreStore().openInvocation();
+            CHECK(store.coreStore().used(isoline::api::Limit::Steps) == 0);
+            CHECK(shared->waiters().notify(0, 1) == 1);
+            CHECK(store.scheduler().tick() == TickOutcome::Ran);
+        }
+        store.resources().tasks().end(task.id());
+        REQUIRE(ended.has_value());
+        REQUIRE_FALSE(ended->has_value());
+        CHECK(ended->error().failure() == isoline::api::CallFailure::Interrupted);
+        auto const iterations =
+            isoline::runtime::AtomicCell::load<std::memory_order_seq_cst, uint64_t>(shared->base() + 8);
+        CHECK(iterations >= 1);
+        CHECK(store.coreStore().used(isoline::api::Limit::Steps) + 1 == iterations);
+    }
 }
 
 namespace

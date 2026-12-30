@@ -302,13 +302,13 @@ TEST_CASE("Lowering.countersAreAdjustedInPlace")
 
 TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
 {
-    // A loop's back edge polls its countdown in a register: an interrupt (non-zero flag) and an empty
-    // countdown each take the slow path, the empty one found by its decrement's borrow (sub 1, jb), which the
-    // slow path undoes (add 1) before it stores the countdown; the entry polls the stored one, decremented
-    // and tested in place.
+    // A loop's back edge polls its countdown in a register: the step word loaded and subtracted from it, and
+    // one branch (jbe: below alone would go on from an interrupt at a countdown of 2^64 - 1) to the slow
+    // path, for an interrupt and an empty countdown alike, which adds the same register back before it stores
+    // the countdown. The entry polls the stored one, decremented and tested in place.
     auto const names = encodedNamesOf(moduleOf(code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B } })));
     INFO(joined(names));
-    auto const inRegister = Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Sub64RI8", "Jcc.b" };
+    auto const inRegister = Names { "Mov64RM", "Sub64RR", "Jcc.be" };
     auto const stored = Names { "Mov64RM", "Cmp8MI", "Jcc.ne", "Sub64MI8", "Jcc.b" };
     CHECK(findRun(names, inRegister).has_value());
     CHECK(findRun(names, stored).has_value());
@@ -334,7 +334,7 @@ TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
     CHECK_FALSE(std::ranges::contains(inBody, std::string_view { "Sub32MI8" }));
     // Its slow path undoes the borrow in place, and has no register to store: straight to the saves.
     CHECK(findRun(inBody, Names { "Add64MI8", "Sub64RI", "MovapsMR" }).has_value());
-    // The slow path undoes an exhausted countdown's borrow (the interrupt's entry is past it), stores the
+    // The slow path undoes the subtraction, stores the
     // countdown, keeps what the host call clobbers but the poll's scratch (System
     // V: eight General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
     // status, restores them and only then reloads the countdown, which may be one of them.
@@ -344,7 +344,7 @@ TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
         kept, isoline::compiler::machine::RegisterClass::Float, &PhysicalRegister::registerClass));
     REQUIRE(kept.size() == 8 + 16);
     REQUIRE(floats == 16);
-    auto slow = Names { "Add64RI8", "Mov64MR", "Sub64RI" };
+    auto slow = Names { "Add64RR", "Mov64MR", "Sub64RI" };
     slow.insert(slow.end(), floats, "MovapsMR");
     slow.insert(slow.end(), kept.size() - floats, "Mov64MR");
     slow.insert(slow.end(), { "Mov64RR", "Mov64RR", "Mov64RI", "Mov64RM", "Call64M", "Test64RR", "Jcc.ne" });
@@ -358,7 +358,7 @@ TEST_CASE("Lowering.aBackEdgeACallCoversTestsNoFlag")
 {
     // #42 item 1: in Production code a loop that calls function 0 on every path charges its back edge (sub 1,
     // jb) but leaves the flag to the callee's entry poll: the only flag test left is the entry's, on the
-    // stored countdown. Deterministic code tests it at the back edge too.
+    // stored countdown. Deterministic code tests it at the back edge too, by the step word it subtracts.
     auto builder = ModuleBuilder {};
     builder.type(FuncType {});
     builder.function(0, {}, {});
@@ -370,8 +370,9 @@ TEST_CASE("Lowering.aBackEdgeACallCoversTestsNoFlag")
             encodedNamesOf(builder, SelectionOptions { .translation = { .mode = mode, .codeIndex = 1 } });
         INFO(joined(names));
         auto const deterministic = mode == isoline::runtime::ExecutionMode::Deterministic;
-        CHECK(std::ranges::count(names, std::string_view { "Cmp8MI" }) == (deterministic ? 2 : 1));
-        CHECK(findRun(names, Names { "Sub64RI8", "Jcc.b" }).has_value());
+        CHECK(std::ranges::count(names, std::string_view { "Cmp8MI" }) == 1);
+        CHECK(findRun(names, Names { "Sub64RI8", "Jcc.b" }).has_value() == !deterministic);
+        CHECK(findRun(names, Names { "Mov64RM", "Sub64RR", "Jcc.be" }).has_value() == deterministic);
     }
 }
 

@@ -2561,13 +2561,16 @@ namespace
             return std::to_underlying(chargesStep(_site) ? ConditionCode::Below : ConditionCode::Equal);
         }
 
-        /// @return The interrupt byte: at its flag operand's register (Poll), else at rax (PollStored).
+        /// @return The step word at its flag operand's register (Poll), or its interrupt byte at rax
+        /// (PollStored).
         [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
         {
-            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::InterruptByte)));
             if (pseudoOf(_emitter->function().instruction(_instruction).opcode) == Pseudo::Poll)
-                return at(static_cast<Gpr>(registerOf(_operands[1]).number),
-                          runtime::Interrupter::InterruptByteOffset);
+            {
+                ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::StepWord)));
+                return at(static_cast<Gpr>(registerOf(_operands[1]).number));
+            }
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::InterruptByte)));
             return at(Gpr::Rax, runtime::Interrupter::InterruptByteOffset);
         }
 

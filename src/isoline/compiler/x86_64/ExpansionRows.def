@@ -99,19 +99,19 @@ ISOLINE_X86_64_EXPANSION_ROW(TrapIfPending,
 ISOLINE_X86_64_EXPANSION_ROW(ThrowExit,
     branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::UnwoundExit) }))
 
-// A poll (countdown, flag, site, the registers its slow path keeps; #541's L2): cmp byte [flag], 0 and jne to its
-// slow path, then where its site charges a step the countdown decremented and tested at once (sub, jb), a
-// countdown of 0 borrowing, else (an Atomic poll) tested for 0 (test, je), left as it is. rax is what a poll
-// clobbers (PollScratchRegister, the Safepoint convention). Out of line, with the body's paths: where it borrowed, the
-// borrow undone (add), so that no reader sees it wrap, falling into the slow path (an Atomic poll's je enters
-// there, its borrow section empty); the slow path stores the countdown, keeps every register the host call
-// would clobber around PollSlow of its site (Float ones first, each slot 16-aligned), reloads the countdown,
-// which may be one of them, and goes back.
+// A poll (countdown, flag, site, the registers its slow path keeps; #541's L2): the interrupter's step word, 1 while
+// running and 2^64 - 1 once interrupted, loaded into rax and, where its site charges a step, taken from the countdown
+// (sub), then jbe to its slow path: one test for the interrupt, the countdown's last step and a countdown of 0. Below
+// or equal, never below alone: an interrupted word equals a countdown of 2^64 - 1. A site that charges nothing (an
+// Atomic poll) makes the same test and leaves the countdown (cmp). rax is what a poll clobbers (PollScratchRegister,
+// the Safepoint convention). Not sub of the word in memory, one instruction less: what was taken would be unknown.
+// Out of line, with the body's paths, the slow path: what was taken given back (add), the same rax and never the word
+// loaded again, which may have changed since; then it stores the countdown, keeps every register the host call would
+// clobber around PollSlow of its site (Float ones first, each slot 16-aligned), reloads the countdown, which may be one
+// of them, and goes back.
 ISOLINE_X86_64_EXPANSION_ROW(Poll,
-    defer(DeferredOrder::Body, Exhausted),
-        when(Charges, instruction(form(Mnemonic::Add64RI8), { Operand0, imm(1) })),
-    endDefer(),
     defer(DeferredOrder::Body, Slow),
+        when(Charges, instruction(form(Mnemonic::Add64RR), { Operand0, PollScratchRegister })),
         instruction(form(Mnemonic::Mov64MR), { StoredCountdown, Operand0 }, ExpansionAccess::Memory),
         instruction(form(Mnemonic::Sub64RI), { StackRegister, KeptBytes }),
         forEach(machine::ExpansionIteration::KeptFloatRegisters),
@@ -131,14 +131,15 @@ ISOLINE_X86_64_EXPANSION_ROW(Poll,
         instruction(form(Mnemonic::Mov64RM), { Operand0, StoredCountdown }, ExpansionAccess::Memory),
         branchToFunction(form(Mnemonic::Jmp), { functionLabel(FunctionLabel::Resume) }),
     endDefer(),
-    instruction(form(Mnemonic::Cmp8MI), { InterruptByte, imm(0) }, ExpansionAccess::Memory),
-    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::NotEqual), label() }, Slow),
-    when(Charges, instruction(form(Mnemonic::Sub64RI8), { Operand0, imm(1) })),
-    unless(Charges, instruction(form(Mnemonic::Test64RR), { Operand0, Operand0 })),
-    branchTo(form(Mnemonic::Jcc), { ExhaustedCondition, label() }, Exhausted))
+    instruction(form(Mnemonic::Mov64RM), { PollScratchRegister, StepWord }, ExpansionAccess::Memory),
+    when(Charges, instruction(form(Mnemonic::Sub64RR), { Operand0, PollScratchRegister })),
+    unless(Charges, instruction(form(Mnemonic::Cmp64RR), { Operand0, PollScratchRegister })),
+    branchTo(form(Mnemonic::Jcc), { conditionOf(ConditionCode::BelowOrEqual), label() }, Slow))
 
-// A poll of the countdown alone (countdown, site, kept registers): Poll's without the flag's test, which a
-// callee's entry poll covers (translation/BackEdgePolls.hpp).
+// A poll of the countdown alone (countdown, site, kept registers), whose interrupt test a callee's entry poll covers
+// (translation/BackEdgePolls.hpp): where its site charges a step the countdown decremented and tested at once (sub,
+// jb), a countdown of 0 borrowing, else tested for 0 (test, je). Out of line, the borrow undone (add), so that no
+// reader sees it wrap, falling into Poll's slow path.
 ISOLINE_X86_64_EXPANSION_ROW(PollCountdown,
     defer(DeferredOrder::Body, Exhausted),
         when(Charges, instruction(form(Mnemonic::Add64RI8), { Operand0, imm(1) })),
