@@ -224,4 +224,46 @@ inline constexpr auto HostImports = std::to_array<HostImport>({
 [[nodiscard]] std::vector<std::byte> generateModule(std::span<std::byte const> entropy,
                                                     GeneratorLimits const& limits);
 
+/// The module name the consumer of a LinkedPair imports the provider's exports by.
+inline constexpr auto ProviderModuleName = std::string_view { "provider" };
+
+/// The name the provider of a LinkedPair exports its function table by.
+inline constexpr auto ProviderTableName = std::string_view { "table" };
+
+/// The first entropy bytes of a linked pair, little-endian: how many of the bytes after them the provider is
+/// built from, reduced to what there is; the consumer is built from the rest.
+inline constexpr auto LinkedPairSplitBytes = std::size_t { 2 };
+
+/// Two modules to instantiate in one store, the provider first.
+struct LinkedPair
+{
+    std::vector<std::byte> provider; ///< Exports its functions, and its function table as ProviderTableName.
+    std::vector<std::byte> consumer; ///< Imports them by name from ProviderModuleName, beside HostImports.
+};
+
+/// The most bytes either module of generateLinkedPair() takes under @p limits, whatever the entropy.
+/// @param limits The caps, which hold for each module of the pair.
+/// @return The bytes.
+[[nodiscard]] uint64_t maxLinkedModuleBytes(GeneratorLimits const& limits) noexcept;
+
+/// Builds a pair of modules whose calls cross instances: a provider as generateModule() builds one, which
+/// also exports its function table, and a consumer that imports the host's functions, some of the provider's,
+/// and that table.
+///
+/// The consumer's imports are functions like any other of its index space, so its bodies call them, tail-call
+/// them, take references of them, and find them in its own table; its call_indirect and its table
+/// instructions also pick the provider's table, whose functions are the provider's. Now and then the consumer
+/// writes its own functions over some of that table's at its instantiation, so that the provider's
+/// call_indirect crosses back. The types of the imported functions are among those of the consumer's own, so
+/// that their results often match a tail call's.
+/// Both modules validate, and the consumer's imports match the provider's exports. The same entropy builds
+/// the same pair; an empty one builds a pair of modules of one empty function each.
+/// @param entropy The fuzzer's bytes: LinkedPairSplitBytes, then the provider's and the consumer's.
+/// @param limits The caps of each module.
+/// @param mode Whom the modules are for. Precondition (checked): a mode that imports HostImports.
+/// @return The pair, neither module longer than maxLinkedModuleBytes(@p limits).
+[[nodiscard]] LinkedPair generateLinkedPair(std::span<std::byte const> entropy,
+                                            GeneratorLimits const& limits,
+                                            GeneratorMode mode);
+
 } // namespace isoline::fuzz

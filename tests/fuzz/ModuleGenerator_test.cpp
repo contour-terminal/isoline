@@ -1927,3 +1927,165 @@ TEST_CASE("Differential.interpreterJoinsGcLanes")
     // Not vacuous: a run the interpreter refused would be Inconclusive.
     CHECK(agreed == Seeds);
 }
+
+namespace
+{
+
+/// The pair of entropy @p index, in the compiled mode.
+[[nodiscard]] fuzz::LinkedPair pairOf(uint32_t index)
+{
+    return fuzz::generateLinkedPair(entropyOf(index), GeneratorLimits {}, GeneratorMode::Compiled);
+}
+
+/// The imports of @p module that name the provider.
+[[nodiscard]] std::vector<binary::Import> providerImports(binary::Module const& module)
+{
+    auto found = std::vector<binary::Import> {};
+    std::ranges::copy_if(module.imports, std::back_inserter(found), [&](binary::Import const& entry) {
+        return binary::importModuleOf(module, entry) == fuzz::ProviderModuleName;
+    });
+    return found;
+}
+
+/// Which of the six call instructions of @p consumer cross into the provider: a call or a reference of an
+/// imported function, or a call through the provider's table, table 0.
+[[nodiscard]] std::set<binary::Opcode> crossingCalls(binary::Module const& consumer)
+{
+    using enum binary::Opcode;
+    auto const imported = consumer.importedCount(binary::ExternKind::Func);
+    auto const isProviders = [&](uint32_t function) {
+        return function >= fuzz::HostImports.size() && function < imported;
+    };
+    auto found = std::set<binary::Opcode> {};
+    for (auto const& function: consumer.code)
+    {
+        auto previous = binary::Instruction {};
+        for (auto const& instruction: function.body)
+        {
+            switch (instruction.opcode)
+            {
+                case Call:
+                case ReturnCall:
+                    if (isProviders(instruction.a))
+                        found.insert(instruction.opcode);
+                    break;
+                case CallRef:
+                case ReturnCallRef:
+                    if (previous.opcode == RefFunc && isProviders(previous.a))
+                        found.insert(instruction.opcode);
+                    break;
+                case CallIndirect:
+                case ReturnCallIndirect:
+                    if (instruction.b == 0)
+                        found.insert(instruction.opcode);
+                    break;
+                default: break;
+            }
+            previous = instruction;
+        }
+    }
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.linkedPairsLink")
+{
+    // Both modules validate, and every import the consumer takes from the provider names an export of the
+    // same kind and type: the pair links whatever the entropy.
+    auto importedFunctions = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+    {
+        auto const pair = pairOf(index);
+        auto const provider = loaded(pair.provider, index);
+        auto const consumer = loaded(pair.consumer, index);
+        auto const& from = provider->module();
+        auto const& into = consumer->module();
+        auto tables = 0;
+        for (auto const& entry: providerImports(into))
+        {
+            auto const exported = std::ranges::find(from.exports, entry.name, &binary::Export::name);
+            INFO("entropy " << index << ", import " << entry.name);
+            REQUIRE(exported != from.exports.end());
+            REQUIRE(exported->kind == entry.kind);
+            if (entry.kind == binary::ExternKind::Table)
+            {
+                ++tables;
+                REQUIRE(exported->index < from.tables.size());
+                CHECK(from.tables[exported->index].type.element == entry.table.element);
+                CHECK(from.tables[exported->index].type.limits == entry.table.limits);
+                continue;
+            }
+            REQUIRE(entry.kind == binary::ExternKind::Func);
+            ++importedFunctions;
+            auto const defined = exported->index - from.importedCount(binary::ExternKind::Func);
+            REQUIRE(defined < from.functions.size());
+            auto const& wanted = into.funcType(entry.typeIndex);
+            auto const& given = from.funcType(from.functions[defined]);
+            CHECK(wanted == given);
+        }
+        CHECK(tables == 1);
+    }
+    CHECK(importedFunctions >= SeedCount);
+}
+
+TEST_CASE("ModuleGenerator.linkedPairsCrossByEveryCall")
+{
+    using enum binary::Opcode;
+    auto missing = std::set { Call, CallIndirect, CallRef, ReturnCall, ReturnCallIndirect, ReturnCallRef };
+    // And back: the consumer's functions in the provider's table, which the provider's call_indirect reads.
+    auto writesBack = false;
+    for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+    {
+        if (missing.empty() && writesBack)
+            break;
+        auto const consumer = loaded(pairOf(index).consumer, index);
+        for (auto const opcode: crossingCalls(consumer->module()))
+            missing.erase(opcode);
+        writesBack =
+            writesBack
+            || std::ranges::any_of(consumer->module().elements, [](binary::ElementSegment const& segment) {
+                   return segment.mode == binary::SegmentMode::Active && segment.table == 0;
+               });
+    }
+    for (auto const opcode: missing)
+        UNSCOPED_INFO("never crosses: " << binary::opcodeInfo(opcode).text);
+    CHECK(missing.empty());
+    CHECK(writesBack);
+}
+
+TEST_CASE("ModuleGenerator.linkedPairsAreDeterministicAndBounded")
+{
+    constexpr auto Seeds = uint32_t { 200 };
+    auto distinct = std::set<uint64_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        auto const first = pairOf(index);
+        auto const second = pairOf(index);
+        CHECK(first.provider == second.provider);
+        CHECK(first.consumer == second.consumer);
+        distinct.insert(differential::memoryDigest(first.consumer));
+        CHECK(first.provider != first.consumer);
+    }
+    CHECK(distinct.size() >= Seeds * 9 / 10);
+
+    constexpr auto EntropyBytes = std::size_t { 64 } << 10;
+    for (auto const& limits: std::to_array<GeneratorLimits>({
+             GeneratorLimits {},
+             { .maxFunctions = 0 },
+             { .maxFunctions = 1, .maxBodyInstructions = 0, .maxNesting = 0 },
+             { .maxFunctions = 64, .maxBodyInstructions = 0, .maxExtraGlobals = 0, .maxExtraFunctions = 0 },
+         }))
+        for (auto const& entropy: { std::vector<std::byte> {},
+                                    filled(1, 0xFF),
+                                    filled(EntropyBytes, 0xFF),
+                                    filled(EntropyBytes, 0x00),
+                                    randomBytes(EntropyBytes, 1) })
+        {
+            auto const pair = fuzz::generateLinkedPair(entropy, limits, GeneratorMode::Compiled);
+            CHECK(pair.provider.size() <= fuzz::maxLinkedModuleBytes(limits));
+            CHECK(pair.consumer.size() <= fuzz::maxLinkedModuleBytes(limits));
+            [[maybe_unused]] auto const provider = loaded(pair.provider, limits.maxFunctions);
+            [[maybe_unused]] auto const consumer = loaded(pair.consumer, limits.maxFunctions);
+        }
+}

@@ -534,5 +534,7 @@
 32.71 isoline_fuzz_test.ModuleGenerator.alwaysValidates
 30.02 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
 28.25 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-31: from gcModulesValidate's, by what both took in a local msvc-debug run on x64.
+50.51 isoline_fuzz_test.ModuleGenerator.linkedPairsLink
 # Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
 8.27 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

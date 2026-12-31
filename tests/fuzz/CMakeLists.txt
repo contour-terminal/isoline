@@ -52,6 +52,8 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # The last five took 363 s of the rest's in MSVC's debug build on x64 (2026-12-27: gcModulesValidate 102 s,
 # stressLaneEqualsPlain 101 s, alwaysValidates 57 s, compiledModeCompiles 52 s, forcesCollections 49 s), and Windows
 # ARM64 takes near three times as long: there the entry they ran in reached its 1800 s.
+# linkedPairsLink generates and loads both modules of its 5'000 pairs: 88 s in the same build alone, 145 s beside
+# another run (2026-12-31).
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
@@ -64,7 +66,8 @@ set(isolineFuzzTestApartCases
     "Differential.stressLaneEqualsPlain|900|1"
     "ModuleGenerator.alwaysValidates|600|1"
     "ModuleGenerator.compiledModeCompiles|600|1"
-    "ModuleGenerator.forcesCollections|600|1")
+    "ModuleGenerator.forcesCollections|600|1"
+    "ModuleGenerator.linkedPairsLink|900|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")

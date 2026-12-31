@@ -134,9 +134,10 @@ namespace
     constexpr auto HostImportTypes = std::to_array<uint32_t>({ HostType, ReenterType });
     static_assert(HostImportTypes.size() == HostImports.size(), "every host import has its type");
 
-    /// The tables: table 0 holds every function, table 1 is of host references.
+    /// The tables a module defines: table 0 holds every function, table 1 is of host references. The consumer
+    /// of a linked pair has the provider's function table before them (Layout::tables).
     constexpr auto FunctionTable = uint32_t { 0 };
-    /// Each table's element type, by table index.
+    /// Each defined table's element type, in order.
     constexpr auto TableElements = std::to_array<ValueType>({ binary::FuncRef, binary::ExternRef });
     constexpr auto ExternTableSize = uint64_t { 4 };
     constexpr auto TableGrowth = uint64_t { 8 };
@@ -342,11 +343,27 @@ namespace
         return shape->lanes;
     }
 
-    /// What a generated module's functions are: their types, by function index, imports first.
+    /// A slot of a table of functions that holds a function of a known type once a linked pair is
+    /// instantiated.
+    struct AimedSlot
+    {
+        uint32_t table = 0;     ///< The table.
+        uint32_t slot = 0;      ///< The slot.
+        uint32_t typeIndex = 0; ///< The function's type.
+    };
+
+    /// What a generated module's functions and tables are, by index, imports first.
     struct Layout
     {
         std::vector<binary::FuncType> types; ///< The type section.
         std::vector<uint32_t> functionTypes; ///< Each function's type index, by function index.
+        /// Each table's element type, by table index.
+        std::vector<ValueType> tables { TableElements.begin(), TableElements.end() };
+        std::vector<uint32_t> functionTables { FunctionTable }; ///< The tables of functions; its own last.
+        /// The slots three in four of a linked module's indirect calls aim at, as a drawn index and a drawn
+        /// type seldom name a function of that type: those through which a call crosses. None of a module of
+        /// no pair, whose indirect calls take the entropy they did before there were pairs.
+        std::vector<AimedSlot> aimedSlots {};
 
         [[nodiscard]] binary::FuncType const& typeOf(uint32_t function) const
         {
@@ -475,12 +492,6 @@ namespace
     [[nodiscard]] ValueType addressOf(uint32_t memory)
     {
         return binary::addressValueType(Memories[memory].addressType);
-    }
-
-    /// The element type of table @p table.
-    [[nodiscard]] ValueType elementOf(uint32_t table)
-    {
-        return TableElements[table];
     }
 
     /// @p first, then @p rest.
@@ -1038,6 +1049,9 @@ namespace
         [[nodiscard]] Bytes constantOf(ValueType type);
         [[nodiscard]] std::optional<uint32_t> tailCallee();
         [[nodiscard]] std::optional<uint32_t> tailType();
+        [[nodiscard]] uint32_t functionTable();
+        [[nodiscard]] std::optional<AimedSlot> aimedSlot(binary::Opcode opcode);
+        [[nodiscard]] uint32_t tableLike(ValueType element);
 
         Entropy& _entropy;
         Layout const& _layout;
@@ -1338,7 +1352,11 @@ namespace
             popAll(1);
             return;
         }
-        auto const& group = _profile.candidates[std::to_underlying(pickGroup(_entropy))];
+        // One in two of a linked module's functions opens with a call: the random instructions before one
+        // trap too often for calls to cross back from the instance they entered.
+        auto const opensWithCall = _written == 0 && !_layout.aimedSlots.empty() && _entropy.isOneIn(2);
+        auto const picked = opensWithCall ? RowGroup::Calls : pickGroup(_entropy);
+        auto const& group = _profile.candidates[std::to_underlying(picked)];
         if (group.empty())
             return;
         auto const& candidate = _entropy.pick(std::span { group });
@@ -1861,6 +1879,39 @@ namespace
         return _entropy.pick(std::span<uint32_t const> { types });
     }
 
+    /// One of the module's tables of functions; of its only one, which takes no entropy, unless it imports
+    /// one.
+    uint32_t FunctionWriter::functionTable()
+    {
+        return _entropy.pick(std::span<uint32_t const> { _layout.functionTables });
+    }
+
+    /// The slot an indirect call by @p opcode aims at, of a type whose results are the function's for a tail
+    /// call; none for a call whose index and type are drawn.
+    std::optional<AimedSlot> FunctionWriter::aimedSlot(binary::Opcode opcode)
+    {
+        if (_layout.aimedSlots.empty() || _entropy.isOneIn(4))
+            return std::nullopt;
+        auto slots = std::vector<AimedSlot> {};
+        std::ranges::copy_if(_layout.aimedSlots, std::back_inserter(slots), [&](AimedSlot const& aimed) {
+            return opcode != binary::Opcode::ReturnCallIndirect
+                   || _layout.types[aimed.typeIndex].results == _type.results;
+        });
+        if (slots.empty())
+            return std::nullopt;
+        return _entropy.pick(std::span<AimedSlot const> { slots });
+    }
+
+    /// One of the module's tables of @p element.
+    uint32_t FunctionWriter::tableLike(ValueType element)
+    {
+        auto tables = std::vector<uint32_t> {};
+        for (auto const table: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_layout.tables.size())))
+            if (_layout.tables[table] == element)
+                tables.push_back(table);
+        return _entropy.pick(std::span<uint32_t const> { tables });
+    }
+
     Emission FunctionWriter::emitFixed(binary::OpcodeInfo const& row)
     {
         auto const statement =
@@ -2255,16 +2306,32 @@ namespace
         auto const isTail = row.opcode == binary::Opcode::ReturnCallIndirect;
         if (isTail && isTerminatorSkipped())
             return Emission::Skipped;
-        auto const typeIndex = isTail ? tailType() : std::optional { _entropy.below(_layout.types.size()) };
+        auto const aimed = aimedSlot(row.opcode);
+        auto const drawnType = [&] {
+            return isTail ? tailType() : std::optional { _entropy.below(_layout.types.size()) };
+        };
+        auto const typeIndex = aimed ? std::optional { aimed->typeIndex } : drawnType();
         if (!typeIndex)
             return Emission::Skipped;
         auto const type = _layout.types[*typeIndex];
-        auto roles = std::vector<Operand>(type.params.size(), Operand::Value);
-        roles.push_back(Operand::Index);
-        prepare(
-            concatenated(type.params, { binary::I32 }), roles, AccessTarget {}, allOf(type.params.size()));
-        popAll(type.params.size() + 1);
-        instruction({ opcodeBytes(row.opcode), u32(*typeIndex), u32(FunctionTable) });
+        if (aimed)
+        {
+            prepare(type.params, allOf(type.params.size()));
+            popAll(type.params.size());
+            instruction({ { 0x41 }, binary::testing::encodeS64(aimed->slot) });
+            instruction({ opcodeBytes(row.opcode), u32(*typeIndex), u32(aimed->table) });
+        }
+        else
+        {
+            auto roles = std::vector<Operand>(type.params.size(), Operand::Value);
+            roles.push_back(Operand::Index);
+            prepare(concatenated(type.params, { binary::I32 }),
+                    roles,
+                    AccessTarget {},
+                    allOf(type.params.size()));
+            popAll(type.params.size() + 1);
+            instruction({ opcodeBytes(row.opcode), u32(*typeIndex), u32(functionTable()) });
+        }
         if (isTail)
             markUnreachable();
         else
@@ -2363,8 +2430,8 @@ namespace
     {
         using enum binary::Opcode;
         using binary::I32;
-        auto const table = _entropy.below(TableElements.size());
-        auto const element = elementOf(table);
+        auto const table = _entropy.below(_layout.tables.size());
+        auto const element = _layout.tables[table];
         auto const opcode = opcodeBytes(row.opcode);
         switch (row.opcode)
         {
@@ -2383,14 +2450,14 @@ namespace
                 prepare(std::array { I32, I32, I32 },
                         std::array { Operand::Index, Operand::Index, Operand::Count });
                 popAll(3);
-                instruction({ opcode, u32(_entropy.below(ElementSegments)), u32(FunctionTable) });
+                instruction({ opcode, u32(_entropy.below(ElementSegments)), u32(functionTable()) });
                 break;
             case ElemDrop: instruction({ opcode, u32(_entropy.below(ElementSegments)) }); break;
             case TableCopy:
                 prepare(std::array { I32, I32, I32 },
                         std::array { Operand::Index, Operand::Index, Operand::Count });
                 popAll(3);
-                instruction({ opcode, u32(table), u32(table) });
+                instruction({ opcode, u32(table), u32(tableLike(element)) });
                 break;
             case TableGrow:
                 prepare(std::array { element, I32 }, std::array { Operand::Value, Operand::Count });
@@ -2664,12 +2731,36 @@ namespace
         return bytes;
     }
 
-    /// An element segment's function indices: every function.
-    [[nodiscard]] Bytes everyFunction(uint32_t count)
+    /// The vector of the function indices @p functions, as an element segment holds it.
+    [[nodiscard]] Bytes functionVector(std::ranges::sized_range auto const& functions)
     {
-        auto bytes = u32(count);
-        for (auto const function: std::views::iota(uint32_t { 0 }, count))
+        auto bytes = u32(static_cast<uint32_t>(std::ranges::size(functions)));
+        for (auto const function: functions)
             std::ranges::copy(u32(function), std::back_inserter(bytes));
+        return bytes;
+    }
+
+    /// An element segment's function indices: @p count functions from @p first on.
+    [[nodiscard]] Bytes functionsFrom(uint32_t first, uint32_t count)
+    {
+        return functionVector(std::views::iota(first, first + count));
+    }
+
+    /// An active element segment: the function indices @p functions, into @p table from @p offset on.
+    [[nodiscard]] Bytes activeElements(uint32_t table,
+                                       uint32_t offset,
+                                       std::ranges::sized_range auto const& functions)
+    {
+        // Table 0 in the short form, which states neither the table nor the element kind.
+        auto bytes = table == 0 ? Bytes { 0x00 } : Bytes { 0x02 };
+        if (table != 0)
+            std::ranges::copy(u32(table), std::back_inserter(bytes));
+        bytes.push_back(0x41);
+        std::ranges::copy(binary::testing::encodeS64(offset), std::back_inserter(bytes));
+        bytes.push_back(0x0B);
+        if (table != 0)
+            bytes.push_back(0x00);
+        std::ranges::copy(functionVector(functions), std::back_inserter(bytes));
         return bytes;
     }
 
@@ -2783,6 +2874,347 @@ namespace
         builder.exportFunction("f" + std::to_string(functions + 1), functions + 1);
     }
 
+    // -----------------------------------------------------------------------------------------------------------
+    // Linked pairs
+
+    /// What maxLinkedModuleBytes() allows per function the consumer imports: its import, its type, its
+    /// entries in both element segments, and an entry in the segment that writes to the provider's table.
+    constexpr auto PerImportedFunctionBytes = uint64_t { 64 };
+    /// What it allows for the table's import or export, and that segment's header.
+    constexpr auto LinkBytes = uint64_t { 64 };
+
+    /// A function a provider exports.
+    struct ExportedFunction
+    {
+        std::string name;
+        binary::FuncType type;
+        uint32_t slot = 0; ///< The slot of the function table that holds it: its function index.
+    };
+
+    /// What a module exports to a consumer: the functions its layout names, and its function table.
+    struct ModuleExports
+    {
+        std::vector<ExportedFunction> functions;
+        binary::TableType table {};
+        std::vector<binary::FuncType> slotTypes; ///< The type of the function in each slot of the table.
+    };
+
+    /// Whether a module exports its function table: a provider alone does.
+    enum class TableExport : uint8_t
+    {
+        Unexported,
+        Exported,
+    };
+
+    /// A module's part in a linked pair; none by default.
+    struct Linkage
+    {
+        TableExport table = TableExport::Unexported;
+        ModuleExports const* provider = nullptr; ///< What it may import; none unless it is a consumer.
+    };
+
+    /// A module, and what it exports to a consumer.
+    struct BuiltModule
+    {
+        std::vector<std::byte> bytes;
+        ModuleExports exports;
+    };
+
+    /// The functions a consumer imports: about three in four of @p exports, and every one once the entropy
+    /// ran out.
+    [[nodiscard]] std::vector<ExportedFunction> pickImports(Entropy& entropy, ModuleExports const& exports)
+    {
+        auto picked = std::vector<ExportedFunction> {};
+        for (auto const& function: exports.functions)
+            if (entropy.below(4) != 3)
+                picked.push_back(function);
+        return picked;
+    }
+
+    /// The functions a consumer writes over the provider's table from slot @p offset on: one of its own per
+    /// slot, the functions @p defined, up to the table's end; of the type of the function it replaces where
+    /// it has one, so that the provider's call through the slot crosses rather than traps.
+    [[nodiscard]] std::vector<uint32_t> writtenBack(Entropy& entropy,
+                                                    Layout const& layout,
+                                                    std::span<binary::FuncType const> slotTypes,
+                                                    std::ranges::iota_view<uint32_t, uint32_t> defined)
+    {
+        auto written = std::vector<uint32_t> {};
+        for (auto const& [own, replaced]: std::views::zip(defined, slotTypes))
+        {
+            auto matching = std::vector<uint32_t> {};
+            std::ranges::copy_if(defined, std::back_inserter(matching), [&](uint32_t function) {
+                return layout.typeOf(function) == replaced;
+            });
+            written.push_back(matching.empty() ? own : entropy.pick(std::span<uint32_t const> { matching }));
+        }
+        return written;
+    }
+
+    /// The index of @p type in @p types, which gets it at its end unless it has it.
+    [[nodiscard]] uint32_t typeIndexIn(std::vector<binary::FuncType>& types, binary::FuncType const& type)
+    {
+        auto const found = std::ranges::find(types, type);
+        auto const index = static_cast<uint32_t>(std::ranges::distance(types.begin(), found));
+        if (found == types.end())
+            types.push_back(type);
+        return index;
+    }
+
+    /// The slots of the provider's table a consumer writes its own functions over at its instantiation.
+    struct ReplacedSlots
+    {
+        std::optional<uint32_t> offset; ///< The first; none when it writes over none.
+        uint32_t count = 0;             ///< How many functions it has to write.
+
+        [[nodiscard]] bool covers(uint32_t slot) const
+        {
+            return offset && slot >= *offset && slot - *offset < count;
+        }
+    };
+
+    /// Adds to @p layout what a linked module's indirect calls aim at: a provider's own functions, over which
+    /// the consumer may write its own; and a consumer's imports, in the provider's table but for the slots it
+    /// writes over, and in its own table.
+    /// @param layout The module's, its functions' types drawn; one of no pair stays as it is.
+    /// @param table Whether the module exports its function table: whether it is a provider.
+    /// @param imported What it imports of the provider; its functions after the host's.
+    /// @param hostImports How many functions it imports of the host.
+    /// @param replaced The provider's slots it writes over.
+    void aimAtLinkedSlots(Layout& layout,
+                          TableExport table,
+                          std::span<ExportedFunction const> imported,
+                          std::size_t hostImports,
+                          ReplacedSlots const& replaced)
+    {
+        auto const ownTable = layout.functionTables.back();
+        if (table == TableExport::Exported)
+            for (auto const function: std::views::iota(uint32_t { 0 }, layout.functionCount()))
+                layout.aimedSlots.push_back(
+                    { .table = ownTable, .slot = function, .typeIndex = layout.functionTypes[function] });
+        for (auto const index: std::views::iota(std::size_t { 0 }, imported.size()))
+        {
+            auto const function = static_cast<uint32_t>(hostImports + index);
+            auto const typeIndex = layout.functionTypes[function];
+            if (!replaced.covers(imported[index].slot))
+                layout.aimedSlots.push_back(
+                    { .table = 0, .slot = imported[index].slot, .typeIndex = typeIndex });
+            layout.aimedSlots.push_back({ .table = ownTable, .slot = function, .typeIndex = typeIndex });
+        }
+    }
+
+    /// Writes a consumer's imports of @p provider into @p builder: @p imported, whose types are @p types of
+    /// the consumer's, and its function table.
+    void importFromProvider(binary::testing::ModuleBuilder& builder,
+                            ModuleExports const& provider,
+                            std::span<ExportedFunction const> imported,
+                            std::span<uint32_t const> types)
+    {
+        for (auto const& [function, type]: std::views::zip(imported, types))
+            builder.importFunction(ProviderModuleName, function.name, type);
+        builder.importTable(ProviderModuleName, ProviderTableName, provider.table);
+    }
+
+    /// generateModule(), as @p linkage's part of a linked pair. A module of none reads the entropy and has
+    /// the bytes it did before there were pairs.
+    [[nodiscard]] BuiltModule buildModule(std::span<std::byte const> entropyBytes,
+                                          GeneratorLimits const& limits,
+                                          GeneratorMode modeName,
+                                          Linkage const& linkage)
+    {
+        auto const& profile = profileOf(modeName, limits);
+        auto const& mode = *profile.mode;
+        auto entropy = Entropy { entropyBytes };
+        auto layout = Layout { .types = profile.fixedTypes, .functionTypes = {} };
+        for ([[maybe_unused]] auto const index:
+             std::views::iota(uint32_t { 0 }, 1 + entropy.below(MaxRandomTypes)))
+            layout.types.push_back(randomType(entropy, profile.params, profile.results));
+        // What a consumer imports of the provider: functions after the host's, of types its own functions may
+        // have too, and the provider's function table before its own.
+        auto imported = std::vector<ExportedFunction> {};
+        auto importedTypes = std::vector<uint32_t> {};
+        if (linkage.provider != nullptr)
+        {
+            imported = pickImports(entropy, *linkage.provider);
+            for (auto const& function: imported)
+                importedTypes.push_back(typeIndexIn(layout.types, function.type));
+            layout.tables.insert(layout.tables.begin(), linkage.provider->table.element);
+            layout.functionTables = { 0, 1 + FunctionTable };
+        }
+        // Whether it writes its own functions over the provider's table, and from where on.
+        auto const writeBackOffset = linkage.provider != nullptr && entropy.isOneIn(2)
+                                         ? std::optional { entropy.below(linkage.provider->table.limits.min) }
+                                         : std::nullopt;
+        // A GC module's GC part, drawn before the random functions so that it never starves; its types follow
+        // the random ones, its functions every other function.
+        auto garbageCollection = std::optional<GarbageCollectionProgram> {};
+        if (profile.features.has(Feature::GarbageCollection))
+            garbageCollection = drawGarbageCollectionProgram(
+                entropy, limits, static_cast<uint32_t>(layout.types.size()), ReenterType, MaxDataBytes);
+        auto shapes = std::vector<ProgramShape const*> {};
+        for (auto const& shape: programShapes())
+            if (profile.features.has(shape.feature))
+                shapes.push_back(&shape);
+        for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
+            layout.functionTypes.push_back(HostImportTypes[index]);
+        layout.functionTypes.insert(layout.functionTypes.end(), importedTypes.begin(), importedTypes.end());
+        auto const firstDefined = layout.functionCount();
+
+        // The defined functions: random ones, and now and then a program shape's.
+        auto const defined =
+            limits.maxFunctions == 0 ? uint32_t { 0 } : 1 + entropy.below(limits.maxFunctions);
+        auto bodies = std::vector<FunctionBody> {};
+        while (bodies.size() < defined)
+        {
+            if (entropy.isOneIn(6) && !shapes.empty())
+            {
+                auto const& shape = *entropy.pick(std::span<ProgramShape const* const> { shapes });
+                if (bodies.size() + shape.bodies.size() <= defined
+                    && shape.instructions <= limits.maxBodyInstructions && shape.nesting <= limits.maxNesting)
+                {
+                    for (auto const body: shape.bodies)
+                    {
+                        bodies.push_back(body);
+                        layout.functionTypes.push_back(shapeTypeOf(body));
+                    }
+                    continue;
+                }
+            }
+            bodies.push_back(FunctionBody::Random);
+            layout.functionTypes.push_back(static_cast<uint32_t>(
+                FirstRandomType + entropy.below(layout.types.size() - FirstRandomType)));
+        }
+        aimAtLinkedSlots(layout,
+                         linkage.table,
+                         imported,
+                         mode.imports.size(),
+                         ReplacedSlots { .offset = writeBackOffset, .count = defined });
+        auto const activeData = dataBytes(entropy);
+        auto const passiveData = dataBytes(entropy);
+
+        auto builder = binary::testing::ModuleBuilder {};
+        for (auto const& type: layout.types)
+            builder.type(type);
+        auto types = static_cast<uint32_t>(layout.types.size());
+        if (garbageCollection)
+        {
+            appendGarbageCollectionTypes(builder, *garbageCollection);
+            types += garbageCollection->groupTypes + GarbageCollectionFunctionTypes;
+        }
+        for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
+            builder.importFunction(
+                mode.imports[index].module, mode.imports[index].name, HostImportTypes[index]);
+        if (linkage.provider != nullptr)
+            importFromProvider(builder, *linkage.provider, imported, importedTypes);
+        auto exports = ModuleExports {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, bodies.size()))
+        {
+            auto const function = static_cast<uint32_t>(firstDefined + index);
+            auto const typeIndex = layout.functionTypes[function];
+            auto written = WrittenFunction {};
+            switch (bodies[index])
+            {
+                case FunctionBody::Random: {
+                    auto writer = FunctionWriter { entropy, layout, profile, limits, typeIndex };
+                    written = WrittenFunction { .locals = writer.declaredLocals(), .body = writer.write() };
+                    break;
+                }
+                case FunctionBody::UnwindEntry: written = unwindEntry(entropy, function + 1); break;
+                case FunctionBody::UnwindWorker: written = unwindWorker(function); break;
+                case FunctionBody::ExceptionChurn: written = exceptionChurn(); break;
+            }
+            builder.function(typeIndex, std::move(written.locals), std::move(written.body));
+            auto name = "f" + std::to_string(function);
+            builder.exportFunction(name, function);
+            exports.functions.push_back(
+                { .name = std::move(name), .type = layout.typeOf(function), .slot = function });
+        }
+
+        auto const functions = layout.functionCount();
+        exports.table = binary::TableType { .element = binary::FuncRef,
+                                            .limits = { .min = functions,
+                                                        .max = functions + TableGrowth,
+                                                        .addressType = binary::AddressType::I32 } };
+        for (auto const function: std::views::iota(uint32_t { 0 }, functions))
+            exports.slotTypes.push_back(layout.typeOf(function));
+        auto const ownTable = layout.functionTables.back();
+        builder.table(exports.table);
+        if (linkage.table == TableExport::Exported)
+            builder.exportEntity(std::string { ProviderTableName }, binary::ExternKind::Table, ownTable);
+        builder.table(binary::TableType { .element = binary::ExternRef,
+                                          .limits = { .min = ExternTableSize,
+                                                      .max = ExternTableSize + TableGrowth,
+                                                      .addressType = binary::AddressType::I32 } });
+        for (auto const& memory: Memories)
+            builder.memory(binary::MemoryType { .limits = { .min = memory.minPages,
+                                                            .max = memory.maxPages,
+                                                            .addressType = memory.addressType },
+                                                .pageSizeLog2 = memory.pageSizeLog2 });
+        for (auto const& type: profile.valueTypes)
+            builder.global(binary::GlobalType { .type = type, .mutability = binary::Mutability::Var },
+                           zeroOf(type));
+        for (auto const tag: profile.tags)
+            builder.tag(tag);
+
+        // Element segment 0: active, every function into its own table from 0; 1: passive, the same
+        // functions; and a consumer's 2: active, as many of the functions it defines as fit into the
+        // provider's table.
+        builder.element(activeElements(ownTable, 0, std::views::iota(uint32_t { 0 }, functions)));
+        auto passive = Bytes { 0x01, 0x00 };
+        std::ranges::copy(functionsFrom(0, functions), std::back_inserter(passive));
+        builder.element(std::move(passive));
+        if (writeBackOffset)
+            builder.element(activeElements(
+                0,
+                *writeBackOffset,
+                writtenBack(entropy,
+                            layout,
+                            std::span { linkage.provider->slotTypes }.subspan(*writeBackOffset),
+                            std::views::iota(firstDefined, firstDefined + defined))));
+
+        // Data segment 0: active in memory 0 at a small offset; 1: passive.
+        builder.dataCount(DataSegments);
+        auto activeSegment = Bytes { 0x00, 0x41, static_cast<uint8_t>(entropy.below(64)), 0x0B };
+        std::ranges::copy(u32(static_cast<uint32_t>(activeData.size())), std::back_inserter(activeSegment));
+        activeSegment.insert(activeSegment.end(), activeData.begin(), activeData.end());
+        builder.data(std::move(activeSegment));
+        auto passiveSegment = Bytes { 0x01 };
+        std::ranges::copy(u32(static_cast<uint32_t>(passiveData.size())), std::back_inserter(passiveSegment));
+        passiveSegment.insert(passiveSegment.end(), passiveData.begin(), passiveData.end());
+        builder.data(std::move(passiveSegment));
+
+        // The tails, from the entropy left: none once it ran out, so that an input written before them builds
+        // the module it did.
+        auto allFunctions = functions;
+        if (!entropy.isExhausted() && maxFunctionInstructions(limits) >= FusedRunInstructions
+            && entropy.isOneIn(2))
+        {
+            appendFusedRun(builder, entropy, types, functions);
+            allFunctions += FusedRunFunctions;
+        }
+        if (!entropy.isExhausted() && entropy.isOneIn(8))
+        {
+            auto const maxGlobals = garbageCollection
+                                        ? std::min(limits.maxExtraGlobals, limits.maxGcExtraGlobals)
+                                        : limits.maxExtraGlobals;
+            auto const extraGlobals = entropy.below(maxGlobals + 1);
+            for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, extraGlobals))
+                builder.global(
+                    binary::GlobalType { .type = binary::I32, .mutability = binary::Mutability::Const },
+                    { 0x41, 0x00 });
+        }
+        if (!entropy.isExhausted() && entropy.isOneIn(8))
+        {
+            auto const extra = entropy.below(limits.maxExtraFunctions + 1);
+            for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, extra))
+                builder.function(EmptyType, {}, {});
+            allFunctions += extra;
+        }
+        if (garbageCollection)
+            appendGarbageCollectionFunctions(builder, *garbageCollection, allFunctions);
+        return { .bytes = builder.build(), .exports = std::move(exports) };
+    }
+
 } // namespace
 
 uint64_t maxFunctionInstructions(GeneratorLimits const& limits) noexcept
@@ -2808,154 +3240,35 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes, G
     return generateModule(entropyBytes, limits, GeneratorMode::Harness);
 }
 
-std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
+std::vector<std::byte> generateModule(std::span<std::byte const> entropy,
                                       GeneratorLimits const& limits,
-                                      GeneratorMode modeName)
+                                      GeneratorMode mode)
 {
-    auto const& profile = profileOf(modeName, limits);
-    auto const& mode = *profile.mode;
-    auto entropy = Entropy { entropyBytes };
-    auto layout = Layout { .types = profile.fixedTypes, .functionTypes = {} };
-    for ([[maybe_unused]] auto const index:
-         std::views::iota(uint32_t { 0 }, 1 + entropy.below(MaxRandomTypes)))
-        layout.types.push_back(randomType(entropy, profile.params, profile.results));
-    // A GC module's GC part, drawn before the random functions so that it never starves; its types follow
-    // the random ones, its functions every other function.
-    auto garbageCollection = std::optional<GarbageCollectionProgram> {};
-    if (profile.features.has(Feature::GarbageCollection))
-        garbageCollection = drawGarbageCollectionProgram(
-            entropy, limits, static_cast<uint32_t>(layout.types.size()), ReenterType, MaxDataBytes);
-    auto shapes = std::vector<ProgramShape const*> {};
-    for (auto const& shape: programShapes())
-        if (profile.features.has(shape.feature))
-            shapes.push_back(&shape);
-    for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
-        layout.functionTypes.push_back(HostImportTypes[index]);
+    return buildModule(entropy, limits, mode, Linkage {}).bytes;
+}
 
-    // The defined functions: random ones, and now and then a program shape's.
-    auto const defined = limits.maxFunctions == 0 ? uint32_t { 0 } : 1 + entropy.below(limits.maxFunctions);
-    auto bodies = std::vector<FunctionBody> {};
-    while (bodies.size() < defined)
-    {
-        if (entropy.isOneIn(6) && !shapes.empty())
-        {
-            auto const& shape = *entropy.pick(std::span<ProgramShape const* const> { shapes });
-            if (bodies.size() + shape.bodies.size() <= defined
-                && shape.instructions <= limits.maxBodyInstructions && shape.nesting <= limits.maxNesting)
-            {
-                for (auto const body: shape.bodies)
-                {
-                    bodies.push_back(body);
-                    layout.functionTypes.push_back(shapeTypeOf(body));
-                }
-                continue;
-            }
-        }
-        bodies.push_back(FunctionBody::Random);
-        layout.functionTypes.push_back(
-            static_cast<uint32_t>(FirstRandomType + entropy.below(layout.types.size() - FirstRandomType)));
-    }
-    auto const activeData = dataBytes(entropy);
-    auto const passiveData = dataBytes(entropy);
+uint64_t maxLinkedModuleBytes(GeneratorLimits const& limits) noexcept
+{
+    return saturatingSum(saturatingSum(maxModuleBytes(limits), LinkBytes),
+                         saturatingProduct(limits.maxFunctions, PerImportedFunctionBytes));
+}
 
-    auto builder = binary::testing::ModuleBuilder {};
-    for (auto const& type: layout.types)
-        builder.type(type);
-    auto types = static_cast<uint32_t>(layout.types.size());
-    if (garbageCollection)
-    {
-        appendGarbageCollectionTypes(builder, *garbageCollection);
-        types += garbageCollection->groupTypes + GarbageCollectionFunctionTypes;
-    }
-    for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
-        builder.importFunction(mode.imports[index].module, mode.imports[index].name, HostImportTypes[index]);
-    for (auto const index: std::views::iota(std::size_t { 0 }, bodies.size()))
-    {
-        auto const function = static_cast<uint32_t>(mode.imports.size() + index);
-        auto const typeIndex = layout.functionTypes[function];
-        auto written = WrittenFunction {};
-        switch (bodies[index])
-        {
-            case FunctionBody::Random: {
-                auto writer = FunctionWriter { entropy, layout, profile, limits, typeIndex };
-                written = WrittenFunction { .locals = writer.declaredLocals(), .body = writer.write() };
-                break;
-            }
-            case FunctionBody::UnwindEntry: written = unwindEntry(entropy, function + 1); break;
-            case FunctionBody::UnwindWorker: written = unwindWorker(function); break;
-            case FunctionBody::ExceptionChurn: written = exceptionChurn(); break;
-        }
-        builder.function(typeIndex, std::move(written.locals), std::move(written.body));
-        builder.exportFunction("f" + std::to_string(function), function);
-    }
-
-    auto const functions = layout.functionCount();
-    builder.table(binary::TableType { .element = binary::FuncRef,
-                                      .limits = { .min = functions,
-                                                  .max = functions + TableGrowth,
-                                                  .addressType = binary::AddressType::I32 } });
-    builder.table(binary::TableType { .element = binary::ExternRef,
-                                      .limits = { .min = ExternTableSize,
-                                                  .max = ExternTableSize + TableGrowth,
-                                                  .addressType = binary::AddressType::I32 } });
-    for (auto const& memory: Memories)
-        builder.memory(binary::MemoryType {
-            .limits = { .min = memory.minPages, .max = memory.maxPages, .addressType = memory.addressType },
-            .pageSizeLog2 = memory.pageSizeLog2 });
-    for (auto const& type: profile.valueTypes)
-        builder.global(binary::GlobalType { .type = type, .mutability = binary::Mutability::Var },
-                       zeroOf(type));
-    for (auto const tag: profile.tags)
-        builder.tag(tag);
-
-    // Element segment 0: active, every function into table 0 from 0; 1: passive, the same functions.
-    auto active = Bytes { 0x00, 0x41, 0x00, 0x0B };
-    std::ranges::copy(everyFunction(functions), std::back_inserter(active));
-    builder.element(std::move(active));
-    auto passive = Bytes { 0x01, 0x00 };
-    std::ranges::copy(everyFunction(functions), std::back_inserter(passive));
-    builder.element(std::move(passive));
-
-    // Data segment 0: active in memory 0 at a small offset; 1: passive.
-    builder.dataCount(DataSegments);
-    auto activeSegment = Bytes { 0x00, 0x41, static_cast<uint8_t>(entropy.below(64)), 0x0B };
-    std::ranges::copy(u32(static_cast<uint32_t>(activeData.size())), std::back_inserter(activeSegment));
-    activeSegment.insert(activeSegment.end(), activeData.begin(), activeData.end());
-    builder.data(std::move(activeSegment));
-    auto passiveSegment = Bytes { 0x01 };
-    std::ranges::copy(u32(static_cast<uint32_t>(passiveData.size())), std::back_inserter(passiveSegment));
-    passiveSegment.insert(passiveSegment.end(), passiveData.begin(), passiveData.end());
-    builder.data(std::move(passiveSegment));
-
-    // The tails, from the entropy left: none once it ran out, so that an input written before them builds the
-    // module it did.
-    auto allFunctions = functions;
-    if (!entropy.isExhausted() && maxFunctionInstructions(limits) >= FusedRunInstructions
-        && entropy.isOneIn(2))
-    {
-        appendFusedRun(builder, entropy, types, functions);
-        allFunctions += FusedRunFunctions;
-    }
-    if (!entropy.isExhausted() && entropy.isOneIn(8))
-    {
-        auto const maxGlobals = garbageCollection ? std::min(limits.maxExtraGlobals, limits.maxGcExtraGlobals)
-                                                  : limits.maxExtraGlobals;
-        auto const extraGlobals = entropy.below(maxGlobals + 1);
-        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, extraGlobals))
-            builder.global(
-                binary::GlobalType { .type = binary::I32, .mutability = binary::Mutability::Const },
-                { 0x41, 0x00 });
-    }
-    if (!entropy.isExhausted() && entropy.isOneIn(8))
-    {
-        auto const extra = entropy.below(limits.maxExtraFunctions + 1);
-        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, extra))
-            builder.function(EmptyType, {}, {});
-        allFunctions += extra;
-    }
-    if (garbageCollection)
-        appendGarbageCollectionFunctions(builder, *garbageCollection, allFunctions);
-    return builder.build();
+LinkedPair generateLinkedPair(std::span<std::byte const> entropy,
+                              GeneratorLimits const& limits,
+                              GeneratorMode mode)
+{
+    // A pair without the host's functions would need a provider with an empty table.
+    Require(!ModeRows[std::to_underlying(mode)].imports.empty());
+    auto split = Entropy { entropy.first(std::min(entropy.size(), LinkedPairSplitBytes)) };
+    auto const low = uint32_t { split.byte() };
+    auto const share = low | (uint32_t { split.byte() } << 8U);
+    auto const rest = entropy.subspan(std::min(entropy.size(), LinkedPairSplitBytes));
+    auto const providers = share % (rest.size() + 1);
+    auto provider =
+        buildModule(rest.first(providers), limits, mode, Linkage { .table = TableExport::Exported });
+    auto consumer =
+        buildModule(rest.subspan(providers), limits, mode, Linkage { .provider = &provider.exports });
+    return { .provider = std::move(provider.bytes), .consumer = std::move(consumer.bytes) };
 }
 
 } // namespace isoline::fuzz
