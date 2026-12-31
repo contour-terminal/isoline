@@ -204,15 +204,16 @@ class ICodeExecutor
 ///
 /// Before anything is allocated or interned, the instance and everything it defines (its memories and
 /// tables, by count and by their minimum bytes and elements; the types the store does not hold yet;
-/// its tags) are checked against what is left of the store's limits (Store::checkInstanceDemand), so
-/// a limit refusal (LimitExceeded) leaves no instance, memory, table, type or tag behind; imported
-/// entities claim nothing. Just before, @p executor admits the code (ICodeExecutor::admitModule()), whose
-/// refusal (NativeGrantBelowRequired) leaves nothing behind either. Tables and memories are allocated before
-/// the instance is added to the store, so an AllocationFailure leaves no instance behind, and the tables and
-/// memories allocated before the failing one are released (Store::releaseTrailing), their bytes and elements
-/// returned to the store's budgets, so a retry gets its quota back. A trap from an element segment (an
-/// interrupt while its items are evaluated, or one out of bounds), or later, leaves the instance in the
-/// store, as the spec's partial instantiation does; constant expressions themselves never trap.
+/// its tags; its functions; the bytes of its records) are checked against what is left of the store's limits
+/// (Store::checkInstanceDemand), so a limit refusal (LimitExceeded) leaves no instance, memory, table, type
+/// or tag behind; imported entities claim nothing. Just before, @p executor admits the code
+/// (ICodeExecutor::admitModule()), whose refusal (NativeGrantBelowRequired) leaves nothing behind either.
+/// Tables and memories are allocated before the instance is added to the store, so an AllocationFailure
+/// leaves no instance behind, and the tables and memories allocated before the failing one are released
+/// (Store::releaseTrailing), their bytes and elements returned to the store's budgets, so a retry gets its
+/// quota back. A trap from an element segment (an interrupt while its items are evaluated, or one out of
+/// bounds), or later, leaves the instance in the store, as the spec's partial instantiation does; constant
+/// expressions themselves never trap.
 ///
 /// Instantiation is one invocation (InvocationScope) with a RefusalScope of its own. Its polls charge the
 /// outermost invocation's step budget: a fresh one when instantiation is the outermost outside any

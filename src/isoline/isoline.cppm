@@ -192,6 +192,7 @@ using isoline::api::ImportDescription;
 using isoline::api::Imports;
 using isoline::api::InitValueMismatch;
 using isoline::api::Instance;
+using isoline::api::InstanceBytesKey;
 using isoline::api::InstantiateError;
 using isoline::api::InterpretedTarget;
 using isoline::api::Interrupter;

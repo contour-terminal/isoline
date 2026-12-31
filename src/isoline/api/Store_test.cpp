@@ -404,6 +404,21 @@ TEST_CASE("Store.badArgumentIsRefusedNotAborted")
     CHECK(results[0] == Value { I32 { 3 } });
 }
 
+TEST_CASE("Store.chargesTheComponentLayersInstanceBytes")
+{
+    // The component runtime's records and a module instance's take from one limit.
+    auto fixture = Fixture {};
+    auto const key = isoline::api::testing::RuntimeAccess::instanceBytesKey();
+    std::ignore = fixture.instantiate(ModuleBuilder {});
+    auto const ofInstance = fixture.store.used(Limit::InstanceBytes);
+    CHECK(ofInstance > 0);
+    auto const left = isoline::api::StoreLimits {}.maxInstanceBytes - ofInstance;
+    CHECK(fixture.store.chargeInstanceBytes(key, left + 1)
+          == std::unexpected { isoline::api::LimitExceeded { Limit::InstanceBytes } });
+    CHECK(fixture.store.chargeInstanceBytes(key, left).has_value());
+    CHECK(fixture.store.used(Limit::InstanceBytes) == ofInstance + left);
+}
+
 TEST_CASE("Store.reportsWhatItHolds")
 {
     auto builder = ModuleBuilder {};

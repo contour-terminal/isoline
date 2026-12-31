@@ -90,6 +90,10 @@ struct RuntimeAccess
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
 
+    /// A key to Store::chargeInstanceBytes(), which only the component runtime makes otherwise.
+    /// @return The key.
+    [[nodiscard]] static InstanceBytesKey instanceBytesKey() noexcept { return {}; }
+
     /// A key to what the component runtime's scheduler and event loops alone do to a store
     /// (Store::waitEnvironment(), Store::fiberContext()), which only the component runtime makes otherwise.
     /// @return The key.

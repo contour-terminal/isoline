@@ -192,6 +192,26 @@ TEST_CASE("ComponentStore.failedInstantiationLocksDown")
     CHECK(failureOf(harness.instantiate()).kind == InstantiationFailureKind::LockedDown);
 }
 
+TEST_CASE("ComponentStore.instanceBytesRefuseARepeatedCoreModule")
+{
+    // A component instantiates one core module as often as it likes: the instances' bytes add up.
+    auto const engine = GENERATE(from_range(Engines));
+    auto const bytesOfOne = [&] {
+        auto harness = Harness { coreInstances(1), HarnessOptions { .engine = engine } };
+        std::ignore = harness.instance();
+        return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+    }();
+    auto storeLimits = isoline::api::StoreLimits {};
+    storeLimits.maxInstanceBytes = bytesOfOne;
+    auto harness =
+        Harness { coreInstances(2), HarnessOptions { .engine = engine, .storeLimits = storeLimits } };
+    auto const failure = failureOf(harness.instantiate());
+    CHECK(failure.kind == InstantiationFailureKind::CoreInstantiation);
+    auto const& error = std::get<isoline::api::InstantiateError>(failure.detail);
+    CHECK(std::get<isoline::api::LimitExceeded>(error).limit == isoline::api::Limit::InstanceBytes);
+    CHECK(harness.store->coreStore().used(isoline::api::Limit::Instances) == 1);
+}
+
 TEST_CASE("ComponentStore.startTrapLocksDown")
 {
     auto const engine = GENERATE(from_range(Engines));

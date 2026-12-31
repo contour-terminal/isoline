@@ -77,6 +77,8 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/ListBlocks.hpp>
+#include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/TypeMatching.hpp>
@@ -333,6 +335,196 @@ TEST_CASE("MemoryBounds.loadReportsAContainerPastItsSizeAsHostMemoryExhaustion",
     }();
     REQUIRE_FALSE(result.has_value());
     CHECK(std::holds_alternative<isoline::api::HostMemoryExhausted>(result.error()));
+}
+
+namespace
+{
+
+/// A record of @p Size bytes.
+template <std::size_t Size>
+struct Record
+{
+    std::array<std::byte, Size> bytes {}; ///< It.
+};
+
+/// Checks that a list of Record<Size>, appended to and then truncated, never holds more than the most records
+/// it had and isoline::runtime::listSlackBytes().
+template <std::size_t Size>
+void checkListSlack()
+{
+    // What a list takes for a record beside it, where each has a block of its own (MSVC's library): its
+    // address in the deque's map, old and new while it grows, its address in the list's own vector, likewise,
+    // and, of a record smaller than MSVC's block of 16 bytes, no more than that block.
+    constexpr auto PerRecord = std::max(Size, std::size_t { 16 }) + (8 * sizeof(void*));
+    constexpr auto Most = std::size_t { 300 };
+    CAPTURE(Size);
+    auto const scope = AllocationScope {};
+    auto list = isoline::runtime::StableVector<Record<Size>> {};
+    auto excess = std::size_t { 0 };
+    for (auto const count: std::views::iota(std::size_t { 1 }, Most + 1))
+    {
+        list.append(Record<Size> {});
+        auto const records = count * PerRecord;
+        excess = std::max(excess, scope.retainedBytes() - std::min(records, scope.retainedBytes()));
+    }
+    list.truncate(1);
+    auto const records = Most * PerRecord;
+    excess = std::max(excess, scope.retainedBytes() - std::min(records, scope.retainedBytes()));
+    CHECK(excess <= isoline::runtime::listSlackBytes<Record<Size>>());
+}
+
+} // namespace
+
+// The rule a store's count takes for its lists (runtime/ListBlocks.hpp), against the deque of the standard
+// library this test is built with, on both sides of the sizes at which one of them changes its blocks.
+TEST_CASE("MemoryBounds.listSlackCoversTheLibrarysBlocks")
+{
+    checkListSlack<1>();
+    checkListSlack<16>();
+    checkListSlack<24>();
+    checkListSlack<255>();
+    checkListSlack<256>();
+    checkListSlack<272>();
+    checkListSlack<511>();
+    checkListSlack<512>();
+    checkListSlack<1000>();
+}
+
+TEST_CASE("MemoryBounds.instanceBytesCoverWhatIsHeld")
+{
+    // What Limit::InstanceBytes counts for an instance is no less than what instantiating it allocates, for a
+    // module of many of each entity, on an engine that keeps no records of its own and on one that does; and
+    // little enough more that the limit means something.
+    constexpr auto Count = uint32_t { 5'000 };
+    constexpr auto Instances = 6;
+    struct Shape
+    {
+        std::string_view name;                 ///< What it has many of.
+        void (*add)(ModuleBuilder&, uint32_t); ///< Adds one, by its index.
+        uint64_t slack;                        ///< The most times over it is counted.
+    };
+    static constexpr auto Shapes = std::to_array<Shape>({
+        { .name = "nothing", .add = [](ModuleBuilder&, uint32_t) {}, .slack = 4 },
+        // One segment of 100 items each.
+        { .name = "element items",
+          .add =
+              [](ModuleBuilder& module, uint32_t) {
+                  auto entry = std::vector<uint8_t> { 0x01, 0x00, 100 };
+                  entry.insert(entry.end(), 100, 0);
+                  module.element(std::move(entry));
+              },
+          .slack = 2 },
+        { .name = "empty element segments",
+          .add = [](ModuleBuilder& module, uint32_t) { module.element({ 0x01, 0x00, 0x00 }); },
+          .slack = 4 },
+        { .name = "data segments",
+          .add = [](ModuleBuilder& module, uint32_t) { module.data({ 0x01, 0x00 }); },
+          .slack = 3 },
+        { .name = "functions",
+          .add = [](ModuleBuilder& module, uint32_t) { module.function(0, {}, {}); },
+          .slack = 4 },
+        { .name = "globals",
+          .add = [](ModuleBuilder& module, uint32_t) { module.global({ .type = I32 }, { 0x41, 0x00 }); },
+          .slack = 4 },
+        { .name = "tags", .add = [](ModuleBuilder& module, uint32_t) { module.tag(0); }, .slack = 8 },
+        { .name = "tables",
+          .add =
+              [](ModuleBuilder& module, uint32_t) {
+                  module.table(
+                      { .element = isoline::binary::FuncRef, .limits = { .min = 0, .max = std::nullopt } });
+              },
+          .slack = 4 },
+        { .name = "exports of short names",
+          .add = [](ModuleBuilder& module,
+                    uint32_t index) { module.exportFunction(std::to_string(index), 0); },
+          .slack = 4 },
+        { .name = "exports of long names",
+          .add =
+              [](ModuleBuilder& module, uint32_t index) {
+                  module.exportFunction(std::string(200, 'n') + std::to_string(index), 0);
+              },
+          .slack = 2 },
+    });
+    // An instance of a module with one function and nothing else counts for the same on every platform: what
+    // its records take with the largest standard library. It is held to a figure of its own, as what it
+    // allocates says nothing: with libc++ its record, of 272 bytes, finds its place in a block of 16 that the
+    // first instance made. So maxInstanceBytes of serve, 64 MiB, still allows 32,000 of them.
+    constexpr auto MostOfNothing = uint64_t { 2048 };
+    auto const ofNothing = [] {
+        auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+        auto const module = engine.load(ModuleBuilder {}.type(FuncType {}).function(0, {}, {}).build());
+        REQUIRE(module.has_value());
+        auto allocator = isoline::runtime::HeapMemoryAllocator {};
+        auto store = isoline::api::Store { engine, allocator };
+        REQUIRE(store.instantiate(*module, isoline::api::Imports {}).has_value());
+        auto const first = store.used(isoline::api::Limit::InstanceBytes);
+        REQUIRE(store.instantiate(*module, isoline::api::Imports {}).has_value());
+        return store.used(isoline::api::Limit::InstanceBytes) - first;
+    }();
+    CHECK(ofNothing > 0);
+    CHECK(ofNothing <= MostOfNothing);
+    for (auto const& shape: Shapes)
+    {
+        for (auto const& row: isoline::api::testing::engineRows())
+        {
+            CAPTURE(shape.name, row.name);
+            auto builder = ModuleBuilder {};
+            builder.type(FuncType {}).function(0, {}, {});
+            for (auto const index: std::views::iota(uint32_t { 0 }, Count))
+                shape.add(builder, index);
+            auto const engine = isoline::api::Engine { isoline::api::testing::contract::configOf(
+                isoline::api::StoreLimits {}, row) };
+            auto const module = engine.load(builder.build());
+            REQUIRE(module.has_value());
+            auto allocator = isoline::runtime::HeapMemoryAllocator {};
+            auto store = isoline::api::Store { engine, allocator };
+            auto const instantiate = [&] {
+                return store.instantiate(*module, isoline::api::Imports {}).has_value();
+            };
+            // The first makes what the store and its executor hold once.
+            REQUIRE(instantiate());
+            auto const before = store.used(isoline::api::Limit::InstanceBytes);
+            auto const scope = AllocationScope {};
+            for ([[maybe_unused]] auto const round: std::views::iota(0, Instances))
+                REQUIRE(instantiate());
+            auto const counted = store.used(isoline::api::Limit::InstanceBytes) - before;
+            auto const held = scope.retainedBytes();
+            CAPTURE(counted, held, scope.peakBytes());
+            CHECK(counted >= held);
+            // What an instance of nothing counts for is held to its own figure above. And a name counts for
+            // its bytes wherever they are: in the record itself, where the library's std::string has room for
+            // it.
+            auto ofShortNames = uint64_t { 0 };
+            for (auto const& entry: module->exports())
+                if (entry.name.size() <= std::string {}.capacity())
+                    ofShortNames += entry.name.size();
+            auto const apart = Instances * (ofNothing + ofShortNames);
+            REQUIRE(counted >= apart);
+            CHECK(counted - apart <= held * shape.slack);
+            // Nothing beyond the count is held on the way either.
+            CHECK(counted + FixedBytes >= scope.peakBytes());
+        }
+    }
+}
+
+TEST_CASE("MemoryBounds.typeBytesCoverWhatIsHeld")
+{
+    // Interned types: one instance's, each a group of its own.
+    constexpr auto Count = uint32_t { 5'000 };
+    auto builder = ModuleBuilder {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, Count))
+        builder.type(FuncType { .params = std::vector<ValueType>(index % 40, I32),
+                                .results = std::vector<ValueType>(index / 40, I32) });
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto store = isoline::api::Store { engine, allocator };
+    auto const scope = AllocationScope {};
+    REQUIRE(store.instantiate(*module, isoline::api::Imports {}).has_value());
+    CAPTURE(store.used(isoline::api::Limit::InstanceBytes), scope.retainedBytes());
+    CHECK(store.used(isoline::api::Limit::InstanceBytes) >= scope.retainedBytes());
+    CHECK(store.used(isoline::api::Limit::InstanceBytes) <= 8 * scope.retainedBytes());
 }
 
 TEST_CASE("MemoryBounds.instantiateRefusesHostMemoryBeforeTheStoreChanges", "[host-memory]")

@@ -524,6 +524,17 @@ class ExecutionContextKey
     ExecutionContextKey() noexcept = default;
 };
 
+/// The key to Store::chargeInstanceBytes(), a passkey made through ComponentRuntimeAccess: the component
+/// runtime alone keeps records of its own for a store's life.
+class InstanceBytesKey
+{
+  private:
+    friend struct ComponentRuntimeAccess;
+    friend struct testing::RuntimeAccess;
+
+    InstanceBytesKey() noexcept = default;
+};
+
 /// The key to the Store constructor whose collector is another than its engine's, a passkey made through
 /// ComponentRuntimeAccess: a component store's core store under the collector its tests chose (the stress
 /// collector the fiber-root tests run under), so that an embedder chooses a collector by its engine alone
@@ -820,6 +831,15 @@ class Store
     /// @param key The caller's key: the component runtime's.
     /// @return The scope.
     [[nodiscard]] BoundInvocationScope openBoundInvocation(BoundInvocationKey key) noexcept;
+
+    /// Counts @p bytes against StoreLimits::maxInstanceBytes, beside the module instances' own: for what the
+    /// component runtime keeps of a component instance for the store's life. Asked before the memory is
+    /// taken; never given back, as no instance is removed.
+    /// @param key The caller's key: the component runtime's.
+    /// @param bytes The bytes, an upper bound of what will be held.
+    /// @return Nothing; or LimitExceeded{Limit::InstanceBytes}, nothing counted, when fewer are left.
+    [[nodiscard]] std::expected<void, LimitExceeded> chargeInstanceBytes(InstanceBytesKey key,
+                                                                         uint64_t bytes) noexcept;
 
     /// Binds function import @p function of @p importer to the function its forwarder calls, as
     /// runtime::Store::bindForwarder() does: only for a forwarder whose table no code can change any more.

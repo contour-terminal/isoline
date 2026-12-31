@@ -2478,6 +2478,8 @@ src/isoline/runtime/HostFunction.cpp                      100.00 95.89
 src/isoline/runtime/HostFunction.hpp                      100.00 -
 src/isoline/runtime/HostRoots.cpp                         100.00 83.87
 src/isoline/runtime/HostRoots.hpp                         100.00 92.30
+src/isoline/runtime/InstanceBytes.cpp                     100.00 100.00
+src/isoline/runtime/InstanceBytes.hpp                     100.00 -
 src/isoline/runtime/Instantiate.cpp                       100.00 91.80
 src/isoline/runtime/Instantiate.hpp                       100.00 -
 src/isoline/runtime/Interrupt.hpp                         95.83 92.85

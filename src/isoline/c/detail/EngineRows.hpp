@@ -238,7 +238,8 @@ template <runtime::Limit Limit, auto Field, uint64_t Maximum = StoreLimitField<F
                        .get = &StoreLimitField<Field>::get };
 }
 
-/// The limit keys, in key order from 1: one row per runtime::Limit, then the C layer's own.
+/// The limit keys, in key order from 1: one row per runtime::Limit, in its order, and the C layer's own among
+/// them, as a key once published keeps its number.
 inline constexpr auto CLimitRows = std::to_array<CLimitRow>({
     storeLimitRow<runtime::Limit::CallDepth, &runtime::StoreLimits::maxCallDepth>(ISOLINE_LIMIT_CALL_DEPTH),
     storeLimitRow<runtime::Limit::StackValues, &runtime::StoreLimits::maxStackValues>(
@@ -271,10 +272,12 @@ inline constexpr auto CLimitRows = std::to_array<CLimitRow>({
                 .maximum = std::numeric_limits<uint64_t>::max(),
                 .set = [](LimitValues& values, uint64_t value) noexcept { values.maxForeignObjects = value; },
                 .get = [](LimitValues const& values) noexcept { return values.maxForeignObjects; } },
+    storeLimitRow<runtime::Limit::InstanceBytes, &runtime::StoreLimits::maxInstanceBytes>(
+        ISOLINE_LIMIT_INSTANCE_BYTES),
 });
 
-/// Whether the rows are keyed 1, 2, … in order, the store's limits first, one per runtime::Limit at its
-/// enumerator's place, each row's setter writing the member LimitTable reads for its limit.
+/// Whether the rows are keyed 1, 2, … in order, the store's limits one per runtime::Limit in its order, each
+/// row's setter writing the member LimitTable reads for its limit.
 [[nodiscard]] consteval auto limitRowsAreComplete() -> bool
 {
     auto storeRows = std::size_t { 0 };
@@ -285,7 +288,7 @@ inline constexpr auto CLimitRows = std::to_array<CLimitRow>({
             return false;
         if (!row.limit)
             continue;
-        if (static_cast<std::size_t>(*row.limit) != index)
+        if (static_cast<std::size_t>(*row.limit) != storeRows)
             return false;
         ++storeRows;
         // The setter writes what LimitTable reads: a value no default has, read back through the table.
@@ -296,7 +299,7 @@ inline constexpr auto CLimitRows = std::to_array<CLimitRow>({
     }
     return storeRows == meta::EnumeratorCount<runtime::LastLimit>;
 }
-static_assert(limitRowsAreComplete(), "CLimitRows: one row per runtime::Limit, in order, then the C layer's");
+static_assert(limitRowsAreComplete(), "CLimitRows: one row per runtime::Limit, in order, and the C layer's");
 
 /// The row of the limit key @p key, or null for a key the C API does not know.
 [[nodiscard]] constexpr auto limitRow(isoline_limit_t key) noexcept -> CLimitRow const*
@@ -307,7 +310,7 @@ static_assert(limitRowsAreComplete(), "CLimitRows: one row per runtime::Limit, i
 /// The row of the store limit @p limit: never a miss (limitRowsAreComplete()).
 [[nodiscard]] constexpr auto limitRow(runtime::Limit limit) noexcept -> CLimitRow const&
 {
-    return CLimitRows[static_cast<std::size_t>(limit)];
+    return *std::ranges::find(CLimitRows, std::optional { limit }, &CLimitRow::limit);
 }
 
 /// The row of the proposal key @p key, or null for a key the C API does not know.

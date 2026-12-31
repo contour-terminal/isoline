@@ -852,6 +852,7 @@ and one that deletes a registered table's row, which must fail.
 - `interpreter/LoweringTable.hpp`: `table`, the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table
 - `runtime/ConstantExpression.cpp`: `ArithmeticTable`, keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs
 - `runtime/ConstantExpression.cpp`: `AllocationTable`, keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs
+- `runtime/Instantiate.cpp`: `imported`, indexed by ExternKind, no row struct; local to Instantiation::prepare(): how many imports of each kind the instance has
 - `runtime/Store.cpp`: `claims`, keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call
 - `runtime/Store.cpp`: `Usages`, indexed by Limit; local to Store::used(), whose accessors its rows name
 - `text/Annotations.cpp`: `AnnotationReaders`, one reader per AnnotationKind, no row struct; it names the file's readers

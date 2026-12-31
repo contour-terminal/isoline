@@ -88,6 +88,7 @@ using isoline::runtime::RefusalScope;
 using isoline::runtime::SharedInvocationScope;
 using isoline::runtime::Store;
 using isoline::runtime::StoreLimits;
+using isoline::runtime::StoreRecords;
 using isoline::runtime::StoreServices;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
@@ -1085,6 +1086,11 @@ TEST_CASE("Store.usedReadsEveryLimit")
         // The heap charges its own reservation, and the root table its slots: no entity claims either.
         { .limit = Limit::GcHeapBytes, .used = 0 },
         { .limit = Limit::HostRoots, .used = 0 },
+        // The instance's own, and a record for each of the entities above.
+        { .limit = Limit::InstanceBytes,
+          .used = isoline::runtime::ModuleInstanceBytes
+                  + isoline::runtime::recordBytes(StoreRecords {
+                      .functions = 1, .tables = 2, .memories = 1, .tags = 1, .types = 1, .typeUnits = 2 }) },
     });
     static_assert(isoline::meta::firstMisplacedRow<isoline::runtime::LastLimit>(Rows, &Row::limit)
                   == isoline::meta::NoMisplacedRow);
@@ -1093,6 +1099,91 @@ TEST_CASE("Store.usedReadsEveryLimit")
         INFO("limit: " << static_cast<int>(row.limit));
         CHECK(store.used(row.limit) == row.used);
     }
+}
+
+namespace
+{
+
+/// A module of a function, and one passive element segment of @p items references to it.
+ModuleBuilder moduleWithItems(uint32_t items)
+{
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, {});
+    auto entry = std::vector<uint8_t> { 0x01, 0x00 }; // passive, of function indices
+    std::ranges::copy(isoline::binary::testing::encodeU64(items), std::back_inserter(entry));
+    entry.insert(entry.end(), items, 0);
+    builder.element(std::move(entry));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("Store.instanceBytesRefuseAWholeInstance")
+{
+    // An instance's element items count 16 bytes each before one of them is evaluated: past what is left, the
+    // instantiation is refused and the store is as it was.
+    constexpr auto Items = uint32_t { 10'000 };
+    auto const bytesOfOne = [&] {
+        auto measured = LimitedStore { StoreLimits {} };
+        REQUIRE(measured.instantiate(moduleWithItems(Items)).has_value());
+        return measured.store().used(Limit::InstanceBytes);
+    }();
+    CHECK(bytesOfOne > uint64_t { Items } * 16);
+    CHECK(bytesOfOne < uint64_t { Items } * 17);
+
+    auto exact = LimitedStore { StoreLimits { .maxInstanceBytes = bytesOfOne } };
+    CHECK(exact.instantiate(moduleWithItems(Items)).has_value());
+    CHECK(limitOf(exact.instantiate(ModuleBuilder {})) == LimitExceeded { Limit::InstanceBytes });
+    CHECK(exact.store().moduleInstanceCount() == 1);
+
+    auto short1 = LimitedStore { StoreLimits { .maxInstanceBytes = bytesOfOne - 1 } };
+    auto& store = short1.store();
+    CHECK(limitOf(short1.instantiate(moduleWithItems(Items))) == LimitExceeded { Limit::InstanceBytes });
+    CHECK(store.used(Limit::InstanceBytes) == 0);
+    CHECK(store.moduleInstanceCount() == 0);
+    CHECK(store.functionCount() == 0);
+    CHECK(store.typeCount() == 0);
+    // Nothing of the refused one is left counted.
+    CHECK(short1.instantiate(moduleWithItems(Items / 2)).has_value());
+}
+
+TEST_CASE("Store.instanceBytesCountAHostsEntities")
+{
+    // A host function, and its type, are refused as an instance is; a global, which has nothing to be refused
+    // with, is counted, and leaves nothing rather than less than nothing.
+    auto allocator = HeapMemoryAllocator {};
+    auto const oneFunction =
+        isoline::runtime::recordBytes(StoreRecords { .functions = 1, .types = 1, .typeUnits = 1 });
+    auto store =
+        Store { StoreLimits { .maxInstanceBytes = oneFunction }, StoreServices { .allocator = allocator } };
+    auto const define = [&](FuncType type) {
+        return store.addHostFunction(std::move(type), isoline::runtime::makeHostFunction(NoHost));
+    };
+    auto const refused = std::unexpected { AllocationError { LimitExceeded { Limit::InstanceBytes } } };
+    CHECK(define(FuncType { .params = { isoline::binary::I32 }, .results = {} }) == refused);
+    CHECK(store.typeCount() == 0);
+    REQUIRE(define(FuncType {}).has_value());
+    CHECK(store.used(Limit::InstanceBytes) == oneFunction);
+    CHECK(define(FuncType {}) == refused);
+    CHECK(store.functionCount() == 1);
+    std::ignore = store.addGlobal(GlobalType { .type = isoline::binary::I32 }, I32 { .bits = 1 });
+    CHECK(store.used(Limit::InstanceBytes) > oneFunction);
+    CHECK(define(FuncType {}) == refused);
+    CHECK(store.checkInstanceDemand(InstanceDemand { .ownBytes = 1 })
+          == std::unexpected { LimitExceeded { Limit::InstanceBytes } });
+}
+
+TEST_CASE("Store.chargeInstanceBytesTakesAllOrNothing")
+{
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxInstanceBytes = 100 }, StoreServices { .allocator = allocator } };
+    CHECK(store.chargeInstanceBytes(60).has_value());
+    CHECK(store.chargeInstanceBytes(41) == std::unexpected { LimitExceeded { Limit::InstanceBytes } });
+    CHECK(store.chargeInstanceBytes(~uint64_t { 0 })
+          == std::unexpected { LimitExceeded { Limit::InstanceBytes } });
+    CHECK(store.used(Limit::InstanceBytes) == 60);
+    CHECK(store.chargeInstanceBytes(40).has_value());
+    CHECK(store.used(Limit::InstanceBytes) == 100);
 }
 
 TEST_CASE("Store.tagLimitIsStoreWide")
@@ -2545,6 +2636,16 @@ TEST_CASE("Store.groupChargesTypeUnits")
     CHECK(store.findRecursionGroup(pair) == std::nullopt);
     CHECK(store.typeCount() == 4);
     CHECK(store.used(Limit::Types) == 10);
+    // So is one whose records are more than the store's instances may take.
+    auto const needed = store.used(Limit::InstanceBytes);
+    auto tight =
+        Store { StoreLimits { .maxInstanceBytes = needed - 1 }, StoreServices { .allocator = allocator } };
+    REQUIRE(tight.internRecursionGroup(group) == 0U);
+    auto const held = tight.used(Limit::InstanceBytes);
+    CHECK(tight.internRecursionGroup(empty) == std::unexpected { LimitExceeded { Limit::InstanceBytes } });
+    CHECK(tight.findRecursionGroup(empty) == std::nullopt);
+    CHECK(tight.typeCount() == 3);
+    CHECK(tight.used(Limit::InstanceBytes) == held);
 
     // Instantiation charges a module's groups the same way, before it interns any.
     auto limited = LimitedStore { StoreLimits { .maxTypes = 5 } };

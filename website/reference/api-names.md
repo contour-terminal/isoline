@@ -146,6 +146,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::Imports` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1Imports.html) |
 | `isoline::api::InitValueMismatch` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1InitValueMismatch.html) |
 | `isoline::api::Instance` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1Instance.html) |
+| `isoline::api::InstanceBytesKey` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1InstanceBytesKey.html) |
 | `isoline::api::InstantiateError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::InterpretedTarget` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::InterruptState` | [`isoline::runtime::InterruptState`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |

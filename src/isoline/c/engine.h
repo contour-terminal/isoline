@@ -138,6 +138,8 @@ enum isoline_limit_enum
     ISOLINE_LIMIT_HOST_ROOTS = 16,        /**< The GC references the host holds at once. */
     /** The foreign objects (wasm_foreign_new) of the store: the C API's own limit, 1'000'000 by default. */
     ISOLINE_LIMIT_FOREIGN_OBJECTS = 17,
+    /** The bytes of the records of the store's module instances and of what they define: 1 GiB by default. */
+    ISOLINE_LIMIT_INSTANCE_BYTES = 18,
 };
 
 /** Whose CPU features the compiled engine's code may use: an ISOLINE_CPU_FEATURES_ constant. */

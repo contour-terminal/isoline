@@ -34,6 +34,7 @@
 #include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/HostRoots.hpp>
+#include <isoline/runtime/InstanceBytes.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -868,6 +869,12 @@ class Store
     /// @return The bytes.
     [[nodiscard]] static uint64_t exceptionBytesBound(StoreLimits const& limits) noexcept;
 
+    /// The most host bytes the lists of a store's records take beyond the most records they had at once,
+    /// which StoreLimits::maxInstanceBytes and exceptionBytesBound() count: the same for every store,
+    /// whatever it holds.
+    /// @return The bytes.
+    [[nodiscard]] static uint64_t listSlackBytesBound() noexcept;
+
     /// How many exceptions the store holds: allocated and not reclaimed by a collection.
     /// @return Their count, which StoreLimits::maxExceptions caps.
     [[nodiscard]] std::size_t liveExceptions() const noexcept;
@@ -878,13 +885,24 @@ class Store
     /// instantiation checks (checkInstanceDemand()); and the instance has a validated module, or a
     /// module of no code, or none.
     /// @param instance The instance; the module and its entities' addresses, as far as allocated.
+    /// @param ownBytes What it counts against StoreLimits::maxInstanceBytes beside the records of what it
+    ///        defines: instanceBytesOf() its module; by default an instance of nothing.
     /// @return Its address.
-    [[nodiscard]] uint32_t addModuleInstance(ModuleInstance instance);
+    [[nodiscard]] uint32_t addModuleInstance(ModuleInstance instance,
+                                             uint64_t ownBytes = ModuleInstanceBytes);
+
+    /// Counts @p bytes against StoreLimits::maxInstanceBytes, for records kept for the store's life outside
+    /// it: the component layer's of a component instance (api::Store::chargeInstanceBytes()). Asked before
+    /// they are made; never given back.
+    /// @param bytes The bytes.
+    /// @return Nothing; or LimitExceeded, nothing counted, when fewer are left.
+    [[nodiscard]] std::expected<void, LimitExceeded> chargeInstanceBytes(uint64_t bytes) noexcept;
 
     /// Checks that one more module instance, and what it will allocate, fits every limit the store
     /// caps: the instance count, the memory, table and tag counts, the memories' bytes, the tables'
-    /// elements and the type units, each against what is left of it. Charges nothing: allocating
-    /// (addMemory(), addTable(), internType(), addTag(), addModuleInstance()) does.
+    /// elements, the type units, the functions and the instances' bytes, each against what is left of it.
+    /// Charges nothing: allocating (addMemory(), addTable(), internType(), addTag(), addModuleInstance())
+    /// does.
     /// @param demand What the instance will claim beyond itself.
     /// @return Nothing when it fits; otherwise the first limit, in Limit order, it would exceed.
     [[nodiscard]] std::expected<void, LimitExceeded> checkInstanceDemand(InstanceDemand const& demand) const;
@@ -1836,6 +1854,17 @@ class Store
     std::vector<ExnAddr> _freeExceptions;     ///< The Free slots, highest first: the lowest on top.
     std::vector<uint8_t> _exceptionMarks;     ///< A collection's mark per slot, kept to reuse its capacity.
     StableVector<ModuleInstance> _moduleInstances;
+    /// What the module instances take beside the records records() counts, and what chargeInstanceBytes() was
+    /// asked for.
+    uint64_t _ownInstanceBytes = 0;
+
+    /// The records the store holds, which used(Limit::InstanceBytes) counts by their number.
+    [[nodiscard]] StoreRecords records() const noexcept;
+
+    /// What is left of StoreLimits::maxInstanceBytes; 0 once an embedder's own globals, tables, memories or
+    /// tags, which are counted and not refused, took more.
+    [[nodiscard]] uint64_t instanceBytesLeft() const noexcept;
+
     /// The contexts other than the current one with an invocation in progress or held on them
     /// (ExecutionContext::hasInvocations()): fibers suspended in an invocation, which a store must not be
     /// destroyed under.

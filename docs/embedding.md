@@ -918,7 +918,14 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxFunctionInstances` (functions): 4194304 functions
 - `maxGcHeapBytes` (GC heap bytes): 1073741824 bytes
 - `maxHostRoots` (host roots): 65536 roots
+- `maxInstanceBytes` (instance bytes): 1073741824 bytes
 <!-- limits:end -->
+
+`maxInstanceBytes` counts what the store keeps of its module instances beside their memories' bytes and their
+tables' elements: each instance's index spaces, exports, data views and element segments (16 bytes an item, dropped
+segments included), and a record for every function, table, memory, global, tag and type, a host's as well. The
+count is an upper bound, the same in every engine and on every platform. An instantiation or a host function past it
+is refused; a global, table, memory or tag the host makes itself is counted, not refused.
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`
 fails, printing the block as it should read, when the two part. A frame costs its static size against

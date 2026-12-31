@@ -90,6 +90,7 @@ ISOLINE_TEST_CASE(limitOutOfRowRangeRefused)
     REQUIRE(isoline_engine_new(options, &engine) == NULL);
     CHECK(isoline_engine_limit(engine, ISOLINE_LIMIT_MEMORIES, &value) == NULL && value == UINT32_MAX);
     CHECK(isoline_engine_limit(engine, ISOLINE_LIMIT_HOST_ROOTS, &value) == NULL && value == 65536);
+    CHECK(isoline_engine_limit(engine, ISOLINE_LIMIT_INSTANCE_BYTES, &value) == NULL && value == 1 << 30);
     CHECK(c_test_code_of(isoline_engine_limit(engine, 9999, &value)) == ISOLINE_ERROR_UNKNOWN_OPTION);
     wasm_engine_delete(engine);
     isoline_engine_options_delete(options);
@@ -102,7 +103,7 @@ ISOLINE_TEST_CASE(everyLimitRowSettable)
     wasm_engine_t* engine = NULL;
     isoline_limit_t limit = 0;
     REQUIRE(options != NULL);
-    CHECK(last >= ISOLINE_LIMIT_FOREIGN_OBJECTS);
+    CHECK(last >= ISOLINE_LIMIT_INSTANCE_BYTES);
     for (limit = 1; limit <= last; ++limit)
         CHECK(isoline_engine_options_set_limit(options, limit, 1000 + limit) == NULL);
     REQUIRE(isoline_engine_new(options, &engine) == NULL);

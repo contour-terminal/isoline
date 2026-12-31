@@ -29,6 +29,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   1,000 component instances (`maxComponentInstances`; 10,000), and 65,536 exception values (`maxExceptionValues`;
   1,048,576). A guest that goes past one traps, and its request is answered 500
   ([cli.md](docs/cli.md#the-memory-of-a-request)).
+- **A store limits the bytes its module instances take**, to 1 GiB by default (`StoreLimits::maxInstanceBytes`,
+  `ISOLINE_LIMIT_INSTANCE_BYTES`): the references of their element segments, their exports, functions, globals and types.
+  Before, a component that instantiated one core module many times could take any number
+  ([embedding.md](docs/embedding.md)).
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
   run so.
