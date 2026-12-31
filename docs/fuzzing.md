@@ -7,19 +7,21 @@ the module generator works inside.
 **The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
 minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
 
-## The nine tools
+## The tools
 
 Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
 
 | Tool | What it is |
 |---|---|
 | `isoline_differential_fuzzer` | A fuzz target: runs a generated module on every engine and compares them |
+| `isoline_differential_linked_fuzzer` | A fuzz target: runs two generated modules, one importing the other, in one store on every engine and compares them |
 | `isoline_load_fuzzer` | A fuzz target: decodes, validates and lowers a binary module |
 | `isoline_text_fuzzer` | A fuzz target: compiles the text format, then lowers what compiles |
 | `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64 or arm64, running nothing |
 | `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
 | `isoline_threads_fuzzer` | A fuzz target: runs a generated program of several agents sharing one memory on every engine |
 | `isoline_garbage_collection_oracle_fuzzer` | A fuzz target: calls a generated GC module's exports on the reference interpreter and on Wasmtime |
+| `isoline_c_api_sequence_fuzzer` | A fuzz target: runs its input as a script of C API calls with hostile arguments |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
 
@@ -43,18 +45,9 @@ observables exactly, in this order (`ObservationFields`, `tests/differential/REA
 The first difference is a finding. It also checks the instantiation, and a generated module that does not
 validate is a finding against the generator (participant `generator`, field `validation`).
 
-*One instance at a time.* The target instantiates one generated module per store, whose imports are the
-recording host's functions: no call it makes crosses into another instance, so a callee's context load
-(the dispatch rows', P5b Decision D7) and a caller's reload after a call into another instance are not
-fuzzed. A property test stands in for a linked-pair target until one exists
-(`Differential.crossInstanceTailCallsAgree`, `tests/differential/CrossInstance.cpp`): random pairs of a
-provider and a consumer that imports its functions and table reach it by `return_call`,
-`return_call_indirect` through either instance's table, `return_call_ref` and `call_ref` of an import's
-reference, every callee and caller reading its own instance's global and memory, and every engine of the
-host agrees in both lanes call by call and on both instances' state. Its seed count is a row of
-`SeedCountTable`, which `ISOLINE_CROSS_INSTANCE_SEEDS` names: `unit` (48 pairs) in the unit run, `differential`
-(2'000) in the `isoline_differential_cross_instance` entry of the `differential` label, which CI's differential
-job and the nightly run.
+*One module per input.* The target instantiates one generated module per store, whose imports are the
+recording host's functions, so no call it makes crosses into another instance. The calls that do are the next
+target's.
 
 *Lanes.* A lane is an execution mode, and how its modules are generated (`DifferentialLanes`). Both are
 active. Lane 1, `deterministic`, generates with `NanPolicy::Raw`, in the harness's mode or the compiled one (the
@@ -85,6 +78,9 @@ feature it defers makes a run `Inconclusive`, never a pass of a finding. `ISOLIN
 `ISOLINE_FUZZ_LANE=production` runs that one lane; unset, every active lane runs. The fuzzer's first line says
 which.
 
+**`isoline_differential_linked_fuzzer`.** The differential target on two linked modules, whose calls cross
+instances: see [Linked pairs](#linked-pairs).
+
 **`isoline_load_fuzzer`.** It loads each input as a binary module with every feature, and lowers what
 validates for the switch dispatch within a small compile budget. A crash (or an ASan report) is a finding. So
 is a lowering past one of linear lowering's published bounds: the arena's peak within its budget, the budget
@@ -107,9 +103,47 @@ as one function's assembly: the disassembler meets truncated and hostile bytes i
 past the bytes is AddressSanitizer's finding; an instruction longer than its bytes or 15, or one without a text,
 is the target's.
 
+### Linked pairs
+
+`isoline_differential_linked_fuzzer` compares what the differential target compares, by the same code
+(`DifferentialEntry.hpp`) with the same lanes, row flags and environment, but each input generates two modules
+(`generateLinkedPair()`): a provider, and a consumer that imports some of the provider's functions and its table
+beside the host's functions. Every engine instantiates both in one store, the provider first, and binds the
+consumer's imports to it by name. Then it calls the exports of both, and what is compared holds both instances'
+memories, globals and tables. A callee's context load and a caller's reload after a call into another instance
+are thereby fuzzed (P5b Decision D7).
+
+The consumer reaches the provider by each of `call`, `call_indirect`, `call_ref`, `return_call`,
+`return_call_indirect` and `return_call_ref`. Some consumers write functions of their own into the provider's
+table, so that the provider's `call_indirect` calls back into the consumer that waits for it.
+`differential::Crossings` counts the calls that cross while a pair runs, and `FuzzRegressions.linkedInputsCross`
+holds the committed inputs to all six forms and to a call back.
+
+It is a target of its own so that no input of the differential target changes its meaning. Its rows in the
+table are `differential-linked` and `differential-linked-production`. An input is an argument seed of 8 bytes,
+then 2 bytes that split the rest between the two modules. Each module gets half of the differential target's
+extra functions and globals, since the time one input may take bounds them.
+
+*A finding is its one input*: both modules are generated from it, so nothing can drift apart. Reproduce it by
+running the file through the target in any build. `isoline-fuzz-module` writes no pair: it reads its input as
+the differential target does.
+
+What it does not reach:
+
+- A call back into a waiting instance from within an invocation that a host function nested: 4'000 generated pairs
+  made none. The hand-written pair of `Differential.linkedModulesAgree` makes one.
+- GC modules: they import no host functions, so the target refuses `-isoline_features=gc`.
+- Guard pages: there is no guard-page build of it.
+
+Beside it, the property test `Differential.crossInstanceTailCallsAgree` (`tests/differential/CrossInstance.cpp`)
+runs random pairs whose every callee and caller reads its own instance's global and memory, by the tail-call forms
+and `call_ref`. Its seed count is a row of `SeedCountTable`, which `ISOLINE_CROSS_INSTANCE_SEEDS` names: `unit`
+(48 pairs) in the unit run, `differential` (2'000) in the `isoline_differential_cross_instance` entry of the
+`differential` label, which CI's differential job and the nightly run.
+
 ### The object loader's target
 
-**`isoline_object_fuzzer`** is not among the nine tools: it has the component targets' mains and no row in
+**`isoline_object_fuzzer`** is not among the tools above: it has the component targets' mains and no row in
 `FuzzTools`. It fuzzes the loader of a precompiled object (spec D5, D7), in modes picked by an input's first
 byte; the rest of the input is that mode's. Each mode is a row of `objectModes()` in
 `tests/fuzz/ObjectFuzzTargets.cpp`, so adding one is adding a row.
@@ -850,10 +884,11 @@ Every finding becomes a committed input and a unit test in the task that owns th
 - The input goes to `tests/fuzz/regressions/<target>/` (a GC row's of the differential target to `differential-gc/`),
   under a name that says what it is (for example, `timeout-reentry-fanout.bin`). `FuzzRegressions.everyInputPasses`
   and `<target>.replay` replay it in every unit run, and every later run starts from it.
-- An input of the `differential` or `compile` target names its feature set: an `input <target>/<file> <set>` line
+- An input of the `differential`, `differential_linked` or `compile` directory names its feature set: an `input <target>/<file> <set>` line
   in `tests/fuzz/regressions/pinned-features.txt` (below), the set the fuzzer drew from where it was found.
-  `FuzzRegressions.everyInputPasses` fails for an input of those targets without one.
-- A divergence's module goes to `tests/differential/regressions/` too:
+  `FuzzRegressions.everyInputPasses` fails for an input of those directories without one.
+- A divergence's module goes to `tests/differential/regressions/` too, except a linked pair's, which its input alone
+  keeps:
   `isoline-fuzz-module crash-… tests/differential/regressions` (or the shrunk `<seed>.wasm`), which
   `CorpusReplay.everyRegressionAgrees` keeps checking on every engine.
 - The unit test that pins the fix goes with the code it fixes.
@@ -868,7 +903,7 @@ repository pins therefore names the set it was pinned under, and no flip changes
 
 - A digest test generates within a constant of its own, spelled out: `ModuleGenerator.rareEdgesGenerateAsBefore`
   within `RareEdgesFeatures` (P5's compiled features, `P5CompiledGeneratorFeatures`).
-- A committed input of a target that replays through the generator (`differential`, `compile`) names its set in
+- A committed input of a target that replays through the generator (`differential`, `differential-linked`, `compile`) names its set in
   `tests/fuzz/regressions/pinned-features.txt`, beside the target directories rather than in one, which libFuzzer
   would read as an input. `set <name> <feature>…` names a set by `FeatureTable`'s names, and
   `input <target>/<file> <set>` pins an input to a set defined above it. The unit replay
@@ -1012,4 +1047,4 @@ above. The table holds each target's `-max_len` (8192 for the differential targe
 for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
-`isoline_fuzz_tools_test` runs the nine tools with `-h`, an unknown option and Ctrl+C.
+`isoline_fuzz_tools_test` runs the tools with `-h`, an unknown option and Ctrl+C.
