@@ -67,7 +67,7 @@ namespace
         std::span<std::byte const> seed)
     {
         auto const limits =
-            differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+            differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown);
         return differential::DifferentialRunner { std::move(participants),
                                                   row.lane,
                                                   limits,
@@ -124,8 +124,7 @@ differential::DifferentialRunner differentialRunnerFor(std::span<std::byte const
                                                        std::span<std::byte const> seed)
 {
     auto participants = differential::EngineSets[std::to_underlying(engines)].participants(row.lane);
-    auto const limits =
-        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+    auto const limits = differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown);
     return differential::DifferentialRunner {
         std::move(participants), row.lane, limits, differential::interruptionFor(seed), DifferentialObservers
     };

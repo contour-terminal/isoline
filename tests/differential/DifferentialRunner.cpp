@@ -825,30 +825,17 @@ namespace
         };
     }
 
-    /// Adds to @p participants the first one at each relaxed SIMD choices another one computes and it does
-    /// not (Participant::atRelaxedChoices), once per such choices. Precondition (checked): the first computes
-    /// any where there are such.
+    /// Adds to @p participants the first one at each of addedReferenceChoices(), in their order. Precondition
+    /// (checked): the first computes any choices where there are such (Participant::atRelaxedChoices).
     /// @param participants A runner's participants, the expected one first.
     /// @return For each participant, the added ones too, the index of the one it is compared with: the first,
     ///         or the one added at its choices; its own for those.
     [[nodiscard]] std::vector<std::size_t> withFirstAtEachRelaxedChoices(
         std::vector<Participant>& participants)
     {
-        auto expectedOf = std::vector<std::size_t>(participants.size(), 0);
         auto const given = participants.size();
-        for (auto const index: std::views::iota(std::size_t { 1 }, given))
+        for (auto const& relaxed: addedReferenceChoices(participants))
         {
-            auto const relaxed = participants[index].relaxed;
-            if (relaxed == participants.front().relaxed)
-                continue;
-            auto const addedOnes = std::views::iota(given, participants.size());
-            auto const added = std::ranges::find_if(
-                addedOnes, [&](std::size_t candidate) { return participants[candidate].relaxed == relaxed; });
-            if (added != addedOnes.end())
-            {
-                expectedOf[index] = *added;
-                continue;
-            }
             // A harness fault: a participant of other choices beside a first one that computes only its own.
             Require(participants.front().atRelaxedChoices != nullptr);
             auto atChoices = participants.front().atRelaxedChoices(relaxed);
@@ -857,14 +844,36 @@ namespace
             // which it names them by address where the one compared with it names them by position.
             atChoices.collector = participants.front().collector;
             atChoices.exceptionNaming = participants.front().exceptionNaming;
-            expectedOf[index] = participants.size();
-            expectedOf.push_back(participants.size());
             participants.push_back(std::move(atChoices));
+        }
+        auto expectedOf = std::vector<std::size_t>(participants.size(), 0);
+        for (auto const index: std::views::iota(std::size_t { 1 }, participants.size()))
+        {
+            auto const& relaxed = participants[index].relaxed;
+            if (relaxed == participants.front().relaxed)
+                continue;
+            auto const added = std::ranges::find(participants.begin() + static_cast<std::ptrdiff_t>(given),
+                                                 participants.end(),
+                                                 relaxed,
+                                                 &Participant::relaxed);
+            // A harness fault: atRelaxedChoices() made a participant of other choices than it was given.
+            Require(added != participants.end());
+            expectedOf[index] = static_cast<std::size_t>(added - participants.begin());
         }
         return expectedOf;
     }
 
 } // namespace
+
+std::vector<numerics::RelaxedChoicePolicy> addedReferenceChoices(std::span<Participant const> participants)
+{
+    auto added = std::vector<numerics::RelaxedChoicePolicy> {};
+    for (auto const& participant: participants)
+        if (participant.relaxed != participants.front().relaxed
+            && std::ranges::find(added, participant.relaxed) == added.end())
+            added.push_back(participant.relaxed);
+    return added;
+}
 
 Participant referenceParticipant(numerics::RelaxedChoicePolicy const& relaxed)
 {
@@ -1508,7 +1517,7 @@ DifferentialRunner replayRunner(std::span<std::byte const> module,
                                 InterruptionPlan interruptions)
 {
     auto participants = EngineSets[std::to_underlying(engines)].participants(lane);
-    auto const limits = laneLimitsFor(module, participants.size(), thisBuild().slowdown);
+    auto const limits = laneLimitsFor(module, participants, thisBuild().slowdown);
     return DifferentialRunner { std::move(participants), lane, limits, interruptions };
 }
 

@@ -35,7 +35,8 @@ whose longest body has n instructions with at most `FuzzInstructionBudget` (2'00
 and a body runs straight through at most once between two (`fuzzLimitsFor()`). On top of that, an input's
 work is sized from libFuzzer's timeout and the build (`laneLimitsFor()` in `tests/differential/WorkBudget.hpp`):
 every participant's every call, in both observation modes, shares a quarter of the 10 s timeout, scaled by the
-build's `BuildCosts` row (ASan's 8), so a slow but legal input ends in `StepLimitExceeded` well inside the
+build's `BuildCosts` row (ASan's 8), where the participants include the references the runner adds at other relaxed
+SIMD choices (`addedReferenceChoices()` in `tests/differential/DifferentialRunner.hpp`), so a slow but legal input ends in `StepLimitExceeded` well inside the
 timeout, and a timeout is work no step charges. A step that would take the body past its budget is rolled back, and the
 open blocks are closed, so a body holds at most `maxFunctionInstructions()` instructions and a module at most
 `maxModuleBytes()` bytes.

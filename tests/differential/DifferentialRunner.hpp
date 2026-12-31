@@ -332,12 +332,20 @@ struct ParticipantObservation
 /// @return Its verdict.
 [[nodiscard]] Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept;
 
+/// The relaxed SIMD choices a DifferentialRunner of @p participants adds its first participant at: each that
+/// another one computes and the first does not, once. The one rule of what is added: the runner adds by it,
+/// and laneLimitsFor() counts by it.
+/// @param participants The participants the runner is given, the expected one first.
+/// @return The choices, one per participant added, in the order they are added.
+[[nodiscard]] std::vector<numerics::RelaxedChoicePolicy> addedReferenceChoices(
+    std::span<Participant const> participants);
+
 /// Runs a module on every participant and compares what each observed with the first participant's, field
 /// by field (Comparison.hpp's ObservationFields), by the lane's rule for the module (LaneRules). A
 /// participant whose relaxed SIMD choices (Participant::relaxed) are not the first one's is compared with the
 /// first one at its choices instead (Participant::atRelaxedChoices), which the runner adds as a participant
-/// of its own, once per such choices: in lane 2 the reference at the production choices of compiled code,
-/// beside the reference at the profile the interpreters compute.
+/// of its own, once per such choices (addedReferenceChoices()): in lane 2 the reference at the production
+/// choices of compiled code, beside the reference at the profile the interpreters compute.
 ///
 /// Each participant gets a fresh store of the limits, the same RecordingHost imports, and, in the observed
 /// mode, a poll observer that counts the polls of each call and interrupts the store as planned. The module

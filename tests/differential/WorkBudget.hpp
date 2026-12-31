@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "Corpus.hpp"
+#include "Observation.hpp"
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -116,23 +117,25 @@ inline constexpr auto ObservationModeCount = uint64_t { 2 };
 /// laneInstructionBudget() instructions. A step is a poll, between two of which a body runs straight through
 /// at most once, so a call runs at most its steps times the longest body's instructions; the calls are each
 /// function export DifferentialRunner::CallRounds times, the instantiation, and the planned interruption.
+/// The participants are the ones given and the ones DifferentialRunner adds to them
+/// (addedReferenceChoices()), so a caller passes what it gives the runner and counts nothing itself.
 /// A call keeps at least one step. A call nests to FuzzLimits.maxCallDepth at the most, and each frame's
 /// entry is a step, so the steps bound the frames too.
 /// @param module The module's bytes; one the harness does not compare gets FuzzLimits.
-/// @param participants The participants of the lane's runner.
+/// @param participants The participants the lane's runner is given; those it adds are counted too.
 /// @param slowdown The build's BuildCostRow::slowdown (thisBuild()).
 /// @return The limits.
 [[nodiscard]] runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,
-                                                 std::size_t participants,
+                                                 std::span<Participant const> participants,
                                                  uint64_t slowdown);
 
 /// laneLimitsFor() of a module loadForComparison() already loaded, so that it is not decoded again.
 /// @param module The loaded module.
-/// @param participants The participants of the lane's runner.
+/// @param participants The participants the lane's runner is given; those it adds are counted too.
 /// @param slowdown The build's BuildCostRow::slowdown (thisBuild()).
 /// @return The limits.
 [[nodiscard]] runtime::StoreLimits laneLimitsFor(validate::ValidatedModule const& module,
-                                                 std::size_t participants,
+                                                 std::span<Participant const> participants,
                                                  uint64_t slowdown);
 
 /// The units of collection work (garbagecollection::testing::StressBudget) the plain build does per second,

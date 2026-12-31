@@ -656,8 +656,7 @@ namespace
 [[nodiscard]] differential::DifferentialRunner runnerWithinBudget(
     std::vector<differential::Participant> participants, validate::ValidatedModule const& module)
 {
-    auto const limits =
-        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown);
+    auto const limits = differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown);
     return differential::DifferentialRunner { std::move(participants),
                                               differential::Lane::Production,
                                               limits,
@@ -1412,7 +1411,7 @@ struct RelaxedRun
         std::move(rotated),
     };
     auto const budget =
-        differential::laneLimitsFor(**loaded, participants.size(), differential::thisBuild().slowdown);
+        differential::laneLimitsFor(**loaded, participants, differential::thisBuild().slowdown);
     auto const runner =
         differential::DifferentialRunner { std::move(participants),
                                            differential::Lane::Deterministic,

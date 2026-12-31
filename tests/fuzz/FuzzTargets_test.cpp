@@ -512,7 +512,7 @@ TEST_CASE("DifferentialFuzzer.boundsTheStressLanesCollections")
     auto const runner = differential::DifferentialRunner {
         participants,
         differential::Lane::Deterministic,
-        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown),
+        differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown),
         {}
     };
     auto const observations = runner.observe(module, differential::seedBytes(split.seed));
@@ -733,25 +733,28 @@ TEST_CASE("DifferentialFuzzer.replayRunsWithTheFuzzersLimits")
     // isoline-differential-replay runs a module within the limits the fuzzer ran it with: a finding that
     // exhausts its step budget (a module that throws, or one with a long body: fuzzLimitsFor()) reproduces,
     // and shrink-predicate.py keeps it. Pinned on generated modules whose limits are not FuzzLimits'.
-    auto const& row = fuzz::DifferentialLanes.front();
-    auto bounded = 0;
-    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 200 }))
+    for (auto const& row: fuzz::DifferentialLanes)
     {
-        auto entropy = std::vector<std::byte> {};
-        for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { 512 }))
-            entropy.push_back(static_cast<std::byte>(((index * 131U) + (offset * 7U)) & 0xFFU));
-        auto const input = fuzz::DifferentialInput { .seed = index, .moduleEntropy = entropy };
-        auto const module = fuzz::differentialModule(input, row);
-        auto const seed = differential::seedBytes(index);
-        auto const fuzzer = fuzz::differentialRunnerFor(module, row, fuzz::EngineSet::Explicit, seed);
-        auto const replay = differential::replayRunner(
-            module, row.lane, fuzz::EngineSet::Explicit, differential::interruptionFor(seed));
-        INFO("entropy " << index);
-        CHECK(replay.limits().maxSteps == fuzzer.limits().maxSteps);
-        CHECK(replay.limits().maxCallDepth == fuzzer.limits().maxCallDepth);
-        CHECK(replay.limits().maxMemoryBytes == fuzzer.limits().maxMemoryBytes);
-        if (fuzzer.limits().maxSteps != differential::FuzzLimits.maxSteps)
-            ++bounded;
+        INFO("lane " << unsigned { std::to_underlying(row.lane) });
+        auto bounded = 0;
+        for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 200 }))
+        {
+            auto entropy = std::vector<std::byte> {};
+            for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { 512 }))
+                entropy.push_back(static_cast<std::byte>(((index * 131U) + (offset * 7U)) & 0xFFU));
+            auto const input = fuzz::DifferentialInput { .seed = index, .moduleEntropy = entropy };
+            auto const module = fuzz::differentialModule(input, row);
+            auto const seed = differential::seedBytes(index);
+            auto const fuzzer = fuzz::differentialRunnerFor(module, row, fuzz::EngineSet::Explicit, seed);
+            auto const replay = differential::replayRunner(
+                module, row.lane, fuzz::EngineSet::Explicit, differential::interruptionFor(seed));
+            INFO("entropy " << index);
+            CHECK(replay.limits().maxSteps == fuzzer.limits().maxSteps);
+            CHECK(replay.limits().maxCallDepth == fuzzer.limits().maxCallDepth);
+            CHECK(replay.limits().maxMemoryBytes == fuzzer.limits().maxMemoryBytes);
+            if (fuzzer.limits().maxSteps != differential::FuzzLimits.maxSteps)
+                ++bounded;
+        }
+        CHECK(bounded > 0);
     }
-    CHECK(bounded > 0);
 }

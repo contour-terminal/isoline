@@ -814,7 +814,11 @@ A file name instead of a directory runs that input once and exits. Then decide w
 - **A harness limit.** The differential target sizes each input's steps from the timeout and the build
   (`laneLimitsFor()` in `tests/differential/WorkBudget.hpp`): every call of every participant, in both
   observation modes, shares a quarter of `FuzzTimeoutSeconds` (10) at the plain build's measured speed, over
-  the build's `BuildCosts` factor (ASan's is 8). So a differential timeout is work that no step charges, a
+  the build's `BuildCosts` factor (ASan's is 8). The participants are the ones the runner is given and the
+  references it adds to them, one per distinct set of relaxed SIMD choices that is not the first
+  participant's (`addedReferenceChoices()`), so production compiled code, whose choices are its target's,
+  costs its lane one more. `isoline-differential-replay` sizes its limits by the same function, from the same
+  engine set. So a differential timeout is work that no step charges, a
   hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
   Work no step can charge, as compiling and lowering each function the module defines, is bounded in the
   generator instead: `budgetedFunctions()` caps the extra functions at what fits the same share on the

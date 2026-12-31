@@ -45,7 +45,7 @@ std::unique_ptr<garbagecollection::ICollector> makeBudgetedStressCollector()
 }
 
 runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,
-                                   std::size_t participants,
+                                   std::span<Participant const> participants,
                                    uint64_t slowdown)
 {
     auto const loaded = loadForComparison(module);
@@ -53,7 +53,7 @@ runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,
 }
 
 runtime::StoreLimits laneLimitsFor(validate::ValidatedModule const& module,
-                                   std::size_t participants,
+                                   std::span<Participant const> participants,
                                    uint64_t slowdown)
 {
     auto limits = fuzzLimitsFor(module);
@@ -64,7 +64,10 @@ runtime::StoreLimits laneLimitsFor(validate::ValidatedModule const& module,
     auto const exports = static_cast<uint64_t>(std::ranges::count(
         decoded.exports, binary::ExternKind::Func, [](binary::Export const& entry) { return entry.kind; }));
     auto const calls = (exports * DifferentialRunner::CallRounds) + CallsBesideTheRounds;
-    auto const runs = static_cast<uint64_t>(std::max(participants, std::size_t { 1 })) * ObservationModeCount;
+    // As many as the runner runs: the ones it is given and the references it adds.
+    auto const participantCount = participants.size() + addedReferenceChoices(participants).size();
+    auto const runs =
+        static_cast<uint64_t>(std::max(participantCount, std::size_t { 1 })) * ObservationModeCount;
     auto const callInstructions = laneInstructionBudget(slowdown) / (runs * calls);
     limits.maxSteps = std::min(limits.maxSteps, std::max(uint64_t { 1 }, callInstructions / longest));
     return limits;
