@@ -143,7 +143,8 @@ namespace
 
     /// Ties a request's store to its admission slot and its deadline (Task 16): armed for the request timeout
     /// when made, re-armed for the grace once the response ended, and, once the store is gone, disarmed and
-    /// its slot released.
+    /// its slot released. The watchdog alone ends the store, the grace included: its clock stands still while
+    /// another store holds the loop, which the loop's own does not.
     class ServeLease final: public wasi::http::IRequestLease
     {
       public:
@@ -166,6 +167,11 @@ namespace
         ServeLease& operator=(ServeLease&&) = delete;
 
         ~ServeLease() override { _parts.watchdog->disarm(_ticket); }
+
+        [[nodiscard]] wasi::http::GraceEnd graceEnd() const noexcept override
+        {
+            return wasi::http::GraceEnd::ByLease;
+        }
 
         void responseEnded(std::chrono::milliseconds grace) noexcept override
         {

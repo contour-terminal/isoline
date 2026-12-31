@@ -31,6 +31,13 @@ namespace isoline::wasi::http
 
 class WasiHttp;
 
+/// Who ends a store's grace after its response (ServiceOptions::postResponseGrace).
+enum class GraceEnd : uint8_t
+{
+    ByLoop = 0, ///< The handler lets the store go once the grace has passed by the loop's clock.
+    ByLease,    ///< The lease interrupts the store when its grace is over; the handler keeps it until then.
+};
+
 /// What an embedder ties to the life of a request's store (`serve`'s admission slot and deadline, Task 16):
 /// destroyed after the store.
 class IRequestLease
@@ -47,6 +54,11 @@ class IRequestLease
     /// goes. Called on the loop's thread, once at most.
     /// @param grace How long the store may still run (ServiceOptions::postResponseGrace).
     virtual void responseEnded(std::chrono::milliseconds grace) noexcept = 0;
+
+    /// Who ends the store's grace. A lease that answers ByLease must interrupt the store
+    /// (ComponentStore::interrupter()) at some time after responseEnded(): nothing else ends a store whose
+    /// threads never do. `serve`'s does, since it counts only the time the store could run.
+    [[nodiscard]] virtual GraceEnd graceEnd() const noexcept { return GraceEnd::ByLoop; }
 
     /// A turn of the store begins: a call into it that runs its guest (`handle`'s start, a tick), holding the
     /// loop's thread until turnEnded(). No other store runs meanwhile, so `serve` stops their deadlines (a

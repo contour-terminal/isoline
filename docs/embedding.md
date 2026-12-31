@@ -1815,8 +1815,12 @@ client's `send`. `makeClientTls(settings, services)` makes the client TLS contex
 `ISOLINE_WITH_TLS` (null without, and an `https` request is `configuration-error`). To serve a
 `wasi:http/service`, `ComponentHttpHandler` is a `core::http::IHttpHandler` that asks an `IRequestStoreFactory`
 for a fresh store per request, may tie an `IRequestLease` to it (`isoline serve` ties its admission slot and
-deadline), and calls the guest's `handle` export. `src/isoline/cli/ServeVerb.cpp` is the reference;
-`cli::ComponentNetwork` builds the connector seam over a WasiHost's resolver.
+deadline), and calls the guest's `handle` export. After the response a store may run on for
+`ServiceOptions::postResponseGrace`. By default the handler lets it go once that has passed by the loop's clock. A lease
+whose `graceEnd()` is `GraceEnd::ByLease` ends the grace itself: `responseEnded()` tells it how long the grace is, and it
+must interrupt the store when that is over, as nothing else ends a store whose threads never do.
+`src/isoline/cli/ServeVerb.cpp` is the reference; `cli::ComponentNetwork` builds the connector seam over a WasiHost's
+resolver.
 
 `isoline run` (`src/isoline/cli/ComponentRun.cpp`) is the reference: native services over its loop, the key
 guard, a `WasiHost` defined on a linker, a `ComponentStore` holding the context, and `callAsync` of

@@ -37,6 +37,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **A silent upstream no longer holds a request of `isoline serve`.** A response that a service forwards from another
   server ends with the request's store, at `--request-timeout` or `--drain-timeout`, and so does a read of a body the
   service consumes. Both waited for that server, for up to ten minutes by default, and the connection stayed open.
+- **The `--post-response-grace` of a request in `isoline serve` counts only the time its store could run**, as its
+  deadline does. Another request that kept the server busy used it up.
 - **The debugger no longer shows overwritten values of optimised code**
   ([debug-symbols.md](docs/debug-symbols.md)). A variable whose place may hold another value by now is `not available`,
   with the reason, and not shown with that other value.

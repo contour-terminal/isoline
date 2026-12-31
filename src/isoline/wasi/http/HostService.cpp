@@ -223,15 +223,21 @@ namespace
     /// Holds @p run for at most @p grace after its response ended, so that the guest's tasks that outlive
     /// `handle` may finish (driveBody() turns the store while the run lives): it lets go once no thread of
     /// the store lives (a call's record ends at its task.return, so pendingCallCount() cannot tell), the
-    /// store failed, or the grace ran out, whatever still runs (D9).
+    /// store failed (its lease interrupted it), or, where no lease ends the grace, it ran out by the loop's
+    /// clock, whatever still runs (D9).
     [[nodiscard]] core::async::Task<void> linger(core::net::EventLoop* loop,
                                                  std::shared_ptr<RequestRun> run,
                                                  std::chrono::milliseconds grace)
     {
         run->call.reset();
         auto const deadline = loop->clock().now() + grace;
+        auto const isOver = [&] {
+            if (run->store.lease && run->store.lease->graceEnd() == GraceEnd::ByLease)
+                return false;
+            return loop->clock().now() >= deadline;
+        };
         while (run->state == RunState::Running && run->store.store->runtime().scheduler().liveThreads() > 0
-               && loop->clock().now() < deadline)
+               && !isOver())
             co_await loop->delay(LingerPoll);
     }
 

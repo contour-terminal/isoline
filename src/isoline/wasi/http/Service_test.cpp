@@ -262,6 +262,12 @@ class CountingLease final: public IRequestLease
 
     void turnEnded() noexcept override { --open; }
 
+    [[nodiscard]] GraceEnd graceEnd() const noexcept override
+    {
+        return end.value_or(IRequestLease::graceEnd());
+    }
+
+    std::optional<GraceEnd> end {};             ///< Who ends the grace; none: as a lease that does not say.
     std::size_t ended = 0;                      ///< responseEnded()'s calls.
     std::size_t turns = 0;                      ///< turnStarted()'s calls.
     int open = 0;                               ///< The turns begun and not yet ended.
@@ -368,6 +374,29 @@ TEST_CASE("Service.aGuestThatIsAlwaysReadyDoesNotStarveTheLoop")
     CHECK(lease->longestWait > 0);
     CHECK(lease->longestWait < 200);
     lease->loop = nullptr;
+}
+
+// A lease that ends the grace keeps the store past it by the loop's clock, which other stores' turns use up
+// too.
+TEST_CASE("Service.leaseEndsTheGrace")
+{
+    auto lease = std::make_shared<CountingLease>();
+    lease->end = GraceEnd::ByLease;
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest),
+                                policyOf({ "127.0.0.0/8:*" }),
+                                ServiceOptions { .postResponseGrace = std::chrono::milliseconds { 1 } } };
+    world.stores().lease = lease;
+    CHECK(world.ask(Asked { .target = "/linger" }).status == 200);
+    world.stores().lease.reset();
+    auto const pause = [](ServiceWorld* on) -> core::async::Task<void> {
+        co_await on->loop.delay(std::chrono::milliseconds { 100 });
+    };
+    REQUIRE(core::net::testing::blockOnWithin(world.loop, pause(&world), std::chrono::milliseconds { 2000 }));
+    CHECK(lease->ended == 1);
+    CHECK(lease.use_count() > 1);
+    // Left to the loop's clock, by which the grace is over.
+    lease->end = GraceEnd::ByLoop;
+    CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
 }
 
 // A forwarded body ends with its store, whatever its upstream does: once the store is interrupted, the wait
