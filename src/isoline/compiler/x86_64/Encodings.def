@@ -108,7 +108,7 @@ ISOLINE_ENCODING(Cmp64RI,  ModRmImmediate, None, W1, (0x81), Digit7,   Bits32, (
 ISOLINE_ENCODING(Cmp32RI,  ModRmImmediate, None, W0, (0x81), Digit7,   Bits32, (use(G32), use(U32)),    "cmp {0}, {1}")
 ISOLINE_ENCODING(Cmp64RI8, ModRmImmediate, None, W1, (0x83), Digit7,   Bits8,  (use(G64), use(S8)),     "cmp {0}, {1}")
 ISOLINE_ENCODING(Cmp32RI8, ModRmImmediate, None, W0, (0x83), Digit7,   Bits8,  (use(G32), use(S8)),     "cmp {0}, {1}")
-// The poll's `cmp byte ptr [flag], 0`.
+// The interrupt test of every poll but a loop's: `cmp byte ptr [flag + 7], 0` (runtime::Interrupter).
 ISOLINE_ENCODING(Cmp8MI,   ModRmImmediate, None, W0, (0x80), Digit7,   Bits8,  (use(M8), use(S8)),      "cmp {0}, {1}")
 
 // test; Test64MR is the stack probe's touch of each page.

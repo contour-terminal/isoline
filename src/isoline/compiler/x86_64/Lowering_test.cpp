@@ -334,10 +334,10 @@ TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
     CHECK_FALSE(std::ranges::contains(inBody, std::string_view { "Sub32MI8" }));
     // Its slow path undoes the borrow in place, and has no register to store: straight to the saves.
     CHECK(findRun(inBody, Names { "Add64MI8", "Sub64RI", "MovapsMR" }).has_value());
-    // The slow path undoes the subtraction, stores the
-    // countdown, keeps what the host call clobbers but the poll's scratch (System
-    // V: eight General registers, all sixteen Float ones, those whole), calls PollSlow, leaves on a failed
-    // status, restores them and only then reloads the countdown, which may be one of them.
+    // The slow path undoes the subtraction, stores the countdown, keeps what the host call clobbers but the
+    // poll's scratch (System V: eight General registers, all sixteen Float ones, those whole), calls
+    // PollSlow, leaves on a failed status, restores them and only then reloads the countdown, which may be
+    // one of them.
     auto memory = std::pmr::monotonic_buffer_resource {};
     auto const kept = x64::pollKeptRegisters(systemV(), memory);
     auto const floats = static_cast<std::size_t>(std::ranges::count(
