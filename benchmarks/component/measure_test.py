@@ -480,6 +480,14 @@ class ContextSlotsTest(unittest.TestCase):
         self.assertIn("instructions not counted: no valgrind", output)
         self.assertIn("not pinned", output)
 
+    def testARunWhereTheSystemHasNoLoadAverageSaysSo(self):
+        # Python has no os.getloadavg() on Windows.
+        with unittest.mock.patch.object(measure.os, "getloadavg", None, create=True):
+            status, output, result = self.main("run", "--benchmark", "context-slots")
+        self.assertEqual(status, 0)
+        self.assertEqual(result["load"], [None, None])
+        self.assertIn("load average not known.", output)
+
     def testARunMissingABarStillSucceeds(self):
         # Reported, not enforced: Isoline's get counts more than Wasmtime's.
         status, output, _ = self.main("run", "--benchmark", "context-slots",

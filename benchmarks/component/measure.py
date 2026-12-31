@@ -455,6 +455,12 @@ def busyTimes():
     return times
 
 
+def loadAverage():
+    """The system's load average over the last minute, None where Python has none to give, as on Windows."""
+    average = getattr(os, "getloadavg", None)
+    return average()[0] if average else None
+
+
 def idlestCore(seconds=2.0):
     """The core that was least busy over the next seconds, core 0 aside."""
     before = busyTimes()
@@ -752,8 +758,9 @@ def contextSlotReportMarkdown(result):
     runners = result["tables"]["runners"]
     pinned = "not pinned" if result["core"] is None else f"pinned to core {result['core']}"
     before, after = result["load"]
+    load = "not known" if None in (before, after) else f"{before:.1f} before and {after:.1f} after"
     lines = [f"Measured on {result['machine']} with {result['tree']}; wall time {pinned}, {result['runs']} pairs per "
-             f"series, twice (A/A), load average {before:.1f} before and {after:.1f} after.", ""]
+             f"series, twice (A/A), load average {load}.", ""]
     lines += ["| loop | " + " | ".join(runners) + " | worst A/A |", "|---|" + "---:|" * (len(runners) + 1)]
     for phase, rows in result["times"].items():
         cells = " | ".join(f"{rows[name]['per_call'] * 1e9:.2f} ns" if name in rows else "" for name in runners)
@@ -792,11 +799,11 @@ def runContextSlots(arguments):
     if core is None and shutil.which("taskset"):
         core = idlestCore()
     print("wall time not pinned: no taskset" if core is None else f"wall time pinned to core {core}", flush=True)
-    before = os.getloadavg()[0]
+    before = loadAverage()
     times = measureContextSlotTimes(programs, runners, core, arguments.runs, arguments.target)
     result = {"machine": f"{platform.machine()} {platform.processor() or platform.system()}",
               "tree": tree.name, "valgrind": valgrind, "core": core, "runs": arguments.runs,
-              "load": [before, os.getloadavg()[0]], "tables": {"runners": [runner.name for runner in runners]},
+              "load": [before, loadAverage()], "tables": {"runners": [runner.name for runner in runners]},
               "instructions": instructions, "times": times}
     pathlib.Path(arguments.json or DEFAULT_CONTEXT_SLOTS_JSON).write_text(json.dumps(result, indent=2) + "\n")
     print(contextSlotReportMarkdown(result))
