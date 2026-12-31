@@ -954,6 +954,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME hosted-build-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/hosted-build_test.py")
     set_tests_properties(hosted-build-selftest PROPERTIES LABELS lint)
+    # The wait of CI's jobs for their compile cache.
+    add_test(NAME wait-for-pace-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wait-for-pace_test.py")
+    set_tests_properties(wait-for-pace-selftest PROPERTIES LABELS lint TIMEOUT 120)
     # The build trees' download (docs/ci.md, "Build once, test in shards"), against a server of its own.
     add_test(NAME fetch-artifact-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-artifact_test.py")

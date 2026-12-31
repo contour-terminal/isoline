@@ -233,46 +233,18 @@ runs:
         "::warning::pace-kv $id did not outlive its step (running: $alive, answering: $answers): the build compiles uncached"
         Get-Content (Join-Path $env:RUNNER_TEMP 'pace-kv.log') -ErrorAction SilentlyContinue
         "PACE_ADDR=" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-    # pace-kv answering a connection is not pace-kv serving a fetch: on macOS the configure's one probe compile, with
-    # its 2-second exchange and 10-second cap, found no answer in 14 of 15 jobs whose daemon had just started, and
-    # their builds compiled uncached without a warning (#154). So a real compile goes through pace-cc until the
-    # daemon reports a HIT or a MISS, for up to two minutes, with the system's C compiler (cl on Windows: the job
-    # enters the MSVC developer environment first). Kept out of the statistics, as the configure's probe is.
+    # pace-kv answering a connection is not pace-kv serving a fetch: it reads a restored store into memory at the
+    # first hit, and answers nothing meanwhile. The configure's one probe compile, with its 2-second exchange, then
+    # finds no cache, and the build compiles uncached (docs/ci.md, "The compile cache"). So real compiles go
+    # through pace-cc until the daemon serves them in a row, for up to two minutes, with the system's C compiler
+    # (cl on Windows: the job enters the MSVC developer environment first).
     - name: Wait for pace-cc to answer
       if: inputs.step == 'start' && inputs.store != '' && env.PACE_ADDR != ''
       shell: bash
       env:
         STORE: ${{ inputs.store }}
-        WAIT_SECONDS: "120"
       run: |
-        dir="$RUNNER_TEMP/pace-ready"
-        mkdir -p "$dir" && cd "$dir"
-        printf 'int paceReady(void) { return 0; }\n' > ready.c
-        # cl's switches with a dash: Git Bash rewrites an argument that starts with `/` into a Windows path
-        # (`/nologo` reached cl as `C:/Program Files/Git/nologo`, LNK1181), so the probe never saw a hit or a miss and
-        # every MSVC build compiled uncached.
-        if [ "$RUNNER_OS" = Windows ]; then compile=(cl -nologo -c ready.c -Foready.obj); else compile=(cc -c ready.c -o ready.o); fi
-        start=$SECONDS
-        attempts=0
-        while :; do
-          attempts=$((attempts + 1))
-          output=$(PACE_VERBOSE=1 PACE_NO_STATS=1 PACE_TIMEOUT=10s PACE_SCHEDULER= PACE_SOURCE_DIR="$dir" \
-            PACE_BINARY_DIR="$dir" "$PACE_BIN/pace-cc" "${compile[@]}" 2>&1) || true
-          if grep -qE 'pace-cc: (HIT|MISS) key=' <<< "$output"; then
-            echo "pace-cc answered through pace-kv after $((SECONDS - start)) s ($attempts attempts)"
-            break
-          fi
-          if [ $((SECONDS - start)) -ge "$WAIT_SECONDS" ]; then
-            echo "::warning title=Compile cache::$STORE: pace-kv answered no compile through pace-cc within $WAIT_SECONDS s ($attempts attempts): this job compiles uncached and saves no store"
-            echo "$output"
-            echo "--- pace-kv.log"
-            cat "$RUNNER_TEMP/pace-kv.log" 2>/dev/null || true
-            echo "PACE_ADDR=" >> "$GITHUB_ENV"
-            echo "PACE_UNUSED=1" >> "$GITHUB_ENV"
-            break
-          fi
-          sleep 3
-        done
+        "$GITHUB_WORKSPACE/scripts/wait-for-pace.sh"
     - name: Check that the build compiles through pace-cc
       if: inputs.step == 'finish' && inputs.store != '' && inputs.tree != ''
       shell: bash

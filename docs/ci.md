@@ -547,11 +547,15 @@ The jobs of the quick lane, and their full-lane rows, compile through
 1. It installs `pace-cc` and `pace-kv`, each archive checked against its pinned SHA-256.
 2. It restores the job's store from the GitHub Actions cache.
 3. It starts `pace-kv` on that store.
-4. It compiles a probe through `pace-cc` until `pace-kv` reports a hit or a miss, for up to two minutes, and logs
-   the wait. A daemon that accepts a connection may not yet serve a fetch from a store it has just opened. On
-   macOS, the configure's single probe (a 2-second exchange, capped at 10 seconds) failed that way in 14 of 15
-   jobs, and those builds compiled uncached without a warning (#154). The probe uses the system's C compiler, or
-   `cl` on Windows, so a Windows job enters the MSVC developer environment first.
+4. It compiles a probe through `pace-cc` until `pace-kv` answered three in a row, a hit or a miss, for up to two
+   minutes, and logs the wait (`scripts/wait-for-pace.sh`). One answer is not enough: at the first hit `pace-kv`
+   answers, then reads the rest of the store into memory, and serves nothing until that is done. The configure's
+   single probe (a 2-second exchange, capped at 10 seconds) then finds no cache, and the build compiles uncached. That
+   this is the cause is likely, not proven: of twelve jobs with a restored store (runs 52686781985 and 52903658957),
+   the nine whose step 4, then content with one answer, had it after 0 s all failed the configure's probe 5 to 8
+   seconds later ("fetch exchange failed"), as the builds 163053986660 and 163786674043 did. The three that waited 2
+   seconds or longer passed it. The probe uses the system's C compiler, or `cl` on Windows, so a Windows job enters
+   the MSVC developer environment first.
 
 The configure's `cmake/portable/CompileCache.cmake` then finds the daemon answering and compiles
 through `pace-cc` (docs/compile-cache.md).
