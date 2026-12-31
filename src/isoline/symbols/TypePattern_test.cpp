@@ -105,6 +105,26 @@ TEST_CASE("TypePattern.match", "[symbols]")
         { "Ptr<*[]>", "Ptr<int[]>", Arguments { { "int" } } },
         { "Ptr<*[]>", "Ptr<int[4]>", std::nullopt },
         { "Ptr<*[]>", "Ptr<int>", std::nullopt },
+        // The slices of Rust are no arrays, and a reference to an array is no slice.
+        { "&str", "&str", Arguments { std::in_place } },
+        { "&str", "&mut str", std::nullopt },
+        { "&[*]", "&[i32]", Arguments { { "i32" } } },
+        { "&[*]", "&[&[i32]]", Arguments { { "&[i32]" } } },
+        { "&[*]", "&[[u8; 2]]", Arguments { { "[u8; 2]" } } },
+        { "&[*]", "&[(i32, [u8; 2])]", Arguments { { "(i32, [u8; 2])" } } },
+        { "&[*]", "&mut [i32]", std::nullopt },
+        { "&[*]", "&[]", std::nullopt },
+        { "&mut [*]", "&mut [i32]", Arguments { { "i32" } } },
+        { "&[*]", "&[i32; 2]", std::nullopt },
+        { "&[*]", "&[i32][2]", std::nullopt },
+        { "&[Vec<*>]", "&[Vec<i32>]", Arguments { { "i32" } } },
+        { "*[*]", "&[i32]", std::nullopt },
+        { "*[*]", "&[i32][2]", Arguments { { "&[i32]", "2" } } },
+        { "*[*]", "&[i32][2][3]", Arguments { { "&[i32][3]", "2" } } },
+        { "*[*]", "&i32[2]", Arguments { { "&i32", "2" } } },
+        { "Box<[*], **>", "Box<[i32], Global>", Arguments { { "i32" } } },
+        { "Box<[*], **>", "Box<[i32; 2], Global>", std::nullopt },
+        { "Box<[*], **>", "Box<i32[2], Global>", std::nullopt },
         // The versions of a library.
         { "std::__2::vector<*, **>", "std::vector<int, std::allocator<int>>", Arguments { { "int" } } },
         { "std::__1::string", "std::string", Arguments { std::in_place } },
@@ -138,7 +158,7 @@ TEST_CASE("TypePattern.faults", "[symbols]")
     CHECK(faultOf("  ") == "a type's name is empty");
     CHECK(faultOf("**").contains("expected a type's name"));
     CHECK(faultOf("A<**, *>") == "`**` must be the last argument in `A<**, *>`");
-    for (auto const* const name: { "A]", "]", "A[", "A<int]>" })
+    for (auto const* const name: { "A]", "]", "A[", "A<int]>", "&[i32", "&mut [" })
         CHECK(faultOf(name).contains("`[` and `]` are not in pairs"));
     CHECK(faultOf("A<*") == "`<` and `>` are not in pairs in `A<*`");
     CHECK(faultOf("*[*][*]").contains("only the first bound"));

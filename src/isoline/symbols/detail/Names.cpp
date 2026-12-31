@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/detail/Names.hpp>
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <functional>
 #include <memory>
@@ -21,9 +24,11 @@
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
+#include <isoline/symbols/detail/Scalar.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
@@ -46,6 +51,14 @@ namespace
     /// The entries whose type is a template's argument, or a function type's parameter.
     constexpr auto ArgumentTags =
         std::to_array<Tag>({ Tag::TemplateTypeParameter, Tag::TemplateValueParameter, Tag::FormalParameter });
+
+    /// The entries that stand for the arguments of a template, one each.
+    constexpr auto TemplateParameterTags = std::to_array<Tag>(
+        { Tag::TemplateTypeParameter, Tag::TemplateValueParameter, Tag::GNUTemplateTemplateParam });
+
+    /// How many entries are read for the template arguments of a type: no type that a person wrote is made of
+    /// so many.
+    constexpr auto MostEntriesOfArguments = uint32_t { 65'536 };
 
     /// The last part of a name without template arguments: `vector` of `std::vector`.
     [[nodiscard]] std::string_view lastPartOf(std::string_view name) noexcept
@@ -249,6 +262,12 @@ namespace
         return tag == Tag::StructureType || tag == Tag::ClassType || tag == Tag::UnionType;
     }
 
+    /// Whether a unit was written in Rust.
+    [[nodiscard]] bool isRust(dwarf::Unit const& unit)
+    {
+        return Names::languageIn(unit) == SourceLanguage::Rust;
+    }
+
     /// Takes the words of a qualifier off the front of a declarator: `const` of `const[3]`.
     [[nodiscard]] std::string_view takeQualifiers(std::string_view& declarator)
     {
@@ -391,6 +410,10 @@ class Names::Writer
         --_steps;
 
         auto const tag = entry->tag();
+        // rustc names nearly every pointer: `&i32`, `*const *const u8`. A name in C++, such as clang's
+        // `__vtbl_ptr_type`, is one that the source does not have.
+        if (tag == Tag::PointerType && !nameOf(*entry).empty() && isRust(entry->unit()))
+            return joined(shownName(nameOf(*entry)), declarator);
         if (auto const row = std::ranges::find(Modifiers, tag, &ModifierRow::tag); row != Modifiers.end())
             return target(*entry, joined(row->text, declarator));
         switch (tag)
@@ -666,6 +689,10 @@ std::string Names::variableName(dwarf::Entry const& variable)
 namespace
 {
 
+    /// What a row of a map takes that keeps a look-up, with its links, but without its key and what it leads
+    /// to.
+    constexpr auto RowBytes = uint64_t { 128 };
+
     /// Whether a search that may have a meter must end.
     [[nodiscard]] bool isSpent(ReadMeter const* meter) noexcept
     {
@@ -697,23 +724,110 @@ std::vector<uint32_t> Names::foundBy(dwarf::Unit const& unit,
     auto places = search(*index);
     if (isSpent(meter))
         return places;
-    // A row of the map, its string and its links.
-    constexpr auto RowBytes = uint64_t { 128 };
-    auto const bytes = RowBytes + key.size() + (places.size() * sizeof(uint32_t));
+    if (makeRoomFor(RowBytes + key.size() + (places.size() * sizeof(uint32_t))))
+        _found[place].emplace(key, places);
+    return places;
+}
+
+bool Names::makeRoomFor(uint64_t bytes)
+{
     if (keptBytes() + bytes > _room)
         forgetFound();
-    if (keptBytes() + bytes <= _room)
+    if (keptBytes() + bytes > _room)
+        return false;
+    _foundBytes += bytes;
+    return true;
+}
+
+SourceLanguage Names::languageIn(dwarf::Unit const& unit)
+{
+    auto const root = unit.root();
+    auto const language = root.has_value() ? numberOf(*root, At::Language) : std::nullopt;
+    return languageOf(language.value_or(0));
+}
+
+std::expected<dwarf::Entry, Names::NoArgument> Names::argumentNamed(dwarf::Entry const& user,
+                                                                    std::string_view name)
+{
+    auto const own = typeName(user, DefaultArguments::Shown);
+    auto const parts = splitTemplate(own);
+    auto const wanted = plainName(trimmed(name), {});
+    if (!parts.has_value() || !std::ranges::contains(parts->arguments, wanted))
+        return std::unexpected { NoArgument::OfThatName };
+    auto parameters = std::vector<dwarf::Entry> {};
+    auto left = MostEntriesOfArguments;
+    auto isWhole = true;
+    auto const add = [&](dwarf::Entry const& part) {
+        if (std::ranges::contains(TemplateParameterTags, part.tag()))
+            parameters.push_back(part);
+    };
+    auto const reading = forEachChild(user, left, [&](dwarf::Entry const& part) {
+        // The arguments of a pack are children of its own.
+        if (part.tag() == Tag::GNUTemplateParameterPack)
+            isWhole = forEachChild(part, left, add) == Reading::Complete && isWhole;
+        else
+            add(part);
+    });
+    // Else nobody can tell which is which.
+    if (reading == Reading::CutShort || !isWhole || parameters.size() != parts->arguments.size())
+        return std::unexpected { NoArgument::ThatIsTold };
+    auto result = std::expected<dwarf::Entry, NoArgument> { std::unexpect, NoArgument::ThatIsTold };
+    for (auto const& [index, argument]: core::views::enumerate(parts->arguments))
     {
-        _found[place].emplace(key, places);
-        _foundBytes += bytes;
+        auto const& parameter = parameters[static_cast<std::size_t>(index)];
+        if (argument != wanted || parameter.tag() != Tag::TemplateTypeParameter)
+            continue;
+        auto const type = typeOf(parameter);
+        if (!type.has_value() || !type->has_value()
+            || (result.has_value() && result->offset() != (*type)->offset()))
+            return std::unexpected { NoArgument::ThatIsTold };
+        result = **type;
     }
-    return places;
+    return result;
+}
+
+std::set<uint64_t> Names::functionsAround(dwarf::Entry const& type)
+{
+    auto result = std::set<uint64_t> {};
+    auto const index = indexOf(type.unit());
+    auto scope = index != nullptr ? index->scopeOf(type) : std::nullopt;
+    while (scope.has_value())
+    {
+        // Compilers write a function more than once, and its types in one of them.
+        if (scope->tag() == Tag::Subprogram)
+            result.insert(declarationOf(*scope).offset());
+        scope = index->scopeOf(*scope);
+    }
+    return result;
 }
 
 std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
                                              std::string_view name,
                                              std::optional<dwarf::Entry> const& user)
 {
+    if (!user.has_value())
+        return lookForType(unit, name, user);
+    if (auto const known = _usedTypes.find(user->offset()); known != _usedTypes.end())
+        if (auto const row = known->second.find(name); row != known->second.end())
+            return row->second;
+    auto const type = lookForType(unit, name, user);
+    // Without an index not all was looked at, and there may be room for one later.
+    if (indexOf(unit) == nullptr)
+        return type;
+    // The user has a row, too.
+    if (makeRoomFor((2 * RowBytes) + name.size() + sizeof(type)))
+        _usedTypes[user->offset()].emplace(name, type);
+    return type;
+}
+
+std::optional<dwarf::Entry> Names::lookForType(dwarf::Unit const& unit,
+                                               std::string_view name,
+                                               std::optional<dwarf::Entry> const& user)
+{
+    if (user.has_value())
+        if (auto const argument = argumentNamed(*user, name);
+            argument.has_value() || argument.error() == NoArgument::ThatIsTold)
+            return argument.has_value() ? std::optional { *argument } : std::nullopt;
     auto const places = foundBy(
         unit, std::string { name }, [&](UnitIndex const& index) { return search(unit, index, name); });
     if (places.empty())
@@ -728,6 +842,22 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
             return same == wanted->end() || (same->second.size() == 1 && same->second == row.second);
         });
     };
+    // Within a function a name may be that of anything: only what is of the same function means it.
+    auto usersFunctions = std::optional<std::set<uint64_t>> {};
+    auto const isInReach = [&](dwarf::Entry const& type) {
+        auto const functions = functionsAround(type);
+        if (functions.empty())
+            return true;
+        if (!usersFunctions.has_value())
+        {
+            usersFunctions = functionsAround(*user);
+            for (auto const& [argument, same]: *wanted)
+                for (auto const place: same)
+                    if (auto const entry = unit.entryAt(place); entry.has_value())
+                        usersFunctions->merge(functionsAround(*entry));
+        }
+        return std::ranges::includes(*usersFunctions, functions);
+    };
     auto result = std::optional<dwarf::Entry> {};
     for (auto const place: places)
     {
@@ -739,7 +869,13 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
             auto const types = argumentTypesOf(*type, Beginning::ArgumentsAndMembers);
             if (!types.has_value())
                 return std::nullopt;
-            if (!fits(*types))
+            // One that the user is made with by its own name must be that very type, too, and the only one.
+            auto const its =
+                wanted->find(Writer { *this, DefaultArguments::Shown }.qualified(withoutTypedefs(*type)));
+            if (!fits(*types)
+                || (its != wanted->end()
+                    && its->second != std::set<uint64_t> { withoutTypedefs(*type).offset() })
+                || !isInReach(*type))
                 continue;
         }
         if (result.has_value())
@@ -852,8 +988,7 @@ std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& t
                                                            Beginning beginning,
                                                            ReadMeter const* meter)
 {
-    // No type that a person wrote is made of so many.
-    auto left = uint32_t { 65'536 };
+    auto left = MostEntriesOfArguments;
     auto result = ArgumentTypes {};
     auto seen = std::set<uint64_t> {};
     auto open = std::vector { type };

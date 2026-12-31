@@ -168,6 +168,37 @@ void with(Description& made)
     made.end();
 }
 
+/// Describes an S that is an enum of Rust with one variant, which has a value or a list, and two members that
+/// may be the discriminant.
+/// @tparam Value What picks the variant.
+/// @tparam Discriminant Which member it is; 2 for none, and 3 for one that is no entry.
+/// @tparam Last The last value of a list; 0 for a variant that has a value.
+template <uint64_t Value, uint32_t Discriminant, uint64_t Last = 0>
+void variants(Description& made)
+{
+    auto const byte = made.base("u8", dwarf::Encoding::Unsigned, 1);
+    auto const fields = made.begin(Tag::StructureType, { named("Fields"), number(At::ByteSize, 8) });
+    made.member("__0", byte, 4);
+    made.end();
+    beginS(made);
+    auto const discriminant = Discriminant == 3 ? number(At::Discr, 1) : refers(At::Discr, 0);
+    auto const part =
+        Discriminant == 2 ? made.begin(Tag::VariantPart, {}) : made.begin(Tag::VariantPart, { discriminant });
+    auto const members = std::array { made.member("", byte, 0), made.member("", byte, 1) };
+    if (Discriminant < members.size())
+        made.retarget(part, members.at(Discriminant));
+    auto const list = dwarf::testing::Bytes {}.u8(1).uleb(Value).uleb(Last);
+    made.begin(Tag::Variant,
+               { Last == 0 ? number(At::DiscrValue, Value)
+                           : Given { At::DiscrList,
+                                     dwarf::Form::Block,
+                                     dwarf::testing::Bytes {}.uleb(list.size()).append(list) } });
+    made.member("Some", fields, 0);
+    made.end();
+    made.end();
+    made.end();
+}
+
 /// Adds `struct Part` with a member of a name.
 template <char Member>
 uint32_t part(Description& made)
@@ -617,6 +648,15 @@ TEST_CASE("CompleteTypes.ofOneNameMustBeAlikeInAllUnits", "[symbols]")
         { "another array", with<arrayOf<1>>, with<arrayOf<2>>, WhyIncomplete::NotAlike },
         { "a virtual base", virtualBase<16>, virtualBase<16>, std::nullopt },
         { "a virtual base elsewhere", virtualBase<16>, virtualBase<17>, WhyIncomplete::NotAlike },
+        { "variants", variants<1, 0>, variants<1, 0>, std::nullopt },
+        { "a variant of another value", variants<1, 0>, variants<2, 0>, WhyIncomplete::NotAlike },
+        { "a discriminant elsewhere", variants<1, 0>, variants<1, 1>, WhyIncomplete::NotAlike },
+        { "a variant with a list", variants<1, 0, 1>, variants<1, 0, 1>, std::nullopt },
+        { "a variant with another list", variants<1, 0, 1>, variants<1, 0, 2>, WhyIncomplete::NotAlike },
+        { "variants without a discriminant", variants<1, 2>, variants<1, 2>, std::nullopt },
+        { "one without a discriminant", variants<1, 0>, variants<1, 2>, WhyIncomplete::NotAlike },
+        { "the first without a discriminant", variants<1, 2>, variants<1, 0>, WhyIncomplete::NotAlike },
+        { "a discriminant that is no entry", variants<1, 3>, variants<1, 3>, WhyIncomplete::NotAllRead },
         { "a part that only one unit describes", with<part<'x'>>, with<declaredPart>, std::nullopt },
     });
     for (auto const& row: rows)
@@ -794,6 +834,121 @@ TEST_CASE("CompleteTypes.typesGiveWayToFunctions", "[symbols]")
     CHECK_FALSE(roomy.mayLackType("Type0"));
     CHECK(roomy.scopeOfType("Type", promised).has_value());
     CHECK_FALSE(roomy.scopeOfType("Type", promised + 1).has_value());
+}
+
+TEST_CASE("CompleteTypes.showsTheVariantOfAValue", "[symbols]")
+{
+    auto made = Description {};
+    auto const declared = made.add(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    made.unit();
+    variants<1, 0>(made);
+    auto program = Program { made };
+    auto guest = FakeGuest {};
+    guest.put(0x40, 0x7'0000'0001, 8);
+    auto const context = std::make_shared<detail::ValueContext const>(detail::ValueContext {
+        .types = detail::Types { program.names(), &program.complete() }, .guest = guest });
+    auto value = detail::DwarfValue { context, "value", program.type(declared), detail::Place::at(0x40) };
+    CHECK(value.text() == "Some(7)");
+    REQUIRE(value.member("__0") != nullptr);
+    CHECK(value.member("__0")->text() == "7");
+}
+
+TEST_CASE("CompleteTypes.whatVariantsAreMadeOfIsAskedForInItsTurn", "[symbols]")
+{
+    // An enum that one unit describes, made of a T that is another one in a third unit.
+    enum class Use : uint8_t
+    {
+        Field,        ///< A field of the variant that is shown.
+        Discriminant, ///< The type of the discriminant, an enumeration.
+        Elsewhere     ///< Alone in a variant whose number the default one may have.
+    };
+    struct Row
+    {
+        std::string_view what;
+        Use use;
+        std::string_view alike; ///< What is shown where all units mean the same T.
+        std::string_view other; ///< And where they do not.
+    };
+    auto const describe = [](Description& made, Use use, bool isOther) {
+        auto const integer = made.integer();
+        if (use == Use::Discriminant)
+        {
+            auto const type = made.begin(Tag::EnumerationType, { named("T"), number(At::ByteSize, 4) });
+            made.add(Tag::Enumerator, { named(isOther ? "B" : "A"), number(At::ConstValue, 1) });
+            made.end();
+            return type;
+        }
+        auto const held = use == Use::Field ? integer : made.base("!", dwarf::Encoding::Unsigned, 0);
+        auto const type = made.begin(Tag::StructureType, { named("T"), number(At::ByteSize, 4) });
+        made.member(isOther ? "other" : "it", held, 0);
+        made.end();
+        return type;
+    };
+    auto const rows = std::to_array<Row>({
+        { "a field",
+          Use::Field,
+          "Id({\u2026})",
+          "Id(incomplete type: source files describe different types of this name)" },
+        { "a discriminant",
+          Use::Discriminant,
+          "Id(1)",
+          "not available: what describes its variants cannot be read" },
+        { "a variant without values",
+          Use::Elsewhere,
+          "Id(1)",
+          "not available: its discriminant may be that of two variants" },
+    });
+    for (auto const& row: rows)
+        for (auto const isOther: { false, true })
+            for (auto const isOwnFirst: { false, true })
+            {
+                CAPTURE(row.what, isOther, isOwnFirst);
+                auto made = Description {};
+                auto const declared = made.add(Tag::StructureType, { named("S"), flag(At::Declaration) });
+                made.unit();
+                auto const integer = made.integer();
+                auto const type = describe(made, row.use, false);
+                auto const holding = [&](std::string_view name, uint32_t field) {
+                    auto const fields =
+                        made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+                    made.member("__0", field, 0);
+                    made.end();
+                    return fields;
+                };
+                auto const first = holding("Id", row.use == Use::Field ? type : integer);
+                auto const second = holding("Broken", row.use == Use::Elsewhere ? type : integer);
+                auto const described =
+                    made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 8) });
+                auto const part = made.begin(Tag::VariantPart, { refers(At::Discr, 0) });
+                made.retarget(part, made.member("", row.use == Use::Discriminant ? type : integer, 0));
+                made.begin(Tag::Variant, {});
+                made.member("Id", first, 0);
+                made.end();
+                // The number that the value has only where no value can have this variant.
+                made.begin(Tag::Variant,
+                           { number(At::DiscrValue, row.use == Use::Elsewhere ? uint64_t { 1 } : 2) });
+                made.member("Broken", second, 0);
+                made.end();
+                made.end();
+                made.end();
+                made.unit();
+                describe(made, row.use, isOther);
+
+                auto program = Program { made };
+                auto guest = FakeGuest {};
+                guest.put(0x40, 1, 8);
+                auto const context = std::make_shared<detail::ValueContext const>(detail::ValueContext {
+                    .types = detail::Types { program.names(), &program.complete() }, .guest = guest });
+                auto const textOf = [&](uint32_t place) {
+                    auto const at = context->types.of(program.info().entryAt(place).value());
+                    return detail::DwarfValue { context, "value", at, detail::Place::at(0x40) }.text();
+                };
+                // Of what a unit describes itself its own word counts, also after the other question.
+                if (isOwnFirst)
+                    CHECK(textOf(described) == row.alike);
+                CHECK(textOf(declared) == (isOther ? row.other : row.alike));
+                CHECK(textOf(described) == row.alike);
+            }
 }
 
 TEST_CASE("CompleteTypes.isNeverOneOfAnotherScope", "[symbols]")
@@ -1109,6 +1264,91 @@ TEST_CASE("CompleteTypes.aSpentBudgetIsNeverTakenForAnAnswer", "[symbols]")
         CHECK(isEnough);
         CHECK(cut > 100);
     }
+}
+
+TEST_CASE("CompleteTypes.aVariantWhoseTypeAnotherUnitDescribesMayHaveNoValue", "[symbols]")
+{
+    // An enum whose second variant has the number 1, and whose T, described elsewhere, has no values.
+    auto made = Description {};
+    auto const declared = made.add(Tag::StructureType, { named("T"), flag(At::Declaration) });
+    auto const integer = made.integer();
+    auto const id = made.begin(Tag::StructureType, { named("Id"), number(At::ByteSize, 4) });
+    made.member("__0", integer, 0);
+    made.end();
+    auto const broken = made.begin(Tag::StructureType, { named("Broken"), number(At::ByteSize, 4) });
+    made.member("__0", declared, 0);
+    made.end();
+    made.begin(Tag::StructureType, { named("Slot"), number(At::ByteSize, 4) });
+    auto const part = made.begin(Tag::VariantPart, { refers(At::Discr, 0) });
+    made.retarget(part, made.member("", integer, 0));
+    made.begin(Tag::Variant, {});
+    auto const first = made.member("Id", id, 0);
+    made.end();
+    made.begin(Tag::Variant, { number(At::DiscrValue, 1) });
+    made.member("Broken", broken, 0);
+    made.end();
+    made.end();
+    made.end();
+    made.unit();
+    auto const never = made.base("!", dwarf::Encoding::Unsigned, 0);
+    made.begin(Tag::StructureType, { named("T"), number(At::ByteSize, 0) });
+    made.member("__0", never, 0);
+    made.end();
+    auto program = Program { made };
+    auto const entry = program.info().entryAt(part);
+    REQUIRE(entry.has_value());
+    auto const types = detail::Types { program.names(), &program.complete() };
+    auto const variants = types.variantsOf(*entry, detail::Origin::OfTheUnit);
+    REQUIRE(variants.has_value());
+    CHECK((*variants)->memberFor({ .low = 1 }) == first);
+}
+
+TEST_CASE("CompleteTypes.aVariantIsNotRefusedForWhatAPageHasRead", "[symbols]")
+{
+    // An enum whose second variant has the number 1, and a value only if T has one.
+    auto made = Description {};
+    auto const first = made.add(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    auto const second = made.add(Tag::StructureType, { named("T"), flag(At::Declaration) });
+    auto const integer = made.integer();
+    auto const fields = made.begin(Tag::StructureType, { named("Broken"), number(At::ByteSize, 4) });
+    made.member("__0", second, 0);
+    made.end();
+    made.begin(Tag::StructureType, { named("Slot"), number(At::ByteSize, 4) });
+    auto const part = made.begin(Tag::VariantPart, { refers(At::Discr, 0) });
+    made.retarget(part, made.member("", integer, 0));
+    made.begin(Tag::Variant, {});
+    made.member("Id", fields, 0);
+    made.end();
+    made.begin(Tag::Variant, { number(At::DiscrValue, 1) });
+    made.member("Broken", fields, 0);
+    made.end();
+    made.end();
+    made.end();
+    for ([[maybe_unused]] auto const unit: std::views::iota(0, 50))
+    {
+        made.unit();
+        plain(made);
+        made.add(Tag::StructureType, { named("T"), number(At::ByteSize, 1) });
+    }
+    auto program = Program { made };
+    auto const entryAt = [&program](uint32_t place) {
+        auto const entry = program.info().entryAt(place);
+        REQUIRE(entry.has_value());
+        return *entry;
+    };
+    // Enough for the second type, and not for the first.
+    auto const types = detail::Types { program.names(), &program.complete(), 2'000 };
+    CHECK(types.of(entryAt(first)).whyIncomplete == WhyIncomplete::TooMuch);
+    auto const cut = types.variantsOf(entryAt(part), detail::Origin::OfTheUnit);
+    REQUIRE(cut.has_value());
+    auto const refused = (*cut)->memberFor({ .low = 1 });
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == detail::WhyNoVariant::MaybeAnother);
+    CHECK((*cut)->memberFor({ .low = 2 }).has_value());
+    types.beginPage();
+    auto const whole = types.variantsOf(entryAt(part), detail::Origin::OfTheUnit);
+    REQUIRE(whole.has_value());
+    CHECK((*whole)->memberFor({ .low = 1 }).has_value());
 }
 
 TEST_CASE("CompleteTypes.eachPageMayReadAnew", "[symbols]")

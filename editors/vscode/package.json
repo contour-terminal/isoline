@@ -69,7 +69,7 @@
               },
               "builtInFormatters": {
                 "type": "boolean",
-                "description": "Use the built-in rules for the types of the C++ library.",
+                "description": "Use the built-in rules for the types of the C++ library and of Rust's.",
                 "default": true
               },
               "cwd": {

@@ -18,6 +18,7 @@
 #include <isoline/symbols/detail/Place.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/TypedValue.hpp>
+#include <isoline/symbols/detail/VariantPart.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
 namespace isoline::symbols::detail
@@ -28,6 +29,9 @@ inline constexpr auto PageSize = uint32_t { 100 };
 
 /// The most characters of a text that are shown.
 inline constexpr auto LongestText = uint32_t { 200 };
+
+/// The most fields that the text of a variant shows, those of the variants in it included.
+inline constexpr auto MostFieldsInText = uint32_t { 8 };
 
 /// The child that stands for members that cannot be read.
 inline constexpr auto RestName = std::string_view { "..." };
@@ -81,6 +85,8 @@ class DwarfValue final: public ITypedValue
     using IValue::child;
     [[nodiscard]] std::optional<Value> elementAt(int64_t index) override;
 
+    [[nodiscard]] std::string textWith(PartTexts& parts) override;
+    [[nodiscard]] SourceLanguage language() override;
     [[nodiscard]] std::string plainTypeName() override;
     [[nodiscard]] TypedValuePtr member(std::string_view name) override;
     [[nodiscard]] std::vector<TypedValuePtr> bases() override;
@@ -149,7 +155,42 @@ class DwarfValue final: public ITypedValue
     [[nodiscard]] std::string memberPointerText(Subject const& subject) const;
 
     /// The members of the subject's type, which the first call looks up.
-    [[nodiscard]] MemberList const& members(Type const& type);
+    [[nodiscard]] std::shared_ptr<MemberList const> const& members(Type const& type);
+
+    /// What has the children of a structure. Of a type that is nothing but variants, such as a Rust enum
+    /// whose variants have fields, it is the variant that the value has: `6` is a child of `Some(6)`.
+    struct Holder
+    {
+        Subject structure {};
+        /// Its members, never null.
+        std::shared_ptr<MemberList const> list = std::make_shared<MemberList const>();
+        std::string variant {}; ///< The name of the variant; empty for a plain structure.
+    };
+
+    /// Finds what has the children of a structure. It reads the guest.
+    /// @return It, or the text for a value whose variant is not known.
+    [[nodiscard]] std::expected<Holder, std::string> holderOf(Subject const& structure);
+
+    /// The member of the variant that a structure has. Everything that shows or finds a variant asks this.
+    /// @param structure The structure.
+    /// @param variants What Types::variantsOf() says of an entry of the structure.
+    /// @return The member, named as the variant; or the text for one that is not known.
+    [[nodiscard]] std::expected<std::shared_ptr<DwarfValue>, std::string> variantIn(
+        Subject const& structure,
+        std::expected<std::shared_ptr<VariantPart const>, WhyNoVariant> const& variants) const;
+
+    /// Why the names of a structure's members are not all known; empty if they are.
+    [[nodiscard]] std::string whyUnknownMembers();
+
+    /// Why a structure has a variant that is not known, wherever memberOf() looks for names; empty if it has
+    /// none. The parameters are those of memberOf().
+    [[nodiscard]] std::string whyUnknownVariant(Subject const& structure,
+                                                std::unordered_set<uint64_t>& seen,
+                                                uint32_t& share) const;
+
+    /// The text of a variant: `None`, `Some(6)`, or `Square {…}` for one whose fields have names. Each field
+    /// takes one of the parts, also one within another, so that no type makes this recurse for long.
+    [[nodiscard]] std::string variantText(Holder const& holder, PartTexts& parts) const;
 
     /// The child that an entry of a structure describes.
     /// @param structure The structure.

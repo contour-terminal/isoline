@@ -545,7 +545,8 @@ namespace
         { .key = "builtInFormatters",
           .words = { .type = "true or false",
                      .fallback = "`true`",
-                     .does = "Whether the built-in rules for the types of the C++ library are used.",
+                     .does = "Whether the built-in rules for the types of the C++ library and of Rust's are "
+                             "used.",
                      .example = "false" } },
     });
 

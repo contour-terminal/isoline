@@ -106,6 +106,8 @@ target_sources(isoline_symbols
         detail/Variables.hpp
         detail/VariableSource.cpp
         detail/VariableSource.hpp
+        detail/VariantPart.cpp
+        detail/VariantPart.hpp
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp

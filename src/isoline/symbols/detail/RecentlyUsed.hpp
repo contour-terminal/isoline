@@ -24,7 +24,7 @@ class RecentlyUsed
     /// Looks a value up, which then counts as used last.
     /// @param key What it was kept under.
     /// @return The value, which lives as long as the pointer; null if it is not kept.
-    [[nodiscard]] std::shared_ptr<T const> find(uint32_t key)
+    [[nodiscard]] std::shared_ptr<T const> find(uint64_t key)
     {
         auto const row = std::ranges::find(_rows, key, &Row::key);
         if (row == _rows.end())
@@ -39,7 +39,7 @@ class RecentlyUsed
     /// @param value The value, not null.
     /// @param bytes How much memory it takes.
     /// @param allowance What all values may take together; one that takes more by itself is not kept.
-    void keep(uint32_t key, std::shared_ptr<T const> value, uint64_t bytes, uint64_t allowance)
+    void keep(uint64_t key, std::shared_ptr<T const> value, uint64_t bytes, uint64_t allowance)
     {
         if (bytes > allowance)
             return;
@@ -66,7 +66,7 @@ class RecentlyUsed
   private:
     struct Row
     {
-        uint32_t key = 0;
+        uint64_t key = 0;
         uint64_t bytes = 0;
         std::shared_ptr<T const> value;
     };

@@ -457,6 +457,27 @@ TEST_CASE("Value.pointersWithAnAddressClass", "[symbols]")
     CHECK(stopped.text(unclear, 0x100) == "not available");
 }
 
+TEST_CASE("Value.unit", "[symbols]")
+{
+    auto made = Description {};
+    // rustc describes both with the encoding of a number, which they do not have.
+    auto const unit = made.base("()", Encoding::Unsigned, 0);
+    auto const never = made.base("!", Encoding::Unsigned, 0);
+    auto const wide = made.base("()", Encoding::Unsigned, 4);
+    auto const holder = made.begin(Tag::StructureType, { named("Holder"), number(At::ByteSize, 0) });
+    made.member("nothing", unit, 0);
+    made.end();
+    auto stopped = Stopped { made };
+    auto const value = Value { stopped.at(unit, 0x40) };
+    CHECK(value.text() == "()");
+    CHECK(value.childCount() == 0U);
+    CHECK_FALSE(value.number().has_value());
+    CHECK_FALSE(value.write("()").has_value());
+    CHECK(stopped.text(never, 0) == "not available");
+    CHECK(stopped.text(wide, 7) == "7");
+    CHECK(shown(Value { stopped.at(holder, 0x40) }) == "{ nothing = () }");
+}
+
 TEST_CASE("Value.numberRole", "[symbols]")
 {
     auto made = Description {};
@@ -676,6 +697,24 @@ TEST_CASE("Value.pieces", "[symbols]")
             ->text()
         == "not available");
     CHECK(stopped.value(integer, Place::of({ .pieces = { inLocal(9) } }))->text() == "not available");
+}
+
+TEST_CASE("Value.arraysHaveSoManyDimensionsAtMost", "[symbols]")
+{
+    for (auto const dimensions: { 64U, 65U })
+    {
+        CAPTURE(dimensions);
+        auto made = Description {};
+        auto const integer = made.integer();
+        auto const type = made.begin(Tag::ArrayType, { ofType(integer) });
+        for ([[maybe_unused]] auto const dimension: std::views::iota(0U, dimensions))
+            made.add(Tag::SubrangeType, { number(At::Count, 1) });
+        made.end();
+        auto stopped = Stopped { made };
+        auto const found = stopped.type(type);
+        CHECK(found.kind == (dimensions == 64 ? detail::TypeKind::Array : detail::TypeKind::Unknown));
+        CHECK(found.bytes == (dimensions == 64 ? std::optional { uint64_t { 4 } } : std::nullopt));
+    }
 }
 
 TEST_CASE("Value.arrays", "[symbols]")

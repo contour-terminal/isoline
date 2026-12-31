@@ -40,8 +40,9 @@ class FormatContext
 
     /// Finds the rule for a type.
     /// @param typeName The type's name, as ITypedValue::plainTypeName() gives it.
+    /// @param language The language that the type was written in.
     /// @return It, as long as this object lives; nothing if there is none.
-    [[nodiscard]] std::optional<Choice> ruleFor(std::string_view typeName) const;
+    [[nodiscard]] std::optional<Choice> ruleFor(std::string_view typeName, SourceLanguage language) const;
 
     /// An object of a type that a rule names, to make others of by ITypedValue::at().
     /// @param holder The container.
