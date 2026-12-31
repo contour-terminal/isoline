@@ -11,11 +11,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <optional>
 
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/SaturatedArithmetic.hpp>
 
 namespace isoline::execution
 {
@@ -191,18 +191,6 @@ inline constexpr uint64_t NestedInvocationBytes = uint64_t { 64 } * 1024;
 /// the decode limits' 1'000 params and 1'000 results an area is 16 KiB at the most.
 inline constexpr uint64_t EntryOverheadBytes = 512;
 
-namespace detail
-{
-    /// @p a × @p b + @p c, saturated at the largest uint64_t.
-    [[nodiscard]] constexpr uint64_t multiplyAdd(uint64_t a, uint64_t b, uint64_t c) noexcept
-    {
-        constexpr auto Largest = std::numeric_limits<uint64_t>::max();
-        if (a != 0 && b > (Largest - c) / a)
-            return Largest;
-        return (a * b) + c;
-    }
-} // namespace detail
-
 /// The native stack an outermost invocation on one stack (the thread's, or a fiber's) needs so that a store's
 /// static limits always fire before the native one (P5 Decision "Native stack limit"): bytesPerValue(@p
 /// values) × maxStackValues + frameOverhead × maxCallDepth + maxNestedInvocations × NestedInvocationBytes +
@@ -219,9 +207,9 @@ namespace detail
                                                      compiler::machine::WideValues values) noexcept
 {
     auto bytes = StubReserve + EntryOverheadBytes;
-    bytes = detail::multiplyAdd(rule.bytesPerValue(values), limits.maxStackValues, bytes);
-    bytes = detail::multiplyAdd(rule.frameOverhead, limits.maxCallDepth, bytes);
-    return detail::multiplyAdd(limits.maxNestedInvocations, NestedInvocationBytes, bytes);
+    bytes = runtime::multiplyAdd(rule.bytesPerValue(values), limits.maxStackValues, bytes);
+    bytes = runtime::multiplyAdd(rule.frameOverhead, limits.maxCallDepth, bytes);
+    return runtime::multiplyAdd(limits.maxNestedInvocations, NestedInvocationBytes, bytes);
 }
 
 /// The limit an outermost invocation entering at @p entry sets for every prologue: max(@p entry − @p grant,

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
 
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/ListCapacity.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/SaturatedArithmetic.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -26,6 +30,48 @@ namespace isoline::reference
 /// variant's (it differs between libstdc++, libc++ and the MSVC STL), beside what the vectors hold in
 /// reserve.
 inline constexpr auto ValueBytes = sizeof(runtime::Value);
+
+/// The most bytes a label on the reference interpreter's label stack takes.
+inline constexpr auto LabelBytes = uint64_t { 32 };
+
+/// The most bytes the record of an active frame takes on its frame stack.
+inline constexpr auto FrameRecordBytes = uint64_t { 72 };
+
+/// What bounds the memory of a store's invocations on the reference interpreter (heapBytesBound()).
+struct HeapBoundInputs
+{
+    uint64_t maxStackValues = 0; ///< The store's StoreLimits::maxStackValues.
+    uint64_t maxCallDepth = 0;   ///< The store's StoreLimits::maxCallDepth.
+    /// The invocations of the store that may be in progress at once: over every stack, nested ones included
+    /// (StoreLimits::maxNestedInvocations of each).
+    uint64_t invocations = 1;
+};
+
+/// The most heap bytes the stacks of a store's invocations in progress hold together on the reference
+/// interpreter, at any moment (docs/interpreter.md, "What an invocation holds"). It excludes the allocator's
+/// own overhead, and the guest's entities.
+///
+/// Each stack is a vector, which has room for at most twice the most it held since its invocation was last
+/// away from its code (runtime::dropSpareCapacity()), and holds its old storage beside while it grows: three
+/// times what the stack budget charges. The operands and the locals may each have held the whole budget, one
+/// after the other.
+/// @param inputs The store's limits and invocations.
+/// @return The bound, in bytes, saturated at the largest uint64_t.
+[[nodiscard]] constexpr uint64_t heapBytesBound(HeapBoundInputs const& inputs) noexcept
+{
+    // The values no charge counts: the arguments and the results of one call, as a frame ends or enters.
+    constexpr auto Uncharged =
+        uint64_t { binary::DecodeLimits {}.maxParams } + binary::DecodeLimits {}.maxResults;
+    auto const values = runtime::multiplyAdd(2, inputs.maxStackValues, 2 * Uncharged);
+    auto const frames = std::min(inputs.maxCallDepth, inputs.maxStackValues);
+    constexpr auto SpareBytes =
+        runtime::SpareListCapacity * ((2 * ValueBytes) + LabelBytes + FrameRecordBytes);
+    auto bytes = runtime::multiplyAdd(values, ValueBytes, 0);
+    bytes = runtime::multiplyAdd(inputs.maxStackValues, LabelBytes, bytes);
+    bytes = runtime::multiplyAdd(frames, FrameRecordBytes, bytes);
+    bytes = runtime::multiplyAdd(inputs.invocations, SpareBytes, bytes);
+    return runtime::multiplyAdd(3, bytes, 0);
+}
 
 /// What bytes a memory write put in place, as an IMemoryWriteObserver is told.
 enum class MemoryWriteKind : uint8_t

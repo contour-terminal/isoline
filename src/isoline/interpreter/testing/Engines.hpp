@@ -411,13 +411,13 @@ class Harness
 /// chunk replaced it.
 inline constexpr auto KeptChunkBytes = FirstChunkSlots * sizeof(Slot);
 
-/// The most bytes one invocation's slot chunks may hold, its frames active at once taking @p activeSlots
-/// slots: docs/interpreter.md's bound, 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots
-/// slots.
+/// The most bytes one invocation's slot chunks may hold while it is away from its code, its active frames
+/// taking @p activeSlots slots: docs/interpreter.md's bound ("What an invocation holds"), and what they hold
+/// at the most while no tail callee's chunk is replaced.
 [[nodiscard]] inline uint64_t chunkBytesBound(uint64_t activeSlots) noexcept
 {
-    return ((2 * activeSlots) + std::min(2 * activeSlots, MaximumGrownChunkSlots) + FirstChunkSlots)
-           * sizeof(Slot);
+    auto const last = std::max(std::min(4 * activeSlots, 2 * MaximumGrownChunkSlots), 2 * activeSlots);
+    return ((2 * activeSlots) + last + (2 * FirstChunkSlots) + SpareChunkSlots) * sizeof(Slot);
 }
 
 } // namespace isoline::interpreter::testing

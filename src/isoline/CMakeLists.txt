@@ -617,6 +617,8 @@ target_sources(isoline_core
             runtime/InterruptWake.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
+            runtime/ListCapacity.hpp
+            runtime/SaturatedArithmetic.hpp
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
             runtime/GcHeapView.hpp

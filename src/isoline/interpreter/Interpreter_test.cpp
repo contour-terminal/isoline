@@ -1878,6 +1878,40 @@ TEST_CASE("Contract.Interpreter.productionCodeNeedsItsInterpreter", "[.contract]
 // entry frame's own check (Store::chargeFrame()) is out of an embedder's reach; it is held by
 // Contract.Store.lentBudgetForbidsChargingFrames.
 
+TEST_CASE("Interpreter.heapBytesBoundSaturates")
+{
+    // The limits are an embedder's, up to the largest: a bound that wrapped would admit any guest.
+    using isoline::interpreter::HeapBoundInputs;
+    using isoline::interpreter::heapBytesBound;
+    constexpr auto Largest = std::numeric_limits<uint64_t>::max();
+    static constexpr auto Usual =
+        HeapBoundInputs { .maxStackValues = 1'000, .maxCallDepth = 1'000, .invocations = 2 };
+    constexpr auto With = [](uint64_t HeapBoundInputs::* input, uint64_t value) {
+        auto inputs = Usual;
+        inputs.*input = value;
+        return heapBytesBound(inputs);
+    };
+    STATIC_CHECK(With(&HeapBoundInputs::maxStackValues, Largest) == Largest);
+    STATIC_CHECK(With(&HeapBoundInputs::invocations, Largest) == Largest);
+    STATIC_CHECK(With(&HeapBoundInputs::resultsPerInvocation, Largest) == Largest);
+    // Every active frame costs a value: no more depth than the budget holds counts.
+    STATIC_CHECK(With(&HeapBoundInputs::maxCallDepth, Largest) == heapBytesBound(Usual));
+    STATIC_CHECK(heapBytesBound({ .maxStackValues = Largest,
+                                  .maxCallDepth = Largest,
+                                  .invocations = Largest,
+                                  .resultsPerInvocation = Largest })
+                 == Largest);
+    // A larger limit never lowers it, wherever a term or the sum stops fitting.
+    for (auto const input: { &HeapBoundInputs::maxStackValues,
+                             &HeapBoundInputs::invocations,
+                             &HeapBoundInputs::resultsPerInvocation })
+        for (auto const shift: std::views::iota(1, 64))
+        {
+            CAPTURE(shift);
+            CHECK(With(input, uint64_t { 1 } << shift) >= With(input, uint64_t { 1 } << (shift - 1)));
+        }
+}
+
 TEST_CASE("Interpreter.aCallWithTheBudgetLentIsRefused")
 {
     auto harness = Harness { factorial(), interpreterUnder(isoline::interpreter::bestDispatch()) };

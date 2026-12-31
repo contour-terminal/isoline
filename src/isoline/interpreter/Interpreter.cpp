@@ -36,6 +36,7 @@
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/ListCapacity.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Unwinding.hpp>
 #include <isoline/runtime/ValueWords.hpp>
@@ -398,18 +399,23 @@ namespace
         std::size_t chunk = 0;          ///< The chunk its slots are in.
     };
 
+    static_assert(sizeof(Frame) <= FrameRecordBytes, "heapBytesBound() counts a frame record's bytes");
+    static_assert(sizeof(SlotChunk) + sizeof(void*) <= ChunkListBytes,
+                  "heapBytesBound() counts a chunk's entry in its list");
+
     /// The frame records of an invocation, a stack in blocks of FrameBlockSize: a push never copies the
     /// records already there, as a growing vector would (64 MiB at once, unpolled, a million frames deep),
-    /// and a record stays where it is until it is popped. The blocks are kept for the frames entered later,
-    /// and freed when the stack ends. A block is allocated, not initialized: a record is constructed where
-    /// it is pushed, so an invocation's start writes one record, not a whole block of defaults (64 KiB, the
-    /// most of a host-to-guest call's work while it did). The newest record's address is kept: a call and a
-    /// return read the newest several times, which would otherwise find its block each time.
+    /// and a record stays where it is until it is popped. The blocks are kept for the frames entered later
+    /// until the invocation goes away from its code (trim()), and freed when the stack ends. A block is
+    /// small, as every nested invocation holds one (docs/interpreter.md). It is allocated, not initialized: a
+    /// record is constructed where it is pushed, so an invocation's start writes one record, not a whole
+    /// block of defaults. The newest record's address is kept: a call and a return read the newest several
+    /// times, which would otherwise find its block each time.
     class FrameStack
     {
       public:
         /// The records of one block.
-        static constexpr auto FrameBlockSize = std::size_t { 1'024 };
+        static constexpr auto FrameBlockSize = std::size_t { FrameBlockRecords };
 
         // A record is only ever overwritten or dropped, never destroyed: a block is freed as storage.
         static_assert(std::is_trivially_copyable_v<Frame> && std::is_trivially_destructible_v<Frame>);
@@ -449,6 +455,15 @@ namespace
                 --_newest;
             else
                 _newest = _size == 0 ? nullptr : &at(_size - 1);
+        }
+
+        /// Frees the blocks past the newest record's, but for the first.
+        void trim() noexcept
+        {
+            if (_blocks.size() * FrameBlockSize < _size + FrameBlockSize || _blocks.size() == 1) [[likely]]
+                return;
+            _blocks.resize(std::max((_size + FrameBlockSize - 1) / FrameBlockSize, std::size_t { 1 }));
+            runtime::dropSpareCapacity(_blocks);
         }
 
         /// Drops every record, and frees every block but the first, which the next frames pushed reuse.
@@ -525,11 +540,19 @@ void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noex
 /// frame's slots are in a chunk: a callee's frame begins at its arguments, in its caller's chunk, where the
 /// whole frame fits there, and at the start of the next chunk otherwise, its arguments copied there once (a
 /// tail callee alone in its chunk takes that chunk). A chunk holds the frame's slots and at least
-/// chunkSlotsAt() its index, is kept for the frames entered later, and is freed when the invocation ends (the
-/// first, of FirstChunkSlots, is kept for the next invocation that takes the spare storage); a
-/// chunk too small for the frame that needs it is replaced, and every chunk after it freed. The bound this
-/// keeps is docs/interpreter.md's: 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots slots
-/// per invocation, A the slots of its frames active at once.
+/// chunkSlotsAt() its index, and is freed when the invocation ends (the first, of FirstChunkSlots, is kept
+/// for the next invocation that takes the spare storage). A chunk no active frame is in is kept for the
+/// frames entered later, but only while the invocation runs its own code: its frames gave their stack charge
+/// back, which other guest code of the store may then spend. What keeps the memory within heapBytesBound():
+///
+/// - A chunk but the last is one the next chunk's first frame did not fit in. A callee starts a chunk only
+///   then, and a tail callee that would be alone in one goes back to its caller's where it fits
+///   (tailCall()).
+/// - A chunk is at most twice what its first frame needs (slotsNeeded()): one that is too small for the
+///   frame, or far larger than it needs (isOversized()), is replaced, and every chunk after it freed.
+/// - Before the invocation goes away from its code to where other guest code may run, a host call, a wait,
+///   or a stop or trap its debugger is told of, it frees what no active frame is in (trimStorage(),
+///   trimHostBuffers(), resultsWithoutFrame()).
 ///
 /// Every frame it entered is given back when it ends, however execution stopped: the depth and the stack
 /// charge of each (~Invocation()).
@@ -574,6 +597,7 @@ class Invocation final: public garbagecollection::IRootSource
         while (_storage->chunks.size() > keep)
             _storage->chunks.pop_back();
         _storage->frames.clear();
+        trimHostBuffers();
         _interpreter->_spare = std::move(_taken);
     }
 
@@ -645,6 +669,12 @@ class Invocation final: public garbagecollection::IRootSource
         // function's tail call's, is of an instruction the frame is past.
         if (_newestSite.at != NewestFrameAt::CalleeGone)
             _newestSite = NewestFrameSite { .at = NewestFrameAt::Trapped };
+        // The debugger's client may call the guest, as at a stop. Where no frame is left, the first chunk
+        // holds none either.
+        trimStorage();
+        if (_storage->frames.empty())
+            freeChunksFrom(0);
+        trimHostBuffers();
         {
             auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
             hook.onTrap(*_context.debugged, trap);
@@ -661,6 +691,9 @@ class Invocation final: public garbagecollection::IRootSource
         _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
                                         .offset = static_cast<std::size_t>(state.pc - _context.code) };
         _context.gate.commit(state.stepsLeft);
+        // The debugger's client may call the guest while this invocation is stopped, as a host function may.
+        trimStorage();
+        trimHostBuffers();
         auto const verdict = [&] {
             auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
             return store.debugHook()->onStop(*_context.debugged, _interpreter->_depth);
@@ -891,6 +924,8 @@ class Invocation final: public garbagecollection::IRootSource
         _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
                                         .offset = static_cast<std::size_t>(state.pc - _context.code) };
         _context.gate.commit(state.stepsLeft);
+        trimStorage();
+        trimHostBuffers();
         // Masked here, as late as it can be: the mask then feeds the wait's address in a register, which
         // check-spectre-select follows, as a plain access's does (runtime::maskedAtomicAddress()).
         auto const address = runtime::maskedAtomicAddress(
@@ -1240,8 +1275,9 @@ class Invocation final: public garbagecollection::IRootSource
             if (chunk.count() - offset >= function.frameSlots)
                 return { arguments, argumentsChunk };
         }
-        auto const needed = std::max(chunkSlotsAt(target), uint64_t { function.frameSlots });
-        if (target < _storage->chunks.size() && _storage->chunks[target].count() >= needed)
+        auto const needed = slotsNeeded(function, target);
+        if (target < _storage->chunks.size() && _storage->chunks[target].count() >= needed
+            && !isOversized(_storage->chunks[target].count(), needed))
         {
             // Only a call reuses a chunk: its arguments are in the chunk before, and a tail callee alone in a
             // chunk large enough fits after its arguments, at the chunk's start, already.
@@ -1274,7 +1310,64 @@ class Invocation final: public garbagecollection::IRootSource
         while (_storage->chunks.size() > target)
             _storage->chunks.pop_back();
         _storage->chunks.push_back(std::move(replacement));
+        runtime::dropSpareCapacity(_storage->chunks);
         return { _storage->chunks.back().slots(), target };
+    }
+
+    /// The slots chunk @p target needs for @p function's frame at its start.
+    [[nodiscard]] uint64_t slotsNeeded(LoweredFunction const& function, std::size_t target) const noexcept
+    {
+        return std::max(chunkSlotsAt(target), uint64_t { function.frameSlots });
+    }
+
+    /// Whether a chunk of @p count slots is too large to keep for a first frame that needs @p needed: more
+    /// than twice as large, so that frames of about one size do not replace each other's chunks.
+    [[nodiscard]] static bool isOversized(uint64_t count, uint64_t needed) noexcept
+    {
+        return count > 2 * needed;
+    }
+
+    /// Frees the slot chunks, but for a next one of at most SpareChunkSlots, and the blocks of frame records
+    /// no active frame is in. Before the invocation goes away from its code to where other guest code of the
+    /// store may run (a host call, a wait, a debugger's stop): their charge was given back, so the stack
+    /// budget would not count them while others spend it. The chunks are compared by address, as their count
+    /// takes a division.
+    ISOLINE_INTERPRETER_BODY void trimStorage() noexcept
+    {
+        auto const used = _storage->frames.empty() ? std::size_t { 1 } : _storage->frames.back().chunk + 1;
+        auto const* const next = _storage->chunks.data() + used;
+        auto const* const end = std::to_address(_storage->chunks.end());
+        if (next != end && (next + 1 != end || next->count() > SpareChunkSlots))
+            freeChunksFrom(used);
+        _storage->frames.trim();
+    }
+
+    /// Frees the chunks from @p first, which exists, but for that one where it holds at most SpareChunkSlots.
+    ISOLINE_INTERPRETER_COLD void freeChunksFrom(std::size_t first) noexcept
+    {
+        auto const keep = first + (_storage->chunks[first].count() <= SpareChunkSlots ? 1 : 0);
+        while (_storage->chunks.size() > keep)
+            _storage->chunks.pop_back();
+        runtime::dropSpareCapacity(_storage->chunks);
+    }
+
+    /// Makes the host-call buffer @p buffer hold @p count values, and keep room for few more. One of that
+    /// size already stays as it is, as it was made by this.
+    ISOLINE_INTERPRETER_BODY static void sizeHostBuffer(std::vector<Value>& buffer,
+                                                        std::size_t count) noexcept
+    {
+        if (buffer.size() == count)
+            return;
+        buffer.resize(count);
+        runtime::dropSpareCapacity(buffer);
+    }
+
+    /// Frees what the host-call buffers keep for the next host call, but for runtime::SpareListCapacity
+    /// values each: the last call's charge (hostFrameCost()), which counted them, was given back.
+    void trimHostBuffers() noexcept
+    {
+        sizeHostBuffer(_storage->hostArguments, 0);
+        sizeHostBuffer(_storage->hostResults, 0);
     }
 
     /// The slots a new chunk @p index holds at least: FirstChunkSlots for an invocation's first, twice the
@@ -1418,10 +1511,17 @@ class Invocation final: public garbagecollection::IRootSource
                           _storage->frames.size() + 1);
         }
         if (_storage->frames.empty())
-            return leaveReturning(_context, state.stepsLeft, ending.results);
+            return leaveReturning(_context, state.stepsLeft, _storage->chunks.front().slots());
         // The host may have grown a memory, directly or through a guest it invoked.
         refreshMemory0(state);
         return resumeCaller(state, ending.returnPc, ending.instance);
+    }
+
+    /// Whether the frame of @p function fits at @p slot, in the newest frame's chunk.
+    [[nodiscard]] bool fitsAt(Slot const* slot, LoweredFunction const& function) const noexcept
+    {
+        auto const& chunk = _storage->chunks[_storage->frames.back().chunk];
+        return chunk.count() - static_cast<uint64_t>(slot - chunk.slots()) >= function.frameSlots;
     }
 
     /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
@@ -1440,12 +1540,36 @@ class Invocation final: public garbagecollection::IRootSource
         // where it is too small: a chain of ever larger tail-called frames holds one chunk, not one each.
         auto const alone = _storage->frames.empty() || _storage->frames.back().chunk != ending.chunk;
         auto const target = alone ? ending.chunk : ending.chunk + 1;
+        // It goes back to its caller's chunk where it fits there, as a callee called from there does: every
+        // chunk but the last is then one the next chunk's first frame did not fit in, which bounds them.
+        auto const back = alone && !_storage->frames.empty() && fitsAt(ending.results, *callee.function);
+        auto* placedArguments = ending.fp;
+        if (back)
+        {
+            moveSlots(ending.results, ending.fp, callee.function->paramSlots);
+            placedArguments = ending.results;
+        }
+        else if (alone)
+        {
+            // In a chunk far larger than it needs, it gets one of its size: its small charge would otherwise
+            // hold the ended frame's slots. Here, not in place(), whose first test every call takes; so this
+            // chunk alone may be replaced for a frame that is then refused.
+            auto const needed = slotsNeeded(*callee.function, target);
+            if (isOversized(_storage->chunks[target].count(), needed)) [[unlikely]]
+                placedArguments =
+                    placeInNewChunk(*callee.function, ending.fp, ending.chunk, target, needed).first;
+        }
         // The invocation's own frame keeps its results in its own slots, which the replaced chunk may hold:
         // its callee's go to the callee's own first slot, wherever that lands. Any other frame's go to its
         // caller's arguments, in a chunk below, which no tail call replaces.
         auto const resultsAt = _storage->frames.empty() ? FrameResults::InOwnSlots : FrameResults::ToCaller;
-        auto const entered =
-            enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, resultsAt, ending.results);
+        auto const entered = enterFrame(callee,
+                                        placedArguments,
+                                        back ? _storage->frames.back().chunk : ending.chunk,
+                                        target,
+                                        ending.returnPc,
+                                        resultsAt,
+                                        ending.results);
         if (!entered)
             return leaveAtCall(state, ending.returnPc, Abrupt { entered.error() });
         state.pc = callee.function->code.data();
@@ -1466,9 +1590,12 @@ class Invocation final: public garbagecollection::IRootSource
                                                        Slot* results) noexcept
     {
         auto const& type = _context.store.type(function.typeId);
-        _storage->hostArguments.resize(type.params.size());
-        _storage->hostResults.resize(type.results.size());
+        sizeHostBuffer(_storage->hostArguments, type.params.size());
+        sizeHostBuffer(_storage->hostResults, type.results.size());
         loadValues(type.params, arguments, _storage->hostArguments);
+        trimStorage();
+        if (_storage->frames.empty())
+            results = resultsWithoutFrame(type.results.size());
         _context.gate.commit(stepsLeft);
         auto const done = runtime::callHostFunction(
             _context.store, *_interpreter, function, caller, _storage->hostArguments, _storage->hostResults);
@@ -1479,6 +1606,20 @@ class Invocation final: public garbagecollection::IRootSource
             return done;
         storeValues(type.results, _storage->hostResults, results);
         return {};
+    }
+
+    /// Where the @p count results of a host function go that the invocation's last frame tail-called: the
+    /// start of the first chunk, as the frame's own would, which is replaced where it is far larger than they
+    /// need.
+    [[nodiscard]] Slot* resultsWithoutFrame(std::size_t count) noexcept
+    {
+        auto const needed = std::max(FirstChunkSlots, uint64_t { 2 } * count);
+        if (isOversized(_storage->chunks.front().count(), needed))
+        {
+            _storage->chunks.clear();
+            _storage->chunks.emplace_back(_interpreter->_slotMemory, needed);
+        }
+        return _storage->chunks.front().slots();
     }
 
     /// Leaves with @p abrupt where the frame it arose in is gone: the newest left stands at the call that

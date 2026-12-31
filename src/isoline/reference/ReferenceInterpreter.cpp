@@ -37,6 +37,7 @@
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/ListCapacity.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -191,6 +192,9 @@ namespace
         uint32_t pc = 0;                        ///< The index of its next instruction.
         uint64_t cost = 0; ///< Its static stack cost, charged to the store until it ends.
     };
+
+    static_assert(sizeof(Label) <= LabelBytes && sizeof(Frame) <= FrameRecordBytes,
+                  "heapBytesBound() counts a label's and a frame's bytes");
 
     /// The parameter and result counts of a block type.
     struct BlockArity
@@ -540,6 +544,7 @@ namespace
             auto const args = std::vector<Value>(_values.end() - paramCount, _values.end());
             _values.resize(_values.size() - static_cast<std::size_t>(paramCount));
             auto results = std::vector<Value>(type.results.size());
+            dropSpareCapacities();
             if (auto const done =
                     runtime::callHostFunction(_store, _executor, function, caller, args, results);
                 !done)
@@ -550,6 +555,17 @@ namespace
             }
             _values.insert(_values.end(), results.begin(), results.end());
             return {};
+        }
+
+        /// Gives back what the stacks keep of frames that returned, before the invocation goes away from its
+        /// code to where other guest code of the store may run (a host call, a wait): the charge of those
+        /// frames, which counted it, was given back (heapBytesBound()).
+        void dropSpareCapacities()
+        {
+            runtime::dropSpareCapacity(_values);
+            runtime::dropSpareCapacity(_locals);
+            runtime::dropSpareCapacity(_labels);
+            runtime::dropSpareCapacity(_frames);
         }
 
         /// Returns from the current frame, its results left on the operand stack.
@@ -1118,6 +1134,7 @@ namespace
             static_assert(
                 runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
                 "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
+            dropSpareCapacities();
             auto const outcome =
                 _store.atomicWait(*target.shared(),
                                   *effective,

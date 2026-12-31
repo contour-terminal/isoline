@@ -17,13 +17,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <iterator>
 #include <memory>
+#include <memory_resource>
 #include <new>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -42,11 +46,15 @@
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/NameSection.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/TypeSections.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+#include <isoline/debug/testing/DebuggedGuest.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/interpreter/Code.hpp>
@@ -64,10 +72,13 @@
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/validate/TypeMatching.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
@@ -477,7 +488,7 @@ TEST_CASE("MemoryBounds.positionalInstantiateRefusesHostMemoryBeforeTheStoreChan
 
 TEST_CASE("MemoryBounds.hostToGuestCallsReuseTheFrameRecords")
 {
-    // An invocation keeps its first block of frame records (1'024 records, 64 KiB) for the next, so a
+    // An invocation keeps its first block of frame records (128 records, 8 KiB) for the next, so a
     // host-to-guest call that calls on into Wasm allocates no such block once one call has run: only its slot
     // chunk (2 KiB) and what the call's API takes. The reference engine has no such records.
     auto interpreterRows = std::vector<isoline::api::testing::EngineRow> {};
@@ -511,7 +522,7 @@ TEST_CASE("MemoryBounds.hostToGuestCallsReuseTheFrameRecords")
     CHECK(results[0] == isoline::runtime::Value { isoline::runtime::I32 { 42 } });
     auto const perCall = scope.allocatedBytes() / Calls;
     CAPTURE(perCall);
-    CHECK(perCall < std::size_t { 16 } * 1'024);
+    CHECK(perCall < isoline::interpreter::FrameBlockRecords * isoline::interpreter::FrameRecordBytes);
 }
 
 TEST_CASE("MemoryBounds.instantiateRefusesHostMemoryWhilePreparing", "[host-memory]")
@@ -1021,6 +1032,406 @@ TEST_CASE("MemoryBounds.fastSlotStackIsBounded")
                             + isoline::interpreter::FirstChunkSlots)
                                * sizeof(isoline::interpreter::Slot));
     CHECK(harness.store().chargedStackValues() == 0);
+}
+
+namespace
+{
+
+/// A guest that takes stack memory until its budget runs out, for
+/// MemoryBounds.invocationsHoldNoMoreThanPublished.
+struct StackShape
+{
+    std::string name;
+    std::array<FuncType, 2> types;                         ///< Functions 1 and 2's; 1 is invoked.
+    std::array<std::vector<ValueType>, 2> locals;          ///< Their declared locals.
+    std::array<isoline::binary::testing::Bytes, 2> bodies; ///< Their bodies.
+    uint64_t steps = 200'000;                              ///< What ends it where its stack does not.
+    uint32_t invocations = 1;                              ///< How many may be in progress at once.
+};
+
+/// Allocates through this binary's operator new, which AllocationCounter counts: on Windows
+/// std::pmr::new_delete_resource() calls the C++ runtime library's own, which it does not.
+class CountedHeap final: public std::pmr::memory_resource
+{
+  private:
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    {
+        REQUIRE(alignment <= __STDCPP_DEFAULT_NEW_ALIGNMENT__);
+        return ::operator new(bytes);
+    }
+
+    void do_deallocate(void* pointer, std::size_t /*bytes*/, std::size_t /*alignment*/) override
+    {
+        ::operator delete(pointer);
+    }
+
+    [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override
+    {
+        return this == &other;
+    }
+};
+
+/// The shapes whose frames take the most memory for what they are charged. Function 0 is the host's, of no
+/// parameters and results, which invokes function 1 again.
+std::vector<StackShape> stackShapes()
+{
+    using isoline::binary::V128;
+    using isoline::binary::testing::Bytes;
+    using isoline::binary::testing::call;
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::i32Const;
+    using isoline::binary::testing::localGet;
+    constexpr auto Wide = std::size_t { 1'000 };
+    auto const none = FuncType { .params = {}, .results = {} };
+    auto const wide = FuncType { .params = {}, .results = std::vector<ValueType>(Wide, V128) };
+    auto const vectors = [](std::size_t count) {
+        return std::vector<ValueType>(count, V128);
+    };
+    auto const tailCall = [](uint8_t function) {
+        return Bytes { 0x12, function };
+    };
+    auto const drops = Bytes(Wide, uint8_t { 0x1A });
+    constexpr auto NestedBlocks = std::size_t { 34'000 };
+    auto nestedBlocks = Bytes {};
+    for ([[maybe_unused]] auto const block: std::views::iota(std::size_t { 0 }, NestedBlocks))
+        append(nestedBlocks, { 0x02, 0x40 });
+    auto const unreachable = Bytes { 0x00 };
+    return {
+        { .name = "many small frames",
+          .types = { none, none },
+          .locals = {},
+          .bodies = { call(1), Bytes {} } },
+        { .name = "few big frames",
+          .types = { none, none },
+          .locals = { vectors(20'000), {} },
+          .bodies = { call(1), Bytes {} } },
+        { .name = "frames a little larger than a chunk's room",
+          .types = { none, none },
+          .locals = { vectors(140), {} },
+          .bodies = { call(1), Bytes {} } },
+        { .name = "a small tail callee of a big function at every level",
+          .types = { none, none },
+          .locals = { vectors(1), vectors(34'000) },
+          .bodies = { call(2), tailCall(1) },
+          .steps = 400 },
+        { .name = "results no frame pushes at every other level",
+          .types = { none, wide },
+          .locals = {},
+          .bodies = { code({ call(2), drops }), code({ call(1), unreachable }) } },
+        { .name = "a big tail callee beside the big frame it replaces",
+          .types = { none, none },
+          .locals = { vectors(34'000), vectors(38'000) },
+          .bodies = { tailCall(2), tailCall(1) },
+          .steps = 50 },
+        { .name = "an invocation of the host's at every level, after a big frame that returned",
+          .types = { none, none },
+          .locals = { std::vector<ValueType> {}, vectors(34'000) },
+          .bodies = { code({ call(2), call(0) }), Bytes {} },
+          .invocations = 40 },
+        // Function 2 calls itself as often as global 0 says, 3 values a frame: as deep as the budget lets it
+        // be, beside the frames that stay.
+        { .name = "an invocation of the host's at every level, after a deep recursion that returned",
+          .types = { none, none },
+          .locals = {},
+          .bodies = { code({ i32Const(13'000), { 0x24, 0x00 }, call(2), call(0) }),
+                      code({ { 0x23, 0x00, 0x45, 0x0D, 0x00 }, // global.get 0; i32.eqz; br_if 0
+                             { 0x23, 0x00 },
+                             i32Const(1),
+                             { 0x6B, 0x24, 0x00 }, // i32.sub; global.set 0
+                             call(2) }) },
+          .steps = 1'000'000,
+          .invocations = 20 },
+        { .name = "an invocation of the host's at every level, after nested blocks that ended",
+          .types = { none, none },
+          .locals = {},
+          .bodies = { code({ call(2), call(0) }),
+                      code({ nestedBlocks, Bytes(NestedBlocks, uint8_t { 0x0B }) }) },
+          .invocations = 40 },
+    };
+}
+
+} // namespace
+
+TEST_CASE("MemoryBounds.invocationsHoldNoMoreThanPublished")
+{
+    using isoline::binary::testing::i32Const;
+    // Every allocation of an invocation, whatever makes it, stays within the engine's heapBytesBound(): the
+    // peak of the whole heap, the host's own few allocations included. The budget holds one of the big frames
+    // and little beside, so that memory held for a frame that gave its charge back is past the bound.
+    constexpr auto MaxStackValues = uint64_t { 40'000 };
+    constexpr auto MaxCallDepth = uint32_t { 50'000 };
+    auto engines = isoline::interpreter::testing::interpretersOfEachDispatch();
+    engines.push_back(isoline::interpreter::testing::Reference);
+    auto heap = CountedHeap {};
+    auto engine = GENERATE_COPY(from_range(engines));
+    engine.slotMemory = &heap;
+    auto nearest = 0.0;
+    for (auto const& shape: stackShapes())
+    {
+        CAPTURE(engine.dispatch.has_value(), shape.name);
+        auto const limits = isoline::runtime::StoreLimits { .maxCallDepth = MaxCallDepth,
+                                                            .maxStackValues = MaxStackValues,
+                                                            .maxNestedInvocations = shape.invocations,
+                                                            .maxSteps = shape.steps };
+        auto const bound = engine.dispatch
+                               ? isoline::interpreter::heapBytesBound({ .maxStackValues = MaxStackValues,
+                                                                        .maxCallDepth = MaxCallDepth,
+                                                                        .invocations = shape.invocations })
+                               : isoline::reference::heapBytesBound({ .maxStackValues = MaxStackValues,
+                                                                      .maxCallDepth = MaxCallDepth,
+                                                                      .invocations = shape.invocations });
+        auto module = ModuleBuilder {};
+        module.type(FuncType { .params = {}, .results = {} });
+        module.importFunction("env", "again", 0);
+        module.global(
+            isoline::binary::GlobalType { .type = I32, .mutability = isoline::binary::Mutability::Var },
+            i32Const(0));
+        for (auto const index: std::views::iota(std::size_t { 0 }, shape.bodies.size()))
+            module.type(shape.types[index]);
+        for (auto const index: std::views::iota(std::size_t { 0 }, shape.bodies.size()))
+            module.function(static_cast<uint32_t>(index + 1), shape.locals[index], shape.bodies[index]);
+        auto reentries = uint32_t { 0 };
+        auto harness = isoline::interpreter::testing::Harness {
+            module,
+            engine,
+            [&reentries](isoline::runtime::Store& store) {
+                auto const again = store.addHostFunction(
+                    FuncType { .params = {}, .results = {} },
+                    isoline::runtime::makeHostFunction([&reentries](
+                                                           isoline::runtime::HostContext& context,
+                                                           std::span<isoline::runtime::Value const>,
+                                                           std::span<isoline::runtime::Value>) noexcept {
+                        ++reentries;
+                        auto const& caller = context.store().moduleInstance(context.callerInstance().value());
+                        return context.invoke(caller.functions.at(1), {}, {});
+                    }));
+                return std::vector { isoline::runtime::ExternValue {
+                    .kind = isoline::binary::ExternKind::Func, .address = again.value() } };
+            },
+            limits
+        };
+        auto const scope = AllocationScope {};
+        auto const outcome = harness.outcome(1);
+        auto const peak = scope.peakBytes();
+        REQUIRE_FALSE(outcome.has_value());
+        REQUIRE(std::holds_alternative<isoline::runtime::Trap>(outcome.error()));
+        auto const code = std::get<isoline::runtime::Trap>(outcome.error()).code;
+        auto const steps = harness.store().used(isoline::runtime::Limit::Steps);
+        CAPTURE(static_cast<int>(code), steps);
+        CAPTURE(peak, bound, 100 * peak / bound);
+        CHECK(peak <= bound);
+        // It nested as deep as it may: nothing else ended it before.
+        if (shape.invocations > 1)
+            CHECK(reentries >= shape.invocations);
+        nearest = std::max(nearest, static_cast<double>(peak) / static_cast<double>(bound));
+    }
+    // It is no wild overestimate either: a shape comes near enough to tell a factor lost.
+    CAPTURE(nearest);
+    CHECK(nearest > 0.2);
+}
+
+namespace
+{
+
+/// The parameters, and the results, of a wide host function.
+constexpr auto WideArity = std::size_t { 1'000 };
+
+/// (i64 × WideArity) -> (i64 × WideArity).
+FuncType wideType()
+{
+    auto const values = std::vector<ValueType>(WideArity, isoline::binary::I64);
+    return FuncType { .params = values, .results = values };
+}
+
+/// What an invocation away from its code may hold more than one that never made a wide host call or a deep
+/// recursion: its spare slot chunk, and little room in each list. It is far less than the wide call's
+/// arguments and results take, or the recursion's frame records.
+constexpr auto SpareBytes = std::size_t { 16 } * 1024;
+static_assert(2 * WideArity * sizeof(isoline::runtime::Value) > 2 * SpareBytes);
+
+/// Notes the bytes live at the newest FunctionEntry poll.
+class LiveAtEntry final: public isoline::runtime::IPollObserver
+{
+  public:
+    void onPoll(isoline::runtime::PollSite site) noexcept override
+    {
+        if (site == isoline::runtime::PollSite::FunctionEntry)
+            _live = isoline::testing::allocationCounts().liveBytes;
+    }
+
+    /// @return The bytes; 0 before the first poll.
+    [[nodiscard]] std::size_t live() const noexcept { return _live; }
+
+  private:
+    std::size_t _live = 0;
+};
+
+} // namespace
+
+TEST_CASE("MemoryBounds.aWideHostCallsValuesAreGivenBack")
+{
+    // Function 2 calls the wide host function where its argument is not 0, then waits (for a value that is
+    // not there, so not at all), then calls the narrow one. Once the wide call returned, its charge was given
+    // back: what its arguments and results took is not held during the wait, seen at the poll after it, nor
+    // during the narrow call. Nor is it between invocations, where the wide call is the last (function 3).
+    using isoline::binary::testing::Bytes;
+    using isoline::binary::testing::call;
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::i32Const;
+    using isoline::binary::testing::localGet;
+    auto engines = isoline::interpreter::testing::interpretersOfEachDispatch();
+    engines.push_back(isoline::interpreter::testing::Reference);
+    auto const engine = GENERATE_COPY(from_range(engines));
+    auto const waits = GENERATE(false, true);
+    CAPTURE(engine.dispatch.has_value(), waits);
+
+    auto wideCall = Bytes {};
+    for ([[maybe_unused]] auto const parameter: std::views::iota(std::size_t { 0 }, WideArity))
+        append(wideCall, isoline::binary::testing::i64Const(0));
+    append(wideCall, call(0));
+    append(wideCall, Bytes(WideArity, uint8_t { 0x1A }));
+    // memory.atomic.wait32 of address 0 for the value 1, its result dropped.
+    auto const wait = code({ i32Const(0), i32Const(1), { 0x42, 0x00, 0xFE, 0x01, 0x02, 0x00, 0x1A } });
+    auto module = ModuleBuilder {};
+    module.type(wideType());
+    module.type(FuncType { .params = {}, .results = {} });
+    module.type(FuncType { .params = { I32 }, .results = {} });
+    module.importFunction("env", "wide", 0);
+    module.importFunction("env", "narrow", 1);
+    module.memory(isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 1, .addressType = isoline::binary::AddressType::I32 },
+        .sharing = isoline::binary::Sharing::Shared });
+    module.function(
+        2, {}, code({ localGet(0), { 0x04, 0x40 }, wideCall, { 0x0B }, waits ? wait : Bytes {}, call(1) }));
+    module.function(2, {}, code({ localGet(0), { 0x04, 0x40 }, wideCall, { 0x0B } }));
+
+    auto atEntry = LiveAtEntry {};
+    auto atNarrow = std::size_t { 0 };
+    auto harness = isoline::interpreter::testing::Harness {
+        module,
+        engine,
+        [&atNarrow](isoline::runtime::Store& store) {
+            auto const add = [&store](FuncType type, auto function) {
+                auto const address =
+                    store.addHostFunction(std::move(type), isoline::runtime::makeHostFunction(function));
+                return isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                       .address = address.value() };
+            };
+            using Outcome = std::expected<void, isoline::runtime::Abrupt>;
+            return std::vector {
+                add(wideType(),
+                    [](isoline::runtime::HostContext&,
+                       std::span<isoline::runtime::Value const>,
+                       std::span<isoline::runtime::Value> results) noexcept -> Outcome {
+                        std::ranges::fill(results, isoline::runtime::Value { isoline::runtime::I64 { 0 } });
+                        return {};
+                    }),
+                add(FuncType { .params = {}, .results = {} },
+                    [&atNarrow](isoline::runtime::HostContext&,
+                                std::span<isoline::runtime::Value const>,
+                                std::span<isoline::runtime::Value>) noexcept -> Outcome {
+                        atNarrow = isoline::testing::allocationCounts().liveBytes;
+                        return {};
+                    }),
+            };
+        },
+        isoline::runtime::StoreLimits {},
+        &atEntry
+    };
+    struct Live
+    {
+        std::size_t afterWait = 0; ///< At the narrow call's poll, before the call sizes its buffers.
+        std::size_t inHost = 0;    ///< In the narrow host function.
+        std::size_t after = 0;     ///< After an invocation whose last host call is the wide one.
+    };
+    auto const liveOf = [&](uint32_t wide) {
+        auto live = Live {};
+        REQUIRE(harness.outcome(2, { isoline::runtime::I32 { wide } }).has_value());
+        live.afterWait = atEntry.live();
+        live.inHost = atNarrow;
+        REQUIRE(harness.outcome(3, { isoline::runtime::I32 { wide } }).has_value());
+        live.after = isoline::testing::allocationCounts().liveBytes;
+        return live;
+    };
+    std::ignore = liveOf(0);
+    auto const narrow = liveOf(0);
+    auto const wide = liveOf(1);
+    if (waits)
+        CHECK(wide.afterWait <= narrow.afterWait + SpareBytes);
+    CHECK(wide.inHost <= narrow.inHost + SpareBytes);
+    CHECK(wide.after <= narrow.after + SpareBytes);
+}
+
+TEST_CASE("MemoryBounds.aPausedGuestHoldsNothingOfWhatReturned")
+{
+    // Main recurses deep and calls the wide host function where its argument is not 0, then stops at a nop or
+    // traps. A debugger's client may call the guest there: neither the recursion's frame records nor the
+    // host call's values are held.
+    using isoline::debug::PausedGuest;
+    using isoline::debug::Resume;
+    using isoline::debug::testing::DebuggedGuest;
+    auto const traps = GENERATE(false, true);
+    auto const dispatch = GENERATE(from_range(isoline::interpreter::availableDispatches()));
+    CAPTURE(traps);
+    auto const repeated = [](std::string_view text) {
+        auto all = std::string {};
+        for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, WideArity))
+            all += text;
+        return all;
+    };
+    auto const wat = std::format(R"((module
+        (type $wide (func (param{0}) (result{0})))
+        (import "host" "wide" (func $wide (type $wide)))
+        (func $deep (param i32)
+            (if (local.get 0) (then (call $deep (i32.sub (local.get 0) (i32.const 1))))))
+        (func (export "main") (param i32) (result i32)
+            (if (local.get 0) (then (call $deep (i32.const 5000)) {1} (call $wide) {2}))
+            {3} (local.get 0))))",
+                                 repeated(" i64"),
+                                 repeated("(i64.const 0) "),
+                                 repeated("drop "),
+                                 traps ? "unreachable" : "nop");
+    auto debugged = DebuggedGuest { dispatch,
+                                    { .traps = isoline::debug::StopOnTrap::Yes },
+                                    isoline::api::StoreLimits { .maxCallDepth = 10'000 } };
+    debugged.imports.define(
+        "host",
+        "wide",
+        wideType(),
+        isoline::runtime::makeHostFunction([](isoline::runtime::HostContext&,
+                                              std::span<isoline::runtime::Value const> args,
+                                              std::span<isoline::runtime::Value> results) noexcept
+                                               -> std::expected<void, isoline::runtime::Abrupt> {
+            std::ranges::copy(args, results.begin());
+            return {};
+        }));
+    auto const module = debugged.load("a", wat);
+    auto const instance = debugged.instantiate(module);
+    if (!traps)
+    {
+        auto const& body = module.decoded.code[1].body;
+        auto const nop =
+            std::ranges::find(body, isoline::binary::Opcode::Nop, &isoline::binary::Instruction::opcode);
+        REQUIRE(nop != body.end());
+        std::ignore = debugged.breakAt(module, 1, static_cast<uint32_t>(nop - body.begin()));
+    }
+    auto live = std::size_t { 0 };
+    auto pauses = 0;
+    debugged.intercept = [&](PausedGuest&) -> std::optional<Resume> {
+        live = isoline::testing::allocationCounts().liveBytes;
+        ++pauses;
+        return Resume {};
+    };
+    auto const liveOf = [&](uint32_t argument) {
+        auto const outcome = debugged.call(instance, "main", argument);
+        CHECK(outcome.has_value() != traps);
+        return live;
+    };
+    std::ignore = liveOf(0);
+    auto const little = liveOf(0);
+    auto const much = liveOf(1);
+    CHECK(pauses == 3);
+    CHECK(much <= little + SpareBytes);
 }
 
 namespace

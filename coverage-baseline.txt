@@ -2354,6 +2354,7 @@ src/isoline/interpreter/Context.hpp                       100.00 83.33
 src/isoline/interpreter/Dispatch.cpp                      100.00 100.00
 src/isoline/interpreter/Interpreter.cpp                   99.88 92.73
 src/isoline/interpreter/InlineAtomics.def                 100.00 -
+src/isoline/interpreter/Interpreter.hpp                   100.00 -
 src/isoline/interpreter/Listing.cpp                       97.14 95.12
 src/isoline/interpreter/LittleEndian.hpp                  100.00 -
 src/isoline/interpreter/Lowering.cpp                      99.47 93.58
@@ -2484,6 +2485,7 @@ src/isoline/runtime/InterruptWake.hpp                     100.00 -
 src/isoline/runtime/Limits.hpp                            100.00 100.00
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
+src/isoline/runtime/ListCapacity.hpp                      100.00 100.00
 src/isoline/runtime/MemoryLayout.cpp                      100.00 70.27
 src/isoline/runtime/MemoryLayout.hpp                      100.00 100.00
 src/isoline/runtime/MemoryLayoutTable.cpp                 100.00 72.72
@@ -2496,6 +2498,7 @@ src/isoline/runtime/Segment.hpp                           99.09 100.00
 src/isoline/runtime/RefSlot.hpp                           100.00 -
 src/isoline/runtime/ReservedMemoryAllocator.cpp           96.34 92.30
 src/isoline/runtime/ReservedSharedMemoryAllocator.cpp     92.85 88.46
+src/isoline/runtime/SaturatedArithmetic.hpp               100.00 100.00
 src/isoline/runtime/SharedBulk.cpp                        100.00 70.58
 src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
 src/isoline/runtime/SharedCopyX86_64Tiers.cpp             100.00 -

@@ -15,6 +15,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -49,9 +50,11 @@
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
+#include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/DebugHook.hpp>
@@ -307,11 +310,13 @@ class HookedGuest
   public:
     /// Instantiates @p wat, which imports nothing, under @p dispatch, its start function run (REQUIRE), in a
     /// store of @p limits.
+    /// @param slotMemory What its invocations' slot chunks come from; must outlive the guest.
     HookedGuest(std::string_view wat,
                 Dispatch dispatch,
                 runtime::IDebugHook& hook,
-                StoreLimits const& limits = {}):
-        HookedGuest { dispatch, hook, limits }
+                StoreLimits const& limits = {},
+                std::pmr::memory_resource& slotMemory = *std::pmr::new_delete_resource()):
+        HookedGuest { dispatch, hook, limits, slotMemory }
     {
         _address = instantiate(wat);
     }
@@ -321,7 +326,7 @@ class HookedGuest
                 Dispatch dispatch,
                 runtime::IDebugHook& hook,
                 std::shared_ptr<runtime::IHostFunction> host):
-        HookedGuest { dispatch, hook, StoreLimits {} }
+        HookedGuest { dispatch, hook, StoreLimits {}, *std::pmr::new_delete_resource() }
     {
         auto const function =
             _store.addHostFunction(isoline::binary::FuncType { .params = { isoline::binary::I32 },
@@ -382,10 +387,13 @@ class HookedGuest
 
   private:
     /// The store and its executor, no module instantiated.
-    HookedGuest(Dispatch dispatch, runtime::IDebugHook& hook, StoreLimits const& limits):
+    HookedGuest(Dispatch dispatch,
+                runtime::IDebugHook& hook,
+                StoreLimits const& limits,
+                std::pmr::memory_resource& slotMemory):
         _dispatch { dispatch },
         _store { limits, runtime::StoreServices { .allocator = _allocator, .debugHook = &hook } },
-        _executor { dispatch, DebugCode::Emitted }
+        _executor { dispatch, DebugCode::Emitted, slotMemory }
     {
     }
 
@@ -967,6 +975,103 @@ TEST_CASE("Debugger.hookIsToldOfAnInvocationThatTraps")
     CHECK(hook.leftCount == 1);
     CHECK(hook.running.empty());
     CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.aPausedInvocationHoldsNoReturnedFrames")
+{
+    // Function 0 calls function 1, which takes much slot memory and returns, by recursing or by its size;
+    // then it stops at a nop, or traps. The hook may call the guest there, on the budget function 1's frames
+    // gave back: their slots are free by then, and the paused frame is whole, before the calls and after.
+    struct Callee
+    {
+        std::string_view name;
+        std::string body;
+    };
+    auto manyLocals = std::string { "(local" };
+    for ([[maybe_unused]] auto const local: std::views::iota(0, 5'000))
+        manyLocals += " i64";
+    auto const callees = std::vector<Callee> {
+        { .name = "a deep recursion",
+          .body = "(if (result i32) (local.get 0)"
+                  " (then (call $callee (i32.sub (local.get 0) (i32.const 1)))) (else (i32.const 0)))" },
+        { .name = "a big frame", .body = manyLocals + ") (local.get 0)" },
+    };
+    auto const& callee = callees[GENERATE_REF(range(std::size_t { 0 }, callees.size()))];
+    auto const traps = GENERATE(false, true);
+    CAPTURE(callee.name, traps);
+    constexpr auto Argument = uint32_t { 5'000 };
+    // Ordinal 5, after the local's two instructions and the call's three.
+    constexpr auto PausesAt = uint64_t { 0b10'0000 };
+
+    auto memory = isoline::interpreter::testing::CountingResource {};
+    auto guest = std::optional<HookedGuest> {};
+    auto pauses = 0;
+    auto const pause = [&](IDebuggedInvocation& invocation) {
+        ++pauses;
+        CHECK(memory.held() <= (isoline::interpreter::FirstChunkSlots + isoline::interpreter::SpareChunkSlots)
+                                   * sizeof(isoline::interpreter::Slot));
+        auto const frame = std::vector { Value { I32 { Argument } }, Value { runtime::I64 { 7 } } };
+        auto locals = std::vector<Value> {};
+        invocation.readLocals(0, locals);
+        CHECK(locals == frame);
+        CHECK(guest->call(1, Argument).has_value());
+        invocation.readLocals(0, locals);
+        CHECK(locals == frame);
+    };
+    auto hook = RecordingHook { 0, traps ? 0 : PausesAt, [&](IDebuggedInvocation& invocation) {
+                                   pause(invocation);
+                                   return DebugVerdict::Continue;
+                               } };
+    hook.atTrap = [&] {
+        pause(*hook.running.back());
+    };
+    guest.emplace(std::format(R"((module
+        (func (param i32) (result i32) (local i64) (local.set 1 (i64.const 7))
+            (drop (call $callee (local.get 0))) {} (local.get 0))
+        (func $callee (param i32) (result i32) {})))",
+                              traps ? "unreachable" : "nop",
+                              callee.body),
+                  eachDispatch(),
+                  hook,
+                  StoreLimits { .maxCallDepth = 2 * Argument },
+                  memory);
+    auto const outcome = guest->call(0, Argument);
+    CHECK(pauses == 1);
+    CHECK(outcome.has_value() != traps);
+    if (outcome)
+        CHECK(*outcome == Value { I32 { Argument } });
+}
+
+TEST_CASE("Debugger.aTrapWithoutAFrameHoldsNoSlots")
+{
+    // Function 0, whose frame is big, tail-calls a function whose frame the stack budget refuses: no frame is
+    // left, and function 0's slots are free while the hook runs, which may call the guest.
+    auto const locals = [](int count) {
+        auto text = std::string { "(local" };
+        for ([[maybe_unused]] auto const local: std::views::iota(0, count))
+            text += " i64";
+        return text + ")";
+    };
+    auto memory = isoline::interpreter::testing::CountingResource {};
+    auto guest = std::optional<HookedGuest> {};
+    auto hook = RecordingHook { 0, 0 };
+    hook.atTrap = [&] {
+        CHECK(hook.running.back()->frameCount() == 0);
+        CHECK(memory.held() <= isoline::interpreter::SpareChunkSlots * sizeof(isoline::interpreter::Slot));
+        CHECK(guest->call(2, 3) == Value { I32 { 3 } });
+    };
+    guest.emplace(std::format(R"((module
+        (func (param i32) (result i32) {} (return_call $refused (local.get 0)))
+        (func $refused (param i32) (result i32) {} (local.get 0))
+        (func (param i32) (result i32) (local.get 0))))",
+                              locals(5'000),
+                              locals(20'000)),
+                  eachDispatch(),
+                  hook,
+                  StoreLimits { .maxStackValues = 10'000 },
+                  memory);
+    CHECK_FALSE(guest->call(0, 1).has_value());
+    CHECK(hook.traps == std::vector { TrapCode::CallStackExhausted });
 }
 
 TEST_CASE("Debugger.aCollectionAtATrapKeepsTheLocalsAlone")
