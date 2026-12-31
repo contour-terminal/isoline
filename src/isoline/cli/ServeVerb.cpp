@@ -261,16 +261,19 @@ namespace
     };
 
     /// The services of a service's stores: the native ones, standard input at its end (the service world has
-    /// none to read).
+    /// none to read), its insecure randomness that of @p environment if it has one.
     [[nodiscard]] wasi::WasiServices serviceServices(wasi::WasiServices const& native,
-                                                     core::net::IInputStream& input)
+                                                     core::net::IInputStream& input,
+                                                     ToolEnvironment const& environment)
     {
         return wasi::WasiServices { .loop = native.loop,
                                     .blocking = native.blocking,
                                     .fileSystem = native.fileSystem,
                                     .pathPolicy = native.pathPolicy,
                                     .random = native.random,
-                                    .insecureRandom = native.insecureRandom,
+                                    .insecureRandom = environment.insecureRandom != nullptr
+                                                          ? *environment.insecureRandom
+                                                          : native.insecureRandom,
                                     .wallClock = native.wallClock,
                                     .standardInput = input,
                                     .standardOutput = native.standardOutput,
@@ -393,9 +396,8 @@ namespace
         if (!bounds)
             co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
         auto const engine = api::Engine { engineConfig };
-        auto const config =
-            componentApi::ComponentConfig { .features = componentFeaturesFor(ComponentHosting::Service),
-                                            .limits = componentLimits };
+        auto const config = componentApi::ComponentConfig { .features = admittedComponentFeatures(),
+                                                            .limits = componentLimits };
         auto loader = componentApi::EngineCoreModuleLoader { engine };
         auto validator = componentApi::EngineCoreModuleValidator { engine };
         auto component = componentApi::Component::load(engine, *read, config, loader, validator);
@@ -434,7 +436,8 @@ namespace
         if (logPath)
             log.emplace(context.files, std::string { *logPath });
         auto closedInput = ClosedStandardInput {};
-        auto const services = serviceServices(native->services(log ? &*log : nullptr), closedInput);
+        auto const services =
+            serviceServices(native->services(log ? &*log : nullptr), closedInput, context.environment);
         auto network =
             wasi::http::ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
         auto const host = wasi::WasiHost { services, limits };
@@ -480,7 +483,9 @@ namespace
                             << std::flush;
 
         auto const spawnedBefore = loop->spawnedCount();
-        auto const& clock = core::platform::defaultSteadyClock();
+        auto const& clock = context.environment.deadlineClock != nullptr
+                                ? *context.environment.deadlineClock
+                                : core::platform::defaultSteadyClock();
         auto watchdog = RequestWatchdog { clock };
         auto admission = ServeAdmission { *loop, *bounds };
         auto stores =

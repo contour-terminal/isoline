@@ -256,7 +256,6 @@ ISOLINE_LAST_ENUMERATOR(runtime::LastMismatchKind, "no table is indexed by it: t
 ISOLINE_LAST_ENUMERATOR(runtime::LastHostFailureKind, "sizes the C API's HostFailureTexts (c/detail/TrapRows.hpp), one text per enumerator with no key to check")
 
 // isoline::cli: cli::LastRefusal is the tool's exit refusals, not runtime::LastRefusal.
-ISOLINE_KEYED_TABLE(cli::ComponentFeatureRows, "keyed by the ComponentFeatures the tool admits beyond WASI 0.3, a subset")
 ISOLINE_ENUM_TABLE(cli::FeatureChoices, cli::LastFeatureChoice, cli::FeatureChoiceRow::choice)
 ISOLINE_ENUM_TABLE(cli::InputRefusals, cli::LastFileErrorKind, cli::InputRefusal::kind)
 ISOLINE_ENUM_TABLE(cli::Refusals, cli::LastRefusal, cli::RefusalRow::refusal)

@@ -158,7 +158,7 @@ namespace
                 co_return TurnsEnd::Failed;
             auto const ticked = tickOnce(*run);
             if (!ticked)
-                co_return TurnsEnd::Failed; // uncovered(tick-failed)
+                co_return TurnsEnd::Failed;
             switch (*ticked)
             {
                 case api::TickResult::Ran:
@@ -172,7 +172,7 @@ namespace
                     co_await loop->delay(wait);
                     wait = std::min(std::max(wait * 2, FirstHostWait), MaxHostWait);
                     continue;
-                case api::TickResult::Idle: co_return TurnsEnd::Stuck; // uncovered(handler-stuck)
+                case api::TickResult::Idle: co_return TurnsEnd::Stuck;
             }
         }
         co_return TurnsEnd::Resolved;

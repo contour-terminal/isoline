@@ -63,6 +63,10 @@ struct ToolEnvironment
     core::platform::FileSystem const* platformFileSystem = nullptr;
     /// Starts receiving termination requests (`serve`, P14b D1); none: `serve` refuses to start.
     TerminationRequestsFactory terminationRequests {};
+    /// What wasi:random/insecure draws from in `serve`; none: the host's randomness.
+    core::IRandom* insecureRandom = nullptr;
+    /// What `serve` reads its requests' deadlines against, on any thread; none: the steady clock.
+    core::platform::IClock const* deadlineClock = nullptr;
     /// Makes the stream to the client that started `debug`, once; none: `debug` refuses to start.
     std::function<std::unique_ptr<dap::IByteStream>()> debugClient {};
 };

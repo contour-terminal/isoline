@@ -240,7 +240,7 @@ std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context
     applyDebugSetup(debugged, choice->config);
     auto const engine = api::Engine { choice->config };
     auto const config = componentApi::ComponentConfig {
-        .features = componentFeaturesFor(ComponentHosting::Command),
+        .features = admittedComponentFeatures(),
         .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes },
         .debugger = debugged == nullptr ? nullptr : debugged->debugger
     };

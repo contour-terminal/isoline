@@ -17,8 +17,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **core-cpp is no longer in the source tree or the source archive.** A build uses an installed one or downloads the
   pinned release ([building.md](docs/building.md#where-core-cpp-comes-from)). To build without a network, install
   core-cpp first and configure with `-DISOLINE_CORE_CPP=system`.
-- **`isoline run` and `isoline debug` take components with threads of their own** (`thread.new-indirect` and the other
-  thread built-ins of the component model). `isoline serve` does not: it refuses such a component as before.
+- **`isoline run`, `isoline debug` and `isoline serve` take components with threads of their own**
+  (`thread.new-indirect` and the other thread built-ins of the component model). In `serve`, a request's handler may
+  have 15 threads beside its own, and what they still do after the response ends with `--post-response-grace`
+  ([cli.md](docs/cli.md#threads-in-a-service)).
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
   run so.

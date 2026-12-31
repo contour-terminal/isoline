@@ -137,10 +137,10 @@ found), and runs nothing; as components are not cached yet, it warms nothing for
 per line.
 
 A component may have threads of its own, the component model's threading built-ins (`thread.new-indirect` and
-the others): `run` and `debug` take it. `serve` refuses it, as it refuses every proposal it does not admit: its
-instances answer the network and are kept alive. The run ends with the result of the component's `run`: threads that
-still have work then do not finish it. What they would have printed is missing, a trap they would have come to is not
-reported, and a breakpoint there is not reached. A program that needs their work waits for them before it returns.
+the others); what `serve` does with them is told [there](#threads-in-a-service). The run ends with the result of the
+component's `run`: threads that still have work then do not finish it. What they would have printed is missing, a trap
+they would have come to is not reported, and a breakpoint there is not reached. A program that needs their work waits
+for them before it returns.
 
 The component's exit status passes through: `exit(ok)` is 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
 returning `ok` 0 and `err` 1, unchanged even in the tool's band of 125 to 127 (see [Exit status](#exit-status)). A
@@ -214,6 +214,23 @@ log and exits 0, saying so on standard error.
 
 The stop is heard on the serve's one loop thread. A guest that is spinning when it comes delays it until that guest's own
 request deadline or grace interrupts it, and the drain timeout counts from there.
+
+### Threads in a service
+
+A service's component may start threads of its own (`thread.new-indirect`). They belong to the request that started
+them:
+
+- **How many.** A request has at most 16 threads at once, the one its `handle` runs on among them: a handler may have
+  15 others, whether they run, wait or were never started. A thread that ended makes room for another. One more traps,
+  and the request is answered 500 (or its connection aborted, after the response head).
+- **After the response.** Threads may go on for `--post-response-grace` once the response's body has ended. The store
+  goes as soon as the last of them ends, or else when the grace is over: whatever a thread is doing or waiting for
+  then is cut off, without a word. A service that needs a thread's work waits for it before it ends the response. An
+  answer without a body of the guest's (an error, a 500) has no grace.
+- **A thread that spins** without yielding is ended by `--request-timeout` before the response has ended, and by the
+  grace after it. Until then no other request is served, as the serve has one thread for them all.
+- **A trap** in any thread is the request's: a 500 before the response head, an aborted connection after it.
+- **Between requests** nothing is shared: each has a store and an instance of its own.
 
 How the request arrives differs per OS (core-cpp's `core::net::makeTerminationRequests`, set up before anything
 else, so a request that arrives while the component loads is kept):
