@@ -968,11 +968,18 @@ TEST_CASE("Contract.anInterruptedPollStopsAtEveryCountdown")
     // the interrupted step word: a test for a borrow alone would go on there, with a countdown of 0. The
     // entry's poll, which would stop the call first, is removed, so that the first back edge polls with the
     // whole budget. Each stops after one iteration and charges nothing, in the form that charges a step and
-    // in the one that does not.
+    // in the one that does not. The guest's loop ends by itself after a few iterations, so that a poll that
+    // goes on fails the case: the form that charges nothing would go on for good.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     constexpr auto Unlimited = std::numeric_limits<uint64_t>::max();
     constexpr auto Middle = uint64_t { 1 } << 63;
+    constexpr auto EndingLoop = std::string_view { R"((module (memory 1)
+  (func (local i64)
+    (loop $l
+      (local.set 0 (i64.add (local.get 0) (i64.const 1)))
+      (i64.store (i32.const 0) (local.get 0))
+      (br_if $l (i64.lt_u (local.get 0) (i64.const 8)))))))" };
     for (auto const site: { PollSite::LoopBackEdge, PollSite::Atomic })
     {
         auto const withoutEntryPoll = IrRewrite { [site](Function& function) {
@@ -994,7 +1001,7 @@ TEST_CASE("Contract.anInterruptedPollStopsAtEveryCountdown")
             auto options = InstanceOptions { .limits = HarnessLimits };
             options.limits.maxSteps = maxSteps;
             auto created = CompiledInstance::create(
-                moduleOf(CountingLoop), hostConfig(Production, {}), std::move(options), withoutEntryPoll);
+                moduleOf(EndingLoop), hostConfig(Production, {}), std::move(options), withoutEntryPoll);
             REQUIRE(created.has_value());
             auto& instance = **created;
             instance.store().interrupter()->interrupt();
