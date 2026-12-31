@@ -466,6 +466,23 @@ class StoreCompletions final: public IHostCompletions
 /// @throws std::bad_alloc When the host has no memory for the probe, on first use.
 [[nodiscard]] fiber::IFiberStackAllocator& systemFiberStacks();
 
+/// How a store of @p engine under @p limits sizes its fibers (D4): how far invocations nest on each, and the
+/// part of its stack the host takes, fitted to the reserve, or raised to hold the nesting in Deterministic
+/// mode (isoline::runtime::fittedNesting()).
+/// @param engine The engine's configuration.
+/// @param limits The store's limits.
+/// @return The nesting and the host part.
+[[nodiscard]] isoline::runtime::FittedNesting fiberNestingOf(isoline::api::EngineConfig const& engine,
+                                                             ComponentLimits const& limits) noexcept;
+
+/// The stack each fiber of a store of @p engine under @p limits is given: the engine's guest part (compiled
+/// code's native stack; the interpreters keep guest frames on the heap) and the host part.
+/// @param engine The engine's configuration.
+/// @param limits The store's limits.
+/// @return The bytes.
+[[nodiscard]] uint64_t fiberStackBytesOf(isoline::api::EngineConfig const& engine,
+                                         ComponentLimits const& limits) noexcept;
+
 /// What a ComponentStore is made with besides its engine and its allocator: all of it fixed at construction.
 namespace testing
 {

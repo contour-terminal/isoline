@@ -21,6 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   (`thread.new-indirect` and the other thread built-ins of the component model). In `serve`, a request's handler may
   have 15 threads beside its own, and what they still do after the response ends with `--post-response-grace`
   ([cli.md](docs/cli.md#threads-in-a-service)).
+- **`isoline serve` limits the stack values of a request to 262,144**, over all its threads (`maxStackValues`; it was
+  4,194,304). A guest whose nested calls hold more now traps, and its request is answered 500: 10,000 nested calls, the
+  most a store allows, still fit for functions of up to about 20 locals ([cli.md](docs/cli.md#serve-input-options)).
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
   run so.
@@ -33,6 +36,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **`read-via-stream` of `wasi:filesystem` reads a file to its end.** A component got the first 64 KiB of a longer
   file, and then the end of the stream, without an error.
+- **`--memory-budget` of `isoline serve` counts what a request may really take**: the whole stack of each of its threads,
+  the calls in progress of the interpreters, and its tables. It counted 100 to 132 MiB, while a request could hold
+  500 MiB and more. A request counts for more now, so the default budget admits fewer at once: with compiled code 35
+  instead of 40, or 11 instead of 31 with `--mode deterministic`; with the interpreter 22 instead of 40
+  ([cli.md](docs/cli.md#the-memory-of-a-request)). A `--memory-budget` that worked may now be below one request, and
+  serve then exits 125 before it listens: the least is 116 MiB with compiled code, 367 MiB with `--mode deterministic`,
+  185 MiB with the interpreter and 172 MiB with the reference interpreter.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

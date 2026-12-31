@@ -381,15 +381,17 @@ namespace
             co_return fail(
                 Refusal::NotAService,
                 std::format("{}: error: not a wasi:http/service component: it is a core module", input));
-        auto const choice =
-            engineConfigFrom(arguments, context.features, context.limits, context.environment);
-        if (!choice)
-            co_return std::unexpected { choice.error() };
-        // Every request's store under serve's own limits (ServeLimitRows, Task 16).
-        auto engineConfig = choice->config;
+        // Every request's store under serve's own limits (ServeLimitRows, Task 16), which the engine is
+        // chosen for: its native stack covers them in the deterministic mode.
         auto componentLimits =
             component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes };
-        applyServeLimits(componentLimits, engineConfig);
+        auto storeLimits = runtime::StoreLimits {};
+        applyServeLimits(componentLimits, storeLimits);
+        auto const choice =
+            engineConfigFrom(arguments, context.features, context.limits, context.environment, storeLimits);
+        if (!choice)
+            co_return std::unexpected { choice.error() };
+        auto const& engineConfig = choice->config;
         auto const limits = wasi::WasiLimits {};
         auto const perStoreBytes = worstCaseStoreBytes(componentLimits, engineConfig, limits);
         auto const bounds = admissionBoundsFrom(arguments, perStoreBytes);

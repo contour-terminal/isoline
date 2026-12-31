@@ -453,6 +453,9 @@ from outside the guest:
 
 saturated at the largest `uint64_t`, as the limits are an embedder's (`Interpreter.heapBytesBoundSaturates`).
 
+`isoline serve` counts a request's calls by it ([cli.md](cli.md#the-memory-of-a-request)), with its own
+`maxStackValues` and *results* 1, the most a component's core function has.
+
 So a value of the budget costs 96 bytes of slots at most, and an active frame 64 bytes of record; each invocation
 costs a grown chunk, 1 MiB, at most. The 12 slots per value are these. A callee's arguments begin, in its caller's
 frame, above only what the caller is charged for, two slots per value: so all that lies in the chunks below the

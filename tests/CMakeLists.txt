@@ -1514,13 +1514,14 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_test(NAME isoline_text_memory_test COMMAND isoline_text_memory_test)
     set_tests_properties(isoline_text_memory_test PROPERTIES LABELS unit TIMEOUT ${isolineMemoryTestTimeout})
 
-    # What reading WIT and serving a WASI guest may hold (P14a Task 20) and what a guest may make it hold at the
-    # network boundary (P14b Task 19), measured the same way: a binary of its own,
-    # since only it links the WIT reader and the WASI host, which the other memory tests must not.
+    # What reading WIT and serving a WASI guest may hold (P14a Task 20), what a guest may make it hold at the
+    # network boundary (P14b Task 19), and what `isoline serve` counts for a request against what one holds,
+    # measured the same way: a binary of its own, since only it links the WIT reader, the WASI host and the
+    # tool, which the other memory tests must not.
     add_executable(isoline_wasi_memory_test
                    memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WasiNetworkMemory_test.cpp
-                   memory/WasiHttpMemory_test.cpp memory/WitMemory_test.cpp)
-    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wasi_http isoline::wit
+                   memory/WasiHttpMemory_test.cpp memory/WitMemory_test.cpp memory/ServeMemory_test.cpp)
+    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::cli isoline::wasi isoline::wasi_http isoline::wit
                           isoline_file_testing isoline::component_text isoline::text core::net core::testing
                           core::testing_dialogs Catch2::Catch2WithMain)
     # ServiceWorld.hpp, which the http cases share with isoline_wasi_http_test, names where

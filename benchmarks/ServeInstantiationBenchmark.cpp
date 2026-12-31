@@ -251,7 +251,7 @@ int failed(std::string_view text)
         isoline::api::EngineConfig { .engine = arguments.engine.engine },
         isoline::api::HostCpuFeatureProbe {}.features());
     auto componentLimits = isoline::component::ComponentLimits {};
-    isoline::cli::applyServeLimits(componentLimits, engineConfig);
+    isoline::cli::applyServeLimits(componentLimits, engineConfig.store);
     auto const engine = isoline::api::Engine { engineConfig };
     auto const config = componentApi::ComponentConfig { .features = isoline::cli::admittedComponentFeatures(),
                                                         .limits = componentLimits };

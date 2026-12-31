@@ -15,6 +15,7 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/Limits.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
 
 // `serve`'s resource bounds (P14b D9, Task 16): every request's store held to serve's own limits, and
@@ -27,13 +28,14 @@ namespace isoline::cli
 enum class ServeLimit : uint8_t
 {
     MaxThreads,         ///< ComponentLimits::maxThreads: the fibers one request's guest may run.
-    MaxFiberStackBytes, ///< ComponentLimits::maxFiberStackBytes: their stacks together.
+    MaxFiberStackBytes, ///< ComponentLimits::maxFiberStackBytes: their host reserves together.
     MaxMemoryBytes,     ///< StoreLimits::maxMemoryBytes: every memory of the store together.
     MaxTableElements,   ///< StoreLimits::maxTableElements: every table of the store together.
+    MaxStackValues,     ///< StoreLimits::maxStackValues: the stack values of every fiber's frames together.
 };
 
 /// The last ServeLimit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastServeLimit = ServeLimit::MaxTableElements;
+inline constexpr auto LastServeLimit = ServeLimit::MaxStackValues;
 
 /// One of serve's limits and its value.
 struct ServeLimitRow
@@ -43,28 +45,39 @@ struct ServeLimitRow
     uint64_t value;        ///< Its value.
 };
 
-/// The limits every request's store is held to (D9): 16 fibers, smaller memory and table caps. Adding one is
-/// adding a row and its case in applyServeLimits().
+/// The limits every request's store is held to (D9): 16 fibers, smaller memory, table and stack
+/// caps. Adding one is adding a row and its case in applyServeLimits().
 inline constexpr auto ServeLimitRows = std::to_array<ServeLimitRow>({
     { .limit = ServeLimit::MaxThreads, .name = "maxThreads", .value = 16 },
     { .limit = ServeLimit::MaxFiberStackBytes, .name = "maxFiberStackBytes", .value = uint64_t { 64 } << 20 },
     { .limit = ServeLimit::MaxMemoryBytes, .name = "maxMemoryBytes", .value = uint64_t { 64 } << 20 },
     { .limit = ServeLimit::MaxTableElements, .name = "maxTableElements", .value = 1'000'000 },
+    // 10'000 calls (StoreLimits::maxCallDepth) of 26 values each: what a function of about 20 locals takes.
+    { .limit = ServeLimit::MaxStackValues, .name = "maxStackValues", .value = uint64_t { 256 } << 10 },
 });
 
 static_assert(meta::firstMisplacedRow<LastServeLimit>(ServeLimitRows, &ServeLimitRow::limit)
                   == meta::NoMisplacedRow,
               "ServeLimitRows must hold one row per ServeLimit, at the index of its enumerator");
 
-/// Holds @p component and @p engine to ServeLimitRows: each limit lowered to its row's value, never raised.
+/// Holds @p component and @p store to ServeLimitRows: each limit lowered to its row's value, never raised.
+/// Before the engine is chosen (engineConfigFrom()), whose native stack covers the store's limits in
+/// Deterministic mode.
 /// @param component A request's component limits.
-/// @param engine The engine's configuration, whose store limits every store has.
-void applyServeLimits(component::ComponentLimits& component, api::EngineConfig& engine) noexcept;
+/// @param store The limits every store of the engine has.
+void applyServeLimits(component::ComponentLimits& component, runtime::StoreLimits& store) noexcept;
 
-/// The most host memory one request's store may take under @p component, @p engine and @p wasi's limits:
-/// every memory at the store's cap (whatever its declared maximum, which the cap bounds), its fibers' stacks
-/// at their budget (or at the fibers' count times one stack, where that is less), and its wasi:http fields,
-/// requests and responses at WasiLimits::maxHttpHostBytes.
+/// The most host memory one request's store may take for its guest's memories, tables and calls and for its
+/// wasi:http objects, under @p component, @p engine and @p wasi's limits: every memory and every table at the
+/// store's cap (whatever its declared maximum, which the cap bounds); the whole stack of every fiber the
+/// limits allow, since a stack keeps the pages it ever touched; on an interpreter, whose frames are on the
+/// heap, the most its invocations hold (heapBytesBound()); and its fields, requests and responses at
+/// WasiLimits::maxHttpHostBytes.
+///
+/// Not counted, for serve sets no limit on it (docs/cli.md lists it): the GC heap, live component values,
+/// handles and exceptions; nor what a grow of a memory or a table holds beside its new size: the old storage
+/// while it is copied, on the loop's one thread and so of one store at a time, and room the vector reserves
+/// ahead and has not touched.
 /// @param component The component limits.
 /// @param engine The engine's configuration.
 /// @param wasi The WASI limits of the request's context.

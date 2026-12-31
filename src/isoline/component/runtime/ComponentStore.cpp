@@ -145,26 +145,16 @@ namespace
         return sliced;
     }
 
-    /// How a store of @p engine sizes and caps its threads (D4): each fiber holds the engine's guest part
-    /// (compiled code's native stack; the interpreters keep guest frames on the heap) and the host part its
-    /// nesting is fitted to, or raised to hold it in Deterministic mode.
+    /// How a store of @p engine sizes and caps its threads (D4).
     [[nodiscard]] SchedulerConfig schedulerConfigOf(isoline::api::Engine const& engine,
                                                     ComponentLimits const& limits,
                                                     ConcurrencyConfig const& concurrency) noexcept
     {
         auto const& config = engine.config();
-        auto const fitted = isoline::runtime::fittedNesting(config.mode,
-                                                            limits.fiberHostReserveBytes,
-                                                            limits.maxNestedCalls,
-                                                            config.store.maxNestedInvocations,
-                                                            isoline::runtime::buildHopCost());
-        auto const guestBytes = config.engine == isoline::api::ExecutionEngine::Compiled
-                                    ? config.nativeStackBytes
-                                    : uint64_t { 0 };
         return SchedulerConfig { .maxThreads = limits.maxThreads,
-                                 .stackBytes = guestBytes + fitted.hostBytes,
+                                 .stackBytes = fiberStackBytesOf(config, limits),
                                  .stackBudgetBytes = limits.maxFiberStackBytes,
-                                 .nestingCap = fitted.nesting,
+                                 .nestingCap = fiberNestingOf(config, limits).nesting,
                                  .concurrency = concurrency };
     }
 
@@ -209,6 +199,23 @@ namespace
         };
     };
 } // namespace
+
+isoline::runtime::FittedNesting fiberNestingOf(isoline::api::EngineConfig const& engine,
+                                               ComponentLimits const& limits) noexcept
+{
+    return isoline::runtime::fittedNesting(engine.mode,
+                                           limits.fiberHostReserveBytes,
+                                           limits.maxNestedCalls,
+                                           engine.store.maxNestedInvocations,
+                                           isoline::runtime::buildHopCost());
+}
+
+uint64_t fiberStackBytesOf(isoline::api::EngineConfig const& engine, ComponentLimits const& limits) noexcept
+{
+    auto const guestBytes =
+        engine.engine == isoline::api::ExecutionEngine::Compiled ? engine.nativeStackBytes : uint64_t { 0 };
+    return guestBytes + fiberNestingOf(engine, limits).hostBytes;
+}
 
 fiber::IFiberStackAllocator& systemFiberStacks()
 {

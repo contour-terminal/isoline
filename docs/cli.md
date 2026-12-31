@@ -193,12 +193,14 @@ wasi:http/service component"); an address that cannot be listened on is 125. A t
 | `--post-response-grace DURATION` | `1s` | how long a store runs on after its response's body ended, for the guest's tasks that outlive `handle` |
 | `--memory-budget BYTES` | `4GiB` | what the live stores may take together, each counted at its worst case (`B`, `KiB`, `MiB`, `GiB`) |
 
-Every request's store is held to serve's own limits: 16 fibers whose stacks take at most 64 MiB together, 64 MiB
-of memory over all its memories (whatever they declare) and 1,000,000 table elements. A store's worst case is
-those 64 MiB of memory plus its fibers' stacks and the 4 MiB its wasi:http fields, requests and responses may hold
-(`maxHttpHostBytes`); a request is admitted while fewer than `--max-concurrent-requests`
-hold a store and the worst cases fit `--memory-budget`, and holds its slot until its store is destroyed. The
-second line on standard error says what a store may take and how many fit. The request deadline and the grace are
+Every request's store is held to serve's own limits: 16 fibers, 64 MiB of memory over all its memories (whatever
+they declare), 1,000,000 table elements and 262,144 stack values (`maxStackValues`), which the calls in progress of
+all its threads share. A call costs its function's parameters, locals and most operands, and one or a few more; the
+one past the limit traps, and the request is answered 500. That is room for the 10,000 nested calls a store allows
+(`maxCallDepth`) of functions of up to about 20 locals; compiled code in the default mode reaches the end of its
+1 MiB native stack first. A request is admitted while fewer than `--max-concurrent-requests` hold a store and the
+worst cases fit `--memory-budget` ([below](#the-memory-of-a-request)), and holds its slot until its store is
+destroyed. The request deadline and the grace are
 kept by a thread of the tool's own, because a guest spinning on the serve's one loop thread stops everything else
 that runs there: past either, the store is interrupted. A deadline counts only the time its store could run:
 while one store holds the loop's thread for 10 ms or more, the other stores' deadlines stand still.
@@ -214,6 +216,34 @@ log and exits 0, saying so on standard error.
 
 The stop is heard on the serve's one loop thread. A guest that is spinning when it comes delays it until that guest's own
 request deadline or grace interrupts it, and the drain timeout counts from there.
+
+### The memory of a request
+
+What `--memory-budget` counts for each request is the most its store may take. The second line on standard error says
+how much that is and how many requests fit. It is the sum of:
+
+| Part | Bytes |
+| --- | --- |
+| Memories | 64 MiB |
+| Tables | 1,000,000 elements of 16 bytes: 15.3 MiB |
+| The stacks of 16 fibers, whole | the host's part, 1 MiB each (more in a debug build's deterministic mode); with `--engine compiled` also the guest's: 1 MiB each, or what the deterministic mode needs for the limits above |
+| Calls in progress, with `--engine interpreter` or `reference` | their most, on the heap ([interpreter.md](interpreter.md#calls-frames-and-the-slot-stack)) |
+| wasi:http fields, requests and responses | 4 MiB (`maxHttpHostBytes`) |
+
+In a release build on x86-64 that is, with the default budget of 4 GiB:
+
+| Engine and mode | Counted per request | Requests at once |
+| --- | --- | --- |
+| `compiled` | 115 MiB | 35 |
+| `compiled`, `--mode deterministic` | 367 MiB | 11 |
+| `interpreter`, either mode | 184 MiB | 22 |
+| `reference` | 171 MiB | 23 |
+
+Not in the count, because serve sets no limit of its own on them, is what a guest can only make large on purpose: the
+GC heap (up to 1 GiB, `maxGcHeapBytes`), live component values (256 MiB, `maxLiveValueBytes`), and handles and
+exceptions. Nor is what a memory or a table takes while it grows: the old storage until it is copied, for one request
+at a time, and address space reserved ahead of use, up to as much again. Nor are the shadow stacks of the fibers
+where the system enforces them (Intel CET): as much address space as their stacks.
 
 ### Threads in a service
 
