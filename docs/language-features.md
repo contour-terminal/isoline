@@ -949,6 +949,13 @@ and one that deletes a registered table's row, which must fail.
 - `symbols/detail/Place.cpp`: `MissingTable`, indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone
 - `symbols/detail/Type.cpp`: `Encodings`, keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone
 - `symbols/detail/Type.cpp`: `Wrappers`, a set of dwarf::Tag, no row struct: the types that only wrap another, which the file looks through
+- `symbols/detail/Type.cpp`: `Tags`, isNamedType()'s, a set of dwarf::Tag, no row struct: the types with members or enumerators, which another file may describe
+- `symbols/detail/Type.cpp`: `Structures`, a set of dwarf::Tag, no row struct: the types that have members
+- `symbols/detail/Type.cpp`: `MadeOfOthers`, a set of dwarf::Tag, no row struct: the types that other types, or many entries of their own, tell more about
+- `symbols/detail/CompleteTypes.cpp`: `Numbers`, a set of dwarf::At, no row struct: the numbers that two descriptions of one type must have alike
+- `symbols/detail/CompleteTypes.cpp`: `Parts`, readParts()'s, a set of dwarf::Tag, no row struct: the children of a type that belong to what it is
+- `symbols/detail/CompleteTypes.cpp`: `Leading`, reachThrough()'s, a set of dwarf::Tag, no row struct: the types that lead to another one, which is behind them
+- `symbols/detail/CompleteTypes.cpp`: `WithMembers`, compare()'s, a set of dwarf::Tag, no row struct: the types with members or enumerators
 - `symbols/detail/UnitIndex.cpp`: `ScopeTable`, keyed by dwarf::Tag, a subset: what names below an entry belong to it, read by the file alone
 - `symbols/detail/UnitIndex.cpp`: `NamedTags`, a set of dwarf::Tag, no row struct: entries whose scope the index keeps
 - `symbols/detail/UnitIndex.cpp`: `OtherTypeTags`, a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name
@@ -959,6 +966,7 @@ and one that deletes a registered table's row, which must fail.
 - `symbols/detail/Names.cpp`: `TypesWithArguments`, a set of dwarf::Tag, no row struct: the types that have template arguments, or are named by those of others
 - `symbols/detail/Names.cpp`: `ArgumentTags`, a set of dwarf::Tag, no row struct: the entries whose type is a template's argument, or a function type's parameter
 - `symbols/detail/Names.cpp`: `Transparent`, a set of dwarf::Tag, no row struct: what stands for another type and is looked through
+- `symbols/detail/Names.cpp`: `TemplateParameterTags`, a set of dwarf::Tag, no row struct: the entries that stand for the arguments of a template, one each
 - `symbols/detail/DwarfValue.cpp`: `FixedForms`, keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone
 - `symbols/detail/ExpressionParser.cpp`: `Unclosed`, isAboutTheEnd()'s, a set of ExpressionErrorCode, no row struct: the errors found at the end of the text that tell where the opening one is
 - `symbols/detail/ExpressionTokens.cpp`: `IntegerTypes`, searched in C's order by rank, sign and size: the IntegerType a literal has, read by the file alone
