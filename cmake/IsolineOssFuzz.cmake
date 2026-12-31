@@ -25,8 +25,9 @@ function(isoline_oss_fuzz_refusal outReason)
     set(${outReason} "${reason}" PARENT_SCOPE)
 endfunction()
 
-## @brief What a fuzz target links as its engine: @p value (LIB_FUZZING_ENGINE) as a list. It is a library's path
-## on OSS-Fuzz, and -fsanitize=fuzzer, or several words, elsewhere.
+## @brief What a fuzz target links as its engine: @p value (LIB_FUZZING_ENGINE) as a list. OSS-Fuzz
+## gives -fsanitize=fuzzer for libFuzzer, whose archive its Clang brings, and a library's path for its other engines;
+## CI's job gives the path of the libFuzzer it builds (scripts/oss-fuzz-engine.py).
 ## @param value The variable's value.
 ## @param outEngine Set to the list; empty when @p value names nothing.
 function(isoline_oss_fuzz_engine value outEngine)

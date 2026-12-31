@@ -495,6 +495,30 @@ class FetchToolsTest(unittest.TestCase):
             self.fetch("bundle")
         self.assertIn("escapes the extraction directory", str(failure.exception.code))
 
+    def bundleDirectory(self, entries):
+        """Fetches the bundle of entries with the directory bundle-1.0/src/ as its members: the files extracted."""
+        self.writeBundle(entries)
+        self.writeLock({**fetchTools.readLock(self.lock), f"bundle.members.{PLATFORM}": "bundle-{version}/src/",
+                        f"bundle.executable.{PLATFORM}": "bundle-{version}/src/main.cpp"})
+        tree = self.fetch("bundle").parents[2]
+        return sorted(path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file())
+
+    def test_aMemberMayBeADirectory(self):
+        entries = [("bundle-1.0/a", b"a"), ("bundle-1.0/src/deep/x.h", b"x"), ("bundle-1.0/src/main.cpp", b"main")]
+        for last in ([], [("bundle-1.0/srcs", b"no")]):
+            with self.subTest(last=last):
+                self.assertEqual(self.bundleDirectory(entries + last),
+                                 [fetchTools.COMPLETION_MARKER, "bundle-1.0/src/deep/x.h", "bundle-1.0/src/main.cpp"])
+
+    def test_aMissingOrUnsafeDirectoryIsRefused(self):
+        cases = {"no member bundle-1.0/src/": [("bundle-1.0/srcs", b"no")],
+                 "is not a regular file": [("bundle-1.0/a", b"a"), ("bundle-1.0/src/link", None)],
+                 "escapes the extraction directory": [("bundle-1.0/src/../../../out", b"out")]}
+        for reason, entries in cases.items():
+            with self.subTest(reason=reason), self.assertRaises(SystemExit) as failure:
+                self.bundleDirectory(entries)
+            self.assertIn(reason, str(failure.exception.code))
+
     def test_theCachedToolIsFoundWithoutADownload(self):
         self.assertIsNone(fetchTools.cachedTool("nested", self.lock, self.cache, PLATFORM), "nothing is cached yet")
         self.assertFalse(self.cache.exists(), "asking downloads nothing")

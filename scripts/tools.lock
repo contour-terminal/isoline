@@ -210,6 +210,17 @@ llvm-mc.executable.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.members.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.sha256.x86_64-linux = df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384
 
+# libFuzzer's sources, for the engine of CI's OSS-Fuzz build (scripts/oss-fuzz-engine.py): their directory alone of the
+# LLVM project's. The release is that of the Clang the job installs (apt.llvm.org's 22, 22.1.8 on 2026-12-31, which is
+# LLVM 22's newest). The SHA-256 is the digest GitHub reports for the release asset, verified by
+# scripts/fetch-tools.py on 2026-12-31; its signature was not checked.
+libfuzzer-source.version = 22.1.8
+libfuzzer-source.url = https://github.com/llvm/llvm-project/releases/download/llvmorg-{version}/{archive}
+libfuzzer-source.archive.any = llvm-project-{version}.src.tar.xz
+libfuzzer-source.executable.any = llvm-project-{version}.src/compiler-rt/lib/fuzzer/FuzzerMain.cpp
+libfuzzer-source.members.any = llvm-project-{version}.src/compiler-rt/lib/fuzzer/
+libfuzzer-source.sha256.any = 922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888
+
 # Intel SDE (P5b D27, D29): the x86-simd-tiers-sde job runs the [simd] tests under `sde64 -hsw` (its chip check
 # aborts on any EVEX instruction, which the AVX2 tier must not contain) and `sde64 -icx` (the AVX-512 tier on a
 # runner without AVX-512). Downloaded and cached, never committed. The mirror id 924984 is Intel's for this release

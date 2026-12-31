@@ -10,6 +10,7 @@ import importlib.util
 import io
 import os
 import pathlib
+import re
 import stat
 import sys
 import tempfile
@@ -303,6 +304,34 @@ class BuildScript(unittest.TestCase):
         for writer in ossFuzz.SEED_WRITERS.values():
             with self.subTest(tool=writer.command[0]):
                 self.assertIn(writer.command[0], cmake)
+
+
+class Workflow(unittest.TestCase):
+    """build.yml's linux-clang-oss-fuzz job, which builds in this mode."""
+
+    def setUp(self):
+        workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.job = re.search(r"\n  linux-clang-oss-fuzz:\n(.*?)\n\n", workflow, re.DOTALL)[1]
+
+    def test_it_builds_checks_and_runs_what_the_table_says(self):
+        # The engine comes first: a wrong one fails before the long build.
+        steps = [self.job.index(word) for word in ("oss-fuzz-engine.py", "scripts/oss-fuzz-build.sh", "oss-fuzz.py check",
+                                                   "oss-fuzz.py smoke")]
+        self.assertEqual(steps, sorted(steps))
+
+    def test_it_links_the_engine_it_built(self):
+        self.assertIn("-stdlib=libc++", self.job)
+        self.assertEqual(re.findall(r"LIB_FUZZING_ENGINE=(\S+)", self.job), ['"$WORK/libFuzzingEngine.a"'])
+        self.assertIn('oss-fuzz-engine.py --output "$LIB_FUZZING_ENGINE"', self.job)
+
+    def test_its_sanitizers_are_known(self):
+        named = re.findall(r"- name: (\w+)\n", self.job)
+        self.assertTrue(named)
+        self.assertLessEqual(set(named), set(ossFuzz.SANITIZERS))
+
+    def test_the_configure_adds_no_flags(self):
+        self.assertNotIn("CMAKE_CXX_FLAGS", self.job)
+        self.assertNotIn("CMAKE_CXX_FLAGS", BUILD_SCRIPT.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

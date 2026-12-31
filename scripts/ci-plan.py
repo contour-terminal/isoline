@@ -417,9 +417,11 @@ GROUPS = (
           ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
           "Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet", "over 120 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
-    Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
-          "fuzz smoke, x86-64 and arm64", "41–60 min",
-          paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt")),
+    Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke", "linux-clang-oss-fuzz"),
+          "fuzz smoke, x86-64 and arm64; the OSS-Fuzz build and its fuzzers, "
+          "x86-64 (40 min for address, 42 for undefined)", "41–60 min",
+          paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt",
+                 "scripts/oss-fuzz*", "cmake/IsolineOssFuzz.cmake")),
     Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
           "Linux Clang TSan, twelve shards", "over 180 min"),
     # GCC 14, built once per preset and tested in shards (BUILD_JOBS["gcc"]): in the quick lane's three debug shards of

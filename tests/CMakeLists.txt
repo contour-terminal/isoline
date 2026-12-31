@@ -939,7 +939,10 @@ if(Python3_Interpreter_FOUND)
     # OSS-Fuzz's build of them (docs/fuzzing.md, "OSS-Fuzz"): each row's fuzzer, options and seed corpus.
     add_test(NAME oss-fuzz-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/oss-fuzz_test.py")
-    set_tests_properties(oss-fuzz-selftest PROPERTIES LABELS lint TIMEOUT 120)
+    # The libFuzzer that CI's build of that mode links, in place of the one of OSS-Fuzz's images.
+    add_test(NAME oss-fuzz-engine-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/oss-fuzz-engine_test.py")
+    set_tests_properties(oss-fuzz-selftest oss-fuzz-engine-selftest PROPERTIES LABELS lint TIMEOUT 120)
     # The fuzz campaign driver (P15a D3-D5; docs/fuzzing.md, "A milestone's campaign"): D4's arithmetic, the hour
     # credit, the findings, the matrix, and the crash custody against a fake fuzzer that prints a marker.
     add_test(NAME fuzz-campaign-selftest

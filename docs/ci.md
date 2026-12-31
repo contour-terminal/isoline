@@ -19,7 +19,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64: one build each, six shards each, and the ratchet | over 120 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
-| `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
+| `fuzz-smoke` | fuzz smoke, x86-64 and arm64; the OSS-Fuzz build and its fuzzers, x86-64 (40 min for address, 42 for undefined) | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt`, `scripts/oss-fuzz*`, `cmake/IsolineOssFuzz.cmake` |
 | `tsan` | Linux Clang TSan, twelve shards | over 180 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
 | `modules` | C++ modules: Clang (four rows), GCC (three shards), MSVC | 39 to over 180 min | full | `ci:modules` | none |
