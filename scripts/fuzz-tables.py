@@ -250,18 +250,20 @@ def hostNamed(machine):
     raise TableError(f"host '{machine}' is none of {', '.join(HOSTS)}")
 
 
-# The row flags a differential target reads (FuzzRowOptions.hpp's FuzzRowFlags), each from its column.
+# The row flags a target reads (FuzzRowOptions.hpp's FuzzRowFlags), each from its column: a differential target
+# (one whose row names participants) every one, and any other target with lanes, the threads target, its lane alone.
 ROW_FLAGS = (("-isoline_participants", "participants"), ("-isoline_lane", "lane"),
              ("-isoline_features", "feature-set"))
+LANE_FLAG = "-isoline_lane"
 
 
 def libFuzzerFlags(row):
-    """@p row's libFuzzer flags: its -timeout, its own, then, for a differential target, its row flags."""
+    """@p row's libFuzzer flags: its -timeout, its own, then its row flags."""
     flags = [f"-timeout={row['timeout-s']}"]
     if row["flags"] != "-":
         flags += row["flags"].split(",")
-    if row["participants"] != "-":
-        flags += [f"{flag}={row[column]}" for flag, column in ROW_FLAGS if row[column] != "-"]
+    flags += [f"{flag}={row[column]}" for flag, column in ROW_FLAGS
+              if row[column] != "-" and (flag == LANE_FLAG or row["participants"] != "-")]
     return flags
 
 

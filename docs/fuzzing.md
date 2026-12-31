@@ -255,7 +255,7 @@ spending more CPU time: under `SCHED_IDLE`, P21b's local campaign saw runs of a 
 19 s, which the 2 s wall-clock deadline the guard was until then cut off and compared, as a divergence in
 `failure` or, both runs cut off, in `memoryDigest`.
 
-`ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
+`ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s`, or its row's `-isoline_lane=t1`, runs that one lane; unset, every lane runs. Why the lanes compare what
 they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).
 
 A run of `t1` in `clang-fuzz-asan` longer than a few minutes takes `ASAN_OPTIONS=malloc_context_size=8`, as

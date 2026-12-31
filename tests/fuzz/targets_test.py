@@ -334,18 +334,18 @@ class Workflow(unittest.TestCase):
         self.assertEqual(flags.split(), ["-timeout=10", *GUARD_FLAGS, "-isoline_participants=every",
                                          "-isoline_lane=deterministic", "-isoline_features=full"])
         self.assertEqual(runs["threads-t1"][5], "malloc_context_size=8")
-        self.assertEqual(runs["threads-t1"][7].split(), ["-timeout=30"])
+        self.assertEqual(runs["threads-t1"][7].split(), ["-timeout=30", "-isoline_lane=t1"])
         self.assertEqual(runs["text"][8], "tests/differential/edges")
         self.assertEqual(runs["threads-t2-tsan"][6], "clang-fuzz-tsan")
 
     def test_differential_rows_pass_their_selection(self):
         # A differential row's participants, lane and feature set reach its target as row flags
-        # (FuzzRowOptions.hpp); the threads target reads its lane from ISOLINE_FUZZ_LANE alone.
+        # (FuzzRowOptions.hpp); the threads target reads its lane alone, from the flag or ISOLINE_FUZZ_LANE.
         runs = {run[0]: run for run in self.runs("aarch64", runs="compiled-arm64-production,threads-t2")}
         self.assertEqual(runs["compiled-arm64-production"][7].split(),
                          ["-timeout=10", "-isoline_participants=reference,compiled-explicit",
                           "-isoline_lane=production", "-isoline_features=m-contour"])
-        self.assertEqual(runs["threads-t2"][7].split(), ["-timeout=30"])
+        self.assertEqual(runs["threads-t2"][7].split(), ["-timeout=30", "-isoline_lane=t2"])
         self.assertEqual(runs["threads-t2"][4], "t2")
 
     def test_named_runs_and_trees_select(self):

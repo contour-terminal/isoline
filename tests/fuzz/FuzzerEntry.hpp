@@ -43,7 +43,7 @@ struct RowFlagSplit
 enum class RowFlagUse : uint8_t
 {
     Refused, ///< It selects nothing: its mains refuse a row flag, so that a mistaken one never runs.
-    Read,    ///< Its initialization reads them (the differential targets).
+    Read,    ///< Its initialization reads them (the differential targets, the threads target).
 };
 
 /// A fuzz target's entry: one per target executable.
@@ -76,7 +76,7 @@ inline constexpr auto ExitFinding = 1;
 {
     if (entry.rowFlags == RowFlagUse::Refused && !rowFlags.empty())
         return std::unexpected { std::string { "Unknown option \"" } + std::string { rowFlags.front() }
-                                 + "\": only the differential targets take a fuzz-table row's flags." };
+                                 + "\": this target reads none of a fuzz-table row's flags." };
     return {};
 }
 

@@ -240,9 +240,8 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .inputs = "threads",
       .maxLength = 4096,
       .seeds = "",
-      .environment =
-          "ISOLINE_FUZZ_LANE=t1|t2|t2s runs that one lane; unset, every lane. ISOLINE_WASMTIME and "
-          "ISOLINE_WASMTIME_THREADS_RUNNER add Wasmtime to T2s and T2.",
+      .environment = "ISOLINE_FUZZ_LANE=t1|t2|t2s, or -isoline_lane=, runs that one lane; unset, every lane. "
+                     "ISOLINE_WASMTIME and ISOLINE_WASMTIME_THREADS_RUNNER add Wasmtime to T2s and T2.",
       // Room for a Wasmtime run killed at its deadline and its rerun at four times that (OracleRecovery).
       .libFuzzerTimeout = std::chrono::seconds { 30 } },
     { .tool = FuzzTool::ModuleWriter,

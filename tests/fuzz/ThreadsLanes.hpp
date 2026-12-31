@@ -10,8 +10,10 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "FuzzTargets.hpp"
 #include "ThreadsGenerator.hpp"
@@ -99,6 +101,16 @@ static_assert(
 /// @param name A lane's name.
 /// @return The lane; none for a name no row has.
 [[nodiscard]] std::optional<ThreadsLane> threadsLaneNamed(std::string_view name) noexcept;
+
+/// The lanes a run of the threads target runs: the one a fuzz-table row's `-isoline_lane=` names (the only
+/// row flag the target reads), or ISOLINE_FUZZ_LANE, and every lane when neither names one. A flag, unlike
+/// the environment, reaches the target through every runner that passes libFuzzer's flags on (OSS-Fuzz's).
+/// @param rowFlags The command line's row flags (splitRowFlags()).
+/// @param environment ISOLINE_FUZZ_LANE's value; none, or empty, names no lane.
+/// @return The lanes' ThreadsLanes rows, at least one, or why the selection is refused: another flag, a flag
+///         given twice, an unknown name, or a flag and an environment that name different lanes.
+[[nodiscard]] std::expected<std::vector<ThreadsLaneRow const*>, std::string> selectThreadsLanes(
+    std::span<std::string_view const> rowFlags, std::optional<std::string_view> environment);
 
 /// The shape of the input of @p seed in @p row's lane: one of its shapes, by the seed's high half.
 /// @param row The lane.

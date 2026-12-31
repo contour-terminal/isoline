@@ -253,3 +253,8 @@ include(WitFuzzers.cmake)
 
 # The fuzz targets of the debug information, which share them too (DebugFuzzers.cmake).
 include(DebugFuzzers.cmake)
+
+# The one target of an OSS-Fuzz build (OssFuzz.cmake).
+if(ISOLINE_OSS_FUZZ)
+    include(OssFuzz.cmake)
+endif()
