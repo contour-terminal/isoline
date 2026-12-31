@@ -434,8 +434,8 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 ### A loop's poll in three instructions (issue #576, 2026-12-30)
 
 A loop's back edge polls with 3 instructions instead of 4 ([compiler.md](compiler.md#the-poll-fast-path)). The tightest
-loops, the bare context slot accesses, now tie with Wasmtime 50.0.3. M1 Max, Release (Apple Clang), `c36e203d0`'s code before
-and `19467ef03`'s after, `measure.py run --benchmark context-slots --runs 15`; ns per iteration:
+loops, the bare context slot accesses, now tie with Wasmtime 50.0.3. M1 Max, Release (Apple Clang), the poll of `cbf44c310` before
+and that of `bd28aa727` after, `measure.py run --benchmark context-slots --runs 15`; ns per iteration:
 
 | loop | before | after | Wasmtime | after / Wasmtime | instructions / cycles before | after | Wasmtime |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -509,7 +509,7 @@ counts of iterations, median of 5 pairs), not by callgrind:
 
 - **`get` and `getset` miss their bars by the loop, not by the access**, which is one instruction in either engine. The
   loop's back edge polls with 4 instructions against Wasmtime's 3 ([compiler.md](compiler.md#the-poll-fast-path)): it
-  tests an interrupt flag and a step countdown, Wasmtime one epoch. That poll has 3 since: the next section.
+  tests an interrupt flag and a step countdown, Wasmtime one epoch. That poll has 3 since: the section above.
 - **`sin` is faster than in the core module**, whose stack pointer is a global: three loads to read it, a store and two
   loads to write it.
 - **A switch between component threads now copies the slots.** Two threads that take turns through `thread.yield`, a
@@ -522,7 +522,7 @@ counts of iterations, median of 5 pairs), not by callgrind:
 takes more than 1.10 times the core module's instructions, or `get` or `getset` more than Wasmtime's. No count is pinned yet
 (`contextSlots` in `benchmarks/component/baseline-instructions.json`): callgrind does not run on macOS, and `check`
 prints the counts to pin where it does. It cannot see a loop that became slower at the same count: on arm64, a get by
-`ldr w` in place of `ldr x` makes `getset` four times slower and changes no count. Only `run`, which times, shows that.
+`ldr w` in place of `ldr x` makes `getset` seven times slower and changes no count. Only `run`, which times, shows that.
 x86-64 is not measured.
 
 ### Context slots (issue #576, 2026-12-29): the baseline, before inline access

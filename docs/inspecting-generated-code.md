@@ -111,10 +111,12 @@ switch (function, 0x29a, 406 bytes):
   …
 ```
 
-The function opens with its entry poll (the interrupt, by the last byte of the word that `[r15]` points at, then the step
-countdown), its charges and the native-stack check; the `lea`/`movsxd`/`add`/`jmp` run is the `br_table`'s dispatch through
-the jump table at `0x311`, whose three entries follow the function's returns. After them comes what runs rarely, the entry
-poll's slow path first. The `endbr64` and the `notrack` are for processors that check indirect branches (Intel CET).
+The function opens with its entry poll (the interrupt, by the last byte of the word that `[r15]` points at, then
+the step countdown), its charges and the native-stack check; the `lea`/`movsxd`/`add`/`jmp` run is the
+`br_table`'s dispatch through the jump table at `0x311`, whose three entries follow the function's returns. After
+them comes what runs rarely: a jump to the trap exit, the `add` that gives the step countdown back what an
+exhausted entry poll took, then that poll's slow path. The `endbr64` and the `notrack` are for processors that
+check indirect branches (Intel CET).
 
 The branch displacement is relative to the instruction's end, as `llvm-mc --disassemble` prints it; the
 comment names the absolute offset. Jump-table entries show as `.long`s (each a signed displacement from its

@@ -1026,7 +1026,8 @@ empty one.
 - A compiled module from `Component::coreModules()` that is instantiated by hand needs those imports bound to the same
   context accesses; any other binding is refused (`LinkErrorCode::ContextSlotMismatch`). Such an instance runs under no
   component thread, so it has no slots: a call that reaches one of the accesses ends the process on the interpreters.
-  On the compiled engine, a debug build ends it as such an instance is entered, and a release build reads zero.
+  On the compiled engine, a debug build ends it as such an instance is entered; in a release build the accesses read
+  and write scratch cells that belong to no thread and hold zero until they are written.
 
 A component store's handles are capped by `maxHandles` (1000000), where the component model's
 `definitions.py` caps only each table's indices (2^28 − 1) and has no store-wide cap at all. The cap
