@@ -144,11 +144,10 @@ ISOLINE_ARM64_EXPANSION_ROW(Switch, Only,
 // allocatable register. A site that charges nothing (the Atomic poll) makes the same test into xzr, so that a
 // countdown of 0, which an observed store lends, still takes its every poll to the observer. Out of line, with the
 // body's paths, the slow path: what was taken given back, the same x16 and never the word loaded again, which may have
-// changed since; the countdown stored, every
-// allocatable register the host call clobbers kept below the frame around PollSlow of its site (sub sp; the General
-// ones in stp pairs, then the Float ones in pairs of d, or one q each in a function of vectors, KeepsVectors), the
-// bytes given back, the countdown the stub left reloaded after the restore, and back. A failed status leaves for
-// the pending exit, which restores sp from the frame pointer.
+// changed since; the countdown stored, every allocatable register the host call clobbers kept below the frame around
+// PollSlow of its site (sub sp; the General ones in stp pairs, then the Float ones in pairs of d, or one q each in a
+// function of vectors, KeepsVectors), the bytes given back, the countdown the stub left reloaded after the restore,
+// and back. A failed status leaves for the pending exit, which restores sp from the frame pointer.
 ISOLINE_ARM64_EXPANSION_ROW(Poll, Only,
     defer(DeferredOrder::Body, Slow),
         when(Charges, instruction(form(Mnemonic::AddX), { PollCountdown, PollCountdown, PollFlag })),

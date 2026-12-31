@@ -512,7 +512,7 @@ TEST_CASE("Lowering.innerLoopsLeaveTheValuesTheyDoNotTouchInTheirSlots")
 
 TEST_CASE("Lowering.aPollTakesOneRegisterFromItsLoop")
 {
-    // A poll's fast path needs one scratch register, for the interrupt flag's pointer (PollScratch): a loop
+    // A poll's fast path needs one scratch register, for the interrupter's step word (PollScratch): a loop
     // keeps every other allocatable register across it. Nine i64 values rotated into each other every
     // iteration, the loop's counter and the step countdown are eleven of the twelve, all live at the poll;
     // none is moved through a slot in the loop. (A poll that also clobbered rcx put one of them in a slot at

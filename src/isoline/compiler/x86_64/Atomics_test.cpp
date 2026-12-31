@@ -879,12 +879,11 @@ TEST_CASE("X86Atomics.loopCountersBranchOnTheirOwnFlags")
 TEST_CASE("X86Atomics.backEdgePollsLoadTheFlagOnce")
 {
     // A loop's back-edge poll loads the step word at an address a register holds
-    // (Operation::InterruptFlagAddress): mov rax, qword ptr [reg] and a
-    // sub of it, once per poll. A loop that calls nothing
-    // leaves the address with its constants (HoistLoopConstants), so no mov from the execution state's flag
-    // field ([r15], its first) stays between its header and its back edge; a loop around a call hoists
-    // nothing, and loads it where it polls. In Production code that call covers the back edge, which tests no
-    // flag at all (#42 item 1).
+    // (Operation::InterruptFlagAddress): mov rax, qword ptr [reg] and a sub of it, once per poll. A loop that
+    // calls nothing leaves the address with its constants (HoistLoopConstants), so no mov from the execution
+    // state's flag field ([r15], its first) stays between its header and its back edge; a loop around a call
+    // hoists nothing, and loads it where it polls. In Production code that call covers the back edge, which
+    // tests no flag at all (#42 item 1).
     static_assert(isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset
                   == 0);
     using isoline::runtime::ExecutionMode;
