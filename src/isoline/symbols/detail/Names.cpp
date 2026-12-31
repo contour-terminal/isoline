@@ -848,7 +848,9 @@ std::vector<std::string> Names::instancesOf(dwarf::Unit const& unit, std::string
     return result;
 }
 
-std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& type, Beginning beginning)
+std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& type,
+                                                           Beginning beginning,
+                                                           ReadMeter const* meter)
 {
     // No type that a person wrote is made of so many.
     auto left = uint32_t { 65'536 };
@@ -864,6 +866,8 @@ std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& t
     };
     while (!open.empty())
     {
+        if (isSpent(meter))
+            return std::nullopt;
         auto const entry = open.back();
         open.pop_back();
         if (!seen.insert(entry.offset()).second)
@@ -903,6 +907,16 @@ std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& t
             return std::nullopt;
     }
     return result;
+}
+
+std::optional<std::vector<uint64_t>> Names::typesInArguments(dwarf::Entry const& type, ReadMeter const& meter)
+{
+    return argumentTypesOf(type, Beginning::Arguments, &meter).transform([](ArgumentTypes const& types) {
+        auto places = std::vector<uint64_t> {};
+        for (auto const& [name, same]: types)
+            places.insert(places.end(), same.begin(), same.end());
+        return places;
+    });
 }
 
 std::vector<uint32_t> Names::search(dwarf::Unit const& unit, UnitIndex const& index, std::string_view name)

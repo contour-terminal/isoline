@@ -2549,6 +2549,8 @@ src/isoline/symbols/WasmSymbols.hpp                       100.00 -
 src/isoline/symbols/detail/Characters.cpp                 100.00 95.58
 src/isoline/symbols/detail/CodeFunctions.cpp              100.00 91.51
 src/isoline/symbols/detail/CodeFunctions.hpp              100.00 -
+src/isoline/symbols/detail/CompleteTypes.cpp              100.00 88.00
+src/isoline/symbols/detail/CompleteTypes.hpp              100.00 -
 src/isoline/symbols/detail/DwarfTarget.cpp                100.00 90.00
 src/isoline/symbols/detail/DwarfTarget.hpp                100.00 -
 src/isoline/symbols/detail/DwarfValue.cpp                 100.00 92.32

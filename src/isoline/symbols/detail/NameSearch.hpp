@@ -9,6 +9,7 @@
 
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
+#include <isoline/symbols/detail/CompleteTypes.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -51,6 +52,7 @@ struct Meaning
     Kind kind = Kind::NoValue;
     dwarf::Entry entry;                         ///< It.
     std::optional<dwarf::Entry> enumeration {}; ///< What an enumerator is in.
+    Origin origin = Origin::OfTheUnit; ///< How the search came to the type that it, or its type, is said in.
     Standing standing = Standing::Maybe;
     std::string reason {}; ///< Why it is no more than Maybe.
 
@@ -71,6 +73,7 @@ struct NameSources
 {
     std::reference_wrapper<Names> names;
     std::reference_wrapper<dwarf::DebugInfo const> info;
+    std::reference_wrapper<CompleteTypes> completeTypes; ///< For types that a unit only declares.
     uint64_t budget; ///< How many bytes the search may decode: SymbolOptions::lookupBudget.
     AskAllUnits const* allUnits = nullptr; ///< Null if there is no such index.
     /// Where a variable outside of functions is, to know two entries for one variable; may be empty.

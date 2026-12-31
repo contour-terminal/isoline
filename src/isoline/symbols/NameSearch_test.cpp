@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -50,14 +55,21 @@ class Searched
     /// @param description The program, which must outlive this object.
     /// @param limits What an index of names may take.
     /// @param allUnits What an index over all units has; null for none.
+    /// @param allTypes What it has of types; null for none.
     /// @param budget How many bytes one search may decode.
     explicit Searched(Description& description,
                       detail::NameLimits const& limits = {},
                       detail::AskAllUnits allUnits = nullptr,
+                      detail::AskForTypes allTypes = nullptr,
                       uint64_t budget = SymbolOptions {}.lookupBudget):
         _info { description.open() },
-        _source { _info,   limits, { .locations = SymbolOptions {}.locationBudget, .lookup = budget },
-                  nullptr, {},     std::move(allUnits) }
+        _source { _info,
+                  limits,
+                  { .locations = SymbolOptions {}.locationBudget, .lookup = budget },
+                  nullptr,
+                  {},
+                  std::move(allUnits),
+                  std::move(allTypes) }
     {
     }
 
@@ -660,6 +672,524 @@ TEST_CASE("NameSearch.parametersOfTemplates", "[symbols]")
     CHECK(searched.find("both", method).certainty == Certainty::Uncertain);
 }
 
+TEST_CASE("NameSearch.parametersThatOnlyTheDeclarationOfAMethodHas", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "amount", integer, 100);
+    made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+    auto const declared = made.begin(Tag::Subprogram, { named("g<8>"), flag(At::Declaration) });
+    made.add(Tag::TemplateValueParameter, { named("amount"), ofType(integer), negative(At::ConstValue, 8) });
+    made.end();
+    made.end();
+    auto const definition = made.begin(Tag::Subprogram, { refers(At::Specification, declared) });
+    made.begin(Tag::StructureType, { named("Local"), number(At::ByteSize, 1) });
+    auto const inLocal = made.add(Tag::Subprogram, { named("h"), flag(At::Declaration) });
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("amount", definition) == "8");
+    // From the function around another one.
+    CHECK(searched.shown("amount", inLocal) == "8");
+}
+
+TEST_CASE("NameSearch.saysWhyTheMembersOfATypeAreNotKnown", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    made.unit();
+    auto const size = [&made](uint64_t bytes) {
+        return made.add(Tag::StructureType, { named("S"), number(At::ByteSize, bytes) });
+    };
+    auto const first = size(1);
+    auto const second = size(2);
+    auto const detailOf = [&](detail::NamedPlaces const& places) {
+        auto searched =
+            Searched { made, {}, nullptr, [&places](std::span<std::string_view const>) { return places; } };
+        CHECK(searched.shown("x", method) == "?1");
+        return searched.find("x", method).detail;
+    };
+    using enum detail::SearchExtent;
+    CHECK(detailOf({ .extent = Whole }).ends_with("are not known"));
+    CHECK(detailOf({ .places = { first }, .extent = Partly }).contains("not all types"));
+    CHECK(detailOf({ .places = { first, second }, .extent = Whole }).contains("different types"));
+}
+
+TEST_CASE("NameSearch.aDeclarationMayDescribeTypesThatTheOtherUnitDoesNot", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "Off", "count", "all" })
+        constant(made, name, integer, 100);
+    // Uses its enumeration, which the unit that describes it does not.
+    made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    made.begin(Tag::EnumerationType, { named("Mode"), ofType(integer), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("Off"), negative(At::ConstValue, 7) });
+    made.end();
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    made.unit();
+    auto const other = made.integer();
+    auto const described = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 4) });
+    made.member("count", other, 0);
+    made.add(Tag::Variable, { named("all"), ofType(other), negative(At::ConstValue, 8) });
+    made.end();
+    auto searched = Searched { made, {}, nullptr, [described](std::span<std::string_view const>) {
+                                  return detail::NamedPlaces { .places = { described },
+                                                               .extent = detail::SearchExtent::Whole };
+                              } };
+
+    CHECK(searched.shown("Off", method) == "Off");
+    CHECK(searched.shown("Mode::Off", method) == "Off");
+    CHECK(searched.shown("S::Off", method) == "Off");
+    CHECK(searched.shown("all", method) == "8");
+    // A member, for which this frame has no object: not the global.
+    CHECK(searched.shown("count", method) == "?-");
+}
+
+TEST_CASE("NameSearch.aStaticMemberOfAClassThatAnotherUnitDescribes", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "count", integer, 100);
+    made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    auto const count = made.add(
+        Tag::Variable, { named("count"), ofType(integer), flag(At::Declaration), flag(At::External) });
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    // The unit of the frame defines it.
+    made.add(Tag::Variable, { refers(At::Specification, count), negative(At::ConstValue, 5) });
+    made.unit();
+    auto const other = made.integer();
+    auto const described = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 4) });
+    made.add(Tag::Variable, { named("count"), ofType(other), flag(At::Declaration), flag(At::External) });
+    made.end();
+    auto searched = Searched { made,
+                               {},
+                               [](detail::QualifiedName const& /*name*/) { return detail::NamesInUnits {}; },
+                               [described](std::span<std::string_view const>) {
+                                   return detail::NamedPlaces { .places = { described },
+                                                                .extent = detail::SearchExtent::Whole };
+                               } };
+
+    CHECK(searched.shown("count", method) == "5");
+    CHECK(searched.shown("S::count", method) == "5");
+    CHECK(searched.shown("::count", method) == "100");
+}
+
+TEST_CASE("NameSearch.aStaticMemberIsThatOfItsClass", "[symbols]")
+{
+    // The frame's unit only declares S, and has a class of the name in a namespace that nobody writes: one
+    // without a name, or an inline one. A third unit defines the member.
+    for (auto const isInline: { false, true })
+    {
+        CAPTURE(isInline);
+        auto made = Description {};
+        auto const integer = made.integer();
+        auto const beginNamespace = [&] {
+            if (isInline)
+                made.begin(Tag::Namespace, { named("v1"), flag(At::ExportSymbols) });
+            else
+                made.begin(Tag::Namespace, {});
+        };
+        auto const declareCount = [&made](uint32_t type) {
+            return made.add(Tag::Variable,
+                            { named("count"), ofType(type), flag(At::Declaration), flag(At::External) });
+        };
+        beginNamespace();
+        made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+        auto const others = declareCount(integer);
+        auto const othersMethod = made.add(Tag::Subprogram, { named("g"), flag(At::Declaration) });
+        made.end();
+        made.end();
+        made.add(Tag::Variable, { refers(At::Specification, others), negative(At::ConstValue, 98) });
+        // One that nobody defines, in a class that no other unit can mean.
+        beginNamespace();
+        made.begin(Tag::StructureType, { named("T"), number(At::ByteSize, 1) });
+        declareCount(integer);
+        auto const lonelyMethod = made.add(Tag::Subprogram, { named("h"), flag(At::Declaration) });
+        made.end();
+        made.end();
+        made.begin(Tag::Subprogram, { named("around") });
+        made.begin(Tag::StructureType, { named("T"), number(At::ByteSize, 1) });
+        declareCount(integer);
+        auto const localMethod = made.add(Tag::Subprogram, { named("i"), flag(At::Declaration) });
+        made.end();
+        made.end();
+        made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+        auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+        made.end();
+        made.unit();
+        auto const second = made.integer();
+        auto const described = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+        declareCount(second);
+        made.end();
+        made.unit();
+        auto const third = made.integer();
+        auto definitions = std::vector<uint32_t> {};
+        for (auto const* const name: { "S", "T" })
+        {
+            made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 1) });
+            auto const count = declareCount(third);
+            made.end();
+            definitions.push_back(
+                made.add(Tag::Variable, { refers(At::Specification, count), negative(At::ConstValue, 5) }));
+        }
+        auto searched = Searched { made,
+                                   {},
+                                   [definitions](detail::QualifiedName const& /*name*/) {
+                                       return detail::NamesInUnits { .values = definitions };
+                                   },
+                                   [described](std::span<std::string_view const> path) {
+                                       return detail::NamedPlaces { .places = path.back() == "S"
+                                                                                  ? std::vector { described }
+                                                                                  : std::vector<uint32_t> {},
+                                                                    .extent = detail::SearchExtent::Whole };
+                                   } };
+
+        CHECK(searched.shown("count", method) == "5");
+        CHECK(searched.shown("count", othersMethod) == "98");
+        CHECK(searched.shown("count", lonelyMethod) == "not available");
+        CHECK(searched.shown("count", localMethod) == "not available");
+    }
+}
+
+TEST_CASE("NameSearch.aStaticMemberOfAnInstanceNeedsTheSameArguments", "[symbols]")
+{
+    // The frame's unit makes a Cell of a type in a function, of one in a namespace without a name, and of
+    // two that all units may mean. Another unit, which may describe its own Cells or only declare them, has
+    // types of the same names, and defines `count` for each. Its Own is in a function.
+    for (auto const isDescribed: { true, false })
+    {
+        CAPTURE(isDescribed);
+        auto made = Description {};
+        auto const integer = made.integer();
+        auto const addType = [&made](std::string_view name) {
+            return made.add(Tag::StructureType, { named(name), number(At::ByteSize, 8) });
+        };
+        auto const declareCount = [&made](uint32_t type) {
+            return made.add(Tag::Variable,
+                            { named("count"), ofType(type), flag(At::Declaration), flag(At::External) });
+        };
+        made.begin(Tag::Subprogram, { named("around") });
+        auto const local = addType("Local");
+        made.end();
+        made.begin(Tag::Namespace, {});
+        auto const hidden = addType("Hidden");
+        made.end();
+        auto const shared = addType("Shared");
+        auto const own = addType("Own");
+        static constexpr auto Names = std::to_array<std::string_view>(
+            { "Cell<Local>", "Cell<(anonymous namespace)::Hidden>", "Cell<Shared>", "Cell<Own>" });
+        auto methods = std::vector<uint32_t> {};
+        for (auto const& [name, argument]: std::views::zip(Names, std::array { local, hidden, shared, own }))
+        {
+            made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+            made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+            declareCount(integer);
+            methods.push_back(made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) }));
+            made.end();
+        }
+        made.unit();
+        auto const second = made.integer();
+        auto arguments = std::vector { addType("Local") };
+        made.begin(Tag::Namespace, {});
+        arguments.push_back(addType("Hidden"));
+        made.end();
+        arguments.push_back(addType("Shared"));
+        made.begin(Tag::Subprogram, { named("inside") });
+        arguments.push_back(addType("Own"));
+        made.end();
+        auto definitions = std::vector<uint32_t> {};
+        for (auto const& [name, argument]: std::views::zip(Names, arguments))
+        {
+            if (isDescribed)
+                made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+            else
+                made.begin(Tag::StructureType, { named(name), flag(At::Declaration) });
+            // A unit that only declares an instance does not say what it is made of.
+            if (isDescribed)
+                made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+            auto const count = declareCount(second);
+            made.end();
+            definitions.push_back(
+                made.add(Tag::Variable, { refers(At::Specification, count), negative(At::ConstValue, 98) }));
+        }
+        auto searched = Searched { made, {}, [definitions](detail::QualifiedName const& /*name*/) {
+                                      return detail::NamesInUnits { .values = definitions };
+                                  } };
+        CHECK(searched.shown("count", methods.at(0)) == "?not available");
+        CHECK(searched.shown("count", methods.at(1)) == "?not available");
+        CHECK(searched.shown("count", methods.at(2)) == "98");
+        CHECK(searched.shown("count", methods.at(3)) == "?not available");
+        CHECK(searched.shown("Cell<Local>::count", methods.at(2)) == "?not available");
+        CHECK(searched.shown("Cell<Shared>::count", methods.at(2)) == "98");
+    }
+}
+
+TEST_CASE("NameSearch.theLinkageNameTellsWhatAStaticMemberIsOf", "[symbols]")
+{
+    /// What the class of the frame is made of.
+    enum class Argument : uint8_t
+    {
+        None,
+        Type,
+        Address,
+    };
+    /// What the unit that defines the member has.
+    enum class Other : uint8_t
+    {
+        Declares,           ///< The class, which is only declared, so without its argument.
+        DeclaresAndHasType, ///< The same, and beside it a type that is called as the argument is.
+        Describes,          ///< The class with its argument.
+    };
+    struct Row
+    {
+        std::string_view name; ///< Of the class.
+        Argument argument = Argument::Type;
+        std::string linkage; ///< Of the member; empty for none.
+        Other other = Other::DeclaresAndHasType;
+        std::string_view shown;
+    };
+    static constexpr auto Refused = std::string_view { "?not available" };
+    auto const tooLong = std::format("_ZN{}E", std::string((std::size_t { 16 } << 10U) + 1, '1'));
+    auto const rows = std::vector<Row> {
+        // The other unit only calls a method, and says nothing of the argument.
+        { "Cell<Shared>", Argument::Type, "_ZN4CellI6SharedE5countE", Other::Declares, "98" },
+        { "Cell<Shared>", Argument::Type, "_ZN4CellI6SharedE5countE", Other::DeclaresAndHasType, "98" },
+        // Its Shared is one of a function, or of a namespace without a name, beside a global one.
+        { "Cell<Shared>",
+          Argument::Type,
+          "_ZN4CellIZ5localvE6SharedE5countE",
+          Other::DeclaresAndHasType,
+          Refused },
+        { "Cell<Shared>",
+          Argument::Type,
+          "_ZN4CellIN12_GLOBAL__N_16SharedEE5countE",
+          Other::DeclaresAndHasType,
+          Refused },
+        // A Z in an identifier may be such a one, unless the unit says what the class is made of.
+        { "Cell<Zone>", Argument::Type, "_ZN4CellI4ZoneE5countE", Other::DeclaresAndHasType, Refused },
+        { "Cell<Zone>", Argument::Type, "_ZN4CellI4ZoneE5countE", Other::Describes, "98" },
+        { "Zone", Argument::None, "_ZN4Zone5countE", Other::Declares, "98" },
+        // Names that tell nothing, or are damaged.
+        { "Cell<Shared>", Argument::Type, "", Other::DeclaresAndHasType, "98" },
+        { "Cell<Shared>", Argument::Type, "", Other::Declares, Refused },
+        { "Cell<Shared>", Argument::Type, "?count@@3HA", Other::DeclaresAndHasType, "98" },
+        { "Cell<Shared>", Argument::Type, "?count@@3HA", Other::Declares, Refused },
+        { "Cell<Shared>", Argument::Type, "_Z", Other::DeclaresAndHasType, Refused },
+        { "Cell<Shared>", Argument::Type, "_Z5count", Other::DeclaresAndHasType, Refused },
+        { "Cell<Shared>", Argument::Type, "_ZN4CellI6Shared", Other::DeclaresAndHasType, Refused },
+        { "Cell<Shared>", Argument::Type, tooLong, Other::DeclaresAndHasType, Refused },
+        // The address of something, which may be of one file.
+        { "Cell<&Shared>", Argument::Address, "_ZN4CellIXadL_Z6SharedEEE5countE", Other::Declares, Refused },
+        // With -gsimple-template-names a class is called as all other instances are.
+        { "Cell", Argument::Type, "_ZN4CellI6SharedE5countE", Other::Declares, Refused },
+        // A class that is no template is not the instance of one that has its name.
+        { "Cell", Argument::None, "", Other::Describes, Refused },
+        { "Cell", Argument::None, "_ZN4CellI6SharedE5countE", Other::Describes, Refused },
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name, row.linkage.substr(0, 60), row.other);
+        auto made = Description {};
+        auto const declareCount = [&made](uint32_t type) {
+            return made.add(Tag::Variable,
+                            { named("count"), ofType(type), flag(At::Declaration), flag(At::External) });
+        };
+        auto const addShared = [&] {
+            return made.add(
+                Tag::StructureType,
+                { named(row.name.contains("Zone") ? "Zone" : "Shared"), number(At::ByteSize, 8) });
+        };
+        auto const integer = made.integer();
+        auto const shared = addShared();
+        auto const pointer = made.leading(Tag::PointerType, integer);
+        made.begin(Tag::StructureType, { named(row.name), number(At::ByteSize, 4) });
+        if (row.argument == Argument::Type)
+            made.add(Tag::TemplateTypeParameter, { named("T"), ofType(shared) });
+        if (row.argument == Argument::Address)
+            made.add(Tag::TemplateValueParameter, { named("At"), ofType(pointer) });
+        declareCount(integer);
+        auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+        made.end();
+        made.unit();
+        auto const second = made.integer();
+        auto const argument = row.other == Other::Declares ? uint32_t { 0 } : addShared();
+        if (row.other == Other::Describes)
+        {
+            made.begin(Tag::StructureType, { named(row.name), number(At::ByteSize, 4) });
+            made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+        }
+        else
+            made.begin(Tag::StructureType, { named(row.name), flag(At::Declaration) });
+        auto const count = declareCount(second);
+        made.end();
+        auto const completes = refers(At::Specification, count);
+        auto const value = negative(At::ConstValue, 98);
+        auto const definition =
+            row.linkage.empty()
+                ? made.add(Tag::Variable, { completes, value })
+                : made.add(Tag::Variable, { completes, value, named(row.linkage, At::LinkageName) });
+        auto searched = Searched { made, {}, [definition](detail::QualifiedName const& /*name*/) {
+                                      return detail::NamesInUnits { .values = { definition } };
+                                  } };
+        CHECK(searched.shown("count", method) == row.shown);
+        // Whoever is refused is told why.
+        CHECK(searched.find("count", method).detail
+              == (row.shown == Refused ? detail::reasonOf(detail::WhyIncomplete::OfOneFile) : ""));
+    }
+}
+
+TEST_CASE("NameSearch.aUsingOfAVariableInNothingLeadsToOtherUnits", "[symbols]")
+{
+    // `namespace a { using ::x; }`, where another unit defines x.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const declared =
+        made.add(Tag::Variable, { named("x"), ofType(integer), flag(At::Declaration), flag(At::External) });
+    made.begin(Tag::Namespace, { named("a") });
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, declared) });
+    auto const function = made.add(Tag::Subprogram, { named("f") });
+    made.end();
+    made.unit();
+    auto const second = made.integer();
+    auto const definition = made.add(
+        Tag::Variable, { named("x"), ofType(second), flag(At::External), negative(At::ConstValue, 7) });
+    auto searched = Searched { made, {}, [definition](detail::QualifiedName const& /*name*/) {
+                                  return detail::NamesInUnits { .values = { definition } };
+                              } };
+    CHECK(searched.shown("a::x", function) == "7");
+}
+
+TEST_CASE("NameSearch.aStaticMemberAmongTheMembersIsLookedForInItsUnit", "[symbols]")
+{
+    // S is described in one unit, which defines `own`. The frame's unit defines `count`.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const declare = [&made](std::string_view name, uint32_t type) {
+        return made.add(Tag::Variable,
+                        { named(name), ofType(type), flag(At::Declaration), flag(At::External) });
+    };
+    auto const hidden = made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    auto const count = declare("count", integer);
+    made.end();
+    auto const definedHere =
+        made.add(Tag::Variable, { refers(At::Specification, count), negative(At::ConstValue, 5) });
+    auto const address = dwarf::testing::Bytes {}.u8(0x03).u32(0x40);
+    made.add(Tag::Variable, { named("object"), ofType(hidden), expression(At::Location, address) });
+    auto const function = made.add(Tag::Subprogram, { named("f") });
+    made.unit();
+    auto const second = made.integer();
+    auto const described = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 4) });
+    declare("count", second);
+    auto const own = declare("own", second);
+    made.end();
+    made.add(Tag::Variable, { refers(At::Specification, own), negative(At::ConstValue, 6) });
+    auto searched = Searched { made,
+                               {},
+                               [definedHere](detail::QualifiedName const& /*name*/) {
+                                   return detail::NamesInUnits { .values = { definedHere } };
+                               },
+                               [described](std::span<std::string_view const> /*path*/) {
+                                   return detail::NamedPlaces { .places = { described },
+                                                                .extent = detail::SearchExtent::Whole };
+                               } };
+    auto const object = searched.find("object", function).value;
+    REQUIRE(object.has_value());
+    auto const members = object->children(0, 10).values;
+    REQUIRE(members.size() == 2);
+    // Its name tells more than the member does.
+    CHECK(members.at(0).text() == "not available");
+    CHECK(searched.shown("S::count", function) == "5");
+    CHECK(members.at(1).text() == "6");
+    CHECK(searched.shown("S::own", function) == "6");
+}
+
+TEST_CASE("NameSearch.whatACompletedTypeLeadsToMustBeAlike", "[symbols]")
+{
+    // The class of the method is described elsewhere, with a base, an enumeration and the type of a template
+    // parameter that a third unit describes otherwise.
+    for (auto const isAlike: { true, false })
+    {
+        CAPTURE(isAlike);
+        auto made = Description {};
+        auto const integer = made.integer();
+        constant(made, "inherited", integer, 100);
+        made.begin(Tag::StructureType, { named("S<(Color)1>"), flag(At::Declaration) });
+        auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+        made.end();
+        made.add(Tag::EnumerationType,
+                 { named("Color"), number(At::ByteSize, 4), flag(At::EnumClass), flag(At::Declaration) });
+        auto const outside = made.add(Tag::Subprogram, { named("g") });
+        auto places = std::map<std::string, std::vector<uint32_t>, std::less<>> {};
+        for (auto const unit: { 0, 1 })
+        {
+            made.unit();
+            auto const number32 = made.integer();
+            auto const value = unit == 0 || isAlike ? 1 : 2;
+            auto const base = made.begin(Tag::StructureType, { named("Base"), number(At::ByteSize, 4) });
+            made.add(Tag::Variable,
+                     { named("inherited"),
+                       ofType(number32),
+                       flag(At::Declaration),
+                       negative(At::ConstValue, value) });
+            made.end();
+            places["Base"].push_back(base);
+            places["Color"].push_back(made.begin(
+                Tag::EnumerationType, { named("Color"), number(At::ByteSize, 4), flag(At::EnumClass) }));
+            made.add(Tag::Enumerator, { named("Red"), negative(At::ConstValue, value) });
+            made.end();
+            if (unit != 0)
+                continue;
+            places["S<(Color)1>"].push_back(
+                made.begin(Tag::StructureType, { named("S<(Color)1>"), number(At::ByteSize, 4) }));
+            made.add(Tag::TemplateValueParameter,
+                     { named("C"), ofType(places["Color"].back()), number(At::ConstValue, 1) });
+            made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+            made.end();
+        }
+        auto searched = Searched { made, {}, nullptr, [places](std::span<std::string_view const> path) {
+                                      auto const found = places.find(path.back());
+                                      return detail::NamedPlaces { .places = found != places.end()
+                                                                                 ? found->second
+                                                                                 : std::vector<uint32_t> {},
+                                                                   .extent = detail::SearchExtent::Whole };
+                                  } };
+        CHECK(searched.shown("inherited", method).starts_with('?') == !isAlike);
+        CHECK(searched.shown("C", method)
+              == (isAlike ? "Red" : "?incomplete type: source files describe different types of this name"));
+        CHECK(searched.shown("Color::Red", outside) == (isAlike ? "Red" : "?-"));
+        if (!isAlike)
+            CHECK(searched.find("Color::Red", outside)
+                      .detail.contains("source files describe different types"));
+    }
+}
+
+TEST_CASE("NameSearch.theParametersOfATemplateCountForTheBudget", "[symbols]")
+{
+    // An enumeration has no bases to look for, so that nothing else goes through what is in it.
+    auto made = Description {};
+    auto const integer = made.integer();
+    made.begin(Tag::EnumerationType, { named("E"), ofType(integer), number(At::ByteSize, 4) });
+    for (auto const index: std::views::iota(0, 2'000))
+        made.add(Tag::Enumerator, { named(std::format("e{}", index)), negative(At::ConstValue, index) });
+    made.end();
+    auto const function = made.add(Tag::Subprogram, { named("f") });
+    constexpr auto Budget = uint64_t { 4'000 };
+    auto searched = Searched { made, {}, nullptr, nullptr, Budget };
+    // The first search makes the index, which does not count.
+    CHECK(searched.shown("E::T::x", function).starts_with('?'));
+    auto const before = searched.bytesRead();
+    CHECK(searched.shown("E::T::x", function).starts_with('?'));
+    CHECK(searched.bytesRead() - before < 2 * Budget);
+}
+
 TEST_CASE("NameSearch.whatIsOfAnUnknownKindLeavesADoubt", "[symbols]")
 {
     // A tag that no version of DWARF has.
@@ -682,8 +1212,16 @@ TEST_CASE("NameSearch.whatIsOfAnUnknownKindLeavesADoubt", "[symbols]")
     made.add(Unknown, { named("inNamespace") });
     auto const inNamespace = made.add(Tag::Subprogram, { named("i") });
     made.end();
+    // What brings no name with it: the arguments of a pack without a name, and a part of an expression.
+    auto const harmless = made.begin(Tag::Subprogram, { named("j") });
+    made.begin(Tag::GNUFormalParameterPack, {});
+    made.add(Tag::FormalParameter, { ofType(integer) });
+    made.end();
+    made.add(Tag::DwarfProcedure, {});
+    made.end();
     auto searched = Searched { made };
 
+    CHECK(searched.shown("other", harmless) == "1");
     CHECK(searched.shown("inFunction", function) == "?1");
     CHECK(searched.find("inFunction", function).detail.contains("kind"));
     CHECK(searched.shown("other", function) == "1");
@@ -819,6 +1357,30 @@ TEST_CASE("NameSearch.anIndexKnowsWhichNamesItLost", "[symbols]")
     CHECK(large.values(nameOf(Many - 1)).size() == 1);
     CHECK_FALSE(large.lostValue(nameOf(Many - 1)).has_value());
 }
+
+TEST_CASE("NameSearch.aLostTypeIsNoLostValue", "[symbols]")
+{
+    // A nested type that is defined outside of its class, as GCC writes it.
+    auto made = Description {};
+    auto const integer = made.integer();
+    made.begin(Tag::StructureType, { named("Outer"), number(At::ByteSize, 4) });
+    auto const promised = made.add(Tag::StructureType, { named("inner"), flag(At::Declaration) });
+    made.end();
+    made.add(Tag::StructureType, { refers(At::Specification, promised), number(At::ByteSize, 4) });
+    constant(made, "inner", integer, 1);
+    auto const info = made.open();
+    auto const index = detail::FunctionIndex::of(
+        info, detail::ReadMeter { info.counters(), uint64_t { 1 } << 20U }, uint64_t { 1 } << 20U);
+    auto const name = detail::QualifiedName { "inner" };
+    CHECK(index.values(name).size() == 1);
+    CHECK_FALSE(index.lostValue(name).has_value());
+    CHECK(index.mayLackType("inner"));
+    CHECK_FALSE(index.mayLackType("Outer"));
+}
+
+// What completes the types of a source leads to the names in it.
+static_assert(!std::is_move_constructible_v<detail::VariableSource>);
+static_assert(!std::is_move_assignable_v<detail::VariableSource>);
 
 namespace
 {
@@ -1554,7 +2116,7 @@ TEST_CASE("NameSearch.aSearchEndsWhereItsBudgetDoes", "[symbols]")
 {
     constexpr auto Budget = uint64_t { 4'000 };
     auto crowded = Crowded { 5'000, 60 };
-    auto searched = Searched { crowded.made, {}, nullptr, Budget };
+    auto searched = Searched { crowded.made, {}, nullptr, nullptr, Budget };
     // The index of the unit is made once, and is not of the search.
     CHECK(searched.shown("local", crowded.function) == "1");
     for (auto const name: { "x", "::x", "n0::x", "n0::n1::x", "m3::x", "nothing" })
@@ -1604,7 +2166,7 @@ TEST_CASE("NameSearch.anIndexThatIsMadeOnceIsNotOfTheSearch", "[symbols]")
         return detail::NamesInUnits { .values =
                                           name.parts().back() == "once" ? std::vector { once } : often };
     };
-    searched.emplace(made, detail::NameLimits {}, ask, Budget);
+    searched.emplace(made, detail::NameLimits {}, ask, nullptr, Budget);
 
     auto const before = searched->bytesRead();
     CHECK(searched->shown("once", function) == "1");
@@ -1670,7 +2232,7 @@ TEST_CASE("NameSearch.aSpentBudgetNeverMakesAWrongAnswerCertain", "[symbols]")
             auto isEnough = false;
             for (auto const at: std::views::iota(0U, Most))
             {
-                auto const shown = Searched { made, {}, nullptr, at * Step }.shown(name, scope);
+                auto const shown = Searched { made, {}, nullptr, nullptr, at * Step }.shown(name, scope);
                 if (!shown.starts_with('?'))
                     CHECK(shown == expected);
                 isEnough = shown == expected;
@@ -1727,7 +2289,7 @@ TEST_CASE("NameSearch.eachStepMayBeTheLastOfItsBudget", "[symbols]")
         auto isEnough = false;
         for (auto const budget: std::views::iota(uint64_t { 0 }, uint64_t { 3'000 }))
         {
-            auto const shown = Searched { made, {}, ask, budget }.shown(name, function);
+            auto const shown = Searched { made, {}, ask, nullptr, budget }.shown(name, function);
             if (!shown.starts_with('?') && shown != expected)
                 FAIL_CHECK("with " << budget << " bytes: " << shown << " and not " << expected);
             isEnough = shown == expected;
@@ -1735,6 +2297,78 @@ TEST_CASE("NameSearch.eachStepMayBeTheLastOfItsBudget", "[symbols]")
                 break;
         }
         CHECK(isEnough);
+    }
+}
+
+TEST_CASE("NameSearch.aSearchCountsWhatItReadsOfTypesInOtherUnits", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "x", "inBase", "none" })
+        constant(made, name, integer, 100);
+    made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    auto places = std::map<std::string, std::vector<uint32_t>, std::less<>> {};
+    for ([[maybe_unused]] auto const unit: std::views::iota(0, 12))
+    {
+        made.unit();
+        auto const other = made.integer();
+        auto const base = made.begin(Tag::StructureType, { named("Base"), number(At::ByteSize, 4) });
+        made.add(Tag::Variable, { named("inBase"), ofType(other), negative(At::ConstValue, 9) });
+        made.end();
+        places["Base"].push_back(base);
+        places["S"].push_back(made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 4) }));
+        made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+        made.add(Tag::Variable, { named("x"), ofType(other), negative(At::ConstValue, 8) });
+        places["Mode"].push_back(
+            made.begin(Tag::EnumerationType, { named("Mode"), ofType(other), number(At::ByteSize, 4) }));
+        made.add(Tag::Enumerator, { named("On"), negative(At::ConstValue, 7) });
+        made.end();
+        made.end();
+    }
+    auto asked = 0;
+    auto const ask = [&places, &asked](std::span<std::string_view const> path) {
+        ++asked;
+        auto const found = places.find(path.back());
+        return detail::NamedPlaces { .places =
+                                         found != places.end() ? found->second : std::vector<uint32_t> {},
+                                     .extent = detail::SearchExtent::Whole };
+    };
+    // The other units are not read behind the budget. The first search makes the indexes, which do not count,
+    // and keeps nothing of what it had no budget for.
+    constexpr auto Budget = uint64_t { 200 };
+    auto cutShort = Searched { made, {}, nullptr, ask, Budget };
+    CHECK(cutShort.shown("x", method).starts_with('?'));
+    auto const before = cutShort.bytesRead();
+    CHECK(cutShort.shown("x", method).starts_with('?'));
+    CHECK(cutShort.bytesRead() - before < 3 * Budget);
+    CHECK(asked == 2);
+    using Row = std::pair<std::string_view, std::string_view>;
+    for (auto const& [name, expected]: { Row { "x", "8" },
+                                         Row { "inBase", "9" },
+                                         Row { "none", "100" },
+                                         Row { "S::x", "8" },
+                                         Row { "S::inBase", "9" },
+                                         Row { "Mode::On", "On" } })
+    {
+        CAPTURE(name);
+        auto isEnough = false;
+        auto cut = 0;
+        for (auto const budget: std::views::iota(uint64_t { 0 }, uint64_t { 1'500 }))
+        {
+            // What a budget is not enough for is never the global, for certain.
+            auto searched = Searched { made, {}, nullptr, ask, budget * 24 };
+            auto const shown = searched.shown(name, method);
+            isEnough = shown == expected;
+            if (isEnough)
+                break;
+            ++cut;
+            if (!shown.starts_with('?'))
+                FAIL_CHECK("with " << budget * 24 << " bytes: " << shown << " and not " << expected);
+        }
+        CHECK(isEnough);
+        CHECK(cut > 100);
     }
 }
 

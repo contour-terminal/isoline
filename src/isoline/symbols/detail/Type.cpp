@@ -135,6 +135,14 @@ namespace
         bool _isSpent = false;
     };
 
+    /// Whether a type may have members or enumerators and has a name to ask for.
+    [[nodiscard]] bool isNamedType(dwarf::Entry const& type)
+    {
+        constexpr auto Tags = std::to_array<Tag>(
+            { Tag::StructureType, Tag::ClassType, Tag::UnionType, Tag::InterfaceType, Tag::EnumerationType });
+        return std::ranges::contains(Tags, type.tag()) && !detail::nameOf(type).empty();
+    }
+
     /// Whether an entry of a structure is one of its children, and not a type or a function in it.
     [[nodiscard]] bool isMember(dwarf::Entry const& entry)
     {
@@ -198,20 +206,31 @@ namespace
 
 } // namespace
 
-Type Types::of(std::optional<dwarf::Entry> const& entry) const
+Type Types::of(std::optional<dwarf::Entry> const& entry, Origin origin) const
 {
-    return look(entry, 0);
+    return look(entry, origin, 0);
 }
 
-Type Types::typeOf(dwarf::Entry const& holder) const
+Type Types::typeOf(dwarf::Entry const& holder, Origin origin) const
 {
     auto const entry = detail::typeOf(holder);
-    return entry.has_value() ? of(*entry) : Type {};
+    return entry.has_value() ? of(*entry, origin) : Type {};
 }
 
-Type Types::look(std::optional<dwarf::Entry> const& entry, uint32_t depth)
+CompleteTypes::Answer Types::completed(dwarf::Entry const& type) const
 {
-    auto type = Type { .written = entry, .actual = entry };
+    if (_reading.meter != nullptr)
+        return _complete->of(type, *_reading.meter, *_reading.indexed);
+    // What else the page reads does not count.
+    auto meter = ReadMeter { _complete->counters(), _walks->toComplete };
+    auto const result = _complete->of(type, meter, _walks->indexed);
+    _walks->toComplete = meter.left();
+    return result;
+}
+
+Type Types::look(std::optional<dwarf::Entry> const& entry, Origin origin, uint32_t depth) const
+{
+    auto type = Type { .written = entry, .actual = entry, .origin = origin };
     while (type.actual.has_value() && std::ranges::contains(Wrappers, type.actual->tag()))
     {
         auto const next = detail::typeOf(*type.actual);
@@ -227,10 +246,23 @@ Type Types::look(std::optional<dwarf::Entry> const& entry, uint32_t depth)
     if (depth > MostNested)
         return type;
 
+    auto const isDeclared = hasFlag(*type.actual, At::Declaration);
+    auto isIncomplete = isDeclared;
+    if (_complete != nullptr && (isDeclared || (origin == Origin::Completed && isNamedType(*type.actual))))
+    {
+        auto const complete = completed(*type.actual);
+        type.whyIncomplete = complete.why;
+        isIncomplete = !complete.entry.has_value();
+        if (isDeclared && !isIncomplete)
+        {
+            type.declaration = std::exchange(type.actual, complete.entry);
+            type.origin = Origin::Completed;
+        }
+    }
     auto const& actual = *type.actual;
     type.bytes = numberOf(actual, At::ByteSize);
     // What is only declared, or described in a type unit, which is not read.
-    if (hasFlag(actual, At::Declaration) || mayHave(actual, At::Signature))
+    if (isIncomplete || mayHave(actual, At::Signature))
     {
         type.kind = TypeKind::Incomplete;
         type.bytes = std::nullopt;
@@ -299,10 +331,11 @@ void Types::lookAtBase(Type& type)
         type.kind = TypeKind::Integer;
 }
 
-void Types::lookAtEnumeration(Type& type, uint32_t depth)
+void Types::lookAtEnumeration(Type& type, uint32_t depth) const
 {
     auto const written = detail::typeOf(*type.actual);
-    auto const underlying = written.has_value() && written->has_value() ? look(*written, depth + 1) : Type {};
+    auto const underlying =
+        written.has_value() && written->has_value() ? look(*written, type.origin, depth + 1) : Type {};
     type.bytes = type.bytes.has_value() ? type.bytes : underlying.bytes;
     if (!type.bytes.has_value() || *type.bytes == 0 || *type.bytes > Wide::Bits / 8)
         return;
@@ -322,7 +355,7 @@ void Types::lookAtEnumeration(Type& type, uint32_t depth)
         type.signedness = Signedness::Signed;
 }
 
-void Types::lookAtArray(Type& type, uint32_t depth)
+void Types::lookAtArray(Type& type, uint32_t depth) const
 {
     auto const& actual = *type.actual;
     if (mayHave(actual, At::BitStride) || mayHave(actual, At::ByteStride))
@@ -330,7 +363,7 @@ void Types::lookAtArray(Type& type, uint32_t depth)
     auto const written = detail::typeOf(actual);
     if (!written.has_value() || depth >= MostNested)
         return;
-    auto const element = look(*written, depth + 1);
+    auto const element = look(*written, type.origin, depth + 1);
     auto size = element.bytes;
     auto isUnbounded = false;
     type.bytes = std::nullopt;
@@ -344,7 +377,10 @@ void Types::lookAtArray(Type& type, uint32_t depth)
             if (type.count.has_value() && size.has_value())
                 type.kind = TypeKind::Array;
             else if (isUnbounded || element.kind == TypeKind::Incomplete)
+            {
                 type.kind = TypeKind::Incomplete;
+                type.whyIncomplete = element.whyIncomplete;
+            }
             type.bytes = size;
             return;
         }
@@ -361,13 +397,13 @@ void Types::lookAtArray(Type& type, uint32_t depth)
     }
 }
 
-void Types::lookAtMemberPointer(Type& type, uint32_t depth)
+void Types::lookAtMemberPointer(Type& type, uint32_t depth) const
 {
     auto const written = detail::typeOf(*type.actual);
     if (!written.has_value() || !written->has_value())
         return;
     auto const word = uint64_t { type.actual->unit().addressSize() };
-    auto const isMethod = look(*written, depth + 1).kind == TypeKind::Function;
+    auto const isMethod = look(*written, type.origin, depth + 1).kind == TypeKind::Function;
     type.kind = isMethod ? TypeKind::MethodPointer : TypeKind::MemberPointer;
     type.bytes = isMethod ? 2 * word : word;
     type.bits = static_cast<uint32_t>(8 * *type.bytes);
@@ -379,14 +415,23 @@ Type Types::targetOf(Type const& type) const
     if (!type.actual.has_value())
         return {};
     if (type.kind != TypeKind::Array && type.kind != TypeKind::Incomplete)
-        return typeOf(*type.actual);
+        return typeOf(*type.actual, type.origin);
     if (type.actual->tag() != Tag::ArrayType)
         return {};
     if (!dimensionOf(*type.actual, type.dimension + 1).has_value())
-        return typeOf(*type.actual);
-    auto rest = Type { .written = type.actual, .actual = type.actual, .dimension = type.dimension + 1 };
+        return typeOf(*type.actual, type.origin);
+    auto rest = Type {
+        .written = type.actual, .actual = type.actual, .origin = type.origin, .dimension = type.dimension + 1
+    };
     lookAtArray(rest, 0);
     return rest;
+}
+
+Type Types::ownTargetOf(Type const& type) const
+{
+    auto own = *this;
+    own._complete = nullptr;
+    return own.targetOf(type);
 }
 
 std::string Types::nameOf(Type const& type) const

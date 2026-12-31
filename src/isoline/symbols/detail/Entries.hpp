@@ -50,6 +50,11 @@ inline constexpr auto LongestName = uint64_t { 16 } << 10U;
 /// @return A view into its section; empty for none, and for one longer than LongestName.
 [[nodiscard]] std::string_view nameOf(dwarf::Entry const& entry, dwarf::At name = dwarf::At::Name);
 
+/// Whether the name of a type is made of something that has none: a namespace, a type or a lambda.
+/// @param name The name.
+/// @return true if so. Such a name may be that of another type in another unit.
+[[nodiscard]] bool isOfNameless(std::string_view name) noexcept;
+
 /// The type of a variable, member or parameter, or what a type leads to.
 /// @param entry The entry; what it completes counts, as for attributeOf().
 /// @return The entry of the type; nothing for `void`, which has none. Or why it cannot be read.

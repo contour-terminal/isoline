@@ -111,6 +111,7 @@ struct FrameView
 struct TemplateParameters
 {
     std::vector<dwarf::Entry> entries {};       ///< Those with a name.
+    std::size_t nameless = 0;                   ///< How many more there are, which have none.
     SearchExtent extent = SearchExtent::Partly; ///< Whether these are all.
 };
 
@@ -119,8 +120,10 @@ struct TemplateParameters
 [[nodiscard]] bool isTemplateParameter(dwarf::Tag tag) noexcept;
 
 /// @param holder A function or a type.
+/// @param meter What may be read for it; null for all.
 /// @return What it was instantiated with.
-[[nodiscard]] TemplateParameters templateParametersOf(dwarf::Entry const& holder);
+[[nodiscard]] TemplateParameters templateParametersOf(dwarf::Entry const& holder,
+                                                      ReadMeter const* meter = nullptr);
 
 /// Whether a frame is known to stand in the block that something is in.
 enum class InBlock : uint8_t
@@ -206,9 +209,10 @@ class VariableReader
 
     /// The value of a variable.
     /// @param variable Its entry.
+    /// @param origin How the caller came to the type that it is in, for a static member.
     /// @return The value, named without what it is in for a frame's, and with it for one outside of
     ///         functions. One declared behind the line the frame stands on says so.
-    [[nodiscard]] Value valueOf(dwarf::Entry const& variable);
+    [[nodiscard]] Value valueOf(dwarf::Entry const& variable, Origin origin = Origin::OfTheUnit);
 
     /// Values of some variables.
     /// @param variables Their entries.
@@ -219,9 +223,9 @@ class VariableReader
 
     /// The value of an enumerator, which nothing can change.
     /// @param enumerator Its entry.
-    /// @param enumeration That of its type.
+    /// @param enumeration Its type.
     /// @return The value, named without what it is in.
-    [[nodiscard]] Value enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry const& enumeration) const;
+    [[nodiscard]] Value enumeratorOf(dwarf::Entry const& enumerator, ReachedType const& enumeration) const;
 
     /// A variable without its value: one of another function than the frame's.
     /// @param variable Its entry.

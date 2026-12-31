@@ -156,8 +156,10 @@ class DwarfValue final: public ITypedValue
     /// @param place Where the entry is.
     [[nodiscard]] std::shared_ptr<DwarfValue> childAt(Subject const& structure, uint32_t place) const;
 
-    /// A static member.
-    [[nodiscard]] std::shared_ptr<DwarfValue> staticMember(dwarf::Entry const& declaration) const;
+    /// A static member of a structure that was reached as @p origin says. Only the unit that describes the
+    /// structure is searched for what defines it; the look-up of its name searches the others, too.
+    [[nodiscard]] std::shared_ptr<DwarfValue> staticMember(dwarf::Entry const& declaration,
+                                                           Origin origin) const;
 
     /// Where a member or a base is in its structure.
     [[nodiscard]] Place memberPlace(Subject const& structure,
