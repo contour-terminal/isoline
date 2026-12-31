@@ -443,7 +443,9 @@ namespace pseudoRows
 } // namespace pseudoRows
 
 /// Every pseudo-instruction's contract (#541's E18), PseudoContracts.def's rows, in Pseudo order.
-inline constexpr auto PseudoContractTable = [] {
+/// The lambda is consteval, as the contract functions its rows call are: MSVC 19.44 takes such a call as part
+/// of an aggregate's initializer in an immediate function only (C2440 elsewhere).
+inline constexpr auto PseudoContractTable = []() consteval {
     using namespace machine::contract;
     using enum machine::OperandRole;
     using enum machine::RegisterClass;
