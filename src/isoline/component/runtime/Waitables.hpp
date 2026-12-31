@@ -425,6 +425,14 @@ class Subtask: public Waitable
     std::vector<isoline::api::Value> _flatResults {}; ///< resolve()'s results.
 };
 
+/// The most host bytes a waitable or a waitable set takes beside its own size, the only part of it that
+/// WaitableStore charges: its node in a set's index (or the index's own, where the standard library allocates
+/// one), its slot in the store, thrice while the slots grow, what its event's producer captured, a subtask's
+/// flat result, and the allocator's headers of these. Each has one handle at most.
+inline constexpr auto UnchargedWaitableBytes =
+    uint64_t { sizeof(PendingKey) + (4 * sizeof(void*)) + (3 * (sizeof(void*) + sizeof(uint64_t)))
+               + (4 * sizeof(void*)) + sizeof(isoline::api::Value) + (4 * std::size_t { 16 }) };
+
 /// The waitables and waitable sets of one ComponentStore: it owns each, from create() to destroy() or its
 /// own end, and charges each one's bytes to the store's live value bytes before it is allocated
 /// (ComponentLimits::maxLiveValueBytes), so no guest makes the host hold more of them than the cap allows.

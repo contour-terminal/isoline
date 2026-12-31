@@ -175,7 +175,7 @@ TEST_CASE("ServeThreads.aThreadLeftAfterTheResponseEndsWithTheGrace")
     // with compiled code, 168 to 184 MiB with the interpreter.
     constexpr auto OneStore =
         std::to_array<Option>({ { .option = VerbOption::MaxConcurrentRequests, .value = "1" },
-                                { .option = VerbOption::MemoryBudget, .value = "210MiB" } });
+                                { .option = VerbOption::MemoryBudget, .value = "240MiB" } });
     for (auto const engine: engines())
         for (auto const& limit: OneStore)
         {

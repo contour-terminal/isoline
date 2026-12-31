@@ -24,6 +24,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`isoline serve` limits the stack values of a request to 262,144**, over all its threads (`maxStackValues`; it was
   4,194,304). A guest whose nested calls hold more now traps, and its request is answered 500: 10,000 nested calls, the
   most a store allows, still fit for functions of up to about 20 locals ([cli.md](docs/cli.md#serve-input-options)).
+- **`isoline serve` limits what else a request may hold**: 64 MiB of GC heap, both halves of it (`maxGcHeapBytes`; it was
+  1 GiB), 16 MiB of live component values (`maxLiveValueBytes`; 256 MiB), 16,384 handles (`maxHandles`; 1,000,000) in
+  1,000 component instances (`maxComponentInstances`; 10,000), and 65,536 exception values (`maxExceptionValues`;
+  1,048,576). A guest that goes past one traps, and its request is answered 500
+  ([cli.md](docs/cli.md#the-memory-of-a-request)).
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
   run so.
@@ -37,12 +42,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`read-via-stream` of `wasi:filesystem` reads a file to its end.** A component got the first 64 KiB of a longer
   file, and then the end of the stream, without an error.
 - **`--memory-budget` of `isoline serve` counts what a request may really take**: the whole stack of each of its threads,
-  the calls in progress of the interpreters, and its tables. It counted 100 to 132 MiB, while a request could hold
-  500 MiB and more. A request counts for more now, so the default budget admits fewer at once: with compiled code 35
-  instead of 40, or 11 instead of 31 with `--mode deterministic`; with the interpreter 22 instead of 40
+  the calls in progress of the interpreters, its tables, its live component values and handles, and the GC heap and
+  exceptions of a component that can use them. It counted 100 to 132 MiB, while a request could hold
+  500 MiB and more. A request counts for more now, so the default budget admits fewer at once: with compiled code 29
+  instead of 40, or 10 instead of 31 with `--mode deterministic`; with the interpreter 19 instead of 40
   ([cli.md](docs/cli.md#the-memory-of-a-request)). A `--memory-budget` that worked may now be below one request, and
-  serve then exits 125 before it listens: the least is 116 MiB with compiled code, 367 MiB with `--mode deterministic`,
-  185 MiB with the interpreter and 172 MiB with the reference interpreter.
+  serve then exits 125 before it listens: the least is 140 MiB with compiled code, 391 MiB with `--mode deterministic`,
+  209 MiB with the interpreter and 196 MiB with the reference interpreter; 64 MiB more for a component that uses the GC
+  heap, and 11 MiB more for one that throws exceptions.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

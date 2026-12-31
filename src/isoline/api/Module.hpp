@@ -494,6 +494,11 @@ class Module
     /// Deleted: the groups of a temporary module would dangle at the end of the expression.
     [[nodiscard]] std::span<binary::RecursionGroup const> recursionGroups() const&& = delete;
 
+    /// The size of its tag index space: the tags it imports and those it defines, exported or not. A module
+    /// of none throws no exception.
+    /// @return The count.
+    [[nodiscard]] std::size_t tagCount() const noexcept;
+
     /// The features it was decoded and validated with: those of the engine that loaded it.
     /// @return The feature set.
     [[nodiscard]] FeatureSet features() const noexcept;

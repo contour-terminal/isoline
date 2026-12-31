@@ -2,13 +2,16 @@
 #include <isoline/cli/ServeBounds.hpp>
 
 #include <algorithm>
-#include <limits>
+#include <variant>
 
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/RefSlot.hpp>
+#include <isoline/runtime/Store.hpp>
 
 namespace isoline::cli
 {
@@ -41,23 +44,6 @@ namespace
 
     /// How often a queued request looks whether it is its turn.
     constexpr auto QueuePoll = std::chrono::milliseconds { 1 };
-
-    /// The field @p limit sets, in @p component or @p store.
-    [[nodiscard]] uint64_t& fieldOf(ServeLimit limit,
-                                    component::ComponentLimits& component,
-                                    runtime::StoreLimits& store,
-                                    uint64_t& threads) noexcept
-    {
-        switch (limit)
-        {
-            case ServeLimit::MaxThreads: return threads;
-            case ServeLimit::MaxFiberStackBytes: return component.maxFiberStackBytes;
-            case ServeLimit::MaxMemoryBytes: return store.maxMemoryBytes;
-            case ServeLimit::MaxTableElements: return store.maxTableElements;
-            case ServeLimit::MaxStackValues: break;
-        }
-        return store.maxStackValues;
-    }
 
     /// The fibers a store may have at once: maxThreads, or fewer where their stacks' budget, which each is
     /// charged its host reserve against, holds fewer.
@@ -108,24 +94,42 @@ namespace
 
 void applyServeLimits(component::ComponentLimits& component, runtime::StoreLimits& store) noexcept
 {
-    auto threads = uint64_t { component.maxThreads };
     for (auto const& row: ServeLimitRows)
-    {
-        auto& field = fieldOf(row.limit, component, store, threads);
-        field = std::min(field, row.value);
-    }
-    component.maxThreads =
-        static_cast<uint32_t>(std::min<uint64_t>(threads, std::numeric_limits<uint32_t>::max()));
+        row.lower(component, store, row.value);
+}
+
+GuestUse guestUseOf(std::span<api::Module const> modules) noexcept
+{
+    auto const allocates = [](api::Module const& module) {
+        return std::ranges::any_of(module.types(), [](api::SubType const& type) {
+            return !std::holds_alternative<api::FuncType>(type.composite);
+        });
+    };
+    auto const throws = [](api::Module const& module) {
+        return module.tagCount() != 0;
+    };
+    return GuestUse {
+        .gcHeap = std::ranges::any_of(modules, allocates) ? GcHeapUse::Allocates : GcHeapUse::None,
+        .exceptions = std::ranges::any_of(modules, throws) ? ExceptionUse::Throws : ExceptionUse::None,
+    };
 }
 
 uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
                              api::EngineConfig const& engine,
-                             wasi::WasiLimits const& wasi) noexcept
+                             wasi::WasiLimits const& wasi,
+                             GuestUse use) noexcept
 {
+    auto const& store = engine.store;
     auto const stacks = fibersOf(component) * component::runtime::fiberStackBytesOf(engine, component);
-    auto const tables = engine.store.maxTableElements * sizeof(runtime::RefSlot);
-    return engine.store.maxMemoryBytes + tables + stacks + frameHeapBytesOf(component, engine)
-           + uint64_t { wasi.maxHttpHostBytes };
+    auto const tables = store.maxTableElements * sizeof(runtime::RefSlot);
+    auto const handles =
+        component::runtime::handleTableBytesBound(component.maxHandles, component.maxComponentInstances)
+        + (component.maxHandles * component::runtime::UnchargedWaitableBytes);
+    auto const gcHeap = use.gcHeap == GcHeapUse::Allocates ? store.maxGcHeapBytes : 0;
+    auto const exceptions =
+        use.exceptions == ExceptionUse::Throws ? runtime::Store::exceptionBytesBound(store) : 0;
+    return store.maxMemoryBytes + tables + stacks + frameHeapBytesOf(component, engine)
+           + component.maxLiveValueBytes + handles + gcHeap + exceptions + uint64_t { wasi.maxHttpHostBytes };
 }
 
 ServeAdmission::ServeAdmission(core::net::EventLoop& loop, AdmissionBounds bounds) noexcept:

@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -19,17 +20,22 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/cli/EngineChoice.hpp>
 #include <isoline/cli/ServeBounds.hpp>
 #include <isoline/cli/testing/ToolWorld.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/RefSlot.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
 
 using isoline::api::EngineConfig;
@@ -38,6 +44,9 @@ using isoline::api::ExecutionMode;
 using isoline::cli::AdmissionBounds;
 using isoline::cli::AdmissionSlot;
 using isoline::cli::applyServeLimits;
+using isoline::cli::ExceptionUse;
+using isoline::cli::GcHeapUse;
+using isoline::cli::GuestUse;
 using isoline::cli::ServeAdmission;
 using isoline::cli::worstCaseStoreBytes;
 using namespace std::chrono_literals;
@@ -94,6 +103,11 @@ TEST_CASE("ServeBounds.limitsAreLowered")
     CHECK(store.maxStackValues == 262'144);
     CHECK(component.maxThreads == 16);
     CHECK(component.maxFiberStackBytes == 64 * MiB);
+    CHECK(store.maxGcHeapBytes == 64 * MiB);
+    CHECK(store.maxExceptionValues == 65'536);
+    CHECK(component.maxLiveValueBytes == 16 * MiB);
+    CHECK(component.maxHandles == 16'384);
+    CHECK(component.maxComponentInstances == 1'000);
 
     // A limit already lower stays.
     auto small = isoline::component::ComponentLimits { .maxThreads = 4 };
@@ -191,15 +205,75 @@ TEST_CASE("ServeBounds.worstCaseByEngineAndMode")
             auto const frames = frameBytesOf(engine, invocations);
             auto const wasi = isoline::wasi::WasiLimits {};
             auto const tables = uint64_t { 1'000'000 } * sizeof(isoline::runtime::RefSlot);
-            CHECK(worstCaseStoreBytes(component, config, wasi)
-                  == (64 * MiB) + tables + (16 * nesting.hostBytes) + frames + wasi.maxHttpHostBytes);
+            auto const handles = isoline::component::runtime::handleTableBytesBound(16'384, 1'000)
+                                 + (16'384 * isoline::component::runtime::UnchargedWaitableBytes);
+            // What a store of any component takes, whatever the engine.
+            auto const fixed = (64 * MiB) + tables + (16 * MiB) + handles + wasi.maxHttpHostBytes;
+            CHECK(worstCaseStoreBytes(component, config, wasi, {})
+                  == fixed + (16 * nesting.hostBytes) + frames);
 
             // The stacks' budget is charged each fiber's host reserve: it holds eight of 8 MiB.
             component.fiberHostReserveBytes = 8 * MiB;
             config.engine = ExecutionEngine::Compiled;
-            CHECK(worstCaseStoreBytes(component, config, wasi)
-                  == (64 * MiB) + tables + (8 * (GuestStackBytes + (8 * MiB))) + wasi.maxHttpHostBytes);
+            CHECK(worstCaseStoreBytes(component, config, wasi, {})
+                  == fixed + (8 * (GuestStackBytes + (8 * MiB))));
         }
+}
+
+namespace
+{
+
+/// What the core modules @p texts make a store hold.
+[[nodiscard]] GuestUse useOf(std::initializer_list<std::string_view> texts)
+{
+    auto const engine = isoline::api::Engine { EngineConfig {} };
+    auto modules = std::vector<isoline::api::Module> {};
+    for (auto const text: texts)
+    {
+        auto const bytes = isoline::text::compileText(text, {});
+        REQUIRE(bytes.has_value());
+        auto module = engine.load(*bytes);
+        REQUIRE(module.has_value());
+        modules.push_back(*module);
+    }
+    return isoline::cli::guestUseOf(modules);
+}
+
+} // namespace
+
+// A component pays for the GC heap and for exceptions only where one of its modules can use them.
+TEST_CASE("ServeBounds.aComponentPaysForWhatItsModulesUse")
+{
+    constexpr auto Plain = std::string_view { "(module (type (func)) (memory 1) (table 1 externref))" };
+    struct Row
+    {
+        std::string_view module;
+        GcHeapUse gcHeap;
+        ExceptionUse exceptions;
+    };
+    auto component = isoline::component::ComponentLimits {};
+    auto config = EngineConfig {};
+    applyServeLimits(component, config.store);
+    auto const counted = [&](GuestUse use) {
+        return worstCaseStoreBytes(component, config, isoline::wasi::WasiLimits {}, use);
+    };
+    for (auto const& row:
+         { Row { Plain, GcHeapUse::None, ExceptionUse::None },
+           Row { "(module (type (struct)))", GcHeapUse::Allocates, ExceptionUse::None },
+           Row { "(module (type (array i8)))", GcHeapUse::Allocates, ExceptionUse::None },
+           Row { "(module (tag))", GcHeapUse::None, ExceptionUse::Throws },
+           Row { R"((module (import "" "t" (tag))))", GcHeapUse::None, ExceptionUse::Throws } })
+    {
+        CAPTURE(row.module);
+        auto const use = useOf({ Plain, row.module });
+        CHECK(use.gcHeap == row.gcHeap);
+        CHECK(use.exceptions == row.exceptions);
+        CHECK(counted(use) - counted({})
+              == (row.gcHeap == GcHeapUse::Allocates ? 64 * MiB : 0)
+                     + (row.exceptions == ExceptionUse::Throws
+                            ? isoline::runtime::Store::exceptionBytesBound(config.store)
+                            : 0));
+    }
 }
 
 // The requests the default budget of 4 GiB holds at once: a floor, since a build's frames decide how far
@@ -213,10 +287,10 @@ TEST_CASE("ServeBounds.defaultBudgetAdmits")
         uint32_t admitted;
     };
     auto loop = core::net::PlatformLoop {};
-    for (auto const& row: { Row { "interpreter", "production", 20 },
-                            Row { "interpreter", "deterministic", 18 },
-                            Row { "reference", "production", 18 },
-                            Row { "compiled", "production", 35 },
+    for (auto const& row: { Row { "interpreter", "production", 18 },
+                            Row { "interpreter", "deterministic", 16 },
+                            Row { "reference", "production", 16 },
+                            Row { "compiled", "production", 28 },
                             Row { "compiled", "deterministic", 8 } })
     {
         if (row.engine == "compiled" && !isoline::execution::hostRunsCompiledCode())
@@ -226,7 +300,7 @@ TEST_CASE("ServeBounds.defaultBudgetAdmits")
         auto store = isoline::runtime::StoreLimits {};
         applyServeLimits(component, store);
         auto const counted = worstCaseStoreBytes(
-            component, servedConfig(row.engine, row.mode, store), isoline::wasi::WasiLimits {});
+            component, servedConfig(row.engine, row.mode, store), isoline::wasi::WasiLimits {}, {});
         CAPTURE(counted);
         CHECK(ServeAdmission { loop, AdmissionBounds { .perStoreBytes = counted } }.slots() >= row.admitted);
     }

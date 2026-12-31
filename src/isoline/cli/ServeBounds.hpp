@@ -4,15 +4,19 @@
 #include <core/async/Task.hpp>
 #include <core/net/EventLoop.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -32,10 +36,15 @@ enum class ServeLimit : uint8_t
     MaxMemoryBytes,     ///< StoreLimits::maxMemoryBytes: every memory of the store together.
     MaxTableElements,   ///< StoreLimits::maxTableElements: every table of the store together.
     MaxStackValues,     ///< StoreLimits::maxStackValues: the stack values of every fiber's frames together.
+    MaxGcHeapBytes,     ///< StoreLimits::maxGcHeapBytes: the GC heap, both halves of it.
+    MaxExceptionValues, ///< StoreLimits::maxExceptionValues: the payloads of every exception together.
+    MaxLiveValueBytes,  ///< ComponentLimits::maxLiveValueBytes: the component values the host holds.
+    MaxHandles,         ///< ComponentLimits::maxHandles: the handles of every instance together.
+    MaxComponentInstances, ///< ComponentLimits::maxComponentInstances: the handle tables of the store.
 };
 
 /// The last ServeLimit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastServeLimit = ServeLimit::MaxStackValues;
+inline constexpr auto LastServeLimit = ServeLimit::MaxComponentInstances;
 
 /// One of serve's limits and its value.
 struct ServeLimitRow
@@ -43,17 +52,78 @@ struct ServeLimitRow
     ServeLimit limit;      ///< The limit, at its enumerator's index.
     std::string_view name; ///< The field it sets, as docs/cli.md names it.
     uint64_t value;        ///< Its value.
+    /// Lowers the field to a value, in whichever of the limits has it.
+    void (*lower)(component::ComponentLimits& component,
+                  runtime::StoreLimits& store,
+                  uint64_t value) noexcept;
 };
 
-/// The limits every request's store is held to (D9): 16 fibers, smaller memory, table and stack
-/// caps. Adding one is adding a row and its case in applyServeLimits().
+/// ServeLimitRow::lower of @p Field, a member of ComponentLimits or of StoreLimits.
+/// @param component The component limits.
+/// @param store The store limits.
+/// @param value The most the field may be.
+template <auto Field>
+void lowerLimit(component::ComponentLimits& component, runtime::StoreLimits& store, uint64_t value) noexcept
+{
+    auto& field = [&]() -> auto& {
+        if constexpr (std::is_invocable_v<decltype(Field), component::ComponentLimits&>)
+            return component.*Field;
+        else
+            return store.*Field;
+    }();
+    // At most the field's own value, so it fits the field's type.
+    field = static_cast<std::remove_reference_t<decltype(field)>>(std::min(uint64_t { field }, value));
+}
+
+/// The limits every request's store is held to (D9). Adding one is adding a row, and its part of
+/// worstCaseStoreBytes().
 inline constexpr auto ServeLimitRows = std::to_array<ServeLimitRow>({
-    { .limit = ServeLimit::MaxThreads, .name = "maxThreads", .value = 16 },
-    { .limit = ServeLimit::MaxFiberStackBytes, .name = "maxFiberStackBytes", .value = uint64_t { 64 } << 20 },
-    { .limit = ServeLimit::MaxMemoryBytes, .name = "maxMemoryBytes", .value = uint64_t { 64 } << 20 },
-    { .limit = ServeLimit::MaxTableElements, .name = "maxTableElements", .value = 1'000'000 },
+    { .limit = ServeLimit::MaxThreads,
+      .name = "maxThreads",
+      .value = 16,
+      .lower = lowerLimit<&component::ComponentLimits::maxThreads> },
+    { .limit = ServeLimit::MaxFiberStackBytes,
+      .name = "maxFiberStackBytes",
+      .value = uint64_t { 64 } << 20,
+      .lower = lowerLimit<&component::ComponentLimits::maxFiberStackBytes> },
+    { .limit = ServeLimit::MaxMemoryBytes,
+      .name = "maxMemoryBytes",
+      .value = uint64_t { 64 } << 20,
+      .lower = lowerLimit<&runtime::StoreLimits::maxMemoryBytes> },
+    { .limit = ServeLimit::MaxTableElements,
+      .name = "maxTableElements",
+      .value = 1'000'000,
+      .lower = lowerLimit<&runtime::StoreLimits::maxTableElements> },
     // 10'000 calls (StoreLimits::maxCallDepth) of 26 values each: what a function of about 20 locals takes.
-    { .limit = ServeLimit::MaxStackValues, .name = "maxStackValues", .value = uint64_t { 256 } << 10 },
+    { .limit = ServeLimit::MaxStackValues,
+      .name = "maxStackValues",
+      .value = uint64_t { 256 } << 10,
+      .lower = lowerLimit<&runtime::StoreLimits::maxStackValues> },
+    // 32 MiB of objects that live, since a collection copies them.
+    { .limit = ServeLimit::MaxGcHeapBytes,
+      .name = "maxGcHeapBytes",
+      .value = uint64_t { 64 } << 20,
+      .lower = lowerLimit<&runtime::StoreLimits::maxGcHeapBytes> },
+    // One for each of the 65'536 exceptions (StoreLimits::maxExceptions).
+    { .limit = ServeLimit::MaxExceptionValues,
+      .name = "maxExceptionValues",
+      .value = uint64_t { 64 } << 10,
+      .lower = lowerLimit<&runtime::StoreLimits::maxExceptionValues> },
+    // Every request pays for it, whatever its component, as any string or list that crosses its border, and
+    // any stream, is charged to it: so no more than one list of 16 MiB. Bodies pass in streams, in chunks.
+    { .limit = ServeLimit::MaxLiveValueBytes,
+      .name = "maxLiveValueBytes",
+      .value = uint64_t { 16 } << 20,
+      .lower = lowerLimit<&component::ComponentLimits::maxLiveValueBytes> },
+    // Every request pays for it too: a service has some for each stream and each header list it holds.
+    { .limit = ServeLimit::MaxHandles,
+      .name = "maxHandles",
+      .value = uint64_t { 16 } << 10,
+      .lower = lowerLimit<&component::ComponentLimits::maxHandles> },
+    { .limit = ServeLimit::MaxComponentInstances,
+      .name = "maxComponentInstances",
+      .value = 1'000,
+      .lower = lowerLimit<&component::ComponentLimits::maxComponentInstances> },
 });
 
 static_assert(meta::firstMisplacedRow<LastServeLimit>(ServeLimitRows, &ServeLimitRow::limit)
@@ -67,24 +137,53 @@ static_assert(meta::firstMisplacedRow<LastServeLimit>(ServeLimitRows, &ServeLimi
 /// @param store The limits every store of the engine has.
 void applyServeLimits(component::ComponentLimits& component, runtime::StoreLimits& store) noexcept;
 
-/// The most host memory one request's store may take for its guest's memories, tables and calls and for its
-/// wasi:http objects, under @p component, @p engine and @p wasi's limits: every memory and every table at the
-/// store's cap (whatever its declared maximum, which the cap bounds); the whole stack of every fiber the
-/// limits allow, since a stack keeps the pages it ever touched; on an interpreter, whose frames are on the
-/// heap, the most its invocations hold (heapBytesBound()); and its fields, requests and responses at
-/// WasiLimits::maxHttpHostBytes.
+/// Whether a component's code can allocate on the GC heap.
+enum class GcHeapUse : uint8_t
+{
+    None = 0,  ///< No core module of it has a struct or an array type, which every allocation names.
+    Allocates, ///< One has.
+};
+
+/// Whether a component's code can throw.
+enum class ExceptionUse : uint8_t
+{
+    None = 0, ///< No core module of it has a tag, which every exception is thrown with.
+    Throws,   ///< One has.
+};
+
+/// What a component's core modules can make a store hold, by their types and tags: the parts of
+/// worstCaseStoreBytes() that not every component has.
+struct GuestUse
+{
+    GcHeapUse gcHeap = GcHeapUse::None;           ///< The GC heap.
+    ExceptionUse exceptions = ExceptionUse::None; ///< The exceptions.
+};
+
+/// What @p modules can make a store hold.
+/// @param modules Every core module of a component (api::Component::coreModules()).
+/// @return It.
+[[nodiscard]] GuestUse guestUseOf(std::span<api::Module const> modules) noexcept;
+
+/// The most host memory one request's store may take for its guest and for its wasi:http objects, under
+/// @p component, @p engine and @p wasi's limits: every memory and every table at the store's cap (whatever
+/// its declared maximum, which the cap bounds); the whole stack of every fiber the limits allow, since a
+/// stack keeps the pages it ever touched; on an interpreter, whose frames are on the heap, the most its
+/// invocations hold (heapBytesBound()); its live component values, its handles and what those name; the GC
+/// heap and the exceptions, where the component can have any (@p use); and its fields, requests and responses
+/// at WasiLimits::maxHttpHostBytes.
 ///
-/// Not counted, for serve sets no limit on it (docs/cli.md lists it): the GC heap, live component values,
-/// handles and exceptions; nor what a grow of a memory or a table holds beside its new size: the old storage
-/// while it is copied, on the loop's one thread and so of one store at a time, and room the vector reserves
-/// ahead and has not touched.
+/// Not counted: what a grow of a memory or a table holds beside its new size, which is the old storage while
+/// it is copied, on the loop's one thread and so of one store at a time, and room the vector reserves ahead
+/// and has not touched.
 /// @param component The component limits.
 /// @param engine The engine's configuration.
 /// @param wasi The WASI limits of the request's context.
+/// @param use What the component's code can make it hold.
 /// @return The bytes.
 [[nodiscard]] uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
                                            api::EngineConfig const& engine,
-                                           wasi::WasiLimits const& wasi) noexcept;
+                                           wasi::WasiLimits const& wasi,
+                                           GuestUse use) noexcept;
 
 /// How many requests `serve` lets have a store at once, and how many may wait for one.
 struct AdmissionBounds

@@ -862,6 +862,12 @@ class Store
     /// @param value The value.
     void markEscaped(Value const& value) noexcept;
 
+    /// The most host bytes the exceptions of a store of @p limits take: at StoreLimits::maxExceptions, whose
+    /// payloads hold StoreLimits::maxExceptionValues.
+    /// @param limits The limits.
+    /// @return The bytes.
+    [[nodiscard]] static uint64_t exceptionBytesBound(StoreLimits const& limits) noexcept;
+
     /// How many exceptions the store holds: allocated and not reclaimed by a collection.
     /// @return Their count, which StoreLimits::maxExceptions caps.
     [[nodiscard]] std::size_t liveExceptions() const noexcept;

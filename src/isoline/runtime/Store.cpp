@@ -932,6 +932,18 @@ void Store::markEscaped(Value const& value) noexcept
         _exceptions[reference->address].slot = ExceptionSlot::Escaped;
 }
 
+uint64_t Store::exceptionBytesBound(StoreLimits const& limits) noexcept
+{
+    // Per exception: its entry; the entry's address in the deque's map, in the address vector and in the free
+    // list, each old and new, twice as large, while it grows; its mark, likewise; its place in a collection's
+    // worklist; and the allocator's headers of the entry and the payload.
+    constexpr auto AllocatorHeaderBytes = std::size_t { 16 };
+    constexpr auto BytesPerException =
+        uint64_t { sizeof(ExceptionEntry) + (3 * ((2 * sizeof(ExceptionEntry*)) + sizeof(ExnAddr) + 1))
+                   + sizeof(ExnAddr) + (2 * AllocatorHeaderBytes) };
+    return (limits.maxExceptions * BytesPerException) + (limits.maxExceptionValues * sizeof(Value));
+}
+
 std::size_t Store::liveExceptions() const noexcept
 {
     return _exceptions.size() - _freeExceptions.size();

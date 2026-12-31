@@ -284,13 +284,12 @@ namespace
                                     .recorder = native.recorder };
     }
 
-    /// The admission bounds the command line asks for, over stores of @p perStoreBytes each, waiting at most
-    /// the head timeout.
+    /// The admission bounds the command line asks for, waiting at most the head timeout, over stores of a
+    /// size not known yet (forStoresOf()).
     [[nodiscard]] std::expected<AdmissionBounds, std::string> admissionBoundsFrom(
-        VerbArguments const& arguments, uint64_t perStoreBytes)
+        VerbArguments const& arguments)
     {
-        auto bounds = AdmissionBounds { .perStoreBytes = perStoreBytes,
-                                        .maxWait = core::http::HttpServerOptions {}.headTimeout };
+        auto bounds = AdmissionBounds { .maxWait = core::http::HttpServerOptions {}.headTimeout };
         for (auto const& [option, field]:
              { std::pair { VerbOption::MaxConcurrentRequests, &bounds.maxConcurrent },
                std::pair { VerbOption::MaxQueuedRequests, &bounds.maxQueued } })
@@ -306,9 +305,19 @@ namespace
         if (!budget)
             return std::unexpected { std::format("--memory-budget {}", budget.error()) };
         bounds.memoryBudget = *budget;
+        return bounds;
+    }
+
+    /// @p bounds over stores of @p perStoreBytes each, of which the budget must hold one.
+    [[nodiscard]] std::expected<AdmissionBounds, std::string> forStoresOf(AdmissionBounds bounds,
+                                                                          uint64_t perStoreBytes)
+    {
         if (bounds.memoryBudget < perStoreBytes)
             return std::unexpected { std::format(
-                "--memory-budget {}: below one request's worst case, {} bytes", *budget, perStoreBytes) };
+                "--memory-budget {}: below one request's worst case, {} bytes",
+                bounds.memoryBudget,
+                perStoreBytes) };
+        bounds.perStoreBytes = perStoreBytes;
         return bounds;
     }
 
@@ -393,10 +402,13 @@ namespace
             co_return std::unexpected { choice.error() };
         auto const& engineConfig = choice->config;
         auto const limits = wasi::WasiLimits {};
-        auto const perStoreBytes = worstCaseStoreBytes(componentLimits, engineConfig, limits);
-        auto const bounds = admissionBoundsFrom(arguments, perStoreBytes);
-        if (!bounds)
-            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
+        // A budget no component fits is refused before the component is loaded: the least any store may take.
+        auto const asked = admissionBoundsFrom(arguments).and_then([&](AdmissionBounds const& bounds) {
+            return forStoresOf(bounds,
+                               worstCaseStoreBytes(componentLimits, engineConfig, limits, GuestUse {}));
+        });
+        if (!asked)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, asked.error()));
         auto const engine = api::Engine { engineConfig };
         auto const config = componentApi::ComponentConfig { .features = admittedComponentFeatures(),
                                                             .limits = componentLimits };
@@ -410,6 +422,12 @@ namespace
                            std::format("{}: error: not a wasi:http/service component: it exports no {}",
                                        input,
                                        ServiceInterface));
+        // Only now: a component pays for the GC heap and exceptions only where its modules can use them.
+        auto const perStoreBytes =
+            worstCaseStoreBytes(componentLimits, engineConfig, limits, guestUseOf(component->coreModules()));
+        auto const bounds = forStoresOf(*asked, perStoreBytes);
+        if (!bounds)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
 
         auto keyDirectory = co_await openToolKeyDirectory(context.environment);
         if (!keyDirectory)

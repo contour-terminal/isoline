@@ -170,6 +170,7 @@ TEST_CASE("Module.describesExportsOfImportedAndDefinedEntities")
     CHECK(typeAs<GlobalType const*>(exports[5].type) == &decoded.globals.front().type);
     CHECK(typeAs<TagType>(exports[6].type).type == &decoded.funcType(0));
     CHECK(typeAs<TagType>(exports[7].type).type == &decoded.funcType(1));
+    CHECK(module.tagCount() == 2);
 }
 
 TEST_CASE("Module.copiesShareTheirDescriptions")
