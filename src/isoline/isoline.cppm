@@ -97,6 +97,7 @@ using isoline::api::CompileLimits;
 using isoline::api::CompileLimitTable;
 using isoline::api::CompileRefused;
 using isoline::api::ComponentRuntimeAccess;
+using isoline::api::ContextSlotImportsRefused;
 using isoline::api::CpuFeature;
 using isoline::api::CpuFeatureChoice;
 using isoline::api::CpuFeatures;
