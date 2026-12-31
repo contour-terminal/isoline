@@ -142,9 +142,12 @@ runs:
       run: |
         mkdir -p "$PACE_STORE_DIR" "$XDG_STATE_HOME"
         store="$PACE_STORE_DIR/$STORE.cow"
+        # --max-memory: pace-kv reads a build's whole store into memory at the first hit, up to a quarter of the
+        # machine's by default, and keeps it: 4 of a hosted runner's 15.6 GiB, which the compiles then lack
+        # (docs/ci.md, "Room for a hosted build").
         start() {
           nohup "$PACE_BIN/pace-kv" --bind=127.0.0.1 --port=6674 --storage="$store" --storage-shards=1 \
-            --storage-max-disk="$MAX_DISK" --log-level=warn > "$RUNNER_TEMP/pace-kv.log" 2>&1 &
+            --storage-max-disk="$MAX_DISK" --max-memory=512m --log-level=warn > "$RUNNER_TEMP/pace-kv.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/pace-kv.pid"
           # Ready when the port answers AND this pace-kv still runs: another daemon on the port (a runner that
           # has one) would answer for a pace-kv that failed to bind.

@@ -122,13 +122,21 @@ class HostedBuildTest(unittest.TestCase):
             pid, nice, oom = re.search(r"pid=(\d+) nice=(\d+) oom=(-?\d+)\n", output).groups()
             self.assertEqual(int(nice), min(os.nice(0) + 10, 19))
             self.assertEqual(oom, "1000")
-            # The command itself is in the cgroup, whose limit leaves the runner 2 GiB.
+            # The command itself is in the cgroup.
             cgroup = pathlib.Path(root) / "sys" / "fs" / "cgroup" / "isoline-build"
             self.assertEqual((cgroup / "cgroup.procs").read_text(encoding="utf-8"), f"{pid}\n")
-            meminfo = pathlib.Path("/proc/meminfo").read_text(encoding="utf-8")
-            total = int(re.search(r"^MemTotal:\s+(\d+) kB$", meminfo, re.M)[1])
-            self.assertEqual((cgroup / "memory.max").read_text(encoding="utf-8"), f"{total - 2 * 1024 * 1024}K\n")
         self.assertNotIn("::", output)
+
+    def test_theBuildsLimitIsWhatIsAvailableButNeverTooLittle(self):
+        gib = 1024 * 1024
+        for available, limit in ((14 * gib, 12 * gib), (6 * gib + 1, 4 * gib + 1), (gib, 4 * gib)):
+            with self.subTest(available=available), tempfile.TemporaryDirectory() as root:
+                meminfo = pathlib.Path(root) / "proc" / "meminfo"
+                meminfo.parent.mkdir()
+                meminfo.write_text(f"MemTotal: {16 * gib} kB\nMemAvailable: {available} kB\n", encoding="utf-8")
+                self.assertEqual(self.run_("github-hosted", "true", root).returncode, 0)
+                written = pathlib.Path(root) / "sys" / "fs" / "cgroup" / "isoline-build" / "memory.max"
+                self.assertEqual(written.read_text(encoding="utf-8"), f"{limit}K\n")
 
     def test_everyOtherBuildKeepsItsPriority(self):
         own = pathlib.Path("/proc/self/oom_score_adj").read_text(encoding="utf-8").strip()
