@@ -7,17 +7,20 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 #include <isoline/cli/ServeBounds.hpp>
 
-using isoline::cli::Admission;
 using isoline::cli::AdmissionBounds;
+using isoline::cli::AdmissionSlot;
 using isoline::cli::applyServeLimits;
 using isoline::cli::ServeAdmission;
 using isoline::cli::worstCaseStoreBytes;
@@ -28,10 +31,28 @@ namespace
 
 constexpr auto MiB = uint64_t { 1 } << 20;
 
-/// Admits into @p admission, setting @p out once it decided.
-[[nodiscard]] core::async::Task<void> admitInto(ServeAdmission* admission, std::optional<Admission>* out)
+/// Whether a request was admitted.
+enum class Admission : uint8_t
 {
-    *out = co_await admission->admit();
+    Waiting = 0, ///< Not decided yet.
+    Refused,     ///< It got no slot.
+    Admitted,    ///< It got one, which it may have given back since.
+};
+
+/// A request that asks for a slot.
+struct Request
+{
+    Admission admission = Admission::Waiting;
+    std::optional<AdmissionSlot> slot {}; ///< Its slot, while it holds one.
+};
+
+/// Admits @p request into @p admission.
+[[nodiscard]] core::async::Task<void> admitInto(ServeAdmission* admission, Request* request)
+{
+    auto slot = co_await admission->admit();
+    request->admission = slot ? Admission::Admitted : Admission::Refused;
+    if (slot)
+        request->slot.emplace(std::move(*slot));
 }
 
 /// Turns @p loop for @p duration.
@@ -82,21 +103,21 @@ TEST_CASE("ServeBounds.queueThen503")
                                                         .memoryBudget = 1024 * MiB,
                                                         .perStoreBytes = MiB,
                                                         .maxWait = 1s } };
-    auto first = std::optional<Admission> {};
-    auto second = std::optional<Admission> {};
-    auto third = std::optional<Admission> {};
+    auto first = Request {};
+    auto second = Request {};
+    auto third = Request {};
     loop.spawn(admitInto(&admission, &first));
     loop.spawn(admitInto(&admission, &second));
     loop.spawn(admitInto(&admission, &third));
     turn(loop, 20ms);
-    CHECK(first == Admission::Admitted);
-    CHECK_FALSE(second.has_value());
-    CHECK(third == Admission::Refused);
+    CHECK(first.admission == Admission::Admitted);
+    CHECK(second.admission == Admission::Waiting);
+    CHECK(third.admission == Admission::Refused);
     CHECK(admission.live() == 1);
     CHECK(admission.queued() == 1);
-    admission.release();
+    first.slot.reset();
     turn(loop, 20ms);
-    CHECK(second == Admission::Admitted);
+    CHECK(second.admission == Admission::Admitted);
     CHECK(admission.live() == 1);
     CHECK(admission.queued() == 0);
 }
@@ -107,13 +128,67 @@ TEST_CASE("ServeBounds.queueWaitBounded")
     auto admission = ServeAdmission {
         loop, AdmissionBounds { .maxConcurrent = 1, .maxQueued = 4, .perStoreBytes = MiB, .maxWait = 50ms }
     };
-    auto first = std::optional<Admission> {};
-    auto waiting = std::optional<Admission> {};
+    auto first = Request {};
+    auto waiting = Request {};
     loop.spawn(admitInto(&admission, &first));
     loop.spawn(admitInto(&admission, &waiting));
     turn(loop, 200ms);
-    CHECK(first == Admission::Admitted);
-    CHECK(waiting == Admission::Refused);
+    CHECK(first.admission == Admission::Admitted);
+    CHECK(waiting.admission == Admission::Refused);
+    CHECK(admission.queued() == 0);
+}
+
+// Until closeWithin()'s end the admission admits as before.
+TEST_CASE("ServeBounds.admitsUntilItCloses")
+{
+    auto loop = core::net::PlatformLoop {};
+    auto admission = ServeAdmission {
+        loop, AdmissionBounds { .maxConcurrent = 1, .maxQueued = 4, .perStoreBytes = MiB, .maxWait = 1h }
+    };
+    auto request = Request {};
+    admission.closeWithin(1h);
+    loop.spawn(admitInto(&admission, &request));
+    turn(loop, 20ms);
+    CHECK(request.admission == Admission::Admitted);
+    CHECK(admission.live() == 1);
+}
+
+// Past closeWithin()'s end nobody is admitted, and nobody refused before close(): closed, the admission
+// refuses who waits and who comes, and the slots held are all that is left of it.
+TEST_CASE("ServeBounds.closedAdmitsNobody")
+{
+    auto loop = core::net::PlatformLoop {};
+    auto admission = ServeAdmission {
+        loop,
+        AdmissionBounds {
+            .maxConcurrent = 1, .maxQueued = 4, .memoryBudget = MiB, .perStoreBytes = MiB, .maxWait = 1h }
+    };
+    auto decided = std::vector<Request>(5);
+    for (auto& slot: decided | std::views::take(3))
+        loop.spawn(admitInto(&admission, &slot));
+    turn(loop, 20ms);
+    CHECK(admission.queued() == 2);
+    admission.closeWithin(0ms);
+    admission.closeWithin(1h); // The earlier end stands.
+    // A slot that is free by then is nobody's.
+    decided[0].slot.reset();
+    loop.spawn(admitInto(&admission, &decided[3]));
+    turn(loop, 20ms);
+    CHECK(admission.live() == 0);
+    CHECK(admission.queued() == 3);
+    CHECK(std::ranges::count(decided, Admission::Refused, &Request::admission) == 0);
+    admission.close();
+    loop.spawn(admitInto(&admission, &decided[4]));
+    turn(loop, 20ms);
+    CHECK(std::ranges::equal(decided,
+                             std::array { Admission::Admitted,
+                                          Admission::Refused,
+                                          Admission::Refused,
+                                          Admission::Refused,
+                                          Admission::Refused },
+                             {},
+                             &Request::admission));
+    CHECK(admission.live() == 0);
     CHECK(admission.queued() == 0);
 }
 
@@ -128,16 +203,16 @@ TEST_CASE("ServeBounds.memoryBudgetAdmits")
                                                         .perStoreBytes = 100 * MiB,
                                                         .maxWait = 1s } };
     CHECK(admission.slots() == 2);
-    auto decided = std::vector<std::optional<Admission>>(3);
+    auto decided = std::vector<Request>(3);
     for (auto& slot: decided)
         loop.spawn(admitInto(&admission, &slot));
     turn(loop, 20ms);
     CHECK(admission.live() == 2);
     CHECK(admission.queued() == 1);
-    CHECK_FALSE(decided[2].has_value());
-    admission.release();
+    CHECK(decided[2].admission == Admission::Waiting);
+    decided[0].slot.reset();
     turn(loop, 20ms);
-    CHECK(decided[2] == Admission::Admitted);
+    CHECK(decided[2].admission == Admission::Admitted);
 
     CHECK(ServeAdmission { loop, AdmissionBounds { .memoryBudget = 50 * MiB, .perStoreBytes = 100 * MiB } }
               .slots()
@@ -147,23 +222,4 @@ TEST_CASE("ServeBounds.memoryBudgetAdmits")
         ServeAdmission { loop, AdmissionBounds { .maxConcurrent = 3, .memoryBudget = 0, .perStoreBytes = 0 } }
             .slots()
         == 3);
-}
-
-TEST_CASE("ServeBounds.liveLeasesPruned")
-{
-    // serve keeps a weak entry per store's lease, to interrupt the stores alive at the drain's end: entries
-    // of stores long gone are pruned as new ones are added, so a long-running serve holds a bounded number.
-    auto registry = isoline::cli::LiveLeases<int> {};
-    auto const alive = std::vector { std::make_shared<int>(1), std::make_shared<int>(2) };
-    for (auto const& lease: alive)
-        registry.add(lease);
-    for (auto const request: std::views::iota(0, 10'000))
-    {
-        auto const lease = std::make_shared<int>(request);
-        registry.add(lease);
-    }
-    CHECK(registry.entries() <= isoline::cli::LiveLeases<int>::FirstPrune);
-    auto seen = std::vector<int> {};
-    CHECK(registry.forEachLive([&seen](int const& lease) { seen.push_back(lease); }) == 2);
-    CHECK(seen == std::vector { 1, 2 });
 }

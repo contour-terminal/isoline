@@ -29,8 +29,8 @@ namespace isoline::cli
 /// What starts receiving the operator's requests to end the process (`serve`, P14b D1):
 /// core::net::makeTerminationRequests in the tool, a double in a test.
 using TerminationRequestsFactory =
-    std::expected<std::unique_ptr<core::net::ITerminationRequests>, core::net::TerminationSetupError> (*)(
-        core::net::EventLoop& loop);
+    std::function<std::expected<std::unique_ptr<core::net::ITerminationRequests>,
+                                core::net::TerminationSetupError>(core::net::EventLoop& loop)>;
 
 /// The host's collaborators a verb runs with, every one borrowed from the composition root (main.cpp) and
 /// outliving the verbs: the file system the per-user key and cache are opened on (openToolKey(),
@@ -62,7 +62,7 @@ struct ToolEnvironment
     /// no TLS context, and its `https` requests fail.
     core::platform::FileSystem const* platformFileSystem = nullptr;
     /// Starts receiving termination requests (`serve`, P14b D1); none: `serve` refuses to start.
-    TerminationRequestsFactory terminationRequests = nullptr;
+    TerminationRequestsFactory terminationRequests {};
     /// Makes the stream to the client that started `debug`, once; none: `debug` refuses to start.
     std::function<std::unique_ptr<dap::IByteStream>()> debugClient {};
 };

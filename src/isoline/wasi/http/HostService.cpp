@@ -90,6 +90,7 @@ namespace
         RequestStore store;                           ///< The store and the instance.
         std::optional<api::PendingCall> call {};      ///< The call of `handle`.
         std::shared_ptr<GuestBodyChannel> channel {}; ///< A guest response body's, once the head is sent.
+        std::shared_ptr<BodyCutOff> cutOff {};        ///< A forwarded one's, likewise.
         RunState state = RunState::Running;           ///< Whether it may still answer.
     };
 
@@ -179,8 +180,8 @@ namespace
 
     /// Turns the store of @p weak after the response head went out, as long as the response's body holds the
     /// run: the guest writes the body (and may run on) after `handle` returned. A turn that fails (a trap),
-    /// or a store interrupted while it waits on the host, closes the body's channel, so the connection aborts
-    /// instead of ending the body (D9).
+    /// or a store interrupted while it waits on the host, closes the body's channel, or cuts off the reads of
+    /// a forwarded body, so the connection aborts instead of ending the body (D9), whatever it waits for.
     [[nodiscard]] core::async::Task<void> driveBody(core::net::EventLoop* loop,
                                                     std::weak_ptr<RequestRun> weak)
     {
@@ -197,6 +198,8 @@ namespace
                 run->state = RunState::Failed;
                 if (run->channel)
                     run->channel->close();
+                if (run->cutOff)
+                    run->cutOff->cut();
                 co_return;
             }
             run.reset();
@@ -231,6 +234,55 @@ namespace
                && loop->clock().now() < deadline)
             co_await loop->delay(LingerPoll);
     }
+
+    /// The body of a response a middleware forwards: its reads end with the store that forwards it (@p
+    /// cutOff), whatever the server it comes from does.
+    class ForwardedBodySource final: public core::http::IBodySource
+    {
+      public:
+        ForwardedBodySource(std::shared_ptr<core::http::IBodyReader> reader,
+                            std::size_t maxChunk,
+                            std::shared_ptr<BodyCutOff> cutOff) noexcept:
+            _body { std::move(reader), maxChunk }, _cutOff { std::move(cutOff) }
+        {
+        }
+
+        [[nodiscard]] std::optional<uint64_t> knownLength() const noexcept override
+        {
+            return _body.knownLength();
+        }
+
+        [[nodiscard]] core::http::TrailerIntent trailerIntent() const noexcept override
+        {
+            return _body.trailerIntent();
+        }
+
+        [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> next() override
+        {
+            return orFail(_cutOff, _body.next());
+        }
+
+        [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
+        {
+            return orFail(_cutOff, _body.trailers());
+        }
+
+      private:
+        /// What @p read answers, or an error once @p cutOff cut it off.
+        template <typename T>
+        [[nodiscard]] static core::async::Task<core::http::HttpResult<T>> orFail(
+            std::shared_ptr<BodyCutOff> cutOff, core::async::Task<core::http::HttpResult<T>> read)
+        {
+            auto result = co_await cutOff->orCut(std::move(read));
+            if (!result)
+                co_return std::unexpected { httpErrorOf(ErrorCode {
+                    std::in_place_index<caseIndexOf<ErrorCode>("internal-error")>, std::nullopt }) };
+            co_return std::move(*result);
+        }
+
+        IncomingBodySource _body;
+        std::shared_ptr<BodyCutOff> _cutOff;
+    };
 
     /// Where a response's end is reported, and how long its store lingers.
     struct ResponseEnd
@@ -416,7 +468,8 @@ namespace
         else if (auto* const incoming = std::get_if<IncomingBody>(&body))
         {
             // A middleware's: the response its client received, forwarded as it is.
-            source = std::make_unique<IncomingBodySource>(incoming->reader, maxChunk);
+            run->cutOff = std::make_shared<BodyCutOff>(loop);
+            source = std::make_unique<ForwardedBodySource>(incoming->reader, maxChunk, run->cutOff);
             result = incoming->result;
         }
         else // uncovered(service-response-consumed): consume-body takes the response's own with its body

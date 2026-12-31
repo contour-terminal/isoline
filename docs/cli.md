@@ -204,9 +204,16 @@ that runs there: past either, the store is interrupted. A deadline counts only t
 while one store holds the loop's thread for 10 ms or more, the other stores' deadlines stand still.
 
 SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
-idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
-closed once its response is written, closes what remains and interrupts their stores, writes the call log and
-exits 0, saying so on standard error.
+idle keep-alive connections at once and gives what is in flight `--drain-timeout` to finish: the requests, those that
+still wait for a store among them, and the stores that run on after their response. A connection closes once its
+response is written. At the timeout the serve closes the connections left, refuses the requests that still wait and
+interrupts the stores left, whatever deadline or grace they had. Only a guest that holds the serve's one thread at that
+moment is interrupted first, as nothing else can run until it is. A response that a proxy forwards ends with its store:
+the serve does not wait for the server it comes from, and closes that connection. Once all are gone it writes the call
+log and exits 0, saying so on standard error.
+
+The stop is heard on the serve's one loop thread. A guest that is spinning when it comes delays it until that guest's own
+request deadline or grace interrupts it, and the drain timeout counts from there.
 
 How the request arrives differs per OS (core-cpp's `core::net::makeTerminationRequests`, set up before anything
 else, so a request that arrives while the component loads is kept):

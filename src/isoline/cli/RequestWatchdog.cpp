@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <chrono>
 #include <utility>
-#include <vector>
 
 namespace isoline::cli
 {
@@ -84,27 +83,58 @@ std::size_t RequestWatchdog::fired() const
     return _fired;
 }
 
+std::size_t RequestWatchdog::ended() const
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return _ended;
+}
+
+void RequestWatchdog::endAt(core::platform::SteadyTimePoint end) noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    _end = std::min(_end.value_or(end), end);
+}
+
+void RequestWatchdog::endNow() noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    _isEnded = true;
+    interruptDue();
+}
+
+void RequestWatchdog::interruptDue() noexcept
+{
+    auto const now = _clock->now();
+    // While a turn holds the loop, the other stores' clocks stand at its start.
+    auto const othersNow = _turn ? std::min(now, _turn->since) : now;
+    auto const holder = _turn ? std::optional { _turn->ticket } : std::nullopt;
+    // Past the end only a turn that keeps the loop from ending its store is cut off: a store that waits, and
+    // looks again in a short turn, would else end before or after the loop closed its connection, by chance.
+    auto const isHolderPastEnd = _end && _turn && now >= std::max(*_end, _turn->since + MinimumStall);
+    // interrupt() is wait-free, so it is called under the lock: a disarm that returned has seen it or not.
+    std::erase_if(_armed, [&](auto const& entry) {
+        auto const isHolder = entry.first == holder;
+        auto const isDue = entry.second.deadline <= (isHolder ? now : othersNow);
+        if (!isDue && !_isEnded && !(isHolder && isHolderPastEnd))
+            return false;
+        // One that was interrupted before is not counted again: a store at its response's end is armed anew.
+        auto& interrupter = *entry.second.interrupter;
+        if (interrupter.state() == api::InterruptState::Interrupted)
+            return true;
+        interrupter.interrupt();
+        ++_fired;
+        if (!isDue)
+            ++_ended;
+        return true;
+    });
+}
+
 void RequestWatchdog::watch()
 {
     auto lock = std::unique_lock { _mutex };
     while (!_isStopping)
     {
-        auto due = std::vector<std::shared_ptr<api::Interrupter>> {};
-        auto const now = _clock->now();
-        // While a turn holds the loop, the other stores' clocks stand at its start.
-        auto const othersNow = _turn ? std::min(now, _turn->since) : now;
-        auto const holder = _turn ? std::optional { _turn->ticket } : std::nullopt;
-        std::erase_if(_armed, [&due, now, othersNow, holder](auto& entry) {
-            if (entry.second.deadline > (entry.first == holder ? now : othersNow))
-                return false;
-            due.push_back(std::move(entry.second.interrupter));
-            return true;
-        });
-        _fired += due.size();
-        // interrupt() is wait-free, so it is called under the lock: a disarm that returned has seen it or
-        // not.
-        for (auto const& interrupter: due)
-            interrupter->interrupt();
+        interruptDue();
         _changed.wait_for(lock, WatchInterval);
     }
 }

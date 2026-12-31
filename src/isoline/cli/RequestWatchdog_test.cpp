@@ -120,3 +120,80 @@ TEST_CASE("RequestWatchdog.shortTurnMovesNoDeadline", "[threading]")
     watchdog.turnEnded(turnTicket);
     CHECK(eventually([&] { return other->state() == InterruptState::Interrupted; }));
 }
+
+// Past the end (a serve's drain) a store that holds the loop is interrupted, for the loop cannot do it, and
+// none that waits: that is endNow()'s, which the loop calls once it closed the connections. Each counts once,
+// one armed after it too.
+TEST_CASE("RequestWatchdog.endInterruptsTheHolderAlone", "[threading]")
+{
+    auto clock = core::platform::ManualClock {};
+    auto watchdog = RequestWatchdog { clock };
+    auto const waiting = std::make_shared<Interrupter>();
+    auto const spinner = std::make_shared<Interrupter>();
+    std::ignore = watchdog.arm(clock.now() + 1h, waiting);
+    auto const spinnerTicket = watchdog.arm(clock.now() + 1h, spinner);
+    watchdog.endAt(clock.now() + 1s);
+    watchdog.endAt(clock.now() + 2s); // The earlier one stands.
+    watchdog.turnStarted(spinnerTicket);
+    clock.advance(999ms);
+    std::this_thread::sleep_for(20ms);
+    CHECK(spinner->state() == InterruptState::Running);
+    clock.advance(1ms);
+    CHECK(eventually([&] { return spinner->state() == InterruptState::Interrupted; }));
+    watchdog.turnEnded(spinnerTicket);
+    std::this_thread::sleep_for(20ms);
+    CHECK(waiting->state() == InterruptState::Running);
+    CHECK(watchdog.ended() == 1);
+    watchdog.endNow();
+    CHECK(waiting->state() == InterruptState::Interrupted);
+    std::ignore = watchdog.arm(clock.now() + 1h, spinner);
+    auto const late = std::make_shared<Interrupter>();
+    std::ignore = watchdog.arm(clock.now() + 1h, late);
+    CHECK(eventually([&] { return late->state() == InterruptState::Interrupted; }));
+    CHECK(eventually([&] { return watchdog.armed() == 0; }));
+    CHECK(watchdog.ended() == 3);
+    CHECK(watchdog.fired() == 3);
+}
+
+// Past the end, a turn of a store that only waits (a look at what it waits for) is not cut off: it leaves the
+// loop to end the store. One that goes on is.
+TEST_CASE("RequestWatchdog.endSparesAShortTurn", "[threading]")
+{
+    auto clock = core::platform::ManualClock {};
+    auto watchdog = RequestWatchdog { clock };
+    auto const store = std::make_shared<Interrupter>();
+    auto const ticket = watchdog.arm(clock.now() + 1h, store);
+    watchdog.endAt(clock.now());
+    clock.advance(1s);
+    watchdog.turnStarted(ticket);
+    clock.advance(RequestWatchdog::MinimumStall - 1ms);
+    std::this_thread::sleep_for(20ms);
+    CHECK(store->state() == InterruptState::Running);
+    clock.advance(1ms);
+    CHECK(eventually([&] { return store->state() == InterruptState::Interrupted; }));
+}
+
+// The end leaves a store its own deadline, which may come after it while the loop has not ended the store.
+TEST_CASE("RequestWatchdog.endKeepsTheDeadlines", "[threading]")
+{
+    auto clock = core::platform::ManualClock {};
+    auto watchdog = RequestWatchdog { clock };
+    auto const store = std::make_shared<Interrupter>();
+    std::ignore = watchdog.arm(clock.now() + 2s, store);
+    watchdog.endAt(clock.now() + 1s);
+    clock.advance(2s);
+    CHECK(eventually([&] { return store->state() == InterruptState::Interrupted; }));
+    CHECK(watchdog.fired() == 1);
+    CHECK(watchdog.ended() == 0);
+}
+
+TEST_CASE("RequestWatchdog.endNowInterruptsBeforeItReturns", "[threading]")
+{
+    auto clock = core::platform::ManualClock {};
+    auto watchdog = RequestWatchdog { clock };
+    auto const store = std::make_shared<Interrupter>();
+    std::ignore = watchdog.arm(clock.now() + 1h, store);
+    watchdog.endNow();
+    CHECK(store->state() == InterruptState::Interrupted);
+    CHECK(watchdog.ended() == 1);
+}

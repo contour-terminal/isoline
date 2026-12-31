@@ -28,11 +28,6 @@ namespace
     /// How often the serve looks again at a state it waits for: a free connection slot, the drain's end.
     constexpr auto PollInterval = std::chrono::milliseconds { 2 };
 
-    /// How long the serve waits, after the drain timeout closed every connection, for their handlers to
-    /// return: a handler that returns nothing after its connection closed is abandoned (Task 16 interrupts
-    /// it).
-    constexpr auto AbandonDeadline = std::chrono::milliseconds { 1000 };
-
     /// One unit a duration may be given in.
     struct DurationUnitRow
     {
@@ -73,7 +68,7 @@ namespace
     {
         Serving,  ///< Accepting, every connection kept alive.
         Draining, ///< Termination was asked: idle connections close, busy ones once their response is
-                  ///< written.
+                  ///< written. One accepted late closes before its first read.
     };
 
     /// Whether two endpoints name the same address and port.
@@ -150,7 +145,7 @@ namespace
         /// flight.
         [[nodiscard]] bool closesBeforeRead(uint64_t id) const noexcept
         {
-            if (_phase != ServePhase::Draining)
+            if (_phase == ServePhase::Serving)
                 return false;
             auto const entry = std::ranges::find(_entries, id, &Entry::id);
             return entry != _entries.end() && entry->requests == 0;
@@ -172,7 +167,8 @@ namespace
             return closed;
         }
 
-        /// Closes every connection still open. @return How many it closed.
+        /// Closes every connection still open: one still to come closes itself (closesBeforeRead()).
+        /// @return How many it closed.
         [[nodiscard]] std::size_t closeAll() noexcept
         {
             auto closed = std::size_t { 0 };
@@ -321,22 +317,37 @@ namespace
         uint64_t _id;
     };
 
+    /// One request in flight, from its handler's start until this goes, however that comes.
+    class RequestInFlight
+    {
+      public:
+        /// A request of the connection whose client is @p peer began.
+        RequestInFlight(std::shared_ptr<ConnectionRegistry> registry,
+                        std::optional<core::net::ResolvedEndpoint> const& peer):
+            _registry { std::move(registry) }, _connection { _registry->began(peer) }
+        {
+        }
+
+        RequestInFlight(RequestInFlight const&) = delete;
+        RequestInFlight& operator=(RequestInFlight const&) = delete;
+        RequestInFlight(RequestInFlight&&) = delete;
+        RequestInFlight& operator=(RequestInFlight&&) = delete;
+        ~RequestInFlight() { _registry->ended(_connection); }
+
+      private:
+        std::shared_ptr<ConnectionRegistry> _registry;
+        std::optional<uint64_t> _connection;
+    };
+
     /// A response body that ends its request in the registry once the connection is done with it.
     class TrackedBody final: public core::http::IBodySource
     {
       public:
         TrackedBody(std::unique_ptr<core::http::IBodySource> inner,
-                    std::shared_ptr<ConnectionRegistry> registry,
-                    std::optional<uint64_t> connection) noexcept:
-            _inner { std::move(inner) }, _registry { std::move(registry) }, _connection { connection }
+                    std::unique_ptr<RequestInFlight> request) noexcept:
+            _request { std::move(request) }, _inner { std::move(inner) }
         {
         }
-
-        TrackedBody(TrackedBody const&) = delete;
-        TrackedBody& operator=(TrackedBody const&) = delete;
-        TrackedBody(TrackedBody&&) = delete;
-        TrackedBody& operator=(TrackedBody&&) = delete;
-        ~TrackedBody() override { _registry->ended(_connection); }
 
         [[nodiscard]] std::optional<uint64_t> knownLength() const noexcept override
         {
@@ -359,9 +370,8 @@ namespace
         }
 
       private:
+        std::unique_ptr<RequestInFlight> _request; ///< Ends after the body (declared first).
         std::unique_ptr<core::http::IBodySource> _inner;
-        std::shared_ptr<ConnectionRegistry> _registry;
-        std::optional<uint64_t> _connection;
     };
 
     /// The serve's handler: the verb's, each request counted in flight on its connection until its response
@@ -378,13 +388,10 @@ namespace
         [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> handle(
             core::http::IncomingRequest request) override
         {
-            auto const registry = _registry;
-            auto const connection = registry->began(request.peer);
+            auto inFlight = std::make_unique<RequestInFlight>(_registry, request.peer);
             auto answer = co_await _inner->handle(std::move(request));
             if (answer && answer->body)
-                answer->body = std::make_unique<TrackedBody>(std::move(answer->body), registry, connection);
-            else
-                registry->ended(connection);
+                answer->body = std::make_unique<TrackedBody>(std::move(answer->body), std::move(inFlight));
             co_return answer;
         }
 
@@ -473,7 +480,7 @@ core::async::Task<ServeEnd> serveUntilTerminated(core::net::EventLoop* loop,
                                                  ServeLifecycleOptions options)
 {
     auto const drainTimeout = options.drainTimeout;
-    auto const onDrainOverrun = options.onDrainOverrun;
+    auto* const stores = options.stores;
     auto registry = std::make_shared<ConnectionRegistry>();
     auto const tracking = std::make_shared<TrackingHandler>(*handler, registry);
     auto accepting = std::make_shared<AcceptState>();
@@ -481,24 +488,29 @@ core::async::Task<ServeEnd> serveUntilTerminated(core::net::EventLoop* loop,
 
     auto const asked = co_await termination->waitForRequest();
     auto end = ServeEnd { .request = asked.value_or(core::net::TerminationRequest::Interrupt) };
+    auto const deadline = loop->clock().now() + drainTimeout;
+    if (stores != nullptr)
+        stores->drainWithin(drainTimeout);
     listener->close();
     end.closedIdle = registry->drain();
-    auto const drained = co_await waitUntil(
-        loop, [&registry] { return registry->connections() == 0; }, loop->clock().now() + drainTimeout);
-    if (!drained)
+    // The one end of the serve, drained or not: nothing is left that uses what it was lent.
+    auto const isOver = [&registry, &accepting, stores] {
+        return accepting->isDone && registry->connections() == 0 && registry->inFlight() == 0
+               && (stores == nullptr || stores->count() == 0);
+    };
+    if (!co_await waitUntil(loop, isOver, deadline))
     {
+        // The connections first: a request refused or a store ended before would answer on its own.
         end.closedAtTimeout = registry->closeAll();
-        if (onDrainOverrun)
-            end.interrupted = onDrainOverrun();
+        if (stores != nullptr)
+            stores->end();
+        // No deadline: a closed connection and an interrupted store end by themselves, and returning before
+        // they did would leave them what the caller destroys next.
+        while (!isOver())
+            co_await loop->delay(PollInterval);
     }
-    // The connections' flows end once their sockets are closed; a handler that has not returned is abandoned.
-    std::ignore = co_await waitUntil(
-        loop,
-        [&registry, &accepting] {
-            return accepting->isDone && registry->connections() == 0 && registry->inFlight() == 0;
-        },
-        loop->clock().now() + AbandonDeadline);
-    end.abandoned = registry->inFlight();
+    if (stores != nullptr)
+        end.interrupted = stores->interrupted();
     co_return end;
 }
 
