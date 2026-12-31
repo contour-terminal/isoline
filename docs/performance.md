@@ -440,13 +440,14 @@ and that of `bd28aa727` after, `measure.py run --benchmark context-slots --runs 
 | loop | before | after | Wasmtime | after / Wasmtime | instructions / cycles before | after | Wasmtime |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | get | 0.49 | 0.33 | 0.33 | 0.998 to 1.008 | 8.0 / 1.51 | 7.0 / 1.00 | 7.0 / 1.00 |
-| getset | 0.56 | 0.33 | 0.33 | 0.997 to 1.001 | 9.0 / 1.72 | 8.0 / 1.00 | 8.0 / 1.00 |
+| getset | 0.56 | 0.33 | 0.33 | 0.997 to 1.002 | 9.0 / 1.72 | 8.0 / 1.00 | 8.0 / 1.00 |
 | sqrt | 5.23 | 5.27 | 5.76 | | 5.8 / 16.1 | 5.5 / 16.0 | 7.3 / 17.6 |
 | sin | 11.77 | 11.80 | 12.35 | | 261.0 / 35.5 | 261.0 / 35.4 | 244.6 / 36.9 |
 | malloc + free | 17.18 | 17.13 | 28.30 | | 285.9 / 52.6 | 285.8 / 52.2 | 356.1 / 87.0 |
 
-The ratios are the range of three undisturbed series, the instructions and cycles macOS's counters (median of 7 and 5
-interleaved rounds), not callgrind's. The load average was 11 to 15.
+The ratios are the range of four undisturbed series (the fourth after a rebase, with nothing else changed), the
+instructions and cycles macOS's counters (median of 7 and 5 interleaved rounds), not callgrind's. The load average was
+11 to 23.
 
 **The bars for `get` and `getset`** are a tie, not a win:
 
@@ -454,9 +455,9 @@ interleaved rounds), not callgrind's. The load average was 11 to 15.
 - at most Wasmtime's time plus the measured spread, the larger of the two rows' A/A spreads, which `measure.py run`
   reports. A spread of 2 % or more judges nothing.
 
-By time, five of the six series held. One missed: `get` at 1.008 with a spread of 0.005. An A/A spread of two medians is
-often below 0.2 %, less than two equal loops differ by from one series to the next, so a single miss of a few tenths of a
-percent says little, and the instruction bar is the one to rely on.
+By time, six of the eight series held. Two missed: `get` at 1.008 with a spread of 0.005, and `getset` at 1.002 with
+one of 0.001. An A/A spread of two medians is often below 0.2 %, less than two equal loops differ by from one series
+to the next, so a miss of a few tenths of a percent says little, and the instruction bar is the one to rely on.
 
 Core guests, after over before, `isoline run --invoke run` at n and 2n, the difference; median of paired rounds with
 the quartiles:
