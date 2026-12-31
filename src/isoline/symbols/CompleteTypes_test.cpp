@@ -239,7 +239,7 @@ template <char Space, Told What>
 uint32_t partIn(Description& made)
 {
     auto const integer = made.integer();
-    if (Space != 0)
+    if constexpr (Space != 0)
         made.begin(Tag::Namespace, { named(std::string(1, Space)) });
     auto const result =
         What == Told::Aliased
@@ -247,7 +247,7 @@ uint32_t partIn(Description& made)
             : made.add(Tag::StructureType,
                        { named("Part"),
                          What == Told::Declared ? flag(At::Declaration) : number(At::ByteSize, 4) });
-    if (Space != 0)
+    if constexpr (Space != 0)
         made.end();
     return result;
 }
@@ -265,7 +265,7 @@ uint32_t pointerIn(Description& made)
 template <char Function>
 uint32_t partOfOneUnit(Description& made)
 {
-    if (Function != 0)
+    if constexpr (Function != 0)
         made.begin(Tag::Subprogram, { named(std::string(1, Function)) });
     else
         made.begin(Tag::Namespace, {});
@@ -341,7 +341,7 @@ uint32_t pointerToFunction(Description& made)
     auto const parameter = numberOf(made, Parameter);
     auto const function = made.begin(Tag::SubroutineType, { ofType(result) });
     made.add(Tag::FormalParameter, { ofType(parameter) });
-    if (More != Tag::FormalParameter)
+    if constexpr (More != Tag::FormalParameter)
         made.add(More, {});
     made.end();
     return made.leading(Tag::PointerType, function);
@@ -353,10 +353,14 @@ template <char Class>
 uint32_t pointerToMemberOf(Description& made)
 {
     auto const integer = made.integer();
-    if (Class == 0)
+    if constexpr (Class == 0)
         return made.add(Tag::PtrToMemberType, { ofType(integer) });
-    auto const holder = made.add(Tag::StructureType, { named(std::string(1, Class)), flag(At::Declaration) });
-    return made.add(Tag::PtrToMemberType, { ofType(integer), refers(At::ContainingType, holder) });
+    else
+    {
+        auto const holder =
+            made.add(Tag::StructureType, { named(std::string(1, Class)), flag(At::Declaration) });
+        return made.add(Tag::PtrToMemberType, { ofType(integer), refers(At::ContainingType, holder) });
+    }
 }
 
 /// Describes an S with a static constant of 16 bytes.
@@ -413,7 +417,7 @@ template <uint64_t Argument, Told What>
 uint32_t pointerToInstance(Description& made)
 {
     auto target = uint32_t { 0 };
-    if (What == Told::Declared)
+    if constexpr (What == Told::Declared)
     {
         auto const its = numberOf(made, Argument);
         target = made.begin(Tag::StructureType, { named("Crate"), flag(At::Declaration) });
